@@ -31,6 +31,7 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_source_budget.h"
 #include "gfx_vk_recon_headroom.h"
 #include "gfx_vk_present_gpu_cost.h"
+#include "gfx_vk_display_feedback.h"
 #include "gfx_vk_replay_spans.h"
 static dm_recon_menu_status g_menu_recon;
 static dm_fg_menu_status g_menu_fg;
@@ -48,7 +49,7 @@ static uint64_t g_presents;
 // Vulkan present IDs include overlay redraws; only the game's tickets have a time for the NVN frame statistics.
 enum { PRES_TIMES = 64 };
 static struct { uint64_t ticket, ns; } g_pres_t[PRES_TIMES];
-static struct { uint32_t id; uint64_t ticket; } g_pres_ids[PRES_TIMES];
+static dm_display_feedback g_pres_ids;
 static pthread_mutex_t g_pres_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_pres_recorded;   // display times recorded so far (present_time_record): none after 240 presents with display timing on, the hand-over time stands in
 static void present_time_begin(uint64_t ticket, uint64_t ns) {   // ns: the time to report now (no display times on this device), or 0 for the display's
@@ -56,19 +57,20 @@ static void present_time_begin(uint64_t ticket, uint64_t ns) {   // ns: the time
     g_pres_t[ticket % PRES_TIMES] = (typeof(g_pres_t[0])){ticket, ns};
     pthread_mutex_unlock(&g_pres_mu);
 }
-static void present_time_map(uint32_t id, uint64_t ticket) {   // the present thread, under g_present_mu
-    g_pres_ids[id % PRES_TIMES] = (typeof(g_pres_ids[0])){id, ticket};
+static void present_time_map(uint32_t id,uint64_t ticket,uint64_t source,uint64_t accepted_ns,uint64_t desired_ns) {
+    dm_display_map(&g_pres_ids,id,ticket,source,accepted_ns,desired_ns);
 }
-static void present_time_record(uint32_t id, uint64_t ns) {   // the present thread, under g_present_mu
-    typeof(g_pres_ids[0]) *m = &g_pres_ids[id % PRES_TIMES];
-    if (m->id != id || !m->ticket || !ns) return;
+static const dm_display_output *present_time_record(uint32_t id,uint64_t ns) {
+    const dm_display_output *m=dm_display_record(&g_pres_ids,id,ns);
+    if(!m||!m->ticket)return m; // generated and redraw never update guest timing
     pthread_mutex_lock(&g_pres_mu);
-    typeof(g_pres_t[0]) *p = &g_pres_t[m->ticket % PRES_TIMES];
-    if (p->ticket == m->ticket) p->ns = ns;
-    pthread_mutex_unlock(&g_pres_mu); g_pres_recorded++;
+    typeof(g_pres_t[0]) *p=&g_pres_t[m->ticket%PRES_TIMES];
+    if(p->ticket==m->ticket){p->ns=ns;g_pres_recorded++;}
+    pthread_mutex_unlock(&g_pres_mu);
+    return m;
 }
 static void present_time_reset(void) {   // the old swapchain's pending results cannot describe the new one
-    memset(g_pres_ids, 0, sizeof g_pres_ids);
+    dm_display_clear(&g_pres_ids);
     pthread_mutex_lock(&g_pres_mu); memset(g_pres_t, 0, sizeof g_pres_t); pthread_mutex_unlock(&g_pres_mu);
 }
 static double present_time_get(uint64_t ticket) {
@@ -1301,9 +1303,18 @@ static void pace_poll(void) {
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t np = 16;
     if (vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &np, pt) >= 0)
         for (uint32_t i = 0; i < np; i++) {
-            present_time_record(pt[i].presentID, pt[i].actualPresentTime);
+            const dm_display_output *out=present_time_record(pt[i].presentID,pt[i].actualPresentTime);
             if (pt[i].actualPresentTime > g_pace_anchor) g_pace_anchor = pt[i].actualPresentTime;
-            if (pt[i].desiredPresentTime && pt[i].actualPresentTime > pt[i].desiredPresentTime + g_refresh_ns) g_pace_slip++;   // went out a vsync or more after its own
+            if(!out)continue; // duplicate or expired mapping is not new pressure
+            if (out->source && g_refresh_ns && pt[i].desiredPresentTime &&
+                pt[i].actualPresentTime > pt[i].desiredPresentTime &&
+                pt[i].actualPresentTime-pt[i].desiredPresentTime > g_refresh_ns)g_pace_slip++;
+            if(vk_pass_dump_user_active()&&out->source)
+                VKLOG("[perf] DISPLAY_FEEDBACK source=%llu id=%u kind=%s accepted_ns=%llu requested_ns=%llu desired_ns=%llu actual_ns=%llu earliest_ns=%llu margin_ns=%llu",
+                    (unsigned long long)out->source,out->id,out->ticket?"real":"generated",
+                    (unsigned long long)out->accepted_ns,(unsigned long long)out->desired_ns,
+                    (unsigned long long)pt[i].desiredPresentTime,(unsigned long long)pt[i].actualPresentTime,
+                    (unsigned long long)pt[i].earliestPresentTime,(unsigned long long)pt[i].presentMargin);
         }
 }
 // Compute the deadline after queue submission, using the polled display grid.
@@ -1381,7 +1392,7 @@ static int pace_dependencies_retired(VkFence source_dependency) {
 }
 static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D picture,
                         int flip_y, double period, uint64_t ticket, int with_meta,
-                        uint64_t optional_deadline_ns, const char **optional_reason, VkFence source_dependency) {
+                        uint64_t source_ticket,uint64_t optional_deadline_ns, const char **optional_reason, VkFence source_dependency) {
     int optional = optional_reason != NULL;
     if (optional) {
         *optional_reason = "generated present rejected";
@@ -1540,13 +1551,13 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     uint64_t stall_pace = mono_ns();
     r = vkQueuePresentKHR(V.q, &pi);
     uint64_t stall_present = mono_ns();
-    if (V.has_dtiming && r >= 0) present_time_map(ptm.presentID, ticket);
+    if (V.has_dtiming && r >= 0) present_time_map(ptm.presentID,ticket,source_ticket,stall_present,ptm.desiredPresentTime);
     pthread_mutex_unlock(&g_vk_queue_mu);
     // Slow calls are attributed individually; no per-frame log traffic or
     // GPU wait is added for healthy presentation.
     if (stall_present - stall_start >= 50000000ull)
         VKLOG("[perf] PRESENT_STALL ticket=%llu kind=%s total=%.2f fence=%.2f acquire=%.2f record=%.2f poll=%.2f lock=%.2f submit=%.2f pace=%.2f present=%.2f result=%d",
-            (unsigned long long)ticket, period < 0 ? "redraw" : with_meta ? "real" : "generated",
+            (unsigned long long)source_ticket, period < 0 ? "redraw" : with_meta ? "real" : "generated",
             (stall_present-stall_start)/1e6, (stall_fence-stall_start)/1e6,
             (stall_acquire-stall_fence)/1e6, (stall_record-stall_acquire)/1e6,
             (stall_poll-stall_record)/1e6, (stall_lock-stall_poll)/1e6, (stall_submit-stall_lock)/1e6,
@@ -1824,7 +1835,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     const int *rect = reconstructed ? full : raw;
     if (reconstructed) flip_y = 0;
     if (redraw || period < 0) {
-        present_one(source, source->img, rect, picture, flip_y, -1, 0, 1, 0, NULL, VK_NULL_HANDLE);
+        present_one(source, source->img, rect, picture, flip_y, -1, 0, 1, 0, 0, NULL, VK_NULL_HANDLE);
         return;
     }
 
@@ -1933,12 +1944,12 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     present_cost_begin(ticket);
     for (int g = 0; g < ng; g++) {
         if (!present_one(NULL, gen[g], generated_rect, picture, 0, hold, 0, 0,
-                         optional_deadline, &optional_reason, source_dependency)) break;
+                         ticket,optional_deadline, &optional_reason, source_dependency)) break;
         ++accepted_generated;
     }
     double real_period = dm_present_real_period(period, hold, (unsigned)ng, (unsigned)accepted_generated);
     int accepted_real = present_one(source, source->img, rect, picture, flip_y,
-                                    real_period, ticket, 1, 0, NULL, source_dependency);
+                                    real_period, ticket, 1, ticket,0, NULL, source_dependency);
     // Retired FG cost belongs to its original serial, even if this source
     // changed settings or did not generate. Seed/transition intervals with
     // unmeasured work cannot become optimistic headroom evidence.
