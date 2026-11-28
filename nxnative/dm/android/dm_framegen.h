@@ -47,6 +47,7 @@ void dm_fg_shadow_present(int accepted_real,int accepted_generated,uint64_t tick
 void dm_fg_set(int on, int multiplier, int target_rate, int flow_pct);
 int dm_fg_status(char *buf, int n);
 int dm_fg_wants_input(void);
+uint64_t dm_fg_budget_signature(void); // present-owner configuration identity
 int dm_fg_adaptive_auto_selected(void); // read-only cross-thread setting
 int dm_fg_adaptive_auto_active(void);
 void vk_fg_fence_retired(VkFence fence);

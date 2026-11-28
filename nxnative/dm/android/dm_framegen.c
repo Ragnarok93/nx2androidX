@@ -69,6 +69,15 @@ int dm_fg_wants_input(void) {
 #endif
 }
 
+// Present-owner settings identity; do not infer configuration from an old
+// timing serial. The consumer checks it again after recording.
+uint64_t dm_fg_budget_signature(void) {
+    settings_init();
+    return ((uint64_t)(uint32_t)atomic_load(&g_target)<<32)|
+        ((uint64_t)(uint16_t)atomic_load(&g_flow)<<16)|
+        ((uint64_t)(uint8_t)atomic_load(&g_mult)<<8)|(uint8_t)atomic_load(&g_on);
+}
+
 // Read-only cross-thread opt-in check; no settings initialization or graph
 // access from replay. Fixed/manual/disabled operation preserves old policy.
 int dm_fg_adaptive_auto_selected(void) {

@@ -19,6 +19,7 @@ class OutputPresent(unittest.TestCase):
 #include "gfx_vk_capture_scale.h"
 #include "gfx_vk_present_admission.h"
 #include "gfx_vk_source_budget.h"
+#include "gfx_vk_recon_headroom.h"
 #include "spatial_upscaler.h"
 #include "gfx_vk_menu_recon.h"
 static dm_recon_menu_status g_menu_recon;
@@ -32,6 +33,7 @@ typedef struct {vkimg_t texture;VkFence last_use;} spatial_image;
 typedef struct {int backing;} vk_reconstruction_input;
 static dm_recon_continuity g_recon_source;
 static dm_source_budget g_source_budget;
+static dm_recon_headroom g_recon_headroom;
 static struct {uint64_t ticket,last_real_ticket;dm_flow_budget policy;} g_flow;
 #define SP_OUTPUT 0
 static struct {
@@ -46,7 +48,7 @@ static struct {
     double flow_budget_ms, gpu_ms, measured_budget, measured_stage_ms[4];
     spatial_image image[1];
 } g_spatial;
-static int g_present_failed,g_want=37,spatial_requested,spatial_active;
+static int g_present_failed,g_want=37,g_sfmt=37,spatial_requested,spatial_active;
 static const char *spatial_reason;
 static _Atomic uint64_t g_fg_out_ns,g_hud_last_ns;
 static uint64_t g_pace_target,g_pace_ideal;
@@ -67,6 +69,8 @@ int dm_spatial_mode(void){return mode;}
 int dm_fsr_sharpness(void){return 50;}
 int dm_perf_rate_fps(void){return 30;}
 static int dm_fg_wants_input(void){return fg_on;}
+static uint64_t dm_fg_budget_signature(void){return (uint64_t)fg_on;}
+static double vk_replay_source_ms(uint64_t ticket){(void)ticket;return -1.;}
 static unsigned dm_menu_rs_recorded(void){return 0;}
 static void dm_fg_prepare_workload(uint64_t key,uint64_t ns,int blocked){(void)key;(void)ns;(void)blocked;}
 static void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t workload){(void)real;(void)generated;(void)ticket;(void)workload;}

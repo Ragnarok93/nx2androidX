@@ -29,10 +29,12 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_fg_flow.h"
 #include "gfx_vk_present_admission.h"
 #include "gfx_vk_source_budget.h"
+#include "gfx_vk_recon_headroom.h"
 static dm_recon_menu_status g_menu_recon;
 static dm_fg_menu_status g_menu_fg;
 static dm_recon_continuity g_recon_source;
 static dm_source_budget g_source_budget;
+static dm_recon_headroom g_recon_headroom;
 double vk_source_budget_ms(uint64_t ticket,uint64_t workload) {
     return dm_source_budget_residual(&g_source_budget,ticket,workload,vk_replay_source_ms(ticket));
 }
@@ -1678,6 +1680,8 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
 
     unsigned source_reset = 0;
     dm_flow_cadence cadence={0};
+    dm_recon_cost_key headroom_key={0};
+    int headroom_valid=0,headroom_fg=0,headroom_scale=0;
     spatial_image *reconstructed = NULL;
     int needs_fg_resolve = 0;
     if (redraw) {
@@ -1693,6 +1697,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         if (!dm_recon_source_accept(&g_recon_source, &frame, &source_reset)) return;
         if (source_reset) {
             dm_source_budget_clear(&g_source_budget);
+            dm_recon_headroom_clear(&g_recon_headroom);
             if (source_reset & DM_RECON_SOURCE_PAUSE) {
                 // Resume the cadence, not the old future deadline or HUD span.
                 g_pace_target = g_pace_ideal = 0;
@@ -1715,6 +1720,35 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         g_spatial.flow_cadence_us = ((cadence.period_us + 500u) / 1000u) * 1000u;
         g_spatial.flow_budget_ms = cadence.budget_ms;
         g_spatial.flow_pressure = reconstruction_pressure(cadence, ticket);
+        // Only the separate present reconstruction can consume this allowance.
+        // For a replay-integrated pass the replay total already includes GSR2.
+        // Physical scaling has additional geometry identity; retain the nominal
+        // policy until that path can supply its own exact cost key.
+        if (dm_spatial_mode()==SP_SGSR2 && cadence.period_us && !physical &&
+            !(replay_flags&SP_REPLAY_TEMPORAL)) {
+            dm_fg_decision prior=dm_fg_last_decision();
+            headroom_fg=dm_fg_wants_input();
+            headroom_scale=headroom_fg?prior.active_flow:0;
+            headroom_valid=!headroom_fg||(!prior.graph_phase&&headroom_scale>0);
+            headroom_key=(dm_recon_cost_key){{dm_fg_budget_signature(),
+                ((uint64_t)im->w<<32)|im->h,
+                ((uint64_t)(uint32_t)raw[0]<<32)|(uint32_t)raw[1],
+                ((uint64_t)(uint32_t)raw[2]<<32)|(uint32_t)raw[3],
+                ((uint64_t)target.width<<32)|target.height,
+                ((uint64_t)picture.width<<32)|picture.height,
+                ((uint64_t)(unsigned)im->fmt<<32)|(unsigned)g_sfmt,
+                ((uint64_t)g_spatial.flow_cadence_us<<32)|(unsigned)dm_spatial_mode(),
+                ((uint64_t)replay_flags<<32)|(unsigned)dm_fsr_sharpness(),
+                ((uint64_t)(unsigned)dm_menu_rs_recorded()<<32)|((unsigned)docked<<1)|(unsigned)!!flip_y,
+                ((uint64_t)(unsigned)headroom_scale<<32)|(unsigned)headroom_fg,
+                lifecycle_epoch}};
+            if(headroom_valid) {
+                dm_recon_limit limit=dm_recon_headroom_limit(&g_recon_headroom,ticket,&headroom_key,
+                    cadence.period_us/1000.0,cadence.budget_ms,vk_replay_source_ms);
+                g_spatial.flow_budget_ms=limit.ms;
+                if(limit.stressed)g_spatial.flow_pressure=1;
+            }
+        }
         vk_guest_flow_feedback(ticket, cadence.period_us, g_spatial.flow_pressure);
         needs_fg_resolve = target.width >= picture.width && target.height >= picture.height &&
             (target.width > picture.width || target.height > picture.height);
@@ -1842,6 +1876,21 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     double real_period = dm_present_real_period(period, hold, (unsigned)ng, (unsigned)accepted_generated);
     int accepted_real = present_one(source, source->img, rect, picture, flip_y,
                                     real_period, ticket, 1, 0, NULL, source_dependency);
+    // Retired FG cost belongs to its original serial, even if this source
+    // changed settings or did not generate. Seed/transition intervals with
+    // unmeasured work cannot become optimistic headroom evidence.
+    dm_fg_decision cost_decision=dm_fg_last_decision();
+    dm_fg_timing cost_timing=cost_decision.timing;
+    if(cost_timing.valid)dm_recon_headroom_complete(&g_recon_headroom,cost_timing.serial,
+        cost_timing.scale,cost_timing.width,cost_timing.height,cost_timing.generated,cost_timing.total_ms);
+    if(headroom_valid&&accepted_real&&headroom_key.words[0]==dm_fg_budget_signature()&&
+       headroom_fg==dm_fg_wants_input()&&
+       (!headroom_fg?(!fg_fence&&!ng):
+        (!cost_decision.graph_phase&&cost_decision.active_flow==headroom_scale&&fg_fence&&
+         cost_decision.submission_serial&&ng>0&&(unsigned)ng==cost_decision.planned&&accepted_generated==ng))) {
+        dm_recon_headroom_begin(&g_recon_headroom,ticket,&headroom_key,headroom_fg,
+            cost_decision.submission_serial,(unsigned)headroom_scale,(unsigned)rect[2],(unsigned)rect[3],(unsigned)ng);
+    }
     // The governor joins the retired FG serial's own source ticket with
     // completed replay and separately submitted reconstruction timing.
     dm_fg_shadow_present(accepted_real,accepted_generated,ticket,fg_workload);
