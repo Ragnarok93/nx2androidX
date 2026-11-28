@@ -82,7 +82,7 @@ static int test_flow=50;
 static dm_fg_decision dm_fg_last_decision(void){return (dm_fg_decision){.reason=fg_on?"test fg":"disabled",.period_ms=33.333,.planned=fg_on?1:0,.active_flow=fg_on?test_flow:0};}
 static spatial_image *spatial_display_resolved(uint64_t ticket){return resolved_ticket==ticket?&resolve:NULL;}
 static int reconstruction_pressure(dm_flow_cadence cadence,uint64_t ticket){assert(cadence.period_us && ticket);return 0;}
-void vk_guest_flow_feedback(uint64_t ticket,uint32_t cadence,int stressed){assert(ticket&&cadence&&!stressed);}
+void vk_guest_flow_feedback(uint64_t ticket,uint64_t epoch,uint32_t cadence,int stressed){(void)epoch;assert(ticket&&cadence&&!stressed);}
 static void spatial_collect_sources(void){}
 static VkFormat present_window_format(VkFormat f){return f;}
 static void swap_destroy(void){dm_recon_source_invalidate(&g_recon_source);g_spatial.ticket=0;}

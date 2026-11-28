@@ -2004,6 +2004,7 @@ static vk_frame_timing g_frame_timing=VK_FRAME_TIMING_INIT;
 static vk_replay_work g_replay_work=VK_REPLAY_WORK_INIT;
 void vk_replay_work_boundary(uint64_t ticket,int replay) { vk_replay_work_close(&g_replay_work,ticket,replay); }
 double vk_replay_source_ms(uint64_t ticket) { return vk_replay_work_ms(&g_replay_work,ticket); }
+uint64_t vk_replay_current_source(void) { return vk_replay_work_current(&g_replay_work); }
 void mtl_set_frame(uint64_t f) { __atomic_store_n(&g_cur_frame, f, __ATOMIC_RELAXED); }
 double mtl_gpu_ms(uint64_t f) { return vk_frame_timing_ms(&g_frame_timing,f); }
 double vk_gpu_ms_recent(void) {   // the latest finished frame's GPU time among the last 8 (-1: none known)

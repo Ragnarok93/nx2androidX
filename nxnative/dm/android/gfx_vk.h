@@ -78,6 +78,7 @@ dm_fg_heap_snapshot vk_fg_heap_refresh(void); // background construction only
 uint64_t vk_fg_transition_cap(int upward); // fresh pressure snapshot; zero vetoes allocation
 void vk_replay_work_boundary(uint64_t ticket,int replay);
 double vk_replay_source_ms(uint64_t ticket); // closed, timed submission-group spans or -1
+uint64_t vk_replay_current_source(void); // replay-owner backend source, not guest diagnostics
 double vk_source_budget_ms(uint64_t ticket,uint64_t workload); // present owner; NAN if unknown
 void vk_init(void);   // once, from mtl_init or the first use
 
@@ -89,7 +90,7 @@ int vk_buf_at(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   
 void vk_pools_sync(VkCommandBuffer cb);
 
 // ---- submissions (gfx_vk_core.c) ----
-void vk_guest_flow_feedback(uint64_t source_ticket, uint32_t cadence_us, int stressed);
+void vk_guest_flow_feedback(uint64_t source_ticket,uint64_t lifecycle_epoch,uint32_t cadence_us,int stressed);
 unsigned vk_guest_reconstruction_flags(void);
 void vk_guest_flow_surface_reset(void);
 typedef struct vksub vksub_t;

@@ -9,6 +9,7 @@
 #include "gfx_vk_gsr2.h"
 #include "gfx_vk_reconstruction_limits.h"
 #include "gfx_vk_flow_budget.h"
+#include "gfx_vk_flow_feedback.h"
 #include "gfx_vk_graphics_history.h"
 #include "gfx_vk_pipeline_claim.h"
 #include "gfx_vk_set_cache.h"
@@ -3459,26 +3460,27 @@ static struct {
     VkQueryPool queries;
     dm_flow_budget policy;
     struct {
-        uint64_t fence, ticket, generation;
+        uint64_t fence, ticket, source_ticket, generation;
         float budget_ms;
     } slots[VK_GSR2_SLOTS];
-    uint32_t feedback_ticket, surface_epoch;
+    dm_flow_feedback_view feedback;
+    uint64_t feedback_since,lifecycle_epoch;
+    uint32_t feedback_cadence_us,surface_epoch;
     int docked;
     unsigned slot, failures, missing_timestamps;
     int pending, drawn, active;
 } guest_flow;
 
-static _Atomic uint64_t guest_flow_feedback;
+static dm_flow_feedback guest_flow_feedback=DM_FLOW_FEEDBACK_INIT;
 static _Atomic uint32_t guest_flow_surface_epoch;
+extern uint64_t dm_front_lifecycle_epoch(void);
 
 void vk_guest_flow_surface_reset(void) {
     atomic_fetch_add_explicit(&guest_flow_surface_epoch, 1, memory_order_relaxed);
 }
 
-void vk_guest_flow_feedback(uint64_t source_ticket, uint32_t cadence_us, int stressed) {
-    uint64_t sample = ((uint64_t)(uint32_t)source_ticket << 32) | ((uint64_t)cadence_us << 1) |
-                      (stressed != 0);
-    atomic_store_explicit(&guest_flow_feedback, sample, memory_order_relaxed);
+void vk_guest_flow_feedback(uint64_t source_ticket,uint64_t lifecycle_epoch,uint32_t cadence_us,int stressed) {
+    dm_flow_feedback_publish(&guest_flow_feedback,source_ticket,lifecycle_epoch,cadence_us,stressed);
 }
 
 static void guest_flow_drop(void) {
@@ -3524,7 +3526,7 @@ void vk_guest_flow_submitted(int accepted, uint64_t fence) {
     }
 }
 
-static unsigned guest_flow_slot(uint64_t done, uint64_t ticket, unsigned *backlog) {
+static unsigned guest_flow_slot(uint64_t done,uint64_t ticket,uint64_t source_ticket,unsigned *backlog) {
     unsigned reuse = VK_GSR2_SLOTS, oldest = VK_GSR2_SLOTS;
     *backlog = 0;
     for (unsigned i = 0; i < VK_GSR2_SLOTS; i++) {
@@ -3546,8 +3548,11 @@ static unsigned guest_flow_slot(uint64_t done, uint64_t ticket, unsigned *backlo
         uint64_t mask = V.timestamp_bits >= 64 ? UINT64_MAX :
                         (UINT64_C(1) << V.timestamp_bits) - 1;
         double ms = (double)((stamps[1] - stamps[0]) & mask) * V.props.limits.timestampPeriod / 1e6;
-        dm_flow_budget_observe(&guest_flow.policy, sample->generation, sample->ticket, ticket,
-                               sample->budget_ms, ms);
+        uint64_t was_retry=guest_flow.policy.retry_after;
+        dm_flow_budget_observe(&guest_flow.policy,sample->generation,sample->source_ticket,source_ticket,
+                               sample->budget_ms,ms);
+        if(!was_retry&&guest_flow.policy.retry_after)
+            guest_flow.policy.last_pressure=source_ticket; // old feedback predates this decision
     } else if (++guest_flow.missing_timestamps >= 3) {
         guest_flow.retry_after = dm_flow_resource_defer(&guest_flow.failures, ticket);
         dm_flow_budget_retire_samples(&guest_flow.policy);
@@ -3564,6 +3569,9 @@ static VkDescriptorSet guest_flow_record(VkCommandBuffer cb, uint64_t stream) {
         iw.width < 16 || iw.height < 16 ||
         !dm_recon_extent_ok(ow.width, ow.height, V.props.limits.maxFramebufferWidth,
                                                V.props.limits.maxFramebufferHeight)) return VK_NULL_HANDLE;
+    const uint64_t source_ticket=vk_replay_current_source();
+    const uint64_t lifecycle_epoch=dm_front_lifecycle_epoch();
+    if(!source_ticket||(lifecycle_epoch&1u))return VK_NULL_HANDLE;
     const uint64_t done = vk_fence_done();
     if (guest_flow.input.width != iw.width || guest_flow.input.height != iw.height ||
         guest_flow.output.width != ow.width || guest_flow.output.height != ow.height) {
@@ -3599,26 +3607,37 @@ static VkDescriptorSet guest_flow_record(VkCommandBuffer cb, uint64_t stream) {
         ++guest_flow.epoch;
         dm_flow_budget_invalidate(&guest_flow.policy);
     }
-    const uint64_t feedback = atomic_load_explicit(&guest_flow_feedback, memory_order_relaxed);
-    const uint32_t period_us = (uint32_t)feedback >> 1;
-    const uint32_t source_ticket = (uint32_t)(feedback >> 32);
+    if(lifecycle_epoch!=guest_flow.lifecycle_epoch) {
+        guest_flow.lifecycle_epoch=lifecycle_epoch;
+        ++guest_flow.epoch;
+        dm_flow_budget_source_reset(&guest_flow.policy,DM_RECON_SOURCE_PAUSE);
+        guest_flow.feedback_since=source_ticket;
+    }
+    (void)dm_flow_feedback_read(&guest_flow_feedback,source_ticket,lifecycle_epoch,&guest_flow.feedback);
+    // Unknown feedback must not reset the workload's measured cooldown by
+    // replacing its cadence with zero. Retain the last valid cadence.
+    dm_flow_feedback_cadence(&guest_flow.feedback,source_ticket,lifecycle_epoch,&guest_flow.feedback_cadence_us);
+    const uint32_t period_us=guest_flow.feedback_cadence_us;
     const float budget_ms = period_us ? period_us * 0.0002f : 2.0f;
     dm_flow_workload workload = {.iw = iw.width, .ih = iw.height, .ow = ow.width, .oh = ow.height,
         .cadence_us = ((period_us + 500u) / 1000u) * 1000u,
         .source_format = VK_FORMAT_R8G8B8A8_UNORM, .output_format = VK_FORMAT_R16G16B16A16_SFLOAT};
-    dm_flow_budget_set_workload(&guest_flow.policy, &workload);
+    uint64_t generation=guest_flow.policy.generation;
+    dm_flow_budget_set_workload(&guest_flow.policy,&workload);
+    if(generation!=guest_flow.policy.generation)guest_flow.feedback_since=source_ticket;
     unsigned backlog;
-    unsigned slot = guest_flow_slot(done, ticket, &backlog);
-    const int new_feedback = source_ticket && source_ticket != guest_flow.feedback_ticket;
-    guest_flow.feedback_ticket = source_ticket;
+    unsigned slot=guest_flow_slot(done,ticket,source_ticket,&backlog);
     dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
-    dm_flow_budget_pressure(&guest_flow.policy, ticket, backlog >= 2 ||
-        dm_recon_pressure_critical(&pressure) || (new_feedback && (feedback & 1)) ||
-        (guest_flow.policy.retry_after && (!source_ticket || !new_feedback)));
-    if (slot == VK_GSR2_SLOTS || backlog >= 2 || ticket < guest_flow.retry_after) return VK_NULL_HANDLE;
-    if(dm_flow_budget_recovery_due(&guest_flow.policy,ticket) && !vk_quality_recovery_try(4000))
+    uint64_t evidence=dm_flow_feedback_apply(&guest_flow.policy,&guest_flow.feedback,source_ticket,
+        lifecycle_epoch,guest_flow.feedback_since,backlog>=2||dm_recon_pressure_critical(&pressure));
+    if(slot==VK_GSR2_SLOTS||backlog>=2||ticket<guest_flow.retry_after)return VK_NULL_HANDLE;
+    // Cooldown recovery is gated by the newest actually observed source, not
+    // the current replay counter. This may conservatively delay a probe by
+    // up to eight real sources but never invents consecutive quiet samples.
+    uint64_t decision=guest_flow.policy.retry_after?evidence:source_ticket;
+    if(dm_flow_budget_recovery_due(&guest_flow.policy,decision)&&!vk_quality_recovery_try(4000))
         return VK_NULL_HANDLE;
-    if(!dm_flow_budget_allow(&guest_flow.policy,ticket))return VK_NULL_HANDLE;
+    if(!dm_flow_budget_allow(&guest_flow.policy,decision))return VK_NULL_HANDLE;
     dm_temporal_frame frame = {.ticket = ticket, .stream = stream, .epoch = guest_flow.epoch,
         .iw = iw.width, .ih = iw.height, .ow = ow.width, .oh = ow.height,
         .inputs = DM_TEMPORAL_IMAGE_PAIR, .variants = DM_TEMPORAL_2FS, .real = 1, .memory_ok = 1};
@@ -3627,6 +3646,7 @@ static VkDescriptorSet guest_flow_record(VkCommandBuffer cb, uint64_t stream) {
     if (!vk_gsr2_record_replay(guest_flow.ctx, cb, slot, &frame, g_guest_scene.image,
                                &timing, &result)) return VK_NULL_HANDLE;
     guest_flow.slots[slot].ticket = ticket;
+    guest_flow.slots[slot].source_ticket=source_ticket;
     guest_flow.slots[slot].generation = guest_flow.policy.generation;
     guest_flow.slots[slot].budget_ms = budget_ms;
     guest_flow.slot = slot;

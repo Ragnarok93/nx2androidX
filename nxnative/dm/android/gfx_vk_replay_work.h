@@ -17,6 +17,12 @@ static inline vk_replay_work_slot *vk_replay_work_open(vk_replay_work *w,uint64_
     if(s->ticket!=t)*s=(vk_replay_work_slot){.ticket=t};
     return s;
 }
+static inline uint64_t vk_replay_work_current(vk_replay_work *w) {
+    pthread_mutex_lock(&w->mu);
+    uint64_t t=w->current;
+    pthread_mutex_unlock(&w->mu);
+    return t;
+}
 static inline uint64_t vk_replay_work_submit(vk_replay_work *w) {
     pthread_mutex_lock(&w->mu);
     uint64_t t=w->current;

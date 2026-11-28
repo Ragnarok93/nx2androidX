@@ -1720,6 +1720,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         g_spatial.flow_cadence_us = ((cadence.period_us + 500u) / 1000u) * 1000u;
         g_spatial.flow_budget_ms = cadence.budget_ms;
         g_spatial.flow_pressure = reconstruction_pressure(cadence, ticket);
+        int guest_pressure=g_spatial.flow_pressure;
         // Only the separate present reconstruction can consume this allowance.
         // For a replay-integrated pass the replay total already includes GSR2.
         // Physical scaling has additional geometry identity; retain the nominal
@@ -1749,7 +1750,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
                 if(limit.stressed)g_spatial.flow_pressure=1;
             }
         }
-        vk_guest_flow_feedback(ticket, cadence.period_us, g_spatial.flow_pressure);
+        vk_guest_flow_feedback(ticket,lifecycle_epoch,cadence.period_us,guest_pressure);
         needs_fg_resolve = target.width >= picture.width && target.height >= picture.height &&
             (target.width > picture.width || target.height > picture.height);
         g_spatial.resolve_extent = needs_fg_resolve && cadence.period_us && dm_fg_wants_input() ?
