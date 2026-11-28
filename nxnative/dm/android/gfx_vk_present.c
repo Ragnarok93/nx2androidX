@@ -1629,7 +1629,6 @@ static void present_queue_cv_ready(void) {
 // While the game is held (the pause menu) no frame comes: dm_overlay_redraw presents the last one again with what the overlay now shows.
 static _Atomic int g_redraw;
 void dm_overlay_redraw(void) { present_queue_cv_ready(); atomic_store(&g_redraw, 1); pthread_mutex_lock(&g_pq_mu); pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu); }
-static _Atomic uint32_t g_recon_work_us;
 
 void vk_fg_fence_retired(VkFence fence) {
     spatial_forget_fence(fence);
@@ -1649,8 +1648,11 @@ static int reconstruction_pressure(dm_flow_cadence cadence, uint64_t ticket) {
         dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
         if (dm_recon_pressure_critical(&pressure)) return 1;
     }
-    return dm_flow_frame_stressed(cadence.period_us, atomic_load(&g_recon_work_us),
-                                  0, queued, missed);
+    uint32_t cpu_us,gpu_us;
+    // Only affirmative source-matched work can add pressure. Missing GPU
+    // measurements never increase the prospective headroom allowance.
+    (void)vk_replay_source_load_us(ticket,&cpu_us,&gpu_us);
+    return dm_flow_frame_stressed(cadence.period_us,cpu_us,gpu_us,queued,missed);
 }
 
 static void present_window(vkimg_t *im, const int *crop, double period, uint64_t ticket, int redraw,
@@ -2040,13 +2042,11 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     uint64_t vk_replay_ns(void);
     double vk_gpu_ms_recent(void);
     static uint64_t last_exec;
-    uint64_t ex = vk_replay_ns(), replay_ns = ex - last_exec;
-    last_exec = ex;
-    double gpu_ms = vk_gpu_ms_recent();
-    uint64_t cpu_us = replay_ns / 1000;
-    uint64_t gpu_us = gpu_ms >= 1000.0 ? 1000000 : gpu_ms > 0 ? (uint64_t)(gpu_ms * 1000.0) : 0;
-    uint64_t work_us = cpu_us > gpu_us ? cpu_us : gpu_us;
-    atomic_store(&g_recon_work_us, work_us > UINT32_MAX ? UINT32_MAX : (uint32_t)work_us);
+    uint64_t ex=vk_replay_ns();
+    int replay_cpu_known=ex>=last_exec;
+    uint64_t replay_ns=replay_cpu_known?ex-last_exec:0;
+    last_exec=ex;
+    double gpu_ms=vk_gpu_ms_recent();
     dm_perf_frame_cost((int64_t)replay_ns, gpu_ms > 0 ? (int64_t)(gpu_ms * 1e6) : 0);
     dm_perf_frame(period);   // paced to the game's frame period, and its work time reported to ADPF
     // A longer period goes to the window only once it has held for 60 presents; a shorter one at once. Super Mario Bros. Wonder's own controller (main+0xcfd24) asks
@@ -2132,7 +2132,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         physical = take_physical_offer(im && im->layout == VK_IMAGE_LAYOUT_GENERAL ? im : NULL, n);
         if (physical.backing) input = &physical;
     }
-    vk_replay_work_boundary(n,1);
+    vk_replay_work_cpu_boundary(n,replay_ns,replay_cpu_known);
     if (!im) { no_img++; return present_enqueue(NULL, NULL, n, period, 0, NULL); }
     if (im->layout != VK_IMAGE_LAYOUT_GENERAL) { undrawn++; return present_enqueue(NULL, NULL, n, period, 0, NULL); }   // never drawn into: nothing to show yet
     shown++;

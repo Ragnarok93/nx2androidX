@@ -2003,6 +2003,12 @@ static uint64_t g_cur_frame;
 static vk_frame_timing g_frame_timing=VK_FRAME_TIMING_INIT;
 static vk_replay_work g_replay_work=VK_REPLAY_WORK_INIT;
 void vk_replay_work_boundary(uint64_t ticket,int replay) { vk_replay_work_close(&g_replay_work,ticket,replay); }
+void vk_replay_work_cpu_boundary(uint64_t ticket,uint64_t cpu_ns,int known) {
+    vk_replay_work_close_sample(&g_replay_work,ticket,1,cpu_ns,known);
+}
+unsigned vk_replay_source_load_us(uint64_t ticket,uint32_t *cpu,uint32_t *gpu) {
+    return vk_replay_work_load_us(&g_replay_work,ticket,cpu,gpu);
+}
 double vk_replay_source_ms(uint64_t ticket) { return vk_replay_work_ms(&g_replay_work,ticket); }
 uint64_t vk_replay_current_source(void) { return vk_replay_work_current(&g_replay_work); }
 void mtl_set_frame(uint64_t f) { __atomic_store_n(&g_cur_frame, f, __ATOMIC_RELAXED); }

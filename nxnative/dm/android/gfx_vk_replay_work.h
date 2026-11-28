@@ -5,7 +5,7 @@
 // One source ticket per actual replay present boundary, independent of the
 // guest's asynchronously advanced diagnostics frame counter.
 enum { VK_REPLAY_WORK_SLOTS=64 };
-typedef struct {uint64_t ticket,ns;unsigned pending,submits;int closed,invalid;} vk_replay_work_slot;
+typedef struct {uint64_t ticket,ns,cpu_ns;unsigned pending,submits;int closed,invalid,cpu_known;} vk_replay_work_slot;
 typedef struct {
     pthread_mutex_t mu;
     uint64_t current;
@@ -43,7 +43,7 @@ static inline void vk_replay_work_complete(vk_replay_work *w,uint64_t t,uint64_t
     }
     pthread_mutex_unlock(&w->mu);
 }
-static inline void vk_replay_work_close(vk_replay_work *w,uint64_t t,int replay) {
+static inline void vk_replay_work_close_sample(vk_replay_work *w,uint64_t t,int replay,uint64_t cpu_ns,int cpu_known) {
     pthread_mutex_lock(&w->mu);
     if(w->current!=t) {
         vk_replay_work_open(w,w->current)->invalid=1;
@@ -52,9 +52,34 @@ static inline void vk_replay_work_close(vk_replay_work *w,uint64_t t,int replay)
     }
     vk_replay_work_slot *s=vk_replay_work_open(w,t);
     s->closed=1;
+    s->cpu_known=replay&&cpu_known;
+    s->cpu_ns=s->cpu_known?cpu_ns:0;
     if(!replay)s->invalid=1;
     w->current=t+1;
     pthread_mutex_unlock(&w->mu);
+}
+static inline void vk_replay_work_close(vk_replay_work *w,uint64_t t,int replay) {
+    vk_replay_work_close_sample(w,t,replay,0,0);
+}
+enum { VK_REPLAY_LOAD_CPU=1, VK_REPLAY_LOAD_GPU=2 };
+static inline uint32_t vk_replay_work_us(uint64_t ns) {
+    uint64_t us=ns/1000;
+    return us>UINT32_MAX?UINT32_MAX:(uint32_t)us;
+}
+// Independent validity bits: a missing GPU query cannot replace a known CPU
+// interval, and a later queued source cannot supply either value.
+static inline unsigned vk_replay_work_load_us(vk_replay_work *w,uint64_t t,uint32_t *cpu,uint32_t *gpu) {
+    *cpu=*gpu=0;
+    if(!t)return 0;
+    unsigned known=0;
+    pthread_mutex_lock(&w->mu);
+    const vk_replay_work_slot *s=&w->slots[t%VK_REPLAY_WORK_SLOTS];
+    if(s->ticket==t&&s->closed){
+        if(s->cpu_known){*cpu=vk_replay_work_us(s->cpu_ns);known|=VK_REPLAY_LOAD_CPU;}
+        if(!s->invalid&&!s->pending&&s->submits){*gpu=vk_replay_work_us(s->ns);known|=VK_REPLAY_LOAD_GPU;}
+    }
+    pthread_mutex_unlock(&w->mu);
+    return known;
 }
 static inline double vk_replay_work_ms(vk_replay_work *w,uint64_t t) {
     if(!t)return -1;
