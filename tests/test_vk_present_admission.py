@@ -65,7 +65,7 @@ static int vkAcquireNextImageKHR(int d,int sw,uint64_t timeout,int s,int f,uint3
 static int attempt(int generated,uint64_t deadline,const char **why){
     int crop[4]={0,0,1920,1080};
 #ifdef NEW_ADMISSION
-    return present_one(NULL,1,crop,g_sext,0,1./120.,generated?0:42,!generated,deadline,generated?why:NULL,VK_NULL_HANDLE);
+    return present_one(NULL,1,crop,g_sext,0,1./120.,generated?0:42,!generated,42,deadline,generated?why:NULL,VK_NULL_HANDLE);
 #else
     (void)deadline;(void)why;
     return present_one(NULL,1,crop,g_sext,0,1./120.,generated?0:42,!generated);
