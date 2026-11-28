@@ -78,7 +78,9 @@ dm_fg_heap_snapshot vk_fg_heap_snapshot(void);
 dm_fg_heap_snapshot vk_fg_heap_refresh(void); // background construction only
 uint64_t vk_fg_transition_cap(int upward); // fresh pressure snapshot; zero vetoes allocation
 void vk_replay_work_boundary(uint64_t ticket,int replay);
-void vk_replay_work_cpu_boundary(uint64_t ticket,uint64_t cpu_ns,int known);
+void vk_replay_work_cpu_boundary(uint64_t ticket,uint64_t cpu_ns,int known,uint64_t active_cpu_ns,int active_known);
+int vk_replay_cpu_source_take(uint64_t epoch,uint64_t *ns); // serialized replay owner
+int vk_replay_source_active_cpu_ns(uint64_t ticket,uint64_t *ns); // independent CPU clock validity
 unsigned vk_replay_source_load_us(uint64_t ticket,uint32_t *cpu,uint32_t *gpu); // independent known bits
 double vk_replay_source_ms(uint64_t ticket); // closed, timed submission-group spans or -1
 uint64_t vk_replay_current_source(void); // replay-owner backend source, not guest diagnostics

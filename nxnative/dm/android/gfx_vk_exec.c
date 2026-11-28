@@ -14,6 +14,7 @@
 #include "gfx_vk_graphics_history.h"
 #include "gfx_vk_pipeline_claim.h"
 #include "gfx_vk_prewarm_admission.h"
+#include "gfx_vk_replay_cpu.h"
 #include "gfx_vk_set_cache.h"
 #include "gfx_vk_passdump_plan.h"
 #include "gfx_vk_resolution_plan.h"
@@ -5349,10 +5350,30 @@ static void prof_tick(void) {
         cnt[b] = 0; }
     VKLOG("%s", line);
 }
+// Like ns_exec, these intervals belong to the serialized replay owner.
+static vk_replay_cpu g_active_replay_cpu;
+static int64_t replay_cpu_clock(void) {
+    struct timespec ts;
+    if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts))return -1;
+    return (int64_t)ts.tv_sec*1000000000+ts.tv_nsec;
+}
+int vk_replay_cpu_source_take(uint64_t epoch,uint64_t *ns) {
+    return vk_replay_cpu_take(&g_active_replay_cpu,epoch,ns);
+}
 void mtl_exec(const uint8_t *p) {   // timed at the top level only (OP_CALL nests)
-    static int depth; uint64_t t0 = depth ? 0 : tnow(); depth++; if (depth == 1) prof_tick();
+    static int depth;
+    uint64_t t0=0,epoch=0;
+    int64_t cpu_start=-1;
+    if(!depth){
+        t0=tnow();epoch=dm_front_lifecycle_epoch();cpu_start=replay_cpu_clock();
+    }
+    depth++;if(depth==1)prof_tick();
     exec_ops(p);
-    if (!--depth) g_vkst.ns_exec += tnow() - t0;
+    if(!--depth){
+        int64_t cpu_end=replay_cpu_clock();
+        g_vkst.ns_exec+=tnow()-t0;
+        vk_replay_cpu_add(&g_active_replay_cpu,epoch,dm_front_lifecycle_epoch(),cpu_start,cpu_end);
+    }
 }
 static void exec_ops(const uint8_t *p) {
     for (;;) {

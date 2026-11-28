@@ -2143,6 +2143,8 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     int replay_cpu_known=ex>=last_exec;
     uint64_t replay_ns=replay_cpu_known?ex-last_exec:0;
     last_exec=ex;
+    uint64_t active_cpu_ns;
+    int active_cpu_known=vk_replay_cpu_source_take(dm_front_lifecycle_epoch(),&active_cpu_ns);
     double gpu_ms=vk_gpu_ms_recent();
     dm_perf_frame_cost((int64_t)replay_ns, gpu_ms > 0 ? (int64_t)(gpu_ms * 1e6) : 0);
     dm_perf_frame(period);   // paced to the game's frame period, and its work time reported to ADPF
@@ -2229,7 +2231,11 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         physical = take_physical_offer(im && im->layout == VK_IMAGE_LAYOUT_GENERAL ? im : NULL, n);
         if (physical.backing) input = &physical;
     }
-    vk_replay_work_cpu_boundary(n,replay_ns,replay_cpu_known);
+    vk_replay_work_cpu_boundary(n,replay_ns,replay_cpu_known,active_cpu_ns,active_cpu_known);
+    if(vk_pass_dump_user_active()||n%600==0||replay_ns>=50000000)
+        VKLOG("[perf] REPLAY_CPU source=%llu elapsed_ns=%llu active_ns=%llu active_known=%d",
+            (unsigned long long)n,(unsigned long long)replay_ns,
+            (unsigned long long)active_cpu_ns,active_cpu_known);
     if (!im) { no_img++; return present_enqueue(NULL, NULL, n, period, 0, NULL); }
     if (im->layout != VK_IMAGE_LAYOUT_GENERAL) { undrawn++; return present_enqueue(NULL, NULL, n, period, 0, NULL); }   // never drawn into: nothing to show yet
     shown++;
@@ -2270,6 +2276,8 @@ uint64_t vk_present_vkimg(vkimg_t *im, double period) {
     uint64_t n = ++g_presents;
     { int disp = V.has_dtiming && dm_front_window() && (n <= 240 || g_pres_recorded); struct timespec ts; if (!disp) clock_gettime(CLOCK_MONOTONIC, &ts);
       present_time_begin(n, disp ? 0 : (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec); }
+    uint64_t unused_cpu;
+    (void)vk_replay_cpu_source_take(dm_front_lifecycle_epoch(),&unused_cpu);
     vk_replay_work_boundary(n,0); // external GL has no NVN replay timing
     if (shot_wanted(n) && im->layout == VK_IMAGE_LAYOUT_GENERAL) shot(im, n);
     return present_enqueue(im, NULL, n, period, 0, NULL);

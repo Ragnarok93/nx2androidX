@@ -2004,8 +2004,11 @@ static uint64_t g_cur_frame;
 static vk_frame_timing g_frame_timing=VK_FRAME_TIMING_INIT;
 static vk_replay_work g_replay_work=VK_REPLAY_WORK_INIT;
 void vk_replay_work_boundary(uint64_t ticket,int replay) { vk_replay_work_close(&g_replay_work,ticket,replay); }
-void vk_replay_work_cpu_boundary(uint64_t ticket,uint64_t cpu_ns,int known) {
-    vk_replay_work_close_sample(&g_replay_work,ticket,1,cpu_ns,known);
+void vk_replay_work_cpu_boundary(uint64_t ticket,uint64_t cpu_ns,int known,uint64_t active_cpu_ns,int active_known) {
+    vk_replay_work_close_cpu(&g_replay_work,ticket,1,cpu_ns,known,active_cpu_ns,active_known);
+}
+int vk_replay_source_active_cpu_ns(uint64_t ticket,uint64_t *ns) {
+    return vk_replay_work_active_cpu_ns(&g_replay_work,ticket,ns);
 }
 unsigned vk_replay_source_load_us(uint64_t ticket,uint32_t *cpu,uint32_t *gpu) {
     return vk_replay_work_load_us(&g_replay_work,ticket,cpu,gpu);

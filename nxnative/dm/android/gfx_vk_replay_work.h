@@ -5,7 +5,7 @@
 // One source ticket per actual replay present boundary, independent of the
 // guest's asynchronously advanced diagnostics frame counter.
 enum { VK_REPLAY_WORK_SLOTS=64 };
-typedef struct {uint64_t ticket,ns,cpu_ns;unsigned pending,submits;int closed,invalid,cpu_known;} vk_replay_work_slot;
+typedef struct {uint64_t ticket,ns,cpu_ns,active_cpu_ns;unsigned pending,submits;int closed,invalid,cpu_known,active_cpu_known;} vk_replay_work_slot;
 typedef struct {
     pthread_mutex_t mu;
     uint64_t current;
@@ -43,7 +43,7 @@ static inline void vk_replay_work_complete(vk_replay_work *w,uint64_t t,uint64_t
     }
     pthread_mutex_unlock(&w->mu);
 }
-static inline void vk_replay_work_close_sample(vk_replay_work *w,uint64_t t,int replay,uint64_t cpu_ns,int cpu_known) {
+static inline void vk_replay_work_close_cpu(vk_replay_work *w,uint64_t t,int replay,uint64_t cpu_ns,int cpu_known,uint64_t active_cpu_ns,int active_cpu_known) {
     pthread_mutex_lock(&w->mu);
     if(w->current!=t) {
         vk_replay_work_open(w,w->current)->invalid=1;
@@ -54,9 +54,22 @@ static inline void vk_replay_work_close_sample(vk_replay_work *w,uint64_t t,int 
     s->closed=1;
     s->cpu_known=replay&&cpu_known;
     s->cpu_ns=s->cpu_known?cpu_ns:0;
+    s->active_cpu_known=replay&&active_cpu_known;
+    s->active_cpu_ns=s->active_cpu_known?active_cpu_ns:0;
     if(!replay)s->invalid=1;
     w->current=t+1;
     pthread_mutex_unlock(&w->mu);
+}
+static inline void vk_replay_work_close_sample(vk_replay_work *w,uint64_t t,int replay,uint64_t cpu_ns,int cpu_known) {
+    vk_replay_work_close_cpu(w,t,replay,cpu_ns,cpu_known,0,0);
+}
+static inline int vk_replay_work_active_cpu_ns(vk_replay_work *w,uint64_t t,uint64_t *ns) {
+    *ns=0;if(!t)return 0;
+    pthread_mutex_lock(&w->mu);
+    const vk_replay_work_slot *s=&w->slots[t%VK_REPLAY_WORK_SLOTS];
+    int known=s->ticket==t&&s->closed&&s->active_cpu_known;
+    if(known)*ns=s->active_cpu_ns;
+    pthread_mutex_unlock(&w->mu);return known;
 }
 static inline void vk_replay_work_close(vk_replay_work *w,uint64_t t,int replay) {
     vk_replay_work_close_sample(w,t,replay,0,0);
