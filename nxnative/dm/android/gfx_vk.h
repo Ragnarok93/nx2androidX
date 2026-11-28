@@ -72,6 +72,7 @@ uint32_t *spv_one_lane(const uint32_t *w, uint32_t nw, uint32_t ops, uint32_t *o
 uint32_t vk_mem_type(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid);
 int vk_quality_recovery_try(unsigned hold_ms);
 void vk_quality_recovery_hold(unsigned hold_ms);
+void vk_quality_recovery_fg_busy(int busy); // present-owner graph transition state
 dm_fg_pressure_report vk_fg_pressure_snapshot(void);
 dm_fg_heap_snapshot vk_fg_heap_snapshot(void);
 dm_fg_heap_snapshot vk_fg_heap_refresh(void); // background construction only

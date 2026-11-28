@@ -1812,6 +1812,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     uint64_t guest_fg_signature=integrated?dm_fg_budget_signature():0;
     dm_fg_decision guest_prior=integrated?dm_fg_last_decision():(dm_fg_decision){0};
     int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence);
+    vk_quality_recovery_fg_busy(dm_fg_quality_busy());
     if (real_image && fg_fence) real_image->last_use = fg_fence;
     atomic_store(&g_fg_out_ns, out_period > 0 ? (uint64_t)(out_period * 1e9) : 0);
     atomic_store(&g_fg_images, ng > 0 ? ng + 1 : 1);
@@ -1925,6 +1926,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     // The governor joins the retired FG serial's own source ticket with
     // completed replay and separately submitted reconstruction timing.
     dm_fg_shadow_present(accepted_real,accepted_generated,ticket,fg_workload);
+    vk_quality_recovery_fg_busy(dm_fg_quality_busy());
     if(dm_fg_menu_publish(&g_menu_fg,accepted_real,dm_fg_last_decision().active_flow))g_ov.panel=-1;
     if (dm_recon_menu_publish(&g_menu_recon,accepted_real,spatial_active,
             reconstructed!=NULL,spatial_replay_bits(replay_flags),

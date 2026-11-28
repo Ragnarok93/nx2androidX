@@ -4,15 +4,23 @@
 // One cross-thread recovery window. This is an admission lease, not a GPU
 // fence or a resource owner. Only quality increases consume it; emergency
 // fallbacks and explicit user changes never wait for it.
-typedef struct { _Atomic uint64_t until_ns; } dm_quality_recovery;
+typedef struct { _Atomic uint64_t until_ns; atomic_uint fg_busy; } dm_quality_recovery;
+// Present owner publishes actual in-flight graph work. The timer remains
+// an independent minimum quiet interval; an expired lease is not retirement.
+static inline void dm_quality_recovery_fg_busy(dm_quality_recovery *p,int busy) {
+    atomic_store_explicit(&p->fg_busy,!!busy,memory_order_release);
+}
 static inline int dm_quality_recovery_claim(dm_quality_recovery *p,uint64_t now,unsigned hold_ms) {
-    if(!hold_ms)return 0;
+    if(!hold_ms||atomic_load_explicit(&p->fg_busy,memory_order_acquire))return 0;
     uint64_t duration=(uint64_t)hold_ms*UINT64_C(1000000);
     uint64_t end=now>UINT64_MAX-duration?UINT64_MAX:now+duration;
     uint64_t prev=atomic_load_explicit(&p->until_ns,memory_order_relaxed);
     if(prev>now || end<=now)return 0;
-    return atomic_compare_exchange_strong_explicit(&p->until_ns,&prev,end,
-        memory_order_acq_rel,memory_order_relaxed);
+    if(!atomic_compare_exchange_strong_explicit(&p->until_ns,&prev,end,
+        memory_order_acq_rel,memory_order_relaxed))return 0;
+    // A concurrently initiated safety reduction may publish busy after
+    // our first check. Keep the conservative lease, but refuse the probe.
+    return !atomic_load_explicit(&p->fg_busy,memory_order_acquire);
 }
 // Downward LSFG transitions do not need admission, but prevent another
 // quality recovery from starting while their pending graph is prepared.

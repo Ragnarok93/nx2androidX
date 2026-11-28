@@ -100,6 +100,7 @@ int dm_fg_status(char *buf, int n) {
 }
 
 #ifndef NX_LSFG
+int dm_fg_quality_busy(void){return 0;}
 void dm_fg_prepare_workload(uint64_t key,uint64_t ns,int blocked){(void)key;(void)ns;(void)blocked;}
 void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t workload) {
     (void)real;(void)generated;(void)ticket;
@@ -161,6 +162,12 @@ static struct {
     double out_period, longer_since;   // the output period the window's frame rate is set for, and since when a longer one is wanted
 } F;
 
+// Present-owner query only. Idle cold retry waits do not own a running
+// build; restoration/reduction remains a safety operation, not a probe.
+int dm_fg_quality_busy(void) {
+    return F.upward_measure.running||F.graph.phase!=LSFG_GRAPH_EMPTY||
+        F.cold.phase==FG_COLD_DRAIN||F.cold.phase==FG_COLD_BUILD;
+}
 static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 static void unavailable(const char *why, const char *a) { F.state = -1; reason(why, a); atomic_store(&g_state, -1); VRED("frame generation unavailable: %s", g_reason); }
 

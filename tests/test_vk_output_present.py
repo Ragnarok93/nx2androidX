@@ -69,6 +69,8 @@ int dm_spatial_mode(void){return mode;}
 int dm_fsr_sharpness(void){return 50;}
 int dm_perf_rate_fps(void){return 30;}
 static int dm_fg_wants_input(void){return fg_on;}
+static int dm_fg_quality_busy(void){return 0;}
+static void vk_quality_recovery_fg_busy(int busy){assert(!busy);}
 static uint64_t dm_fg_budget_signature(void){return (uint64_t)fg_on;}
 static double vk_replay_source_ms(uint64_t ticket){(void)ticket;return -1.;}
 static unsigned dm_menu_rs_recorded(void){return 0;}
