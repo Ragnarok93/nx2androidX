@@ -30,7 +30,7 @@ static struct {
     void (*wd_cpu)(AWorkDuration *, int64_t), (*wd_gpu)(AWorkDuration *, int64_t);
     int (*report)(void *, int64_t);
     int (*increase)(void *, bool, bool, const char *);
-    void (*update)(void *, int64_t);
+    int (*update)(void *, int64_t);
 } H = {.report = report, .increase = increase};
 static int64_t perf_now(void) { return now; }
 static int64_t perf_thread_cpu(void) { return -1; } // unknown producer CPU clock; preserve pacing assertions

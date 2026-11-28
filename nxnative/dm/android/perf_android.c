@@ -435,6 +435,13 @@ void dm_perf_frame(double period) {
     // and the work then never shows the room to step back up (NEO stayed at 30 fps with frames of 31 to 48 ms)
     if (g_game_period && (int64_t)g_game_period < p) p = (int64_t)g_game_period;
     hint_init(p);
+    // Compare and report against the target Android has actually accepted.
+    // A refusal is retried, but not on every frame of a sustained failure.
+    static int64_t failed_target,retry_at;
+    if(g_hint&&H.update&&p!=g_hint_target&&(p!=failed_target||t>=retry_at)) {
+        if(!H.update(g_hint,p)){g_hint_target=p;failed_target=retry_at=0;}
+        else {failed_target=p;retry_at=t+500000000ll;}
+    }
     { static unsigned n; if (++n % 60 == 0) gpu_turbo(); }
     if (work.start && dm_lifecycle_source_current(work.epoch, epoch)) {
         int64_t w = g_prev_present ? t - g_prev_present - work.pace : t - work.start;
@@ -454,8 +461,6 @@ void dm_perf_frame(double period) {
     g_prev_present = t;
     g_prev_epoch = epoch;
     static unsigned frames; if (frames++ % 300 == 0) hint_threads_scan((int32_t)gettid());
-    if (!g_hint) return;
-    if (p != g_hint_target && H.update) { H.update(g_hint, p); g_hint_target = p; }
 }
 
 // The window's frame rate: the game's rate, so the display can pick a mode it divides (60 / 120 Hz rather than 144 Hz for a 60 fps game).
