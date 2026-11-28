@@ -1776,6 +1776,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         g_spatial.flow_budget_ms = cadence.budget_ms;
         g_spatial.flow_pressure = reconstruction_pressure(cadence, ticket);
         int guest_pressure=g_spatial.flow_pressure;
+        vk_pipeline_prewarm_source(ticket,lifecycle_epoch,guest_pressure||source_reset||!cadence.period_us);
         // Only the separate present reconstruction can consume this allowance.
         // For a replay-integrated pass the replay total already includes GSR2.
         // Physical scaling has additional geometry identity; retain the nominal

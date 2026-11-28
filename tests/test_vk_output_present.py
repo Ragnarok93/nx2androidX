@@ -84,6 +84,7 @@ static int test_flow=50;
 static dm_fg_decision dm_fg_last_decision(void){return (dm_fg_decision){.reason=fg_on?"test fg":"disabled",.period_ms=33.333,.planned=fg_on?1:0,.active_flow=fg_on?test_flow:0};}
 static spatial_image *spatial_display_resolved(uint64_t ticket){return resolved_ticket==ticket?&resolve:NULL;}
 static int reconstruction_pressure(dm_flow_cadence cadence,uint64_t ticket){assert(cadence.period_us && ticket);return 0;}
+static void vk_pipeline_prewarm_source(uint64_t ticket,uint64_t epoch,int stressed){(void)ticket;(void)epoch;(void)stressed;}
 void vk_guest_flow_feedback(uint64_t ticket,uint64_t epoch,uint32_t cadence,int stressed){(void)epoch;assert(ticket&&cadence&&!stressed);}
 void vk_guest_flow_external_cost(uint64_t ticket,uint64_t epoch,double ms){(void)epoch;assert(ticket&&ms>=0.);}
 static void present_cost_collect(void){}

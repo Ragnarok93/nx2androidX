@@ -7,6 +7,8 @@
 #include "gfx_vk_retire_queue.h"
 #include "gfx_vk_replay_spans.h"
 #include "gfx_vk_set_cache.h"
+#include "gfx_vk_prewarm_admission.h"
+static vk_prewarm_admission g_prewarm_admission=VK_PREWARM_ADMISSION_INIT;
 #include "nvn_hmap.h"
 #include "gfx_vk_slot.h"
 #include "gfx_vk_resolution_raster.h"
@@ -85,6 +87,7 @@ static uint64_t g_compute_attempts, g_compute_failed, g_compute_compile_ns, g_co
 static void record_demand_pipeline(uint64_t elapsed) { (void)elapsed; }
 static pthread_mutex_t g_cpipe_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t tick(void) { return 0; }
+static uint64_t tnow(void) { return 0; }
 static unsigned builds;
 static uint64_t last_format_mask;
 static VkPipeline compute_build(vkshader_t *s, uint64_t u, uint64_t i, uint64_t r32) {

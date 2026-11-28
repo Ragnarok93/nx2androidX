@@ -13,6 +13,7 @@
 #include "gfx_vk_guest_flow_cost.h"
 #include "gfx_vk_graphics_history.h"
 #include "gfx_vk_pipeline_claim.h"
+#include "gfx_vk_prewarm_admission.h"
 #include "gfx_vk_set_cache.h"
 #include "gfx_vk_passdump_plan.h"
 #include "gfx_vk_resolution_plan.h"
@@ -80,6 +81,8 @@ static void state_reset(void) {
     for (int i = 0; i < 8; i++) { S.blend[i].target = i; S.blend[i].src_rgb = S.blend[i].src_a = 2; S.blend[i].dst_rgb = S.blend[i].dst_a = 1; S.blend[i].eq_rgb = S.blend[i].eq_a = 1; }
 }
 static void prewarm_start(void); static void compute_warm_start(void); static void build_dump(void);
+static vk_prewarm_admission g_prewarm_admission=VK_PREWARM_ADMISSION_INIT;
+extern uint64_t dm_front_lifecycle_epoch(void);
 static uint64_t g_set_epoch = 1;   // the submission the descriptor set cache belongs to (stage_set)
 static int32_t g_pass_bb[4];   // bounding box of the scissors the open pass's draws used (x0 y0 x1 y1)
 static int g_cb_draws;   // draws in the command buffer being recorded (vk_cmd_split after DM_VK_CB_DRAWS draws, 0 = never)
@@ -90,6 +93,16 @@ static int g_tracing;   // the draw being recorded is the one the bisection foun
 // replay counters, printed by gfx_vk_present.c every 600 presents (draws done and skipped by reason, passes, clears folded into load ops, dispatches)
 struct { uint64_t draws, skip_prog, skip_rt, skip_pipe, passes, folded, dispatches, pipes_built, rt_kept, ns_exec, ns_desc, ns_pipe, max_pass_draws; } g_vkst; static uint64_t g_pass_draws;   // ns_*: time in the replay, its descriptor sets, its pipeline keys and lookups
 static inline uint64_t tnow(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+void vk_pipeline_prewarm_source(uint64_t ticket,uint64_t epoch,int stressed) {
+    vk_prewarm_source(&g_prewarm_admission,ticket,epoch,tnow(),stressed);
+}
+static void prewarm_wait(void) {
+    // Only speculative workers use this path; no pipeline/queue lock is held.
+    while(!vk_prewarm_try(&g_prewarm_admission,tnow(),dm_front_lifecycle_epoch())) {
+        const struct timespec delay={0,20000000};
+        nanosleep(&delay,NULL);
+    }
+}
 // The per-draw timers (about 10 a draw, ~3,000 draws a frame): the arm64 counter register read directly, a few ns against clock_gettime's ~20-40, in ns
 static inline uint64_t tick(void) {
 #if defined(__aarch64__)
@@ -2079,8 +2092,13 @@ static VkPipeline graphics_lookup_locked(const pkey *k) {
     // A queued background compile may skip only a draw that still satisfies
     // the asynchronous eligibility contract. Persistent targets must wait.
     VkPipeline p=nvn_hm_get(&g_pipes,k);
-    if(p==(VkPipeline)VK_PIPE_BUILDING || p==PIPE_PENDING)
-        p=vk_pipe_wait_locked(&g_pipes,k,&g_pipe_mu,&g_pipe_ready,async_pipe_allowed(k));
+    if(p==(VkPipeline)VK_PIPE_BUILDING || p==PIPE_PENDING) {
+        int allow_pending=async_pipe_allowed(k);
+        int waiting=p==(VkPipeline)VK_PIPE_BUILDING||!allow_pending;
+        if(waiting)vk_prewarm_demand_begin(&g_prewarm_admission);
+        p=vk_pipe_wait_locked(&g_pipes,k,&g_pipe_mu,&g_pipe_ready,allow_pending);
+        if(waiting)vk_prewarm_demand_end(&g_prewarm_admission,tnow());
+    }
     return p;
 }
 uint64_t g_graphics_demand_builds, g_graphics_demand_ns;
@@ -2115,9 +2133,11 @@ static VkPipeline graphics_pipeline(const pkey *k, VkPipelineLayout layout) {
     if (p == PIPE_PENDING) return VK_NULL_HANDLE;
     if (p) { g_last_k=*k; g_last_p=p; return p==(void *)1?VK_NULL_HANDLE:p; }
     vkshader_t *stg[3] = {S.sh[0], S.sh[1], S.sh[2]};
+    vk_prewarm_demand_begin(&g_prewarm_admission);
     uint64_t start = tick();
     p = build_pipeline(k, layout, stg);
     uint64_t elapsed = tick() - start;
+    vk_prewarm_demand_end(&g_prewarm_admission,tnow());
     g_graphics_demand_builds++;
     g_graphics_demand_ns += elapsed;
     record_demand_pipeline(elapsed);
@@ -2182,21 +2202,26 @@ static void *prewarm_thread(void *arg) {
         const pkey *k = &g_pw[i];
         pthread_mutex_lock(&g_pipe_mu); int have = nvn_hm_get(&g_pipes, k) != NULL; pthread_mutex_unlock(&g_pipe_mu);
         if (have || k->nattr > 16 || k->nbind > 17 || k->ncol > 8 || k->alt || k->guest_filter > SP_BILINEAR) continue;
-        vkshader_t *stg[3] = {0}; int ok = 1;
-        for (int s = 0; s < 3; s++) if (k->key[s] && !(s == 1 && k->raster_discard)) { stg[s] = vk_shader(k->key[s], s); if (!stg[s]) ok = 0; }
-        if (!ok || !stg[0]) continue;
-        VkDescriptorSetLayout dsl[5] = {0}; int nsets = 0;
-        for (int s = 0; s < 3; s++) if (stg[s]) { dsl[stg[s]->set] = stg[s]->dsl; if (stg[s]->set + 1 > nsets) nsets = stg[s]->set + 1; }
+        prewarm_wait();
+        // Demand may have supplied this key while admission was closed.
         pthread_mutex_lock(&g_pipe_mu);
         int reserved=vk_pipe_reserve_locked(&g_pipes,k,VK_PIPE_BUILDING);
         pthread_mutex_unlock(&g_pipe_mu);
-        if (!reserved) continue;
-        VkPipeline p = build_pipeline(k, vk_pipeline_layout(dsl, nsets), stg);
+        if (!reserved) { vk_prewarm_release(&g_prewarm_admission); continue; }
+        vkshader_t *stg[3] = {0}; int ok = 1;
+        for (int s = 0; s < 3; s++) if (k->key[s] && !(s == 1 && k->raster_discard)) { stg[s] = vk_shader(k->key[s], s); if (!stg[s]) ok = 0; }
+        VkPipeline p=(VkPipeline)VK_PIPE_FAILED;
+        if(ok&&stg[0]) {
+            VkDescriptorSetLayout dsl[5] = {0}; int nsets = 0;
+            for (int s = 0; s < 3; s++) if (stg[s]) { dsl[stg[s]->set] = stg[s]->dsl; if (stg[s]->set + 1 > nsets) nsets = stg[s]->set + 1; }
+            p=build_pipeline(k,vk_pipeline_layout(dsl,nsets),stg);
+        }
         pthread_mutex_lock(&g_pipe_mu);
         // A failed speculative compile releases ownership for demand retry.
         if (!vk_pipe_finish_locked(&g_pipes,k,&g_pipe_ready,VK_PIPE_BUILDING,p,1) &&
             p && p!=(void *)1) vkDestroyPipeline(V.dev,p,NULL);
         pthread_mutex_unlock(&g_pipe_mu);
+        vk_prewarm_release(&g_prewarm_admission);
         size_t d = __atomic_add_fetch(&g_pw_done, 1, __ATOMIC_RELAXED);
         if (d == g_pw_n || d % 500 == 0) VKLOG("prewarm: %zu of %zu pipelines", d, g_pw_n);
     }
@@ -2218,7 +2243,9 @@ static void prewarm_start(void) {
     g_pw = records;
     if (!g_prec) VKLOG("[RED] graphics pipeline history unavailable: %s", path);
     if (!g_pw_n || getenv("DM_VK_NOPREWARM")) { VKLOG("prewarm: %zu pipelines recorded%s", g_pw_n, g_pw_n ? ", off (DM_VK_NOPREWARM)" : ""); return; }
-    long nc = sysconf(_SC_NPROCESSORS_ONLN); int nt = nc >= 8 ? 3 : nc >= 4 ? 2 : 1;
+    // One graphics worker competes for the shared speculative slot with
+    // compute; more workers would only create extra waiting threads.
+    int nt=1;
     VKLOG("prewarm: %zu recorded pipelines on %d threads", g_pw_n, nt);
     for (int i = 0; i < nt; i++) { pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED); pthread_create(&t, &a, prewarm_thread, NULL); pthread_attr_destroy(&a); }
 }
@@ -4529,6 +4556,7 @@ static void compute_record(const uint64_t ck[4], int slow) {
     pthread_mutex_unlock(&g_ch_mu);
 }
 static int compute_warm_key(const uint64_t ck[4]) {
+    prewarm_wait();
     pthread_mutex_lock(&g_cpipe_mu);
     int have = nvn_hm_get(&g_cpipes, ck) != NULL ||
         (g_cpipe_demand && !memcmp(g_cpipe_demand_key, ck, sizeof g_cpipe_demand_key));
@@ -4537,7 +4565,7 @@ static int compute_warm_key(const uint64_t ck[4]) {
         g_cpipe_warming = 1;
     }
     pthread_mutex_unlock(&g_cpipe_mu);
-    if (have) return 0;
+    if (have) { vk_prewarm_release(&g_prewarm_admission); return 0; }
     vkshader_t *cs = vk_shader(ck[0], 5);
     VkPipeline p = cs ? compute_build(cs, ck[1], ck[2], ck[3]) : (VkPipeline)1;
     pthread_mutex_lock(&g_cpipe_mu);
@@ -4546,6 +4574,7 @@ static int compute_warm_key(const uint64_t ck[4]) {
     g_cpipe_warming = 0;
     pthread_cond_broadcast(&g_cpipe_ready);
     pthread_mutex_unlock(&g_cpipe_mu);
+    vk_prewarm_release(&g_prewarm_admission);
     return p != (VkPipeline)1;
 }
 static void compute_history(const char *path) {
@@ -4799,21 +4828,25 @@ static void dispatch(const p_dispatch *d) {
     uint64_t ck[4] = {cs->key, g_num_um, g_num_im, g_num_r32};
     pthread_mutex_lock(&g_cpipe_mu);
     if (g_cpipe_warming && !memcmp(g_cpipe_warm_key, ck, sizeof ck)) {
+        vk_prewarm_demand_begin(&g_prewarm_admission);
         uint64_t start = tick();
         do pthread_cond_wait(&g_cpipe_ready, &g_cpipe_mu);
         while (g_cpipe_warming && !memcmp(g_cpipe_warm_key, ck, sizeof ck));
         g_compute_wait_ns += tick() - start;
+        vk_prewarm_demand_end(&g_prewarm_admission,tnow());
     }
     VkPipeline p = nvn_hm_get(&g_cpipes, ck);
     if (!p) {
         memcpy(g_cpipe_demand_key, ck, sizeof ck);
         g_cpipe_demand = 1;
+        vk_prewarm_demand_begin(&g_prewarm_admission);
     }
     pthread_mutex_unlock(&g_cpipe_mu);
     if (!p) {
         uint64_t tb = tick();
         p = compute_build(cs, ck[1], ck[2], ck[3]);
         uint64_t elapsed = tick() - tb;
+        vk_prewarm_demand_end(&g_prewarm_admission,tnow());
         g_compute_compile_ns += elapsed;
         record_demand_pipeline(elapsed);
         if (g_prof_on) g_prof_ns[7] += elapsed;
