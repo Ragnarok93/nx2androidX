@@ -10,6 +10,7 @@
 #include "gfx_vk_reconstruction_limits.h"
 #include "gfx_vk_flow_budget.h"
 #include "gfx_vk_flow_feedback.h"
+#include "gfx_vk_guest_flow_cost.h"
 #include "gfx_vk_graphics_history.h"
 #include "gfx_vk_pipeline_claim.h"
 #include "gfx_vk_set_cache.h"
@@ -3464,6 +3465,7 @@ static struct {
         float budget_ms;
     } slots[VK_GSR2_SLOTS];
     dm_flow_feedback_view feedback;
+    dm_guest_flow_costs costs;
     uint64_t feedback_since,lifecycle_epoch;
     uint32_t feedback_cadence_us,surface_epoch;
     int docked;
@@ -3481,6 +3483,9 @@ void vk_guest_flow_surface_reset(void) {
 
 void vk_guest_flow_feedback(uint64_t source_ticket,uint64_t lifecycle_epoch,uint32_t cadence_us,int stressed) {
     dm_flow_feedback_publish(&guest_flow_feedback,source_ticket,lifecycle_epoch,cadence_us,stressed);
+}
+void vk_guest_flow_external_cost(uint64_t source_ticket,uint64_t lifecycle_epoch,double ms) {
+    dm_flow_feedback_external(&guest_flow_feedback,source_ticket,lifecycle_epoch,ms);
 }
 
 static void guest_flow_drop(void) {
@@ -3526,7 +3531,7 @@ void vk_guest_flow_submitted(int accepted, uint64_t fence) {
     }
 }
 
-static unsigned guest_flow_slot(uint64_t done,uint64_t ticket,uint64_t source_ticket,unsigned *backlog) {
+static unsigned guest_flow_slot(uint64_t done,uint64_t ticket,unsigned *backlog) {
     unsigned reuse = VK_GSR2_SLOTS, oldest = VK_GSR2_SLOTS;
     *backlog = 0;
     for (unsigned i = 0; i < VK_GSR2_SLOTS; i++) {
@@ -3548,11 +3553,7 @@ static unsigned guest_flow_slot(uint64_t done,uint64_t ticket,uint64_t source_ti
         uint64_t mask = V.timestamp_bits >= 64 ? UINT64_MAX :
                         (UINT64_C(1) << V.timestamp_bits) - 1;
         double ms = (double)((stamps[1] - stamps[0]) & mask) * V.props.limits.timestampPeriod / 1e6;
-        uint64_t was_retry=guest_flow.policy.retry_after;
-        dm_flow_budget_observe(&guest_flow.policy,sample->generation,sample->source_ticket,source_ticket,
-                               sample->budget_ms,ms);
-        if(!was_retry&&guest_flow.policy.retry_after)
-            guest_flow.policy.last_pressure=source_ticket; // old feedback predates this decision
+        dm_guest_flow_cost_record(&guest_flow.costs,sample->source_ticket,sample->generation,sample->budget_ms,ms);
     } else if (++guest_flow.missing_timestamps >= 3) {
         guest_flow.retry_after = dm_flow_resource_defer(&guest_flow.failures, ticket);
         dm_flow_budget_retire_samples(&guest_flow.policy);
@@ -3626,7 +3627,12 @@ static VkDescriptorSet guest_flow_record(VkCommandBuffer cb, uint64_t stream) {
     dm_flow_budget_set_workload(&guest_flow.policy,&workload);
     if(generation!=guest_flow.policy.generation)guest_flow.feedback_since=source_ticket;
     unsigned backlog;
-    unsigned slot=guest_flow_slot(done,ticket,source_ticket,&backlog);
+    unsigned slot=guest_flow_slot(done,ticket,&backlog);
+    uint64_t was_retry=guest_flow.policy.retry_after;
+    dm_guest_flow_cost_observe(&guest_flow.costs,&guest_flow.policy,&guest_flow.feedback,
+        source_ticket,lifecycle_epoch,vk_replay_source_ms);
+    if(!was_retry&&guest_flow.policy.retry_after)
+        guest_flow.policy.last_pressure=source_ticket; // older feedback predates this decision
     dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
     uint64_t evidence=dm_flow_feedback_apply(&guest_flow.policy,&guest_flow.feedback,source_ticket,
         lifecycle_epoch,guest_flow.feedback_since,backlog>=2||dm_recon_pressure_critical(&pressure));

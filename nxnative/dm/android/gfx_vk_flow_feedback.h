@@ -1,11 +1,12 @@
 #pragma once
 #include <pthread.h>
+#include <math.h>
 #include "gfx_vk_flow_budget.h"
 
 // Single present-owner publisher, replay-owner nonblocking snapshot. Keep
 // enough consecutive real observations to survive asynchronous batching.
 enum { DM_FLOW_FEEDBACK_SLOTS=16, DM_FLOW_FEEDBACK_AGE=8 };
-typedef struct { uint64_t ticket,epoch; uint32_t cadence_us; int stressed; } dm_flow_feedback_row;
+typedef struct { uint64_t ticket,epoch; uint32_t cadence_us; int stressed; double external_ms; int external_known; } dm_flow_feedback_row;
 typedef struct {
     pthread_mutex_t mu;
     uint64_t latest;
@@ -18,10 +19,20 @@ static inline void dm_flow_feedback_publish(dm_flow_feedback *f,uint64_t ticket,
     if(!ticket||(epoch&1u))return;
     pthread_mutex_lock(&f->mu);
     if(ticket>f->latest){
-        f->rows[ticket%DM_FLOW_FEEDBACK_SLOTS]=(dm_flow_feedback_row){ticket,epoch,cadence_us,!!stressed};
+        f->rows[ticket%DM_FLOW_FEEDBACK_SLOTS]=(dm_flow_feedback_row){.ticket=ticket,.epoch=epoch,.cadence_us=cadence_us,.stressed=!!stressed};
         f->latest=ticket;
     }
     pthread_mutex_unlock(&f->mu);
+}
+// Add completed downstream costs to an existing real-source observation.
+// A late result must never recreate a recycled feedback row.
+static inline int dm_flow_feedback_external(dm_flow_feedback *f,uint64_t ticket,uint64_t epoch,double ms) {
+    if(!ticket||!isfinite(ms)||ms<0.)return 0;
+    pthread_mutex_lock(&f->mu);
+    dm_flow_feedback_row *r=&f->rows[ticket%DM_FLOW_FEEDBACK_SLOTS];
+    int ok=r->ticket==ticket&&r->epoch==epoch&&!r->external_known;
+    if(ok){r->external_ms=ms;r->external_known=1;}
+    pthread_mutex_unlock(&f->mu);return ok;
 }
 static inline int dm_flow_feedback_fresh(const dm_flow_feedback_row *r,uint64_t now,uint64_t epoch) {
     return r->ticket&&r->ticket<now&&now-r->ticket<=DM_FLOW_FEEDBACK_AGE&&

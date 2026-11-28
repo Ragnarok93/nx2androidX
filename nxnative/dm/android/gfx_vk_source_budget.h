@@ -11,6 +11,10 @@ typedef struct {
     double period_ms,recon_ms;
     unsigned mode,w,h;
     int separate_recon,recon_known;
+    uint64_t fg_serial,guest_epoch;
+    unsigned fg_scale,fg_w,fg_h,fg_generated;
+    double fg_ms;
+    int guest_valid,fg_known;
 } dm_source_budget_row;
 typedef struct {dm_source_budget_row rows[DM_SOURCE_BUDGET_SLOTS];} dm_source_budget;
 static inline void dm_source_budget_clear(dm_source_budget *b) {memset(b,0,sizeof *b);}
@@ -34,4 +38,34 @@ static inline double dm_source_budget_residual(const dm_source_budget *b,uint64_
     const dm_source_budget_row *r=&b->rows[t%DM_SOURCE_BUDGET_SLOTS];
     if(r->ticket!=t||r->workload!=workload||!r->recon_known||!(r->period_ms>0)||!isfinite(r->period_ms))return NAN;
     return r->period_ms-replay_ms-r->recon_ms-1.0;
+}
+
+// Called only for accepted real sources with integrated temporal reconstruction
+// and a stable FG configuration. Unknown/partial FG is not zero work.
+static inline int dm_source_budget_guest_fg(dm_source_budget *b,uint64_t t,uint64_t epoch,
+        int enabled,uint64_t serial,unsigned scale,unsigned w,unsigned h,unsigned generated) {
+    if(!t||(epoch&1u)||(enabled?(!serial||!scale||!w||!h||!generated):(serial||generated)))return 0;
+    dm_source_budget_row *r=&b->rows[t%DM_SOURCE_BUDGET_SLOTS];
+    if(r->ticket!=t||r->guest_valid)return 0;
+    r->guest_valid=1;r->guest_epoch=epoch;r->fg_known=!enabled;
+    r->fg_serial=serial;r->fg_scale=scale;r->fg_w=w;r->fg_h=h;r->fg_generated=generated;
+    return 1;
+}
+static inline uint64_t dm_source_budget_fg_complete(dm_source_budget *b,uint64_t serial,
+        unsigned scale,unsigned w,unsigned h,unsigned generated,double ms) {
+    if(!serial||!generated||!isfinite(ms)||ms<0.)return 0;
+    for(unsigned i=0;i<DM_SOURCE_BUDGET_SLOTS;i++){
+        dm_source_budget_row *r=&b->rows[i];
+        if(r->guest_valid&&!r->fg_known&&r->fg_serial==serial&&r->fg_scale==scale&&
+           r->fg_w==w&&r->fg_h==h&&r->fg_generated==generated){
+            r->fg_ms=ms;r->fg_known=1;return r->ticket;
+        }
+    }
+    return 0;
+}
+static inline double dm_source_budget_guest_external(const dm_source_budget *b,uint64_t t,uint64_t *epoch) {
+    if(!t)return NAN;
+    const dm_source_budget_row *r=&b->rows[t%DM_SOURCE_BUDGET_SLOTS];
+    if(r->ticket!=t||!r->guest_valid||!r->fg_known||!r->recon_known)return NAN;
+    *epoch=r->guest_epoch;return r->fg_ms+r->recon_ms;
 }

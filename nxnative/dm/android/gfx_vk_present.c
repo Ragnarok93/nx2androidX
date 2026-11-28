@@ -1807,6 +1807,10 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         reconstructed!=NULL,spatial_active,target.width,target.height);
     int temporal_fallback=dm_spatial_mode()==SP_SGSR2 && spatial_active!=SP_SGSR2 && !(replay_flags&SP_REPLAY_TEMPORAL);
     dm_fg_prepare_workload(fg_workload,source_ns,source_reset||g_spatial.flow_pressure||temporal_fallback);
+    int integrated=(replay_flags&SP_REPLAY_TEMPORAL)!=0;
+    int guest_fg=integrated&&dm_fg_wants_input();
+    uint64_t guest_fg_signature=integrated?dm_fg_budget_signature():0;
+    dm_fg_decision guest_prior=integrated?dm_fg_last_decision():(dm_fg_decision){0};
     int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence);
     if (real_image && fg_fence) real_image->last_use = fg_fence;
     atomic_store(&g_fg_out_ns, out_period > 0 ? (uint64_t)(out_period * 1e9) : 0);
@@ -1893,6 +1897,30 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
          cost_decision.submission_serial&&ng>0&&(unsigned)ng==cost_decision.planned&&accepted_generated==ng))) {
         dm_recon_headroom_begin(&g_recon_headroom,ticket,&headroom_key,headroom_fg,
             cost_decision.submission_serial,(unsigned)headroom_scale,(unsigned)rect[2],(unsigned)rect[3],(unsigned)ng);
+    }
+    uint64_t guest_fg_completed=0;
+    if(cost_timing.valid)guest_fg_completed=dm_source_budget_fg_complete(&g_source_budget,
+        cost_timing.serial,cost_timing.scale,cost_timing.width,cost_timing.height,
+        cost_timing.generated,cost_timing.total_ms);
+    // Downstream costs are only known on an accepted source with an actual
+    // complete FG batch (or FG disabled and no submitted FG work).
+    if(integrated&&accepted_real&&guest_fg_signature==dm_fg_budget_signature()&&
+        guest_fg==dm_fg_wants_input()&&
+        (!guest_fg?(!fg_fence&&!ng):
+         (!source_reset&&!guest_prior.graph_phase&&!cost_decision.graph_phase&&
+          guest_prior.active_flow==cost_decision.active_flow&&fg_fence&&
+          cost_decision.submission_serial&&ng>0&&(unsigned)ng==cost_decision.planned&&accepted_generated==ng))) {
+        dm_source_budget_guest_fg(&g_source_budget,ticket,lifecycle_epoch,guest_fg,
+            guest_fg?cost_decision.submission_serial:0,(unsigned)cost_decision.active_flow,
+            (unsigned)rect[2],(unsigned)rect[3],(unsigned)ng);
+    }
+    // A separate reconstruction query and the FG serial may retire in
+    // either order. Publish only after both have joined the original row.
+    const uint64_t candidates[]={ticket,g_spatial.measured_ticket,guest_fg_completed};
+    for(unsigned i=0;i<sizeof candidates/sizeof candidates[0];i++) {
+        uint64_t epoch=0;
+        double external=dm_source_budget_guest_external(&g_source_budget,candidates[i],&epoch);
+        if(isfinite(external))vk_guest_flow_external_cost(candidates[i],epoch,external);
     }
     // The governor joins the retired FG serial's own source ticket with
     // completed replay and separately submitted reconstruction timing.

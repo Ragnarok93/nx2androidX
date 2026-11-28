@@ -29,6 +29,7 @@ class GuestTemporalReplay(unittest.TestCase):
 #include <vulkan/vulkan_core.h>
 #include "gfx_vk_flow_budget.h"
 #include "gfx_vk_flow_feedback.h"
+#include "gfx_vk_guest_flow_cost.h"
 #include "gfx_vk_gsr2.h"
 #include "spatial_upscaler.h"
 
