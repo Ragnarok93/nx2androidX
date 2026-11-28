@@ -177,6 +177,20 @@ static void present_cost_close(uint64_t ticket) {
     present_cost_publish(ticket);
 }
 static void present_cost_reset(void) {dm_present_gpu_clear(&g_pres_cost);}
+void dm_perf_source_gpu_publish(uint64_t ticket,uint64_t epoch,int64_t ns);
+// The present owner retries only recent complete rows: replay completion may
+// arrive after the presentation query. Neither owner waits for GPU timing.
+static void adpf_publish_recent(uint64_t current) {
+    for(unsigned age=0;age<8&&age<current;++age){
+        uint64_t t=current-age,epoch=0;
+        dm_source_budget_row *r=&g_source_budget.rows[t%DM_SOURCE_BUDGET_SLOTS];
+        if(r->ticket!=t||r->gpu_published||!r->fg_tracked||!r->fg_known||!r->recon_known||!r->display_known)continue;
+        double ms=dm_source_budget_full_gpu(&g_source_budget,t,vk_replay_source_ms(t),&epoch);
+        if(!isfinite(ms)||ms<0.||ms>=(double)INT64_MAX/1e6)continue;
+        dm_perf_source_gpu_publish(t,epoch,(int64_t)(ms*1e6));
+        r->gpu_published=1;
+    }
+}
 static void swap_destroy(void) {
     pace_reset();
     g_flow.ticket = 0;
@@ -1873,9 +1887,9 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     int temporal_fallback=dm_spatial_mode()==SP_SGSR2 && spatial_active!=SP_SGSR2 && !(replay_flags&SP_REPLAY_TEMPORAL);
     dm_fg_prepare_workload(fg_workload,source_ns,source_reset||g_spatial.flow_pressure||temporal_fallback);
     int integrated=(replay_flags&SP_REPLAY_TEMPORAL)!=0;
-    int guest_fg=integrated&&dm_fg_wants_input();
-    uint64_t guest_fg_signature=integrated?dm_fg_budget_signature():0;
-    dm_fg_decision guest_prior=integrated?dm_fg_last_decision():(dm_fg_decision){0};
+    int guest_fg=dm_fg_wants_input();
+    uint64_t guest_fg_signature=dm_fg_budget_signature();
+    dm_fg_decision guest_prior=dm_fg_last_decision();
     int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence);
     vk_quality_recovery_fg_busy(dm_fg_quality_busy());
     if (real_image && fg_fence) real_image->last_use = fg_fence;
@@ -1971,13 +1985,13 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         cost_timing.generated,cost_timing.total_ms);
     // Downstream costs are only known on an accepted source with an actual
     // complete FG batch (or FG disabled and no submitted FG work).
-    if(integrated&&accepted_real&&guest_fg_signature==dm_fg_budget_signature()&&
+    if(accepted_real&&guest_fg_signature==dm_fg_budget_signature()&&
         guest_fg==dm_fg_wants_input()&&
         (!guest_fg?(!fg_fence&&!ng):
          (!source_reset&&!guest_prior.graph_phase&&!cost_decision.graph_phase&&
           guest_prior.active_flow==cost_decision.active_flow&&fg_fence&&
           cost_decision.submission_serial&&ng>0&&(unsigned)ng==cost_decision.planned&&accepted_generated==ng))) {
-        dm_source_budget_guest_fg(&g_source_budget,ticket,lifecycle_epoch,guest_fg,
+        dm_source_budget_track_fg(&g_source_budget,ticket,lifecycle_epoch,integrated,guest_fg,
             guest_fg?cost_decision.submission_serial:0,(unsigned)cost_decision.active_flow,
             (unsigned)rect[2],(unsigned)rect[3],(unsigned)ng);
     }
@@ -1990,6 +2004,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         if(isfinite(external))vk_guest_flow_external_cost(candidates[i],epoch,external);
     }
     present_cost_close(ticket);
+    adpf_publish_recent(ticket);
     // The governor joins the retired FG serial's own source ticket with
     // completed replay and separately submitted reconstruction timing.
     dm_fg_shadow_present(accepted_real,accepted_generated,ticket,fg_workload);
@@ -2134,6 +2149,7 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
     return n;
 }
 void dm_perf_frame(double period); void dm_perf_window(ANativeWindow *w, double fps); void dm_perf_frame_cost(int64_t replay_ns, int64_t gpu_ns);   // perf_android.c
+void dm_perf_frame_source(double period,uint64_t ticket,uint64_t cpu_ns,int cpu_known);
 uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     vk_init();
     uint64_t vk_replay_ns(void);
@@ -2147,7 +2163,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     int active_cpu_known=vk_replay_cpu_source_take(dm_front_lifecycle_epoch(),&active_cpu_ns);
     double gpu_ms=vk_gpu_ms_recent();
     dm_perf_frame_cost((int64_t)replay_ns, gpu_ms > 0 ? (int64_t)(gpu_ms * 1e6) : 0);
-    dm_perf_frame(period);   // paced to the game's frame period, and its work time reported to ADPF
+    dm_perf_frame_source(period,g_presents+1,active_cpu_ns,active_cpu_known); // real NVN source, before asynchronous presentation
     // A longer period goes to the window only once it has held for 60 presents; a shorter one at once. Super Mario Bros. Wonder's own controller (main+0xcfd24) asks
     // for interval 2 for a frame or a few and then 1 again: each ask was a vote (176 in 3 minutes of its first level on the Y700, 27-60 a run in issue #64's log of an
     // Adreno 750 phone with a 60 Hz display), and where the display changes its mode for a vote, the switch itself lengthens the next frames (issue #45: 30-40 fps)
@@ -2272,6 +2288,7 @@ vkimg_t *vk_image_from_ahb(AHardwareBuffer *ahb, uint32_t w, uint32_t h) {
 }
 uint64_t vk_present_vkimg(vkimg_t *im, double period) {
     vk_init();
+    dm_perf_frame_cost(0,0); // external GL must not inherit an NVN GPU estimate
     dm_perf_frame(period);
     uint64_t n = ++g_presents;
     { int disp = V.has_dtiming && dm_front_window() && (n <= 240 || g_pres_recorded); struct timespec ts; if (!disp) clock_gettime(CLOCK_MONOTONIC, &ts);

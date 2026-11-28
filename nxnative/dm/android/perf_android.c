@@ -23,6 +23,7 @@
 #include "dm.h"
 #include "gfx_vk_source_continuity.h"
 #include "gfx_vk_perf_work.h"
+#include "gfx_vk_adpf_source.h"
 
 // Headless and legacy player fronts retain gap-based continuity.
 __attribute__((weak)) uint64_t dm_front_lifecycle_epoch(void) { return 0; }
@@ -324,6 +325,55 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
         static int n; if (n++ < 5) LOG("[perf] ADPF load increase signalled (work %.1f ms, GPU %.1f ms, target %.1f ms)%s", w / 1e6, g_frame_gpu / 1e6, target / 1e6, r ? " refused" : "");
     }
 }
+// The present owner supplies complete source GPU spans; only replay calls
+// the hint API. The existing adaptive-rate estimates are kept independent.
+static dm_adpf_gpu_history g_adpf_gpu=DM_ADPF_GPU_INIT;
+static dm_adpf_report_queue g_adpf_reports;
+static _Thread_local uint64_t g_adpf_ticket,g_adpf_epoch,g_adpf_replay_cpu;
+static _Thread_local int g_adpf_cpu_known;
+void dm_perf_source_gpu_publish(uint64_t ticket,uint64_t epoch,int64_t ns) {
+    dm_adpf_gpu_publish(&g_adpf_gpu,ticket,epoch,ns);
+}
+static void hint_report_source(int64_t w,int64_t pq,int64_t pace,int64_t now,int64_t target,const dm_perf_work_sample *work) {
+    if(!H.report2&&!H.increase){H.report(g_hint,w);return;}
+    if(!dm_lifecycle_source_current(g_adpf_epoch,work->epoch)){H.report(g_hint,w);return;}
+    // Other guest workers are not measured here. Keep the conservative CPU
+    // estimate, bounded below by independently observed producer/replay work.
+    int64_t cpu=w>pq?w-pq:0;
+    if(work->producer_cpu_known&&work->producer_cpu_ns>cpu)cpu=work->producer_cpu_ns;
+    if(g_adpf_cpu_known&&g_adpf_replay_cpu<=(uint64_t)INT64_MAX&&(int64_t)g_adpf_replay_cpu>cpu)cpu=(int64_t)g_adpf_replay_cpu;
+    dm_adpf_report sample={.ticket=g_adpf_ticket,.epoch=g_adpf_epoch,.target=target,
+        .start=now-w,.wall=w,.cpu=cpu,.pace=pace};
+    if(!dm_adpf_report_push(&g_adpf_reports,sample))H.report(g_hint,w);
+}
+static void hint_source_drain(uint64_t ticket,uint64_t epoch) {
+    static uint64_t previous,previous_epoch;
+    static int64_t previous_target,last_increase;
+    static unsigned over;
+    if(!g_hint)return;
+    dm_adpf_report r;
+    int64_t now=perf_now();
+    while(dm_adpf_report_next(&g_adpf_reports,&g_adpf_gpu,ticket,epoch,g_hint_target,&r)){
+        int structured=H.report2&&dm_adpf_report_structured(&r);
+        if(structured){
+            AWorkDuration *d=g_wd;
+            H.wd_start(d,r.start);H.wd_total(d,r.wall);H.wd_cpu(d,r.cpu);H.wd_gpu(d,r.gpu);
+            if(H.report2(g_hint,d))H.report(g_hint,r.wall);
+        }else H.report(g_hint,r.wall);
+        if(previous_epoch!=r.epoch||previous_target!=r.target||r.ticket-previous!=1)over=0;
+        previous=r.ticket;previous_epoch=r.epoch;previous_target=r.target;
+        int cpu_over=r.wall-r.pace>r.target*105/100||r.cpu>r.target*105/100;
+        int gpu_over=r.gpu_known&&r.gpu>r.target*105/100;
+        if(cpu_over||gpu_over){if(over<3)++over;}else over=0;
+        if(H.increase&&over>=3&&now-last_increase>500000000ll){
+            last_increase=now;
+            H.increase(g_hint,cpu_over,r.gpu_known&&r.gpu>r.target*70/100,"source workload over its period");
+        }
+        if(r.ticket%600==0||r.wall>50000000)
+            LOG("[perf] ADPF_SOURCE source=%llu cpu_est_ns=%lld wall_ns=%lld gpu_span_ns=%lld gpu_known=%d structured=%d",
+                (unsigned long long)r.ticket,(long long)r.cpu,(long long)r.wall,(long long)r.gpu,r.gpu_known,structured);
+    }
+}
 // The frames' time on screen (hle_nvn.c, 8 presents late; ms, -1 = discarded by the system, 0 = no reading): a frame shown longer than 1.5 periods of the step,
 // or discarded, missed the display. Work over the period alone does not mean that: the swapchain holds a frame or two, so a frame a little over the period
 // still reaches its vsync. Viractal at 60 fps (FPSLocker's unlock) stepped down to 40 on p90 work of 17.5-17.7 ms while it dropped 0-10 of 300 frames on
@@ -394,6 +444,7 @@ static pthread_mutex_t g_frame_work_mu = PTHREAD_MUTEX_INITIALIZER;
 static dm_perf_work_sample g_frame_work;
 static _Thread_local dm_perf_work_sample g_bound_frame_work;
 static _Thread_local int g_bound_frame_set;
+static _Thread_local void (*g_bound_hint_report)(int64_t,int64_t,int64_t,int64_t,int64_t,const dm_perf_work_sample *);
 void dm_perf_frame_start(uint64_t pace_ns, uint64_t pq_ns) {
     uint64_t epoch = dm_front_lifecycle_epoch();
     dm_perf_work_sample work={.start=perf_now(),.pace=(int64_t)pace_ns,.pq=(int64_t)pq_ns,
@@ -455,7 +506,10 @@ void dm_perf_frame(double period) {
                     work.producer_tid,(int)gettid(),(long long)work.start,(long long)work.producer_cpu_ns,
                     (long long)w,(long long)pq,(long long)pace);
             adapt_frame(w - pace > 0 ? w - pace : 0, t);
-            if (g_hint) hint_report(w, pq, pace, t, g_hint_target);
+            if(g_hint){
+                if(g_bound_hint_report)g_bound_hint_report(w,pq,pace,t,g_hint_target,&work);
+                else hint_report(w,pq,pace,t,g_hint_target);
+            }
         }
     }
     g_prev_present = t;
@@ -470,3 +524,13 @@ void dm_perf_window(ANativeWindow *w, double fps) {
     LOG("[perf] window frame rate %.0f fps%s", fps, r ? " refused" : "");
 }
 
+
+// Source-aware NVN entry point. The legacy GL path has no backend GPU join.
+void dm_perf_frame_source(double period,uint64_t ticket,uint64_t cpu_ns,int cpu_known) {
+    g_adpf_ticket=ticket;g_adpf_epoch=dm_front_lifecycle_epoch();
+    g_adpf_replay_cpu=cpu_ns;g_adpf_cpu_known=cpu_known;
+    g_bound_hint_report=hint_report_source;
+    dm_perf_frame(period);
+    g_bound_hint_report=NULL;
+    hint_source_drain(ticket,dm_front_lifecycle_epoch());
+}

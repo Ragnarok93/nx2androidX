@@ -14,7 +14,7 @@ typedef struct {
     uint64_t fg_serial,guest_epoch;
     unsigned fg_scale,fg_w,fg_h,fg_generated;
     double fg_ms;
-    int guest_valid,fg_known;
+    int guest_valid,fg_tracked,fg_known,gpu_published;
 } dm_source_budget_row;
 typedef struct {dm_source_budget_row rows[DM_SOURCE_BUDGET_SLOTS];} dm_source_budget;
 static inline void dm_source_budget_clear(dm_source_budget *b) {memset(b,0,sizeof *b);}
@@ -40,23 +40,27 @@ static inline double dm_source_budget_residual(const dm_source_budget *b,uint64_
     return r->period_ms-replay_ms-r->recon_ms-(r->display_known?r->display_ms:1.0);
 }
 
-// Called only for accepted real sources with integrated temporal reconstruction
-// and a stable FG configuration. Unknown/partial FG is not zero work.
-static inline int dm_source_budget_guest_fg(dm_source_budget *b,uint64_t t,uint64_t epoch,
-        int enabled,uint64_t serial,unsigned scale,unsigned w,unsigned h,unsigned generated) {
+// Track accepted real sources with stable FG configuration. Unknown/partial
+// FG is not zero work. Only integrated temporal sources feed guest recovery.
+static inline int dm_source_budget_track_fg(dm_source_budget *b,uint64_t t,uint64_t epoch,
+        int integrated,int enabled,uint64_t serial,unsigned scale,unsigned w,unsigned h,unsigned generated) {
     if(!t||(epoch&1u)||(enabled?(!serial||!scale||!w||!h||!generated):(serial||generated)))return 0;
     dm_source_budget_row *r=&b->rows[t%DM_SOURCE_BUDGET_SLOTS];
-    if(r->ticket!=t||r->guest_valid)return 0;
-    r->guest_valid=1;r->guest_epoch=epoch;r->fg_known=!enabled;
+    if(r->ticket!=t||r->fg_tracked)return 0;
+    r->guest_valid=!!integrated;r->fg_tracked=1;r->guest_epoch=epoch;r->fg_known=!enabled;
     r->fg_serial=serial;r->fg_scale=scale;r->fg_w=w;r->fg_h=h;r->fg_generated=generated;
     return 1;
+}
+static inline int dm_source_budget_guest_fg(dm_source_budget *b,uint64_t t,uint64_t epoch,
+        int enabled,uint64_t serial,unsigned scale,unsigned w,unsigned h,unsigned generated) {
+    return dm_source_budget_track_fg(b,t,epoch,1,enabled,serial,scale,w,h,generated);
 }
 static inline uint64_t dm_source_budget_fg_complete(dm_source_budget *b,uint64_t serial,
         unsigned scale,unsigned w,unsigned h,unsigned generated,double ms) {
     if(!serial||!generated||!isfinite(ms)||ms<0.)return 0;
     for(unsigned i=0;i<DM_SOURCE_BUDGET_SLOTS;i++){
         dm_source_budget_row *r=&b->rows[i];
-        if(r->guest_valid&&!r->fg_known&&r->fg_serial==serial&&r->fg_scale==scale&&
+        if(r->fg_tracked&&!r->fg_known&&r->fg_serial==serial&&r->fg_scale==scale&&
            r->fg_w==w&&r->fg_h==h&&r->fg_generated==generated){
             r->fg_ms=ms;r->fg_known=1;return r->ticket;
         }
@@ -75,4 +79,16 @@ static inline int dm_source_budget_display(dm_source_budget *b,uint64_t t,double
     dm_source_budget_row *r=&b->rows[t%DM_SOURCE_BUDGET_SLOTS];
     if(r->ticket!=t||r->display_known)return 0;
     r->display_ms=ms;r->display_known=1;return 1;
+}
+
+// All four measured intervals, no nominal display cost or partial FG.
+// This is a conservative sum of GPU spans, not exclusive utilization.
+static inline double dm_source_budget_full_gpu(const dm_source_budget *b,uint64_t t,
+        double replay_ms,uint64_t *epoch) {
+    if(!t||!isfinite(replay_ms)||replay_ms<0.)return NAN;
+    const dm_source_budget_row *r=&b->rows[t%DM_SOURCE_BUDGET_SLOTS];
+    if(r->ticket!=t||!r->fg_tracked||!r->fg_known||!r->recon_known||!r->display_known)return NAN;
+    double ms=replay_ms+r->recon_ms+r->fg_ms+r->display_ms;
+    if(!isfinite(ms))return NAN;
+    *epoch=r->guest_epoch;return ms;
 }

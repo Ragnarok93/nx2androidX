@@ -1,0 +1,56 @@
+"""Delayed ADPF reports preserve source identity and fall back without a GPU wait."""
+import subprocess,tempfile,unittest
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+class AdpfSourceReports(unittest.TestCase):
+    def test_ordered_matching_timeout_and_lifecycle(self):
+        android=ROOT/'nxnative/dm/android'
+        code=r'''
+#include <assert.h>
+#include <stdio.h>
+#ifdef HAVE_REPORTS
+#include "gfx_vk_adpf_source.h"
+#endif
+int main(void){
+#ifndef HAVE_REPORTS
+    fprintf(stderr,"no source-correlated ADPF report queue\n");return 1;
+#else
+    dm_adpf_gpu_history h=DM_ADPF_GPU_INIT;
+    dm_adpf_report_queue q={0};dm_adpf_report out;
+    dm_adpf_report a={.ticket=10,.epoch=2,.target=16666667,.start=1000000000,.wall=12000000,.cpu=8000000,.pace=0};
+    assert(dm_adpf_report_push(&q,a));assert(!dm_adpf_report_push(&q,a));
+    a.ticket=11;a.start+=16666667;a.wall=10000000;a.cpu=6000000;
+    assert(dm_adpf_report_push(&q,a));
+    dm_adpf_gpu_publish(&h,11,2,9000000);
+    assert(!dm_adpf_report_next(&q,&h,12,2,16666667,&out)); // don't reorder reports
+    dm_adpf_gpu_publish(&h,10,4,1000000); // wrong epoch
+    assert(!dm_adpf_report_next(&q,&h,13,2,16666667,&out));
+    assert(dm_adpf_report_next(&q,&h,14,2,16666667,&out)&&out.ticket==10&&!out.gpu_known&&out.wall==12000000);
+    assert(dm_adpf_report_next(&q,&h,14,2,16666667,&out)&&out.ticket==11&&out.gpu_known&&out.gpu==9000000&&out.cpu==6000000);
+    assert(!dm_adpf_report_next(&q,&h,14,2,16666667,&out));
+    a.ticket=15;a.epoch=2;assert(dm_adpf_report_push(&q,a));
+    dm_adpf_gpu_publish(&h,15,2,0); // known zero is not missing
+    assert(dm_adpf_report_next(&q,&h,16,2,16666667,&out)&&out.gpu_known&&!out.gpu);
+    a.ticket=17;assert(dm_adpf_report_push(&q,a));
+    dm_adpf_gpu_publish(&h,17,2,18000000);
+    assert(dm_adpf_report_next(&q,&h,18,2,16666667,&out)&&out.gpu_known&&!dm_adpf_report_structured(&out)); // spans exceed wall
+    a.ticket=19;assert(dm_adpf_report_push(&q,a));
+    assert(!dm_adpf_report_next(&q,&h,20,4,16666667,&out)); // lifecycle changes discard
+    a.ticket=20;a.epoch=4;assert(dm_adpf_report_push(&q,a));
+    assert(!dm_adpf_report_next(&q,&h,21,4,33333333,&out)); // old target not reported against new session target
+    a.ticket=22;a.target=33333333;assert(dm_adpf_report_push(&q,a));
+    dm_adpf_gpu_publish(&h,22,4,7000000);dm_adpf_gpu_publish(&h,22,4,9000000);
+    assert(dm_adpf_report_next(&q,&h,23,4,33333333,&out)&&out.gpu==7000000&&dm_adpf_report_structured(&out));
+    a.ticket=24;assert(dm_adpf_report_push(&q,a));
+    dm_adpf_gpu_publish(&h,24,4,1000000);dm_adpf_gpu_publish(&h,24+DM_ADPF_GPU_SLOTS,4,1000000);
+    assert(dm_adpf_report_next(&q,&h,28,4,33333333,&out)&&!out.gpu_known);
+#endif
+    return 0;
+}'''
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'case.c';p.write_text(code);exe=p.with_suffix('')
+            cmd=['cc','-std=c11','-Wall','-Wextra','-Werror','-pthread','-I',str(android),str(p),'-o',str(exe)]
+            if (android/'gfx_vk_adpf_source.h').exists():cmd.append('-DHAVE_REPORTS')
+            subprocess.run(cmd,check=True)
+            r=subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
+            self.assertEqual(r.returncode,0,r.stdout+r.stderr)

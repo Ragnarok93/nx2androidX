@@ -90,6 +90,7 @@ void vk_guest_flow_external_cost(uint64_t ticket,uint64_t epoch,double ms){(void
 static void present_cost_collect(void){}
 static void present_cost_begin(uint64_t t){assert(t);}
 static void present_cost_close(uint64_t t){assert(t);}
+static void adpf_publish_recent(uint64_t t){assert(t);}
 static void present_cost_reset(void){}
 static void spatial_collect_sources(void){}
 static VkFormat present_window_format(VkFormat f){return f;}
