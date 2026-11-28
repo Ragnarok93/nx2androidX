@@ -19,6 +19,8 @@ class PerfLifecycle(unittest.TestCase):
 #include <stdint.h>
 #include <stdio.h>
 #include "gfx_vk_source_continuity.h"
+#include "gfx_vk_perf_work.h"
+#define LOG(...) do { if(0)printf(__VA_ARGS__); }while(0)
 #ifndef EXPLICIT_WORK_EPOCH
 static int64_t g_work_start;
 #endif
@@ -29,6 +31,7 @@ static int g_hint=1;
 static int64_t g_hint_target=16666667;
 static struct {void (*update)(int,int64_t);} H;
 static int64_t perf_now(void){return clock_ns;}
+static int64_t perf_thread_cpu(void){return clock_ns;}
 uint64_t dm_front_lifecycle_epoch(void){return lifecycle_epoch;}
 static void game_mode_sync(void){}
 static void hint_init(int64_t p){(void)p;}

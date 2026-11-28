@@ -22,6 +22,7 @@
 #include <sys/ioctl.h>
 #include "dm.h"
 #include "gfx_vk_source_continuity.h"
+#include "gfx_vk_perf_work.h"
 
 // Headless and legacy player fronts retain gap-based continuity.
 __attribute__((weak)) uint64_t dm_front_lifecycle_epoch(void) { return 0; }
@@ -46,6 +47,11 @@ static APerformanceHintSession *g_hint; static int64_t g_hint_target; static int
 static AWorkDuration *g_wd;   // made once, its fields set for each frame's report
 
 static int64_t perf_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec; }
+static int64_t perf_thread_cpu(void) {
+    struct timespec ts;
+    if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts))return -1;
+    return (int64_t)ts.tv_sec*1000000000+ts.tv_nsec;
+}
 
 // DM_GPU_TURBO=1 (live, read every 60 presents): Adreno's GPU at its highest clock (thermal limits still apply) through the KGSL property libadrenotools'
 // adrenotools_set_turbo sets: power control off on /dev/kgsl-3d0; 0 gives it back. A frame held at 30 fps lets the GPU governor lower the clock until the work
@@ -385,22 +391,42 @@ static void adapt_frame(int64_t work, int64_t now) {
 static int64_t g_prev_present;
 static uint64_t g_prev_epoch;
 static pthread_mutex_t g_frame_work_mu = PTHREAD_MUTEX_INITIALIZER;
-typedef struct { int64_t start, pace, pq; uint64_t epoch; } dm_perf_work_sample;
 static dm_perf_work_sample g_frame_work;
+static _Thread_local dm_perf_work_sample g_bound_frame_work;
+static _Thread_local int g_bound_frame_set;
 void dm_perf_frame_start(uint64_t pace_ns, uint64_t pq_ns) {
     uint64_t epoch = dm_front_lifecycle_epoch();
-    dm_perf_work_sample work = {perf_now(), (int64_t)pace_ns, (int64_t)pq_ns, epoch};
+    dm_perf_work_sample work={.start=perf_now(),.pace=(int64_t)pace_ns,.pq=(int64_t)pq_ns,
+        .epoch=epoch,.producer_cpu_start_ns=perf_thread_cpu(),.producer_tid=(int32_t)gettid()};
     pthread_mutex_lock(&g_frame_work_mu);
     g_frame_work = work;
     pthread_mutex_unlock(&g_frame_work_mu);
 }
+dm_perf_work_sample dm_perf_frame_take(void) {
+    pthread_mutex_lock(&g_frame_work_mu);
+    dm_perf_work_sample work=g_frame_work;
+    g_frame_work=(dm_perf_work_sample){0};
+    pthread_mutex_unlock(&g_frame_work_mu);
+    if(work.start&&work.producer_tid==(int32_t)gettid()&&work.producer_cpu_start_ns>=0&&
+       dm_lifecycle_source_current(work.epoch,dm_front_lifecycle_epoch())) {
+        int64_t cpu=perf_thread_cpu();
+        if(cpu>=work.producer_cpu_start_ns){
+            work.producer_cpu_ns=cpu-work.producer_cpu_start_ns;
+            work.producer_cpu_known=1;
+        }
+    }
+    return work;
+}
+void dm_perf_frame_use(dm_perf_work_sample work) {
+    g_bound_frame_work=work;
+    g_bound_frame_set=1; // even an empty job sample must not consume the next acquire
+}
 // Called on the presenting thread right before a present; period in seconds (1/60, 1/30, ...).
 void dm_perf_frame(double period) {
     uint64_t epoch = dm_front_lifecycle_epoch();
-    pthread_mutex_lock(&g_frame_work_mu);
-    dm_perf_work_sample work = g_frame_work;
-    g_frame_work = (dm_perf_work_sample){0};
-    pthread_mutex_unlock(&g_frame_work_mu);
+    dm_perf_work_sample work;
+    if(g_bound_frame_set){work=g_bound_frame_work;g_bound_frame_set=0;}
+    else work=dm_perf_frame_take();
     if (epoch & 1u) { g_prev_present = 0; g_prev_epoch = epoch; return; }
     if (g_prev_epoch != epoch) g_prev_present = 0;
     game_mode_sync();   // reset the step before deciding which part of the previous wait was adaptive pacing
@@ -416,6 +442,11 @@ void dm_perf_frame(double period) {
         // With a known active epoch a long frame is real work/stall, not a
         // pause heuristic. Legacy frontends keep the old ambiguity guard.
         if (w > 0 && (epoch || w < 250000000)) {
+            static unsigned work_reports;
+            if(work.producer_cpu_known&&(++work_reports%600==0||w>50000000))
+                LOG("[perf] ADPF_WORK producer_tid=%d replay_tid=%d acquire_ns=%lld producer_cpu_ns=%lld wall_ns=%lld pq_ns=%lld pace_ns=%lld",
+                    work.producer_tid,(int)gettid(),(long long)work.start,(long long)work.producer_cpu_ns,
+                    (long long)w,(long long)pq,(long long)pace);
             adapt_frame(w - pace > 0 ? w - pace : 0, t);
             if (g_hint) hint_report(w, pq, pace, t, g_hint_target);
         }

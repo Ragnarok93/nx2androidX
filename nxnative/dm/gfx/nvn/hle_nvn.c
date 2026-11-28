@@ -20,6 +20,7 @@
 #include "gfx_vk_resolution_adaptive.h"
 #include "gfx_vk_resolution_live.h"
 #include "gfx_vk_resolution_window.h"
+#include "gfx_vk_perf_work.h"
 #endif
 #include "gfx_vk_resolution_plan.h"
 #include "../../host/front.h"
@@ -1342,7 +1343,16 @@ static pthread_mutex_t g_sub_mu = PTHREAD_MUTEX_INITIALIZER;
 // Whatever else touches the replay's state from the game's threads (memory pools made and destroyed, CPU texel readback) takes g_sub_mu, which the replay thread holds per job
 enum { JOB_SUBMIT, JOB_PRESENT }; enum { JOB_RING = 4096 };
 #define ASYNC_FENCE (1ull << 63)
-typedef struct { int kind, n; uint64_t *h; NVNqueue *q; const tex_t *tex; double period; int crop[4]; uint64_t *ticket; uint64_t t_enq; } nvn_job;
+typedef struct { int kind, n; uint64_t *h; NVNqueue *q; const tex_t *tex; double period; int crop[4]; uint64_t *ticket; uint64_t t_enq;
+#ifdef __ANDROID__
+    dm_perf_work_sample perf_work;
+#endif
+} nvn_job;
+#ifdef __ANDROID__
+// Weak defaults for host graphics harnesses; Android perf_android.c owns the implementation.
+__attribute__((weak)) dm_perf_work_sample dm_perf_frame_take(void) { return (dm_perf_work_sample){0}; }
+__attribute__((weak)) void dm_perf_frame_use(dm_perf_work_sample work) { (void)work; }
+#endif
 // The frame's timeline under asynchronous replay, logged every 300 waits: from a sync wait's return to the next submission (the game), the job's wait in the queue,
 // its replay, and what the GPU still had to do after it (Xenoblade Chronicles 3 waits for each frame's GPU work before submitting the next, so its frame is all four)
 static uint64_t g_tl_enq, g_tl_start, g_tl_end, g_tl_wret, g_tl_sum[4], g_tl_n, g_tl_jobs, g_tl_lastjob;
@@ -1428,7 +1438,11 @@ static void *replay_main(void *arg) {
             prev=j;uint64_t te=now_ns();fs_racc+=te-ts;g_tl_enq=j.t_enq;g_tl_start=ts;g_tl_end=te;
         } else {
             dm_perf_replay_thread();
-            gfx_enter();uint64_t t0=now_ns();uint64_t tk=mtl_present(j.tex,j.period,j.crop);
+            gfx_enter();uint64_t t0=now_ns();
+#ifdef __ANDROID__
+            dm_perf_frame_use(j.perf_work);
+#endif
+            uint64_t tk=mtl_present(j.tex,j.period,j.crop);
             __atomic_store_n(j.ticket,tk,__ATOMIC_RELEASE);gfx_leave();uint64_t dt=now_ns()-t0;
             atomic_fetch_add(&g_nvn_ns,dt);atomic_store(&g_fs_replay_ns,fs_racc+dt);fs_racc=0;
         }
@@ -2345,7 +2359,10 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
 #endif
     if (idx >= 0 && idx < o->ntex && idx < 4) {
         o->done[idx] = nvn_fence_now();
-        if (nvn_async()) { nvn_job j = {JOB_PRESENT, 0, NULL, q, CTX(o->tex[idx]), present_period(o) / 1e9, {0}, &o->ticket[idx]}; memcpy(j.crop, o->crop, sizeof j.crop);
+        if (nvn_async()) { nvn_job j = {.kind=JOB_PRESENT,.q=q,.tex=CTX(o->tex[idx]),.period=present_period(o)/1e9,.ticket=&o->ticket[idx]}; memcpy(j.crop, o->crop, sizeof j.crop);
+#ifdef __ANDROID__
+            j.perf_work=dm_perf_frame_take();
+#endif
             o->ticket[idx] = ASYNC_FENCE | (g_job_enq + 1); job_push(j); }   // (the job overwrites the ticket with the present's own when it runs)
         else o->ticket[idx] = mtl_present(CTX(o->tex[idx]), present_period(o) / 1e9, o->crop);   // enqueue only, return immediately
     }
