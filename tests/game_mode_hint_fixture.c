@@ -8,6 +8,7 @@
 #include <string.h>
 #include <pthread.h>
 #include "gfx_vk_source_continuity.h"
+#include "gfx_vk_perf_work.h"
 static uint64_t dm_front_lifecycle_epoch(void) { return 2; }
 #define LOG(...) ((void)0)
 #ifdef _WIN32
@@ -32,6 +33,7 @@ static struct {
     void (*update)(void *, int64_t);
 } H = {.report = report, .increase = increase};
 static int64_t perf_now(void) { return now; }
+static int64_t perf_thread_cpu(void) { return -1; } // unknown producer CPU clock; preserve pacing assertions
 static void hint_init(int64_t period) { assert(period == 16666667); }
 static void gpu_turbo(void) {}
 static void hint_threads_scan(int32_t tid) { (void)tid; }
