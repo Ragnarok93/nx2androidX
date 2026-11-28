@@ -28,6 +28,7 @@ class GuestTemporalReplay(unittest.TestCase):
 #include <string.h>
 #include <vulkan/vulkan_core.h>
 #include "gfx_vk_flow_budget.h"
+#include "gfx_vk_flow_feedback.h"
 #include "gfx_vk_gsr2.h"
 #include "spatial_upscaler.h"
 
@@ -256,7 +257,7 @@ int main(void) {
             executable = fixture.with_suffix("")
             fixture.write_text(source)
             subprocess.run([
-                "cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
                 "-I", str(root), "-I", str(ANDROID), "-I", str(DM / "third_party/vulkan-headers/include"),
                 str(fixture), "-o", str(executable),
             ], check=True)
