@@ -8,9 +8,9 @@
 enum { DM_SOURCE_BUDGET_SLOTS=64 };
 typedef struct {
     uint64_t ticket,workload;
-    double period_ms,recon_ms;
+    double period_ms,recon_ms,display_ms;
     unsigned mode,w,h;
-    int separate_recon,recon_known;
+    int separate_recon,recon_known,display_known;
     uint64_t fg_serial,guest_epoch;
     unsigned fg_scale,fg_w,fg_h,fg_generated;
     double fg_ms;
@@ -37,7 +37,7 @@ static inline double dm_source_budget_residual(const dm_source_budget *b,uint64_
     if(!t||!(replay_ms>=0)||!isfinite(replay_ms))return NAN;
     const dm_source_budget_row *r=&b->rows[t%DM_SOURCE_BUDGET_SLOTS];
     if(r->ticket!=t||r->workload!=workload||!r->recon_known||!(r->period_ms>0)||!isfinite(r->period_ms))return NAN;
-    return r->period_ms-replay_ms-r->recon_ms-1.0;
+    return r->period_ms-replay_ms-r->recon_ms-(r->display_known?r->display_ms:1.0);
 }
 
 // Called only for accepted real sources with integrated temporal reconstruction
@@ -68,4 +68,11 @@ static inline double dm_source_budget_guest_external(const dm_source_budget *b,u
     const dm_source_budget_row *r=&b->rows[t%DM_SOURCE_BUDGET_SLOTS];
     if(r->ticket!=t||!r->guest_valid||!r->fg_known||!r->recon_known)return NAN;
     *epoch=r->guest_epoch;return r->fg_ms+r->recon_ms;
+}
+
+static inline int dm_source_budget_display(dm_source_budget *b,uint64_t t,double ms) {
+    if(!t||!isfinite(ms)||ms<0.)return 0;
+    dm_source_budget_row *r=&b->rows[t%DM_SOURCE_BUDGET_SLOTS];
+    if(r->ticket!=t||r->display_known)return 0;
+    r->display_ms=ms;r->display_known=1;return 1;
 }

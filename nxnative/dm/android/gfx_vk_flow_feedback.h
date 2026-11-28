@@ -6,7 +6,7 @@
 // Single present-owner publisher, replay-owner nonblocking snapshot. Keep
 // enough consecutive real observations to survive asynchronous batching.
 enum { DM_FLOW_FEEDBACK_SLOTS=16, DM_FLOW_FEEDBACK_AGE=8 };
-typedef struct { uint64_t ticket,epoch; uint32_t cadence_us; int stressed; double external_ms; int external_known; } dm_flow_feedback_row;
+typedef struct { uint64_t ticket,epoch; uint32_t cadence_us; int stressed; double external_ms,display_ms; int external_known,display_known; } dm_flow_feedback_row;
 typedef struct {
     pthread_mutex_t mu;
     uint64_t latest;
@@ -32,6 +32,14 @@ static inline int dm_flow_feedback_external(dm_flow_feedback *f,uint64_t ticket,
     dm_flow_feedback_row *r=&f->rows[ticket%DM_FLOW_FEEDBACK_SLOTS];
     int ok=r->ticket==ticket&&r->epoch==epoch&&!r->external_known;
     if(ok){r->external_ms=ms;r->external_known=1;}
+    pthread_mutex_unlock(&f->mu);return ok;
+}
+static inline int dm_flow_feedback_display(dm_flow_feedback *f,uint64_t ticket,uint64_t epoch,double ms) {
+    if(!ticket||!isfinite(ms)||ms<0.)return 0;
+    pthread_mutex_lock(&f->mu);
+    dm_flow_feedback_row *r=&f->rows[ticket%DM_FLOW_FEEDBACK_SLOTS];
+    int ok=r->ticket==ticket&&r->epoch==epoch&&!r->display_known;
+    if(ok){r->display_ms=ms;r->display_known=1;}
     pthread_mutex_unlock(&f->mu);return ok;
 }
 static inline int dm_flow_feedback_fresh(const dm_flow_feedback_row *r,uint64_t now,uint64_t epoch) {

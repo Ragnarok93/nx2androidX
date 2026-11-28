@@ -3487,6 +3487,9 @@ void vk_guest_flow_feedback(uint64_t source_ticket,uint64_t lifecycle_epoch,uint
 void vk_guest_flow_external_cost(uint64_t source_ticket,uint64_t lifecycle_epoch,double ms) {
     dm_flow_feedback_external(&guest_flow_feedback,source_ticket,lifecycle_epoch,ms);
 }
+void vk_guest_flow_display_cost(uint64_t source_ticket,uint64_t lifecycle_epoch,double ms) {
+    dm_flow_feedback_display(&guest_flow_feedback,source_ticket,lifecycle_epoch,ms);
+}
 
 static void guest_flow_drop(void) {
     vk_gsr2_destroy(guest_flow.ctx);

@@ -51,6 +51,7 @@ static int vkWaitForFences(int d,int n,int *f,int all,uint64_t timeout){
     (void)d;(void)n;(void)f;(void)all;fence_calls++;fence_timeout=timeout;return wait_result;
 }
 static void spatial_forget_fence(int f){(void)f;}
+static void present_cost_retire(unsigned slot){assert(slot<8);}
 static int vkAcquireNextImageKHR(int d,int sw,uint64_t timeout,int s,int f,uint32_t *idx){
     (void)d;(void)sw;(void)s;(void)f;acquire_calls++;acquire_timeout=timeout;
     if(acquire_result==VK_SUCCESS||acquire_result==VK_SUBOPTIMAL_KHR)*idx=0;

@@ -95,6 +95,7 @@ void vk_pools_sync(VkCommandBuffer cb);
 // ---- submissions (gfx_vk_core.c) ----
 void vk_guest_flow_feedback(uint64_t source_ticket,uint64_t lifecycle_epoch,uint32_t cadence_us,int stressed);
 void vk_guest_flow_external_cost(uint64_t source_ticket,uint64_t lifecycle_epoch,double ms);
+void vk_guest_flow_display_cost(uint64_t source_ticket,uint64_t lifecycle_epoch,double ms);
 unsigned vk_guest_reconstruction_flags(void);
 void vk_guest_flow_surface_reset(void);
 typedef struct vksub vksub_t;

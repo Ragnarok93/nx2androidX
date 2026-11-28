@@ -86,6 +86,10 @@ static spatial_image *spatial_display_resolved(uint64_t ticket){return resolved_
 static int reconstruction_pressure(dm_flow_cadence cadence,uint64_t ticket){assert(cadence.period_us && ticket);return 0;}
 void vk_guest_flow_feedback(uint64_t ticket,uint64_t epoch,uint32_t cadence,int stressed){(void)epoch;assert(ticket&&cadence&&!stressed);}
 void vk_guest_flow_external_cost(uint64_t ticket,uint64_t epoch,double ms){(void)epoch;assert(ticket&&ms>=0.);}
+static void present_cost_collect(void){}
+static void present_cost_begin(uint64_t t){assert(t);}
+static void present_cost_close(uint64_t t){assert(t);}
+static void present_cost_reset(void){}
 static void spatial_collect_sources(void){}
 static VkFormat present_window_format(VkFormat f){return f;}
 static void swap_destroy(void){dm_recon_source_invalidate(&g_recon_source);g_spatial.ticket=0;}

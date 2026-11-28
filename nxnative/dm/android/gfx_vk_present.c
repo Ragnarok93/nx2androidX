@@ -30,6 +30,8 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_present_admission.h"
 #include "gfx_vk_source_budget.h"
 #include "gfx_vk_recon_headroom.h"
+#include "gfx_vk_present_gpu_cost.h"
+#include "gfx_vk_replay_spans.h"
 static dm_recon_menu_status g_menu_recon;
 static dm_fg_menu_status g_menu_fg;
 static dm_recon_continuity g_recon_source;
@@ -86,6 +88,8 @@ static int g_present_failed;
 // belong to swapchain images: reacquisition proves the old present wait
 // has completed, while the graphics submission fence alone does not.
 static VkSemaphore g_acq[8], g_done_sem[8]; static VkFence g_pfence[8]; static VkCommandPool g_ppool; static VkCommandBuffer g_pcb[8]; static uint32_t g_pi;
+static VkQueryPool g_pres_cost_queries;
+static dm_present_gpu_cost g_pres_cost;
 static ANativeWindow *g_win;
 static VkImageView g_sview[8];
 // Where the game's picture lies in the window (fractions: x, y, width, height; aspect kept, black borders around it), for the front end's touch points, which hle_touch.c
@@ -137,6 +141,40 @@ static void present_wait_idle(void) {
     vkDeviceWaitIdle(V.dev);
     pthread_mutex_unlock(&g_vk_queue_mu);
 }
+// Source-level GPU presentation estimate, including generated outputs. The
+// existing fence owns each query pair; no query or fence is waited here.
+static void present_cost_publish(uint64_t ticket) {
+    double ms=dm_present_gpu_ms(&g_pres_cost,ticket);
+    if(!isfinite(ms))return;
+    if(dm_source_budget_display(&g_source_budget,ticket,ms)){
+        const dm_source_budget_row *r=&g_source_budget.rows[ticket%DM_SOURCE_BUDGET_SLOTS];
+        if(r->guest_valid)vk_guest_flow_display_cost(ticket,r->guest_epoch,ms);
+    }
+    dm_recon_headroom_display(&g_recon_headroom,ticket,ms);
+}
+static void present_cost_retire(unsigned slot) {
+    if(!g_pres_cost_queries||!g_pres_cost.slot_ticket[slot])return;
+    uint64_t stamp[2],ns=0;
+    const vk_replay_span span={0,1};
+    int valid=vkGetQueryPoolResults(V.dev,g_pres_cost_queries,2*slot,2,sizeof stamp,
+        stamp,sizeof stamp[0],VK_QUERY_RESULT_64_BIT)==VK_SUCCESS&&
+        vk_replay_spans_ns(stamp,2,&span,1,V.timestamp_bits,V.props.limits.timestampPeriod,&ns);
+    present_cost_publish(dm_present_gpu_retire(&g_pres_cost,slot,ns,valid));
+}
+static void present_cost_collect(void) {
+    if(!g_pres_cost_queries)return;
+    for(unsigned slot=0;slot<DM_PRESENT_GPU_SLOTS;slot++)
+        if(g_pres_cost.slot_ticket[slot]&&vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,0)==VK_SUCCESS)
+            present_cost_retire(slot);
+}
+static void present_cost_begin(uint64_t ticket) {
+    if(g_pres_cost_queries)dm_present_gpu_begin(&g_pres_cost,ticket);
+}
+static void present_cost_close(uint64_t ticket) {
+    dm_present_gpu_close(&g_pres_cost,ticket);
+    present_cost_publish(ticket);
+}
+static void present_cost_reset(void) {dm_present_gpu_clear(&g_pres_cost);}
 static void swap_destroy(void) {
     pace_reset();
     g_flow.ticket = 0;
@@ -145,6 +183,7 @@ static void swap_destroy(void) {
     vk_guest_flow_surface_reset();
     g_spatial.ticket = 0; // a redraw must not reuse pre-rebuild output geometry
     present_time_reset();
+    present_cost_reset(); // old swapchain batches cannot describe new geometry
     if (g_swap) {
         present_wait_idle(); ov_fb_drop();
         for (uint32_t i = 0; i < g_nsimg; i++) {
@@ -271,6 +310,10 @@ static int swap_make(void) {
     if (!g_ppool) {
         VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, V.qf}; VKCHK(vkCreateCommandPool(V.dev, &pci, NULL, &g_ppool));
         VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, g_ppool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 8}; VKCHK(vkAllocateCommandBuffers(V.dev, &ai, g_pcb));
+        if(V.timestamp_bits&&V.props.limits.timestampComputeAndGraphics){
+            VkQueryPoolCreateInfo qi={VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,NULL,0,VK_QUERY_TYPE_TIMESTAMP,2*DM_PRESENT_GPU_SLOTS};
+            if(vkCreateQueryPool(V.dev,&qi,NULL,&g_pres_cost_queries)!=VK_SUCCESS)g_pres_cost_queries=VK_NULL_HANDLE;
+        }
         for (int i = 0; i < 8; i++) {
             VkSemaphoreCreateInfo s = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO}; VKCHK(vkCreateSemaphore(V.dev, &s, NULL, &g_acq[i]));
             VkFenceCreateInfo f = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, VK_FENCE_CREATE_SIGNALED_BIT}; VKCHK(vkCreateFence(V.dev, &f, NULL, &g_pfence[i]));
@@ -1366,6 +1409,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         return 0;
     }
     uint64_t stall_fence = mono_ns();
+    present_cost_retire(k); // the existing slot wait already completed
     spatial_forget_fence(g_pfence[k]);
     uint64_t acquire_wait = optional ? dm_present_optional_wait(stall_fence, optional_deadline_ns, period) :
         dm_present_required_wait(vk_refresh_cycle_ns());
@@ -1396,6 +1440,11 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // recycle that semaphore after a recording failure without consuming it.
     if (vkBeginCommandBuffer(cb,&bi) != VK_SUCCESS) {
         g_present_failed=1; VKLOG("[RED] presentation command begin failed"); return 0;
+    }
+    int measure_cost=g_pres_cost_queries&&g_pres_cost.batch&&period>=0;
+    if(measure_cost){
+        vkCmdResetQueryPool(cb,g_pres_cost_queries,2*k,2);
+        vkCmdWriteTimestamp(cb,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,g_pres_cost_queries,2*k);
     }
     vk_img_barrier_all(cb);   // after everything submitted before on this queue
     spatial_prepare_present_target(cb, tgt, picture, g_sext);
@@ -1447,6 +1496,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         vkCmdEndRendering(cb);
         barrier(cb, g_simg[idx], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     } else barrier(cb, g_simg[idx], lay, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    if(measure_cost)vkCmdWriteTimestamp(cb,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,g_pres_cost_queries,2*k+1);
     if (vkEndCommandBuffer(cb) != VK_SUCCESS) {
         g_present_failed=1; VKLOG("[RED] presentation command end failed"); return 0;
     }
@@ -1476,6 +1526,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         return 0;
     }
     uint64_t stall_submit = mono_ns();
+    if(measure_cost)dm_present_gpu_submit(&g_pres_cost,k);
     g_pace_last_fence = g_pfence[k];
     if (vivid) g_spatial.image[SP_DISPLAY].last_use = g_pfence[k];
     if (src == g_spatial.image[SP_OUTPUT].texture.img)
@@ -1668,6 +1719,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         }
     }
     if (!swap_make()) return;
+    present_cost_collect();
     int raw[4] = {crop ? crop[0] : 0, crop ? crop[1] : 0,
         crop && crop[2] ? crop[2] : (int)im->w, crop && crop[3] ? crop[3] : (int)im->h};
     VkExtent2D picture = picture_extent(raw[2], raw[3]);
@@ -1700,6 +1752,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         if (source_reset) {
             dm_source_budget_clear(&g_source_budget);
             dm_recon_headroom_clear(&g_recon_headroom);
+            present_cost_reset();
             if (source_reset & DM_RECON_SOURCE_PAUSE) {
                 // Resume the cadence, not the old future deadline or HUD span.
                 g_pace_target = g_pace_ideal = 0;
@@ -1876,6 +1929,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     int accepted_generated = 0;
     const char *optional_reason = NULL;
     uint64_t optional_deadline = dm_present_optional_deadline(source_ns, hold, (unsigned)ng);
+    present_cost_begin(ticket);
     for (int g = 0; g < ng; g++) {
         if (!present_one(NULL, gen[g], generated_rect, picture, 0, hold, 0, 0,
                          optional_deadline, &optional_reason, source_dependency)) break;
@@ -1923,6 +1977,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         double external=dm_source_budget_guest_external(&g_source_budget,candidates[i],&epoch);
         if(isfinite(external))vk_guest_flow_external_cost(candidates[i],epoch,external);
     }
+    present_cost_close(ticket);
     // The governor joins the retired FG serial's own source ticket with
     // completed replay and separately submitted reconstruction timing.
     dm_fg_shadow_present(accepted_real,accepted_generated,ticket,fg_workload);

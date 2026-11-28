@@ -34,7 +34,7 @@ static inline unsigned dm_guest_flow_cost_observe(dm_guest_flow_costs *q,dm_flow
             // The measured pass is inside replay. Remove it exactly once to
             // compute its replacement allowance, then charge external work.
             double period=f->cadence_us/1000.0;
-            double left=period-(total-r->ms)-f->external_ms-1.;
+            double left=period-(total-r->ms)-f->external_ms-(f->display_known?f->display_ms:1.);
             double limit=period*.4;
             allowance=(float)(left<=.001?.001:left<limit?left:limit);
             known=1;break;
