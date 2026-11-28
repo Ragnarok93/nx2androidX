@@ -207,6 +207,6 @@ int main(void){
 '''
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)/'case.c';p.write_text(src);exe=p.with_suffix('')
-            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'nxnative/dm/android'),str(p),'-o',str(exe)],check=True)
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'nxnative/dm/android'),str(p),'-lm','-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,cwd=d)
 if __name__=='__main__':unittest.main()
