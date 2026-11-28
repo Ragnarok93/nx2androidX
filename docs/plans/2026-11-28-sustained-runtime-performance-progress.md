@@ -352,3 +352,14 @@ Parent `97e7a678a3d9077475ab70af77c4f7b58818e9c7`. Repeated stage_set calls scan
 ## M7b integration fixture repair
 
 Actions 46199154216: host/SPIR-V and real Vulkan passed; full suite failed with two extraction fixture compile errors (931 tests, 9 skipped). DMSV reader now extracts the reflection enums along with its existing runtime types and resolves the shared descriptor-traits header from the Android include directory. Readback harness uses the production reflection definitions and includes the cached classification state. Existing assertions preserved; no production changes. Prior M8c.2 signed build 46198922689 succeeded. Full combined CI required.
+
+
+## Final integration: repeatable retained-source capture assessment
+
+Parent `d08eb6ef5152d1f1f031ad2469d2c6555061b142`. Add `python devtools/trace_runtime.py <diagnostics.zip>` for read-only per-capture and workload summaries, without joining unrelated capture directories. Source cadence uses consecutive tickets, same workload and lifecycle; long same-workload stalls are retained. Queue intervals, accepted outputs and GSR2 residency are separate from GPU completion and actual WSI display. Missing columns remain unknown. No runtime or shader ABI changes.
+
+Local `cd /tmp/ffr-accept && python -m unittest discover -s tests -v`: 5/5 passed. Local baseline archive nx2android-render-diagnostics-20261128-022733.zip: runtime 14e5c262, 4096 retained rows, 4083 comparable source intervals, median 18.337383 ms, p95 34.773242 ms, 16 intervals >=50 ms, 13/310 GSR2 requests active, 3402 generated outputs accepted. Queue timing unavailable in this older archive. Overwritten rows 15195: these retained rows cannot establish the absence of earlier long stalls. Local tested blobs 246bab16 and 916153e0. No game data or diagnostic archive committed.
+
+### Physical acceptance (not passed yet)
+
+Use the latest fully successful signed APK, runtime upgrade existing FFR data, verify build identity in exported capture. Internal scaling Off, same driver and output configuration as baseline. Run comparable continuous gameplay at 60 base FPS with fixed 2x FG and then adaptive flow; test handheld and docked separately. Capture before any menu intervention, then a menu transition if degradation occurs. Record GSR2 residency and refusal reason, real source cadence and queue age, long stalls, FG recovery, memory/thermal limits and visual correctness. Compare only equivalent workloads; run a separate Adreno compatibility check. Do not infer performance or hardware acceptance from CI alone. Retain safe fallback/pressure limits; further GPU barrier changes require measured evidence.
