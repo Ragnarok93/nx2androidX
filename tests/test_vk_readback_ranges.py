@@ -13,7 +13,7 @@ class ReadbackRanges(unittest.TestCase):
         core = (dm/'gfx_vk_core.c').read_text()
         exec_src = (dm/'gfx_vk_exec.c').read_text()
         header = (dm/'gfx_vk.h').read_text()
-        enums = '\n'.join(line for line in header.splitlines() if line.startswith(('enum { RK_SUPPORT', 'enum { RD_UBO')))
+        enums = header[header.index('enum { RK_SUPPORT,'):header.index('typedef struct {\n    uint64_t key; int stage;')]
         controls = '\n'.join(line for line in core.splitlines() if line.startswith(('int vk_readback_ranges(', 'void vk_readback_unknown(')))
         start = core.index('static void sub_gpu_wrote(uint64_t a, uint64_t n) {')
         ranges = core[start:core.index('\n}\n', start)+3]
@@ -33,8 +33,7 @@ ENUMS
 enum { GW_SUB=64 };
 typedef struct { struct { uint64_t lo,hi; } gw[64]; int ngw,readback_ranges; } vksub_t;
 static vksub_t g_slot[2]; static int g_cur=-1;
-typedef struct { int kind,desc; } binding;
-typedef struct { int nbind; binding b[2]; } vkshader_t;
+typedef struct { int nbind; dmsv_bind b[2]; unsigned desc_traits; } vkshader_t;
 CONTROLS
 RANGES
 static void observe(vkshader_t *s) {
@@ -72,5 +71,5 @@ int main(void) {
         with tempfile.TemporaryDirectory(prefix='nx2a-readback-ranges-') as tmp:
             c, exe = Path(tmp)/'check.c', Path(tmp)/'check'
             c.write_text(harness)
-            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], check=True)
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I', str(dm), str(c), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True, timeout=15)

@@ -204,7 +204,7 @@ class HostReader(unittest.TestCase):   # native bundle reader and vk_shader_q th
         lookup_start = src.index('static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {')
         lookup = src[lookup_start:src.index("    // SPIR-V with the stage's set", lookup_start)]
         header = (REPO / 'nxnative/dm/android/gfx_vk.h').read_text(encoding='utf-8')
-        types = header[header.index('typedef struct __attribute__((packed))'):header.index('} vkshader_t;') + len('} vkshader_t;')]
+        types = header[header.index('enum { RK_SUPPORT,'):header.index('} vkshader_t;') + len('} vkshader_t;')]
         set_start = src.index('static int set_of(')
         set_of = src[set_start:src.index('\n', set_start)]
         harness = r'''
@@ -265,7 +265,7 @@ int main(int argc, char **argv) {   // each shader: key, stage, words, FNV-1a 64
         (cls.d / 'h.c').write_text(harness, encoding='utf-8'); z = REPO / 'nxnative/dm/third_party/zstd'
         # -Wno-misleading-indentation: gcc (Linux, MinGW) flags the engine's dense `else ...; if (...) ...;` one-liners, clang does not
         subprocess.run(['cc', '-O1', '-std=gnu11', '-Wall', '-Werror', '-Wno-misleading-indentation', '-Wno-unused-function',
-                        '-I', str(z), '-I', str(REPO / 'nxnative/dm/gfx/nvn'), '-c', str(cls.d / 'h.c'), '-o', str(cls.d / 'h.o')], check=True)
+                        '-I', str(z), '-I', str(REPO / 'nxnative/dm/gfx/nvn'), '-I', str(REPO / 'nxnative/dm/android'), '-c', str(cls.d / 'h.c'), '-o', str(cls.d / 'h.o')], check=True)
         subprocess.run(['cc', '-O1', '-w', '-fvisibility=hidden', '-DZSTDLIB_VISIBLE=', '-DZSTDERRORLIB_VISIBLE=', '-c', str(z / 'zstddeclib.c'), '-o', str(cls.d / 'z.o')], check=True)
         subprocess.run(['cc', str(cls.d / 'h.o'), str(cls.d / 'z.o'), '-o', str(cls.d / 'h')], check=True)
 
