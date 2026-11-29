@@ -1,5 +1,6 @@
 """Program identity must remain distinct from the application family."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -57,6 +58,90 @@ class ProgramInventory(unittest.TestCase):
                     base + 'program malformed\n', base + '[RED] missing program\n'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 programs.parse_inventory(bad, APP)
+
+
+class ProgramExtraction(unittest.TestCase):
+    def setUp(self):
+        self.selection = programs.select_program(programs.parse_inventory(
+            row(0, APP, 'base') + row(0, APP + 1, 'base') +
+            row(131072, APP, 'patched') + row(131072, APP + 1, 'base-only'), APP),
+            131072, APP + 1)
+        self.launcher = programs.ProgramSelection(APP, APP, 131072, 'patched')
+
+    def test_commands_preserve_explicit_program_and_source_roles(self):
+        self.assertTrue(callable(getattr(programs, 'extraction_args', None)))
+        self.assertEqual(programs.inventory_args('nx', 'keys', 'base', 'update'),
+                         ['nx', 'keys', '--program-meta', 'base', 'update'])
+        self.assertEqual(programs.inventory_args('nx', 'keys', 'merged', merged=True),
+                         ['nx', 'keys', '--program-meta', 'merged'])
+        self.assertEqual(programs.inventory_args('nx', 'keys', 'base'),
+                         ['nx', 'keys', '--program-meta', 'base', '-'])
+        tail = ['--version', '131072', '--program', f'{APP+1:016X}']
+        self.assertEqual(programs.extraction_args('nx', 'keys', 'base', 'update', 'out', self.selection),
+                         ['nx', 'keys', '--program-extract', 'base', 'update', 'out'] + tail)
+        self.assertEqual(programs.extraction_args('nx', 'keys', 'merged', None, 'out', self.selection,
+                                                  merged=True, cmp_dir='compare'),
+                         ['nx', 'keys', '--merged', 'merged', 'out', 'compare'] + tail)
+        for selection, base, update, merged in (
+            (self.selection, 'base', None, False),
+            (self.selection, 'base', 'base', False),
+            (self.selection, 'base', 'update', True),
+            (programs.ProgramSelection(APP, APP+2, 131072, 'update-only'), 'base', 'update', False),
+            (programs.ProgramSelection(APP, APP+256, 131072, 'base-only'), 'base', 'update', False),
+        ):
+            with self.subTest(selection=selection, update=update, merged=merged), self.assertRaises(ValueError):
+                programs.extraction_args('nx', 'keys', base, update, 'out', selection, merged=merged)
+
+    def test_cache_identity_distinguishes_program_version_and_inputs(self):
+        self.assertTrue(callable(getattr(programs, 'cache_identity', None)))
+        base, update, extractor = 'a'*64, 'b'*64, 'c'*64
+        key = programs.cache_identity(self.selection, base, update, extractor)
+        self.assertEqual(len(key), 64)
+        self.assertEqual(key, programs.cache_identity(self.selection, base.upper(), update, extractor))
+        variants = [
+            programs.cache_identity(self.launcher, base, update, extractor),
+            programs.cache_identity(programs.ProgramSelection(APP, APP+1, 196608, 'base-only'), base, update, extractor),
+            programs.cache_identity(self.selection, update, base, extractor),
+            programs.cache_identity(self.selection, base, 'd'*64, extractor),
+            programs.cache_identity(self.selection, base, update, 'd'*64),
+            programs.cache_identity(self.selection, base, None, extractor, merged=True),
+        ]
+        self.assertEqual(len(set([key] + variants)), 7)
+        self.assertNotEqual(programs.cache_dir(Path('work'), self.selection),
+                            programs.cache_dir(Path('work'), self.launcher))
+        self.assertEqual(programs.cache_dir(Path('work'), self.selection),
+                         Path('work/programs') / f'{APP:016X}' / f'{APP+1:016X}' / 'v131072')
+        for invalid in ('', 'a'*63, 'z'*64, None):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                programs.cache_identity(self.selection, invalid, update, extractor)
+
+    def test_receipt_rejects_wrong_or_ambiguous_extraction(self):
+        self.assertTrue(callable(getattr(programs, 'verify_receipt', None)))
+        receipt = f'selected program {APP+1:016X} content version v131072\ntitle {APP+1:016x}\n'
+        programs.verify_receipt(receipt, self.selection)
+        launcher_receipt = f'selected program {APP:016X} content version v131072\ntitle {APP:016x}, update {APP:016x}\n'
+        programs.verify_receipt(launcher_receipt, self.launcher)
+        for bad in ('', receipt + receipt, receipt.replace('131072', '65536'),
+                    receipt.replace(f'title {APP+1:016x}', f'title {APP:016x}'),
+                    receipt.replace(f'title {APP+1:016x}', f'title {APP+1:016x}, update {APP:016x}'),
+                    launcher_receipt, receipt + '[RED] invalid content\n'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                programs.verify_receipt(bad, self.selection)
+        with self.assertRaises(ValueError):
+            programs.verify_receipt(launcher_receipt.split(', update')[0], self.launcher)
+
+    def test_source_digest_streams_exact_bytes(self):
+        self.assertTrue(callable(getattr(programs, 'source_digest', None)))
+        import hashlib
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.nsp'
+            data = b'fixture' * (2**18)
+            path.write_bytes(data)
+            self.assertEqual(programs.source_digest(path), hashlib.sha256(data).hexdigest())
+            with path.open('r+b') as stream:
+                stream.seek(2**20)
+                stream.write(b'changed')
+            self.assertNotEqual(programs.source_digest(path), hashlib.sha256(data).hexdigest())
 
 
 if __name__ == '__main__':

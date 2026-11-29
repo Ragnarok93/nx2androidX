@@ -4,6 +4,10 @@ The extractor supplies verified metadata/header rows. These records describe
 presence, not proof that a program's executable or RomFS can be extracted.
 """
 from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
 import re
 
 
@@ -69,3 +73,110 @@ def select_program(inventory, version, program):
     if selected.source == 'update-only':
         raise ValueError('update-only program needs verified self-contained sections')
     return selected
+
+
+def _validate_selection(selection):
+    if (not 0 < selection.application <= 0xffffffffffffffff or
+            selection.application & 0xfff or
+            not 0 <= selection.index <= 255 or
+            not 0 <= selection.version <= 0xffffffff):
+        raise ValueError('invalid program selection identity')
+    if selection.source == 'update-only':
+        raise ValueError('update-only program needs verified self-contained sections')
+    if selection.source not in ('base', 'patched', 'base-only') or (
+            (selection.version == 0) != (selection.source == 'base')):
+        raise ValueError('invalid program selection version/source')
+
+
+def _validate_sources(selection, base, update, merged):
+    if base is None or base == '-':
+        raise ValueError('base source required')
+    if merged and update is not None:
+        raise ValueError('merged selection must not have a separate update source')
+    if update == '-':
+        raise ValueError('use None for an absent update source')
+    if selection is not None:
+        _validate_selection(selection)
+        if selection.version and not merged and update is None:
+            raise ValueError('nonzero content version requires an update source')
+
+
+def inventory_args(nx, keys, base, update=None, *, merged=False):
+    """Build an explicit native inventory request, not the legacy auto-pick path."""
+    _validate_sources(None, base, update, merged)
+    if update is not None and Path(base).resolve() == Path(update).resolve():
+        raise ValueError('base and separate update must be distinct sources')
+    return [nx, keys, '--program-meta', base] + ([] if merged else [update if update is not None else '-'])
+
+
+def extraction_args(nx, keys, base, update, out, selection, *, merged=False, cmp_dir=None):
+    """Use the exact selection for extraction, manifest or verification calls."""
+    _validate_sources(selection, base, update, merged)
+    if update is not None and Path(base).resolve() == Path(update).resolve():
+        raise ValueError('base and separate update must be distinct sources')
+    prefix = ([nx, keys, '--merged', base, out] if merged else
+              [nx, keys, '--program-extract', base, update if update is not None else '-', out])
+    return prefix + ([cmp_dir] if cmp_dir is not None else []) + [
+        '--version', str(selection.version), '--program', f'{selection.program:016X}']
+
+
+def cache_dir(root, selection):
+    """New namespace; never adopt an application-only legacy extraction."""
+    _validate_selection(selection)
+    return Path(root) / 'programs' / f'{selection.application:016X}' / f'{selection.program:016X}' / f'v{selection.version}'
+
+
+def source_digest(path):
+    """Hash exact bytes in bounded memory; callers may reuse within one operation.
+
+    Reject observable changes during the read. A digest is not a substitute for
+    the extractor's CNMT, section integrity and executable build-ID checks.
+    """
+    def identity(st):
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        before = identity(os.fstat(stream.fileno()))
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+        if before != identity(os.fstat(stream.fileno())) or before != identity(Path(path).stat()):
+            raise ValueError('source changed while computing its digest')
+    return digest.hexdigest()
+
+
+def cache_identity(selection, base_digest, update_digest, extractor_digest, *, merged=False):
+    """Content-addressed receipt key; digests must describe the actual inputs.
+
+    No stat-only legacy key or version-only stamp can match this schema.
+    Callers must verify output and successful extraction before publishing it.
+    """
+    _validate_sources(selection, base_digest, update_digest, merged)
+    def checked(value):
+        if not isinstance(value, str) or not re.fullmatch(r'[0-9a-fA-F]{64}', value):
+            raise ValueError('expected SHA-256 content digest')
+        return value.lower()
+    fields = ['program-extract-v1', selection.application, selection.program,
+              selection.version, selection.source, 'merged' if merged else 'separate',
+              checked(base_digest), checked(update_digest) if update_digest is not None else None,
+              checked(extractor_digest)]
+    return hashlib.sha256(json.dumps(fields, separators=(',', ':')).encode('ascii')).hexdigest()
+
+
+def verify_receipt(output, selection):
+    """Validate identity after a successful native exit, before publishing output.
+
+    The identity receipt alone does not establish successful extraction, shader
+    compatibility, full filesystem integrity or executable build IDs.
+    """
+    _validate_selection(selection)
+    lines = output.splitlines()
+    if any(line.startswith('[RED]') for line in lines):
+        raise ValueError('extractor reported an error')
+    selected = [line for line in lines if line.startswith('selected program ')]
+    expected = f'selected program {selection.program:016X} content version v{selection.version}'
+    titles = [line for line in lines if line.startswith('title ')]
+    title = f'title {selection.program:016x}'
+    if selection.source == 'patched':
+        title += f', update {selection.program:016x}'
+    if selected != [expected] or titles != [title]:
+        raise ValueError('missing, ambiguous or mismatched program extraction receipt')
