@@ -556,7 +556,9 @@ static void teardown(void) {
     memset(&F.cold,0,sizeof F.cold);
     F.cold_init=0;
     if (!F.chain && !F.out[0]) return;
-    pthread_mutex_lock(V.qmu); vk.vkQueueWaitIdle(V.q); pthread_mutex_unlock(V.qmu);
+    pthread_mutex_lock(V.qmu); VkResult idle=vk.vkQueueWaitIdle(V.q); pthread_mutex_unlock(V.qmu);
+    if (idle==VK_SUCCESS)
+        for (unsigned i=0;i<NFG;i++) if (F.fr[i].pending) vk_fg_fence_retired(F.fr[i].fence);
     lsfg_graph_owner_clear_idle(&F.graph); // private GPU users and shared outputs retired
     lsfg_chain_free(F.chain); F.chain = NULL;
     F.auto_applied=0;

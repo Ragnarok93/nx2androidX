@@ -92,6 +92,15 @@ static int g_present_failed;
 // Acquire semaphores belong to submission slots. Present wait semaphores
 // belong to swapchain images: reacquisition proves the old present wait
 // has completed, while the graphics submission fence alone does not.
+#include "gfx_vk_native_present.h"
+static vk_native_present_consumers g_native_consumers;
+static void present_native_collect(void) {
+    for (unsigned i=0;i<VK_NATIVE_PRESENT_CONSUMERS;i++) {
+        VkFence fence=g_native_consumers.slots[i].fence;
+        if (fence && vkWaitForFences(V.dev,1,&fence,VK_TRUE,0)==VK_SUCCESS)
+            vk_native_present_retire(&g_native_consumers,fence);
+    }
+}
 static VkSemaphore g_acq[8], g_done_sem[8]; static VkFence g_pfence[8]; static VkCommandPool g_ppool; static VkCommandBuffer g_pcb[8]; static uint32_t g_pi;
 #ifdef __ANDROID__
 static struct { uint64_t ticket; uint32_t id; } g_trace_outputs[8];
@@ -225,7 +234,7 @@ static void swap_destroy(void) {
     present_time_reset();
     present_cost_reset(); // old swapchain batches cannot describe new geometry
     if (g_swap) {
-        present_wait_idle(); ov_fb_drop();
+        present_wait_idle(); present_native_collect(); ov_fb_drop();
         for (uint32_t i = 0; i < g_nsimg; i++) {
             if (g_sview[i]) vkDestroyImageView(V.dev, g_sview[i], NULL);
             if (g_done_sem[i]) vkDestroySemaphore(V.dev, g_done_sem[i], NULL);
@@ -1497,6 +1506,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     g_trace_outputs[k].ticket = 0;
 #endif
     spatial_forget_fence(g_pfence[k]);
+    vk_native_present_retire(&g_native_consumers,g_pfence[k]);
     uint64_t acquire_wait = optional ? dm_present_optional_wait(stall_fence, optional_deadline_ns, period) :
         dm_present_required_wait(vk_refresh_cycle_ns());
     if (optional && !acquire_wait) { *optional_reason = "generated deadline"; return 0; }
@@ -1641,6 +1651,10 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         VKRED_ONCE(91, "present submit failed");
         return 0;
     }
+    // A successful queue submission owns the source even if WSI rejects it.
+    if (im && src==im->img &&
+        !vk_native_present_submit(&g_native_consumers,g_pfence[k],im->present_backing))
+        die("[vk] native presentation consumer fence invariant");
     uint64_t stall_submit = mono_ns();
     if (dependency_timed)
         remaining_ns = pace_dependencies_remaining(dependency, source_dependency, g_pfence[k]);
@@ -1799,10 +1813,13 @@ static vk_reconstruction_input take_physical_offer(const vkimg_t *im, uint64_t t
 }
 
 static pthread_mutex_t g_present_mu = PTHREAD_MUTEX_INITIALIZER;   // the swapchain against the window going away (vk_window_lost, on the main thread)
+static void present_drop_last(void);
 void vk_window_lost(void) {
     pthread_mutex_lock(&g_present_mu);
     swap_destroy();
     spatial_drop_images();
+    present_native_collect();
+    present_drop_last();
     g_win = NULL;
     pthread_mutex_unlock(&g_present_mu);
 }
@@ -1811,7 +1828,8 @@ void vk_window_lost(void) {
 // its ticket (mtl_present_wait), and the blit's submission comes after the frame's own on the one queue. DM_VK_SYNC_PRESENT=1 presents on the game thread.
 #define PQ_N 4
 static struct {
-    vkimg_t *im;
+    vkimg_t *im; // external GL image only in queued storage
+    vkimg_t native; // immutable native source metadata and transferred lease
     int crop[4], has_crop, docked, flip_y;
     unsigned replay_flags;
     uint64_t n, source_ns, lifecycle_epoch;
@@ -1819,6 +1837,12 @@ static struct {
     dm_present_queue_trace trace;
     vk_reconstruction_input physical;
 } g_pq[PQ_N];
+// Protected by g_present_mu, including window destruction.
+static typeof(g_pq[0]) g_last_present;
+static void present_drop_last(void) {
+    vk_rs_variant_destroy(g_last_present.native.present_backing);
+    memset(&g_last_present,0,sizeof g_last_present);
+}
 static uint64_t g_pq_head, g_pq_tail, g_pq_done;   // queued [tail, head), presents up to ticket g_pq_done are blitted
 static pthread_mutex_t g_pq_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_pq_cv;
@@ -1840,6 +1864,7 @@ void dm_overlay_redraw(void) { present_queue_cv_ready(); atomic_store(&g_redraw,
 
 void vk_fg_fence_retired(VkFence fence) {
     spatial_forget_fence(fence);
+    vk_native_present_retire(&g_native_consumers,fence);
 }
 
 static int reconstruction_pressure(dm_flow_cadence cadence, uint64_t ticket) {
@@ -2032,6 +2057,9 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     int integrated=(replay_flags&SP_REPLAY_TEMPORAL)!=0;
     int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence);
     vk_quality_recovery_fg_busy(dm_fg_quality_busy());
+    if (fg_fence && fg_source &&
+        !vk_native_present_submit(&g_native_consumers,fg_fence,fg_source->present_backing))
+        die("[vk] native FG consumer fence invariant");
     if (real_image && fg_fence) real_image->last_use = fg_fence;
     atomic_store(&g_fg_out_ns, out_period > 0 ? (uint64_t)(out_period * 1e9) : 0);
     atomic_store(&g_fg_images, ng > 0 ? ng + 1 : 1);
@@ -2165,22 +2193,25 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
 
 static void *present_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk present"); crash_thread_init();
-    typeof(g_pq[0]) last = {0};
     for (;;) {
         pthread_mutex_lock(&g_pq_mu);
         while (g_pq_tail == g_pq_head && !atomic_load(&g_redraw)) pthread_cond_wait(&g_pq_cv, &g_pq_mu);
         if (g_pq_tail == g_pq_head) {   // a redraw, no new frame
             atomic_store(&g_redraw, 0);
             pthread_mutex_unlock(&g_pq_mu);
-            if (last.im) {
-                pthread_mutex_lock(&g_present_mu);
-                present_window(last.im, last.has_crop ? last.crop : NULL, -1, last.n, 1,
-                               last.source_ns, last.docked, last.flip_y, last.replay_flags, last.lifecycle_epoch, NULL);
-                pthread_mutex_unlock(&g_present_mu);
-            }
+            pthread_mutex_lock(&g_present_mu);
+            typeof(g_pq[0]) *last=&g_last_present;
+            if (last->im)
+                present_window(last->im, last->has_crop ? last->crop : NULL, -1, last->n, 1,
+                               last->source_ns, last->docked, last->flip_y, last->replay_flags, last->lifecycle_epoch, NULL);
+            pthread_mutex_unlock(&g_present_mu);
             continue;
         }
         typeof(g_pq[0]) e = g_pq[g_pq_tail % PQ_N];
+        if (e.native.present_backing) e.im=&e.native;
+        // Ownership moved to this local entry, not the ring slot.
+        g_pq[g_pq_tail % PQ_N].native.present_backing=NULL;
+        g_pq[g_pq_tail % PQ_N].physical.backing=NULL;
         if (e.trace.source_ns) {
             e.trace.dequeue_ns = mono_ns();
             e.trace.dequeue_occupied = (unsigned)(g_pq_head - g_pq_tail);
@@ -2195,8 +2226,13 @@ static void *present_thread(void *arg) {
                 // Only a real output can consume the redraw request. A
                 // dropped pre-hold ticket must leave it for the idle worker.
                 atomic_exchange(&g_redraw, 0);
-                last = e;
-                last.physical.backing = NULL;
+                present_drop_last();
+                g_last_present = e;
+                g_last_present.physical.backing = NULL;
+                if (e.native.present_backing) {
+                    vk_native_present_retain(e.native.present_backing);
+                    g_last_present.im=&g_last_present.native;
+                }
                 if (e.trace.source_ns) e.trace.work_begin_ns = mono_ns();
                 present_window(e.im, e.has_crop ? e.crop : NULL, e.period, e.n, 0,
                                e.source_ns, e.docked, e.flip_y, e.replay_flags, e.lifecycle_epoch,
@@ -2206,6 +2242,7 @@ static void *present_thread(void *arg) {
             pthread_mutex_unlock(&g_present_mu);
         }
         vk_rs_variant_destroy(e.physical.backing);
+        vk_rs_variant_destroy(e.native.present_backing);
         pthread_mutex_lock(&g_pq_mu);
         g_pq_tail++; g_pq_done = e.n;
         if (e.trace.source_ns) e.trace.retire_ns = mono_ns();
@@ -2263,6 +2300,7 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
             pthread_mutex_unlock(&g_present_mu);
         }
         if (physical) vk_rs_variant_destroy(physical->backing);
+        if (im) vk_rs_variant_destroy(im->present_backing);
         pthread_mutex_lock(&g_pq_mu);
         if (g_pq_tail == g_pq_head) {
             g_pq_done = n;
@@ -2278,11 +2316,22 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
         if (trace.source_ns) vk_capture_scale_queue(n, trace);
         return n;
     }
+    if (!front && im && im->present_backing) {
+        vk_rs_variant_destroy(im->present_backing);
+        im=NULL;
+    }
     pthread_mutex_lock(&g_pq_mu);
     while (g_pq_head - g_pq_tail >= PQ_N) pthread_cond_wait(&g_pq_cv, &g_pq_mu);   // never more than PQ_N frames behind
     // With an existing worker, even a detached/no-image ticket must
     // retire in FIFO order behind the previous source's consumers.
-    typeof(g_pq[0]) *e = &g_pq[g_pq_head % PQ_N]; e->im = front ? im : NULL; e->n = n; e->period = period; e->has_crop = crop != NULL; if (crop) memcpy(e->crop, crop, sizeof e->crop);
+    typeof(g_pq[0]) *e = &g_pq[g_pq_head % PQ_N];
+    e->native=(vkimg_t){0};
+    e->im=front ? im : NULL;
+    if (e->im && im->present_backing) {
+        e->native=*im;
+        e->im=NULL; // never retain a pointer into the producer's stack
+    }
+    e->n = n; e->period = period; e->has_crop = crop != NULL; if (crop) memcpy(e->crop, crop, sizeof e->crop);
     e->source_ns = source_ns; e->docked = docked; e->flip_y = flip_y;
     e->lifecycle_epoch = lifecycle_epoch;
     e->replay_flags = replay_flags;
@@ -2408,13 +2457,23 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     if (im->layout != VK_IMAGE_LAYOUT_GENERAL) { undrawn++; return present_enqueue(NULL, NULL, n, period, 0, NULL); }   // never drawn into: nothing to show yet
     shown++;
     if (shot_wanted(n)) shot(im, n);
+    // Replay owns the wrapper here. Adopt the exact allocation and copy
+    // presentation metadata before cache sweep or queue backpressure.
+    vk_rs_variant *lease=vk_present_backing_acquire(im);
+    if (!lease) {
+        static uint64_t rejected;
+        uint64_t count=++rejected;
+        if (count<=4 || !(count&(count-1))) VKLOG("[RED] native present backing unavailable (%llu)",(unsigned long long)count);
+        return present_enqueue(NULL,NULL,n,period,0,input);
+    }
+    vkimg_t snapshot=vk_native_present_snapshot(im,lease);
     unsigned replay_flags = vk_guest_reconstruction_flags();
     { void vk_pass_frame(void); vk_pass_frame(); void vk_tex_sweep(void); vk_tex_sweep(); }
     if (n % 1800 == 0) {   // every ~30 s: the pipeline cache to disk on a thread of its own (an Android app can be killed without any exit path)
         void vk_pipeline_cache_save(void); pthread_t th; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
         pthread_create(&th, &a, (void *(*)(void *))(void *)vk_pipeline_cache_save, NULL); pthread_attr_destroy(&a);
     }
-    uint64_t ticket=present_enqueue(im, crop, n, period, replay_flags, input);
+    uint64_t ticket=present_enqueue(&snapshot, crop, n, period, replay_flags, input);
     vk_rs_publish_source_frame(n);
     return ticket;
 }

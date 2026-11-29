@@ -1139,7 +1139,16 @@ select_backend:;
             VKLOG("[upscale] real frame %llu physical %ux%u, logical %ux%u, output %ux%u%s",
                   (unsigned long long)ticket, iw, ih, physical->logical.width, physical->logical.height,
                   w, h, stage_needed ? " (physical-size staging)" : "");
-    } else src->layout = VK_IMAGE_LAYOUT_GENERAL;
+    } else {
+        src->layout = VK_IMAGE_LAYOUT_GENERAL;
+#ifndef SPATIAL_HOST_PROBE
+        if (src->present_backing) {
+            vk_native_present_retain(src->present_backing);
+            g_spatial.source[slot]=src->present_backing;
+            g_spatial.live_sources|=1u<<slot;
+        }
+#endif
+    }
     if (stage_needed) stage->last_use = fence;
     if (rcas || (post && !direct_post)) intermediate->last_use = fence;
     output->last_use = fence;
