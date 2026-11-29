@@ -16,7 +16,7 @@ class PoolReuseEviction(unittest.TestCase):
         fence_end = src.index('\n}', fence) + 2
         self.assertIn('slab_give(p.slab, p.slot, pool_retire_fence())', src)
         start = src.index('static int zcf_take(')
-        end = src.index('\n}', src.index('static int zcf_put(')) + 2
+        end = src.index('\n}', src.index('static void zcf_trim_to(')) + 2
         harness = r'''
 #include <assert.h>
 #include <pthread.h>
@@ -27,6 +27,7 @@ class PoolReuseEviction(unittest.TestCase):
 #include "gfx_vk_pool_observation.h"
 #include "gfx_vk_retire_queue.h"
 #define VK_NULL_HANDLE 0
+#define VKLOG(...) ((void)0)
 typedef int AHardwareBuffer, VkBuffer, VkDeviceMemory;
 typedef struct {AHardwareBuffer *ahb; VkBuffer buf; VkDeviceMemory mem; uint64_t size,fence;} zcfree_t;
 typedef struct { zcfree_t entry; int charged; } zcf_retired;
@@ -100,6 +101,22 @@ int main(void){
     g_df=(vk_retire_queue){0};done=0;
     assert(zcf_put(0,11,0,8));
     assert(g_zcf[0].fence==0 && zcf_take(8,&out) && out.buf==11);
+    // Pressure trim transfers completed entries and retains busy backing.
+    g_nzcf=2;g_zcf_bytes=24;done=21;
+    g_zcf[0]=(zcfree_t){0,1,0,8,20};
+    g_zcf[1]=(zcfree_t){0,2,0,16,22};
+    atomic_store(&g_zcf_budget,0);
+    zcf_trim_to(0);
+    assert(freed==1 && queued==2 && waiting.buf==1 && g_nzcf==1 && g_zcf_bytes==16);
+    assert(g_zcf_pending_bytes==8 && g_zcf_pending_count==1);
+    zcf_trim_to(0);assert(queued==2);
+    r=malloc(sizeof *r);assert(r);*r=(zcf_retired){waiting,1};zcf_destroy_retired(r);
+    assert(freed==2 && !g_zcf_pending_bytes && !g_zcf_pending_count);
+    done=22;zcf_trim_to(0);
+    assert(queued==3 && waiting.buf==2 && !g_nzcf && !g_zcf_bytes);
+    assert(g_zcf_pending_bytes==16 && g_zcf_pending_count==1);
+    r=malloc(sizeof *r);assert(r);*r=(zcf_retired){waiting,1};zcf_destroy_retired(r);
+    assert(freed==3 && !g_zcf_pending_bytes && !g_zcf_pending_count);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:

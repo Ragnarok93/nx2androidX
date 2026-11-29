@@ -42,8 +42,11 @@ int main(void) {
         trim = text[text.index("static void zcf_trim_to("):text.index("static void *zcf_pressure_main(")]
         self.assertIn("vk_fence_done()", trim)
         self.assertIn("if (g_zcf[i].fence > done)", trim)
+        self.assertLess(trim.index("g_zcf_pending_bytes += g_zcf[i].size"),
+                        trim.index("pthread_mutex_unlock(&g_zcf_mu)"))
         self.assertLess(trim.index("pthread_mutex_unlock(&g_zcf_mu)"),
-                        trim.index("zcf_free_now(&old[i])"))
+                        trim.index("zcf_defer_free(&old[i],1)"))
+        self.assertNotIn("zcf_free_now(", trim)
         self.assertIn("zcf_pressure_start();", text)
         self.assertIn("DM_VK_POOL_PRESSURE_TRIM", text)
         monitor = text[text.index("static void *zcf_pressure_main("):]

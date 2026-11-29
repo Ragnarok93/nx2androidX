@@ -106,8 +106,19 @@ typedef struct slab_t { int fd; uint8_t *map; VkBuffer buf; uint64_t slot_bytes;
 typedef struct { AHardwareBuffer *ahb; VkBuffer buf; VkDeviceMemory mem; } zcfree_t;
 static int slab_take(uint64_t size, slab_t **out, uint32_t *slot) { (void)size; (void)out; (void)slot; return 0; }
 static void slab_give(slab_t *s, uint32_t i, uint64_t fence) { (void)s; (void)i; (void)fence; assert(0); }
-static int zcf_take(uint64_t size, zcfree_t *out) { (void)size; (void)out; return 0; }
-static void zcf_free_now(const zcfree_t *e) { (void)e; assert(0); }
+static int reuse, deferred;
+static AHardwareBuffer reused_ahb;
+static int zcf_take(uint64_t size, zcfree_t *out) {
+    if (!reuse) return 0;
+    assert(size == 64);
+    *out = (zcfree_t){&reused_ahb,(VkBuffer)(uintptr_t)3,(VkDeviceMemory)(uintptr_t)4};
+    return 1;
+}
+static void zcf_defer_free(const zcfree_t *e,int charged) {
+    assert(reuse && !charged && e->ahb == &reused_ahb &&
+           e->buf == (VkBuffer)(uintptr_t)3 && e->mem == (VkDeviceMemory)(uintptr_t)4);
+    deferred++;
+}
 static int nvn_dirty_quiet(const void *mem, size_t len) { (void)mem; (void)len; quiets++; return quiet_rc; }   // the tracker's answer before a buffer is taken
 static int swap_rc[4], nq; static size_t swap_done[4];   // answers for the next swaps (a queue), then fill as asked
 static int nvn_dirty_swap(void *mem, size_t len, int (*fill)(void *at, size_t n, size_t off, void *ctx), void *ctx, size_t *done) {
@@ -251,6 +262,13 @@ int main(void) {
     saved=messages; mem_diag_copyback(20000000,10000000,2,2097152); assert(messages==saved);
     clock_ns+=1000000000ull; mem_diag_copyback(20000000,10000000,2,2097152);
     assert(strstr(last,"mean total 14.00 ms, invalidate 6.40 ms (45.7%, 1.60 MiB), 5 submissions"));
+    // A failed placement of previously retained backing transfers ownership
+    // to the ordered worker; no direct driver destruction or second allocation.
+    reuse=1; failure=2; released=allocs=closed=destroyed=freed=0;
+    vkpool_t failed_reuse={0};
+    assert(pool_zero_copy(&failed_reuse,memory,64,0,NULL)==-1);
+    assert(deferred==1 && !released && !allocs && !closed && !destroyed && !freed);
+    assert(!failed_reuse.zero_copy && !failed_reuse.buf && !failed_reuse.left);
     return 0;
 }
 '''.replace('HELPERS', helpers).replace('FUNCTION', function)
