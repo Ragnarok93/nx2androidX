@@ -108,7 +108,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Risk: An older NSO or differently patched module misidentifies the object.
 - Phase II SHA pending. Blocker: matching rewritten main or verified same-build disassembly is absent. Registers and stack are available. Obtain the build ID and executable text at PC and LR-4. M1.2 remains independent.
 
-### [~] M1.2 — Audit source-side object ownership and apparent-success paths
+### [?] M1.2 — Audit source-side object ownership and apparent-success paths
 
 - Source: hle_nvn.c, gfx_vk_dq.c, gfx_vk_exec.c, gfx_vk_core.c, gfx_vk_present.c.
 - Dependencies: M0.1; can run alongside M1.1.
@@ -116,7 +116,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Existing sync, window, retirement and descriptor tests, targeted source extraction.
 - Acceptance: Each candidate mapped to ownership and caller contracts with source and trace evidence.
 - Risk: Producer retirement does not imply GPU or guest readback completion.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the exact async job publication commit (see journal). Host race RED/GREEN and sanitizer passed. Native, hardware and historical crash causality pending.
 
 ### [ ] M1.3 — Correct corroborated crash cause
 
@@ -322,7 +322,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Full unittest discover plus workflow jobs and mixed workload deterministic traces.
 - Acceptance: Separate host/native results recorded with exact commands/checkpoint; no unexplained regression.
 - Risk: Toolchain availability and workload parity.
-- Phase II SHA is the integrated trace/build receipt commit (see journal). Focused host passed. Full suite and exact CI in progress.
+- Phase II receipt/trace change `ed67b6be7320f93966dcc522cc223a217183fd26`; verify the subsequent async ownership code's exact run. Focused host passed. Full suite and exact CI in progress.
 
 ### [~] M9.2 — Verify signed APK and installed update compatibility
 
@@ -332,7 +332,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Actions artifact, apksigner and readelf; runtime upgrade regression.
 - Acceptance: Exact success run, artifact identity and matching loaded runtime; no tag/release required.
 - Risk: Builder and installed runtime SHA can diverge.
-- Phase II SHA is the integrated trace/build receipt commit (see journal). APK/ELF checks added to workflow. Wait for exact workflow and artifact receipt.
+- Phase II receipt/trace change `ed67b6be7320f93966dcc522cc223a217183fd26`; verify the subsequent async ownership code's exact run. APK/ELF checks added to workflow. Wait for exact workflow and artifact receipt.
 
 ### [!] M9.3 — Complete physical acceptance and matched before/after assessment
 

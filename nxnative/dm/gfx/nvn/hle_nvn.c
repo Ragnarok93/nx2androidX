@@ -1369,7 +1369,8 @@ __attribute__((weak)) void dm_perf_frame_use(dm_perf_work_sample work) { (void)w
 static uint64_t g_tl_enq, g_tl_start, g_tl_end, g_tl_wret, g_tl_sum[4], g_tl_n, g_tl_jobs, g_tl_lastjob;
 static nvn_job *g_jobs; static int g_njob, g_capjob;
 static uint64_t g_replaying;   // the job being replayed (nvn_replaying_job)
-static uint64_t g_job_enq, g_job_done, g_job_fence[JOB_RING];   // jobs queued and replayed so far; the commit fence each left (by job number)
+static _Atomic uint64_t g_job_enq;
+static uint64_t g_job_done, g_job_fence[JOB_RING];   // jobs queued and replayed so far; the commit fence each left (by job number)
 static pthread_mutex_t g_job_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_job_cv = PTHREAD_COND_INITIALIZER, g_jobdone_cv = PTHREAD_COND_INITIALIZER;
 static int nvn_async(void) { static int on = -1; if (on < 0) { const char *e = getenv("DM_NVN_ASYNC"); on = e && atoi(e); } return on; }
 static void submit_now(NVNqueue *q, int n, const NVNcommandHandle *h);
@@ -1388,6 +1389,10 @@ static void replay_complete_job(void) {
     memmove(g_jobs,g_jobs+1,sizeof *g_jobs*(size_t)--g_njob);
     g_job_done++;g_job_fence[g_job_done%JOB_RING]=mtl_last_fence();
     pthread_cond_broadcast(&g_jobdone_cv);pthread_mutex_unlock(&g_job_mu);
+}
+static void job_present_complete(const nvn_job *job, uint64_t id, uint64_t ticket) {
+    uint64_t expected = ASYNC_FENCE | id;
+    __atomic_compare_exchange_n(job->ticket,&expected,ticket,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
 }
 static void *replay_main(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "nvn replay"); dm_perf_replay_thread();
@@ -1454,7 +1459,7 @@ static void *replay_main(void *arg) {
             dm_perf_frame_use(j.perf_work);
 #endif
             uint64_t tk=mtl_present(j.tex,j.period,j.crop);
-            __atomic_store_n(j.ticket,tk,__ATOMIC_RELEASE);gfx_leave();uint64_t dt=now_ns()-t0;
+            job_present_complete(&j,g_job_done+1,tk);gfx_leave();uint64_t dt=now_ns()-t0;
             atomic_fetch_add(&g_nvn_ns,dt);atomic_store(&g_fs_replay_ns,fs_racc+dt);fs_racc=0;
         }
         replay_complete_job();
@@ -1462,13 +1467,19 @@ static void *replay_main(void *arg) {
     return NULL;
 }
 // For the backend's texture table (gfx_vk_tex.c mtl_reg_tex / vk_tex_by_id): the jobs queued so far, and the one being replayed (0: none, or no replay thread)
-uint64_t nvn_jobs_queued(void) { return nvn_async() ? __atomic_load_n(&g_job_enq, __ATOMIC_RELAXED) : 0; }
+uint64_t nvn_jobs_queued(void) { return nvn_async() ? atomic_load_explicit(&g_job_enq, memory_order_acquire) : 0; }
 uint64_t nvn_replaying_job(void) { return __atomic_load_n(&g_replaying, __ATOMIC_RELAXED); }
 static uint64_t job_push(nvn_job j) {   // → the job's number
     static pthread_once_t once = PTHREAD_ONCE_INIT; void replay_start(void); pthread_once(&once, replay_start);
     pthread_mutex_lock(&g_job_mu);
     if (g_njob == g_capjob) { g_capjob = g_capjob ? 2 * g_capjob : 64; g_jobs = realloc(g_jobs, sizeof *g_jobs * (size_t)g_capjob); }
-    j.t_enq = now_ns(); g_jobs[g_njob++] = j; uint64_t id = ++g_job_enq;
+    j.t_enq = now_ns();
+    g_jobs[g_njob++] = j;
+    uint64_t id = atomic_load_explicit(&g_job_enq,memory_order_relaxed)+1;
+    // Publish the sequence assigned under the queue lock before the
+    // replay worker can replace it with the backend presentation ticket.
+    if (j.kind == JOB_PRESENT) __atomic_store_n(j.ticket,ASYNC_FENCE|id,__ATOMIC_RELEASE);
+    atomic_store_explicit(&g_job_enq,id,memory_order_release);
     pthread_cond_signal(&g_job_cv); pthread_mutex_unlock(&g_job_mu);
     return id;
 }
@@ -1485,7 +1496,7 @@ static int job_wait(uint64_t id, uint64_t timeout_ns) {
     pthread_mutex_unlock(&g_job_mu); return 1;
 }
 // The fence a sync takes now: the last job queued, or the last commit when replay is synchronous
-static uint64_t nvn_fence_now(void) { return nvn_async() ? ASYNC_FENCE | g_job_enq : mtl_last_fence(); }
+static uint64_t nvn_fence_now(void) { return nvn_async() ? ASYNC_FENCE | nvn_jobs_queued() : mtl_last_fence(); }
 // mtl_wait for a fence nvn_fence_now gave: first the job's replay, then its commit fence on the GPU (a job too old for the ring has long been replayed: the latest fence covers it)
 static int nvn_fence_wait(uint64_t f, uint64_t timeout_ns) {
     if (!(f & ASYNC_FENCE)) return mtl_wait(f, timeout_ns);
@@ -1493,14 +1504,14 @@ static int nvn_fence_wait(uint64_t f, uint64_t timeout_ns) {
     if (job_wait(id, timeout_ns) < 0) return 0;
     pthread_mutex_lock(&g_job_mu); uint64_t real = g_job_done - id < JOB_RING ? g_job_fence[id % JOB_RING] : mtl_last_fence(); pthread_mutex_unlock(&g_job_mu);
     uint64_t used = now_ns() - t0; int r = mtl_wait(real, timeout_ns == ~0ull ? ~0ull : timeout_ns > used ? timeout_ns - used : 0);
-    if (r && timeout_ns && g_tl_end > g_tl_start && g_tl_enq) { uint64_t now = now_ns();   // the frame's timeline (see g_tl_enq)
-        if (g_tl_wret && g_tl_enq > g_tl_wret) { g_tl_jobs += g_job_enq - g_tl_lastjob; g_tl_sum[0] += g_tl_enq - g_tl_wret; g_tl_sum[1] += g_tl_start - g_tl_enq; g_tl_sum[2] += g_tl_end - g_tl_start; g_tl_sum[3] += now - g_tl_end; g_tl_n++; }
-        g_tl_wret = now; g_tl_lastjob = g_job_enq;
+    if (r && timeout_ns && g_tl_end > g_tl_start && g_tl_enq) { uint64_t now = now_ns(), queued=nvn_jobs_queued();   // the frame's timeline (see g_tl_enq)
+        if (g_tl_wret && g_tl_enq > g_tl_wret) { g_tl_jobs += queued - g_tl_lastjob; g_tl_sum[0] += g_tl_enq - g_tl_wret; g_tl_sum[1] += g_tl_start - g_tl_enq; g_tl_sum[2] += g_tl_end - g_tl_start; g_tl_sum[3] += now - g_tl_end; g_tl_n++; }
+        g_tl_wret = now; g_tl_lastjob = queued;
         if (g_tl_n == 300) { LOG("[timeline] per frame: game gap %.1f ms, queue delay %.1f, replay %.1f, GPU tail %.1f; %.1f jobs", g_tl_sum[0] / 3e8, g_tl_sum[1] / 3e8, g_tl_sum[2] / 3e8, g_tl_sum[3] / 3e8, g_tl_jobs / 300.0); memset(g_tl_sum, 0, sizeof g_tl_sum); g_tl_n = 0; g_tl_jobs = 0; } }
     return r;
 }
-static void nvn_drain(void) { if (nvn_async()) job_wait(g_job_enq, ~0ull); }   // every job queued so far replayed
-static int nvn_jobs_wait_queued(uint64_t timeout_ns) { return job_wait(g_job_enq, timeout_ns); }   // the same for a SyncWait: the fence of a command buffer waits only until the replay thread reaches it
+static void nvn_drain(void) { if (nvn_async()) job_wait(nvn_jobs_queued(), ~0ull); }   // every job queued so far replayed
+static int nvn_jobs_wait_queued(uint64_t timeout_ns) { return job_wait(nvn_jobs_queued(), timeout_ns); }   // the same for a SyncWait: the fence of a command buffer waits only until the replay thread reaches it
 static void replay_lock(void) { if (nvn_async()) pthread_mutex_lock(&g_sub_mu); }
 static void replay_unlock(void) { if (nvn_async()) pthread_mutex_unlock(&g_sub_mu); }
 // Under asynchronous replay the game may record into its command memory again before the replay thread reaches what it submitted (Unicorn Overlord's skipped
@@ -1770,7 +1781,12 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     // own time in that wait comes back to the rate as the frame's replay time (dm_perf_frame_cost)
     uint64_t pq_ns = 0;
     uint64_t tk = *idx < 4 ? __atomic_load_n(&o->ticket[*idx], __ATOMIC_ACQUIRE) : 0;
-    if (tk & ASYNC_FENCE) { uint64_t w0 = now_ns(); job_wait(tk & ~ASYNC_FENCE, ~0ull); pq_ns = now_ns() - w0; tk = __atomic_load_n(&o->ticket[*idx], __ATOMIC_ACQUIRE); }   // its present still queued
+    while (tk & ASYNC_FENCE) {   // its present still queued or replaced by a newer job
+        uint64_t w0 = now_ns();
+        job_wait(tk & ~ASYNC_FENCE, ~0ull);
+        pq_ns += now_ns() - w0;
+        tk = __atomic_load_n(&o->ticket[*idx], __ATOMIC_ACQUIRE);
+    }
     if (tk) { uint64_t w0 = now_ns(); mtl_present_wait(tk); pq_ns += now_ns() - w0; }
     g_pq_wait_ns += pq_ns;
     // The sync signals when the texture is available: once the work before its last present is done, as Horizon releases a swap-chain image (not all work so far).
@@ -1781,7 +1797,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     // returns read or wrote something the replay of the frame before still used. Xenoblade Chronicles 3 drew whole-screen garbage while the camera turned when
     // the wait was at its next submission instead (2 of 6 recordings) or absent (2 of 8 with the versioned texture table, about half without), none in 20 with it
     // here; its work between presenting and acquiring (~13 ms a frame) still overlaps the replay. DM_NVN_ACQ_REPLAYED=0: no wait
-    { static int w = -1; if (w < 0) { const char *ar = getenv("DM_NVN_ACQ_REPLAYED"); w = !(ar && !atoi(ar)); } if (w && nvn_async()) job_wait(g_job_enq, ~0ull); }
+    { static int w = -1; if (w < 0) { const char *ar = getenv("DM_NVN_ACQ_REPLAYED"); w = !(ar && !atoi(ar)); } if (w && nvn_async()) job_wait(nvn_jobs_queued(), ~0ull); }
     if (s) nx_sync_publish(&g_sync_registry, sync_token(s), 2,
                            acq_now || *idx >= 4 ? nvn_fence_now() : o->done[*idx]);
     SEQ("acquire %d sync %p", *idx, (void *)s);   // The swapchain texture becomes available once the commits before this point have completed
@@ -2374,8 +2390,11 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
 #ifdef __ANDROID__
             j.perf_work=dm_perf_frame_take();
 #endif
-            o->ticket[idx] = ASYNC_FENCE | (g_job_enq + 1); job_push(j); }   // (the job overwrites the ticket with the present's own when it runs)
-        else o->ticket[idx] = mtl_present(CTX(o->tex[idx]), present_period(o) / 1e9, o->crop);   // enqueue only, return immediately
+            job_push(j);
+        } else {
+            uint64_t ticket = mtl_present(CTX(o->tex[idx]), present_period(o) / 1e9, o->crop);
+            __atomic_store_n(&o->ticket[idx],ticket,__ATOMIC_RELEASE);
+        }
     }
     gfx_leave();
     atomic_fetch_add(&g_nvn_ns, now_ns() - t0);

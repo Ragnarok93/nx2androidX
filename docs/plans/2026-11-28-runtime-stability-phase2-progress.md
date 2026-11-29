@@ -631,3 +631,51 @@
   physical M9.3 against the documented regression and matched device
   matrix. Hardware-only gates and historical guest symbolization
   remain open. Continue to retain specific unfinished subtask actions.
+
+## 2026-11-28 18:49 CST — M1.2 confirmed asynchronous present ownership race
+
+- Verified parent `ed67b6be7320f93966dcc522cc223a217183fd26`. Exact
+  Actions 46207972761 passed host/SPIR-V and software Vulkan, APK still
+  running. Full local discovery on the exact checkout: 938 run, 19
+  skips, zero errors/failures. Address/UB sanitizer runs of the
+  integrated trace, crash-tail and eviction fixtures passed 5/5 with
+  leak detection disabled. The exact crash-to-object attribution
+  remains blocked.
+- `hle_nvn.c:nvnQueuePresentTexture` publishes a guessed
+  `ASYNC_FENCE | (g_job_enq + 1)` before acquiring `g_job_mu`.
+  A different producer can enqueue between the guess and the
+  actual enqueue, advancing the assigned ID. Window acquire can
+  therefore wait for the wrong replay job and then pass the unresolved
+  tagged value to the untagged presentation-retirement wait. Queue
+  fence snapshots also mix atomic and plain accesses to the enqueue
+  cursor. This source-level defect is independent of a claim that it
+  caused the captured FFR SIGSEGV.
+- Next: publish the assigned present ID from `job_push` under the
+  owning mutex and atomically publish/load the enqueue cursor. Preserve
+  the existing multi-waiter and software/GPU retirement separation.
+  Test two producers and stale final publication with source-extracted
+  concurrency fixtures. Run the exact signed workflow again after fix.
+
+## 2026-11-28 18:51 CST — exact asynchronous window present publication
+
+- Parent `ed67b6be7320f93966dcc522cc223a217183fd26`. Resulting SHA is
+  this entry's commit. `job_push` owns both the assigned sequence and
+  the window's pending job tag. The enqueue cursor is atomic and
+  published after the queue entry and tag. `job_present_complete`
+  replaces only its own pending tag, preserving a later publication.
+  Acquire resolves tagged replay jobs before waiting for an untagged
+  software presentation ticket. Synchronous publication now matches
+  the existing acquire memory ordering. No GPU wait was added.
+- RED `test_nvn_present_job_ticket.py` failed on
+  `load(ticket) == ASYNC_FENCE | first`: a competing submit advanced
+  the sequence between prediction and enqueue. GREEN NVN tests
+  10/10, existing presentation-retirement test 1/1. The new race
+  harness also passed with address and undefined-behavior sanitizers
+  (leak detection disabled). It verifies both the exact ID and
+  preservation of a newer pending tag during old completion.
+  `git diff --check` passed.
+- This closes a source-proven ownership defect. The old FFR instruction
+  and thread mapping remain unresolved. Hardware crash acceptance
+  and exact signed APK for this code require a new Actions run and
+  device capture. Next verify the new branch SHA, host suite, artifact
+  identity, and record the final validation checkpoint.

@@ -278,6 +278,10 @@ geometry used by live replay. An extent that cannot round-trip through the
 SupportBuffer scale stays native before any backing is replaced.
 
 The Vulkan present thread identifies real frames by their game present tickets.
+An asynchronous NVN present publishes its assigned replay job ID under
+the job queue's lock. Completion replaces only that same pending job tag
+with the backend presentation ticket. Acquire waits for the pending replay
+job before using the untagged ticket to wait for presentation retirement.
 It crops and orients the source, then passes the reconstructed picture to LSFG.
 The menu offers None, Bilinear, FSR 1, GSR 1 and GSR 2. None fits the
 guest-sized frame to the surface at presentation. Saved Auto preferences

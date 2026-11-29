@@ -30,7 +30,7 @@ Verify with `python3 -m unittest discover -s tests -p test_runtime_crash_trace.p
 M0.4 needs controlled Android hardware measurements at Off, Performance
 and Detailed capture levels.
 
-**M1.1 blocked, M1.2 active** — the crash tail provides registers, backtrace
+**M1.1 blocked, M1.2 implemented in part** — the crash tail provides registers, backtrace
 and host/guest thread lists, but no fault instruction bytes or confirmed TID
 mapping. Obtain the exact relocated/recompiled FFR 1.0.1 main text at guest
 module offsets `0x142a0e0` and `0x14864b4` with its build ID and map.
@@ -84,10 +84,16 @@ remain open.
 windows and the runtime records prewarm result counts by admission reason.
 M8.2 requires matched new runtime measurements before changing hot paths.
 
+**M1.2 confirmed defect fixed** — async window present publishes the
+actual queue ID under its mutex and completion preserves newer tags.
+Deterministic NVN concurrency and sanitizer fixtures passed. The
+capture still cannot link the corrected ownership defect to its
+historical SIGSEGV without verified guest instructions.
+
 **M9.1 implemented in part, M9.2 active** — run the integrated
 `test_vk_source_pipeline_trace.py` test and full host discovery.
-Identify exact Actions run by the commit that introduced the integrated
-trace/receipt. Review host/SPIR-V and Vulkan jobs, builder signer/stamp,
+Identify exact Actions run for the latest async ownership code;
+46207972761 covers the preceding integrated trace/receipt commit. Review host/SPIR-V and Vulkan jobs, builder signer/stamp,
 smoke ELF build ID and uploaded artifact, then update the journal.
 
 **M9.3 blocked on hardware** — no matched capture for the improved
