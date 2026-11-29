@@ -163,6 +163,12 @@ FIRST_BACKING = re.compile(rf'(\d+) given their buffer at first use \({NUMBER} M
 TEMPORAL = re.compile(
     rf'real frame (\d+), requested GSR 2, active ([^,]+), ([^,]+), GPU {NUMBER} ms '
     r'\(GSR 2 frame (\d+)\)')
+REPLAY_WINDOW = re.compile(
+    rf'replay {NUMBER} ms \(descriptor sets {NUMBER}, pipeline keys {NUMBER}\), '
+    rf'queue submit {NUMBER} ms, uniform shadows {NUMBER} KB; GPU busy {NUMBER} ms')
+GRAPHICS_DEMAND = re.compile(rf'graphics pipelines \(last 600\): (\d+) built on demand, {NUMBER} ms')
+PREWARM_WINDOW = re.compile(
+    r'PREWARM_ADMISSION source=(\d+) admitted=(\d+) active=(\d+) demand=(\d+) quiet=(\d+) stale=(\d+)$')
 FLOW = re.compile(r'LSFG_FLOW_GRAPH (?:cold |warm )?activated (\d+)%')
 ADPF = re.compile(r'ADPF_SOURCE source=(\d+) cpu_est_ns=(\d+) wall_ns=(\d+) '
                   r'gpu_span_ns=\d+ gpu_known=([01]) structured=([01])$')
@@ -208,6 +214,7 @@ def log_report(blob, head_clipped, have_frame_table):
     replay, outputs = {}, defaultdict(list)
     long_frames, pool_windows, temporal, flow, adpf_unknown = [], [], [], [], []
     adpf_active, adpf_partial, adpf_unmeasured = [], 0, 0
+    replay_windows, graphics_demand, prewarm_windows = [], [], []
     crash = driver = counter = last_replay_source = None
 
     for line in lines:
@@ -257,6 +264,13 @@ def log_report(blob, head_clipped, have_frame_table):
         if match := TEMPORAL.search(line):
             temporal.append({'source': int(match[1]), 'effective': match[2], 'reason': match[3],
                              'gpu_ms': float(match[4]), 'measured_source': int(match[5])})
+        if match := REPLAY_WINDOW.search(line):
+            replay_windows.append(tuple(map(float, match.groups())))
+        if match := GRAPHICS_DEMAND.search(line):
+            graphics_demand.append((int(match[1]), float(match[2])))
+        if match := PREWARM_WINDOW.search(line):
+            prewarm_windows.append(dict(zip(('source', 'admitted', 'active', 'demand', 'quiet', 'stale'),
+                                            map(int, match.groups()))))
         if match := FLOW.search(line):
             flow.append(int(match[1]))
         if (match := ADPF.search(line)) and match[4] == '0' and int(match[3]) > 0:
@@ -294,6 +308,16 @@ def log_report(blob, head_clipped, have_frame_table):
             'max_submit_present_without_new_pipeline_or_library_ms':
                 max((row[1] for row in long_frames if row[3]), default=None),
         },
+        'replay_window_average_ms': {
+            name: distribution([row[i] for row in replay_windows])
+            for i, name in ((0, 'replay'), (1, 'descriptor_sets'), (2, 'pipeline_keys'),
+                            (3, 'queue_submit'), (5, 'gpu_busy'))
+        },
+        'graphics_demand': {
+            'windows': len(graphics_demand), 'builds': sum(row[0] for row in graphics_demand),
+            'create_ms': sum(row[1] for row in graphics_demand),
+        },
+        'prewarm_admission_windows': prewarm_windows,
         'memory_pool_windows': len(pool_windows),
         'longest_pool_destruction': max(pool_windows, key=lambda row: row['destroy_ms'], default=None),
         'gsr2_timing_records': len(temporal),
@@ -305,6 +329,8 @@ def log_report(blob, head_clipped, have_frame_table):
         'adpf_unmeasured_cpu_samples': adpf_unmeasured,
         'limitations': ['Each rotated log and startup prefix is analyzed independently.',
                         'Logged long frames and temporal timings are selected observations.',
+                        'Replay percentiles summarize retained 600-source window averages.',
+                        'Prewarm counts are worker attempts, not individual pipeline misses.',
                         'Display feedback counts outputs, not source cadence.',
                         'A nearby guest thread dump does not identify the faulting guest thread.'],
     }

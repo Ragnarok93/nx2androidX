@@ -278,7 +278,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Repeated same-workload fallback/recovery, delayed timing and competing FG.
 - Acceptance: GSR 2 autonomously returns under sustained headroom without menu or setting change.
 - Risk: Speculative probes can disturb base cadence.
-- Phase II SHA is the execution-backed temporal headroom commit (see journal). Focused host passed. Fair probe coordination and complete measured/device headroom acceptance pending.
+- Phase II SHA `be712e421d1bdf2949cfe35bfa676a17cc9fb3b6`. Focused host passed. Fair probe coordination and complete measured/device headroom acceptance pending.
 
 ### [ ] M7.2 — Verify reconstruction and composition contracts
 
@@ -292,7 +292,7 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M8 — Pipeline and replay efficiency
 
-### [~] M8.1 — Profile demand and prewarm coverage
+### [?] M8.1 — Profile demand and prewarm coverage
 
 - Source: gfx_vk_shader.c, gfx_vk_prewarm_admission.h, gfx_vk_exec.c.
 - Dependencies: M0.3 or existing counters.
@@ -300,7 +300,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Synthetic demand bursts, cache compatibility and representative trace.
 - Acceptance: Quantified demand/prewarm hit and wait distributions before gate changes.
 - Risk: Synthetic compile cost may understate driver stalls.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the prewarm observation commit (see journal). Focused host passed. Live gate and native CI validation pending.
 
 ### [ ] M8.2 — Optimize measured replay hot paths
 
@@ -314,7 +314,7 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M9 — Validation and delivery
 
-### [ ] M9.1 — Run integrated host/native and shader validation matrix
+### [~] M9.1 — Run integrated host/native and shader validation matrix
 
 - Source: tests/, devtools/, .github/workflows/resolution-scaling-validation.yml.
 - Dependencies: Applicable M0–M8 commits.

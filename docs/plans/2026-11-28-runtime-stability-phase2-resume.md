@@ -80,10 +80,15 @@ nominal initialization and existing measured cap pending complete
 same-workload evidence. Fair probes and full reconstruction matrix
 remain open.
 
-**Active M8.1** — baseline retained replay/descriptor/GPU rollups
-in `devtools/trace_runtime.py`. Measure the rejection reasons of the
-shared prewarm gate through `gfx_vk_prewarm_admission.h` and the existing
-replay diagnostics. Keep M8.2 optimization targeted to verified hot paths.
+**M8.1 implemented in part** — the analyzer reports retained 600-source
+windows and the runtime records prewarm result counts by admission reason.
+M8.2 requires matched new runtime measurements before changing hot paths.
+
+**Active M9.1** — run the full unittest suite at the latest checkpoint.
+Add a deterministic trace that combines source cadence, optional admission,
+WSI output suppression and executed cost. Verify signed Actions and
+artifact receipt for the same code. Preserve incomplete M1–M8 entries
+until their acceptance evidence is available.
 
 **Validation** — reference Actions 46200328626 jobs succeeded. Artifact
 contents and installed runtime identity unverified. Phase II exact-head CI

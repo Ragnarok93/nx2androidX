@@ -96,6 +96,14 @@ struct { uint64_t draws, skip_prog, skip_rt, skip_pipe, passes, folded, dispatch
 static inline uint64_t tnow(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 void vk_pipeline_prewarm_source(uint64_t ticket,uint64_t epoch,int stressed) {
     vk_prewarm_source(&g_prewarm_admission,ticket,epoch,tnow(),stressed);
+    if (ticket && ticket%600==0) {
+        vk_prewarm_window w=vk_prewarm_take_window(&g_prewarm_admission);
+        if (w.admitted || w.active || w.demand || w.quiet || w.stale)
+            VKLOG("PREWARM_ADMISSION source=%llu admitted=%llu active=%llu demand=%llu quiet=%llu stale=%llu",
+                (unsigned long long)ticket,(unsigned long long)w.admitted,
+                (unsigned long long)w.active,(unsigned long long)w.demand,
+                (unsigned long long)w.quiet,(unsigned long long)w.stale);
+    }
 }
 static void prewarm_wait(void) {
     // Only speculative workers use this path; no pipeline/queue lock is held.

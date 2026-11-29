@@ -54,6 +54,9 @@ class RuntimeTrace(unittest.TestCase):
                 '[dm] [vk] [perf] DISPLAY_FEEDBACK source=44 id=61 kind=real accepted_ns=10000000 requested_ns=18000000 desired_ns=18000000 actual_ns=20000000 earliest_ns=20000000 margin_ns=500\n'
                 '[dm] [vk] [perf] display timing: 600 frames, 18 resyncs, 4 shown a vsync or more after their time (cumulative)\n'
                 '[dm] [perf] ADPF_SOURCE source=44 cpu_active_ns=3000000 wall_ns=9000000 gpu_span_ns=0 gpu_known=0 structured=0 cpu_complete=0\n'
+                '[dm] [vk] replay per frame (last 600): 1283 draws, replay 6.69 ms (descriptor sets 2.87, pipeline keys 0.35), queue submit 1.17 ms, uniform shadows 0 KB; GPU busy 12.02 ms\n'
+                '[dm] [vk] graphics pipelines (last 600): 3 built on demand, 0.75 ms creating\n'
+                '[dm] [vk] PREWARM_ADMISSION source=600 admitted=2 active=3 demand=4 quiet=5 stale=6\n'
                 "[dm] CRASH sig=11 addr=0x9c pc=main+0x142a0e0 lr=main+0x14864b4 sp=0x99 thread 0x4dd3 'game'\n"
                 '[dm] CRASH_THREAD host_tid=0x9922 guest_handle=0x1001\n'
                 '[dm] CRASH_THREAD host_tid=0x4dd3 guest_handle=0x1018\n'
@@ -87,6 +90,9 @@ class RuntimeTrace(unittest.TestCase):
         self.assertEqual(crash['display_counter']['resyncs'], 18)
         self.assertEqual(crash['adpf_partial_cpu_samples'], 1)
         self.assertEqual(crash['adpf_active_cpu_ms']['p50'], 3)
+        self.assertEqual(crash['graphics_demand']['builds'], 3)
+        self.assertEqual(crash['prewarm_admission_windows'][0]['demand'], 4)
+        self.assertEqual(crash['replay_window_average_ms']['descriptor_sets']['p50'], 2.87)
         self.assertEqual(crash['adpf_cpu_estimate_wall_ratio_gpu_unknown']['count'], 0)
         self.assertEqual(crash['display']['real']['accepted_to_display_ms']['p50'], 10)
         self.assertEqual(crash['display']['real']['replay_joined'], 1)

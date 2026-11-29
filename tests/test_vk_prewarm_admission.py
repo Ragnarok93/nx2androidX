@@ -49,6 +49,10 @@ int main(void) {
     assert(!vk_prewarm_try(&g,t,4));
     vk_prewarm_source(&g,28,2,t,0); // stale lifecycle
     assert(!vk_prewarm_try(&g,t,4));
+    vk_prewarm_window w=vk_prewarm_take_window(&g);
+    assert(w.admitted==4&&w.active==1&&w.demand==2&&w.quiet==15&&w.stale==2);
+    w=vk_prewarm_take_window(&g);
+    assert(!w.admitted&&!w.active&&!w.demand&&!w.quiet&&!w.stale);
 #endif
     return 0;
 }'''

@@ -563,3 +563,34 @@
   28 windows. Late windows are mostly descriptor/replay/GPU work.
   Separate outstanding prewarm work and current admission rejection
   reasons before changing thresholds or barriers.
+
+## 2026-11-28 18:43 CST — M8.1 reproducible replay and prewarm observations
+
+- Parent `be712e421d1bdf2949cfe35bfa676a17cc9fb3b6`. M7.1 Actions
+  46207589409 and M6.1/M6.2 Actions 46207429901 were running.
+  M2.2 Actions 46206539359 and M3 Actions 46206740718 succeeded.
+  Resulting SHA is the commit introducing this entry.
+- `gfx_vk_prewarm_admission.h:vk_prewarm_try` counts admits,
+  overlapping speculative work, demand/post-demand hold, insufficient
+  quiet observations, and stale sources. `vk_pipeline_prewarm_source`
+  reports nonempty windows every 600 real sources. Admission semantics,
+  12-source threshold, 500 ms demand exclusion, cache keys and the
+  immutable descriptor cache remain unchanged. Counters are attempts,
+  not unique cache misses. Existing logging already records demand
+  compile, pipeline keys, descriptors, queue submit and GPU rollups.
+- `trace_runtime.py` now reports those retained rollups and future
+  prewarm windows per log. Confirmed 33 replay windows, 14 on-demand
+  graphics builds (4.83 ms total) and zero such builds in 28 windows in
+  the crash tail. Startup prewarm made 500 of 674 graphics records and
+  80 of 95 observed compute variants. The sampled windows show more
+  replay/descriptor and GPU work later, with limited evidence that
+  demand compilation is the sustained bottleneck.
+- `test_vk_prewarm_admission.py` 1/1 and `test_trace_runtime.py` 7/7 passed,
+  including counters and reset, delayed demand, lifecycle and parser
+  coverage. Original archive replay and whitespace check passed.
+  No Vulkan barrier or speculative compilation threshold changed.
+- M8.2 remains open pending matched live hot-path measurements by reason;
+  current capture has neither exact crash runtime identity nor live
+  admission counter coverage. M9.1 next: run exact-head suite and a
+  combined deterministic source/pacing/acceptance/cost regression.
+  Verify Android APK receipt and signer in the exact Actions run.
