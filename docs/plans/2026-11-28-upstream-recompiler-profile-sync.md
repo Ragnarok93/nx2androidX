@@ -393,3 +393,11 @@ Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd
 - 010064800F66A000: Borderlands: Game of the Year Edition (v131072 1.0.2)
 - 0100801011C3E000: Persona 5 Strikers (v0 1.0.0)
 - 01008F2005154000: South Park: The Fractured But Whole (v327680 1.05)
+
+### M6a — donor profile batch 14
+
+Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified. No existing files overwritten or Android status promoted. Remaining inventory updated in the same commit: 104 unique IDs.
+
+- 010023301E41C000: Fate/stay night REMASTERED (v589824 1.4.1)
+- 010055700CEA8000: SD GUNDAM G GENERATION CROSS RAYS (v720896 1.6.3)
+- 0100A8E016236000: Kirby's Dream Buffet (v0 1.0.0)
