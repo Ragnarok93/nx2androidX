@@ -86,7 +86,7 @@ int main(void) {
         import re
         table = layout.split("OVM_TAB_ITEMS[OVM_PAGES][OVM_PER_TAB] = {", 1)[1].split("};", 1)[0]
         rows = [re.findall(r"OVM_\w+", row) for row in re.findall(r"\{([^{}]+)\}", table)]
-        self.assertEqual(rows[2], ["OVM_VIVID", "OVM_FSR", "OVM_FSR_SHARP", "OVM_OUTPUT_HEIGHT",
+        self.assertEqual(rows[2], ["OVM_VIVID", "OVM_FSR", "OVM_RCAS", "OVM_FSR_SHARP", "OVM_OUTPUT_HEIGHT",
                                    "OVM_DRS", "OVM_DRS_MIN", "OVM_RS_MAX"])
         self.assertIn("OVM_DRS_NOW", rows[4])
         self.assertEqual(sum(row.count("OVM_DRS_NOW") for row in rows), 1)

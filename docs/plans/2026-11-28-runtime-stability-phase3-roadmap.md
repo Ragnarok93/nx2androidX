@@ -68,3 +68,5 @@ M2.5 checkpoint 24 removes movable pool slot pointers from CPU shader address tr
 M7.1–M7.3 checkpoint 25 adds the independent RCAS preference and initial native/GSR1 paths. Guest-integrated placement, direct native reads, independent GPU/byte diagnostics and reference comparisons are outstanding.
 
 The checkpoint 25 software Vulkan probe lacked the new saved-strength accessor. Checkpoint 26 restores the probe's link and extends its Off/On image checks. M7 remains IN PROGRESS.
+
+Checkpoint 27 aligns the remaining Graphics fixtures with the RCAS toggle. The standalone Vulkan RCAS probe passed checkpoint 26. Native/APK integration remains pending.

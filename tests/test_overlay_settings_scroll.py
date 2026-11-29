@@ -23,7 +23,7 @@ int main(void){
      assert(OVM_TAB_NAMES[2][0]=='G'); float p[4],r[4]; ov_menu_rect(1536,720,p);
 #ifdef OV_SETTINGS_VIEW_ROWS
     assert(OV_SETTINGS_VIEW_ROWS==6);
-    assert(ov_settings_count(2)==7 && ov_settings_count(0)==5);
+    assert(ov_settings_count(2)==8 && ov_settings_count(0)==5);
     assert(ov_menu_item(OVM_DIAG_TAB,1)==OVM_DIAG_SNAPSHOT);
     assert(ov_menu_item(OVM_DIAG_TAB,2)==OVM_DIAG_DELAY);
     assert(ov_menu_item(OVM_DIAG_TAB,3)==OVM_DIAG_CAPTURE);

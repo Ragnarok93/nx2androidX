@@ -71,3 +71,8 @@ M2.3 integration correction: 46217914889 failed only missing copy_back seam in d
 
 - Verify current exact branch tip and Actions. Parent `e37bc71697854d6952f4f238432da56c2f5605ff`, failed checkpoint 25 run 46220935507: host/SPIR-V passed, standalone software probe missing saved-strength seam, APK skipped. This correction adds the seam and strengthens the existing probe. Check software Vulkan fully, then the complete APK test suite, native link and signed artifact.
 - Continue unblocked milestones after CI. M5.2 first target: `dm_framegen.c` polls FG query slots when preparing replacement commands. Suppressed source frames exit through `report` with retired timing potentially stranded. Nonblocking oldest-submission retirement and serial-correlated governor consumption can be developed without bypassing base cadence protection. M1.1, M3.3/M3.4, remaining independent RCAS placement/reference work and M6 recovery continue in scope.
+
+## Current resume point — Checkpoint 27
+
+- Verify branch and exact Actions. Parent `ec10aa1aa9f4d714f6721b9f90de7ecc131ad760`, checkpoint 26 run 46221128270. Check all four corrected Graphics expectations, then Android native links and artifact. Software Vulkan verified native-size Off, On zero and 25/50/75/100 across all five requested selections, alpha stability and distinct enlarged spatial output. Active GSR 2 with the RCAS toggle and full device matrix remain unverified.
+- Continue M5.2 once CI clears: make the oldest completed FG query discoverable during source-only intervals, keeping serial/epoch/workload acceptance correlation. Follow with atomic temporal/FG admission transactions, then remaining source scheduling, backing ownership and independent RCAS validation.
