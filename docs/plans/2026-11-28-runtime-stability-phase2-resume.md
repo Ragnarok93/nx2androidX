@@ -5,7 +5,7 @@ Branch `fix/ffr-performance-audit-20261128`. Baseline remote HEAD
 `d08eb6ef5152d1f1f031ad2469d2c6555061b142`. Roadmap checkpoint
 `6b83ab247d7f3bbb55d07c8405ea14af3ab7d08d`. M0.1 checkpoint is `fb3edbd2556d81532b7050e4f6bcb316302cbd02`.
 Architecture correction is `af9d6372c34d5c9e61c7ccbaebe7ca2227134c04`.
-Latest expected checkpoint is the commit introducing this handoff update. Fetch and inspect branch,
+M0.3 replay/pool checkpoint is `92a75894be520d9d8b786d17e73bd88edd3f27f9`. Latest expected checkpoint is the commit introducing this handoff update. Fetch and inspect branch,
 worktree and Actions before resuming with the roadmap and journal.
 
 **Complete M0.1** — focused host tests 7/7, original ZIP replay passed.
@@ -34,13 +34,19 @@ and Detailed capture levels.
 and host/guest thread lists, but no fault instruction bytes or confirmed TID
 mapping. Obtain the exact relocated/recompiled FFR 1.0.1 main text at guest
 module offsets `0x142a0e0` and `0x14864b4` with its build ID and map.
-Independently audit `hle_nvn.c` initialization/finalization and async
-replay ownership paths, `gfx_vk_core.c` queue/retirement, and
+Future Android logs now contain bounded PC/LR-4 words and a direct guest
+thread handle when available. Continue auditing `hle_nvn.c`, replay owners, `gfx_vk_core.c` queue/retirement, and
 `gfx_vk_present.c` acquire/release. Run the NVN sync/descriptor/present
 regressions and map concrete defects to the recorded fault evidence.
+
+**Active M2.1** — `gfx_vk_present.c:present_one` invalidates a signalled
+dependency if a later unrelated replay submit advances the global cursor.
+Extract and test the deadline case in `tests/test_vk_pace_dependencies.py`.
+Use the exact source replay dependency plus local output fences. Preserve
+half-vsync timing and keep the estimate separate from synchronization.
 
 **Validation** — reference Actions 46200328626 jobs succeeded. Artifact
 contents and installed runtime identity unverified. Phase II exact-head CI
 and hardware gates open. Actions 46204926562 and 46205167060 correspond
 to M0.1 and M0.2. Actions 46205630358 covers the initial crash tail. Local full
-suite retry needs a fresh run with JDK 21. Leak detection remains outstanding.
+suite on 92a75894 passed 935 cases with 19 skipped and leak detection disabled.

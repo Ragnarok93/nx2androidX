@@ -54,6 +54,9 @@ class RuntimeTrace(unittest.TestCase):
                 '[dm] [vk] [perf] DISPLAY_FEEDBACK source=44 id=61 kind=real accepted_ns=10000000 requested_ns=18000000 desired_ns=18000000 actual_ns=20000000 earliest_ns=20000000 margin_ns=500\n'
                 '[dm] [vk] [perf] display timing: 600 frames, 18 resyncs, 4 shown a vsync or more after their time (cumulative)\n'
                 "[dm] CRASH sig=11 addr=0x9c pc=main+0x142a0e0 lr=main+0x14864b4 sp=0x99 thread 0x4dd3 'game'\n"
+                '[dm] CRASH_THREAD host_tid=0x9922 guest_handle=0x1001\n'
+                '[dm] CRASH_THREAD host_tid=0x4dd3 guest_handle=0x1018\n'
+                '[dm] CRASH_TEXT site=pc module=main build=1122 offset=0x142a0e0 start=0x142a0dc words=00000000,d503201f\n'
             ))
             archive.writestr('logs/log.prev.txt.startup.txt',
                              '[dm] [identity] runtime_git_commit=' + 'a' * 40 +
@@ -78,6 +81,8 @@ class RuntimeTrace(unittest.TestCase):
         self.assertNotIn('startup_identity', active)
         self.assertEqual(crash['last_logged_replay_source'], 44)
         self.assertEqual(crash['crash']['host_tid'], '0x4dd3')
+        self.assertEqual(crash['crash']['guest_handle'], '0x1018')
+        self.assertEqual(crash['crash']['guest_text'][0]['words'][-1], 'd503201f')
         self.assertEqual(crash['display_counter']['resyncs'], 18)
         self.assertEqual(crash['display']['real']['accepted_to_display_ms']['p50'], 10)
         self.assertEqual(crash['display']['real']['replay_joined'], 1)

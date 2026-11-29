@@ -179,6 +179,29 @@ static void crash_gate(int sig) {
     if (none == me) _exit(128 + sig);
     for (;;) pause();
 }
+#ifdef DM_ANDROID
+static void crash_guest_text(const char *site, uint64_t address) {
+    module_t *module = module_of((const void *)address);
+    if (!module || (address & 3) || address < (uintptr_t)module->base) return;
+    uint64_t offset = address - (uintptr_t)module->base;
+    uint64_t end = module->text_end < module->size ? module->text_end : module->size;
+    if (offset >= end || end - offset < sizeof(uint32_t)) return;
+    uint64_t first = offset >= 12 ? offset - 12 : 0;
+    uint32_t words[8];
+    size_t count = (end - first) / sizeof words[0];
+    if (count > sizeof words / sizeof words[0]) count = sizeof words / sizeof words[0];
+    vm_size_t bytes = count * sizeof words[0], copied = 0;
+    if (vm_read_overwrite(mach_task_self(), (vm_address_t)(module->base + first),
+                          bytes, (vm_address_t)words, &copied) != KERN_SUCCESS ||
+        copied != bytes) return;
+    fprintf(stderr, "[dm] CRASH_TEXT site=%s module=%s build=%s offset=%#llx start=%#llx words=",
+            site, module->name, *module->build_id ? module->build_id : "unavailable",
+            (unsigned long long)offset, (unsigned long long)first);
+    for (size_t i = 0; i < count; i++) fprintf(stderr, "%s%08x", i ? "," : "", words[i]);
+    fputc('\n', stderr);
+}
+#endif
+
 static void on_crash(int sig, siginfo_t *si, void *uc_) {
     ucontext_t *uc = uc_;
     if (sig == SIGTRAP && g_trap_hook && g_trap_hook(uc)) return;
@@ -204,6 +227,11 @@ static void on_crash(int sig, siginfo_t *si, void *uc_) {
     off("addr", (uint64_t)si->si_addr); off("pc", DM_UC_SS(uc)->__pc); off("lr", crash_code_addr(DM_UC_SS(uc)->__lr));
     { mach_port_t me = mach_thread_self(); char nm[64]; crash_thread_name(me, nm, sizeof nm);
       fprintf(stderr, " sp=%#llx thread %#x '%s'\n", DM_UC_SS(uc)->__sp, (unsigned)me, nm); }
+#ifdef DM_ANDROID
+    crash_guest_text("pc", DM_UC_SS(uc)->__pc);
+    uint64_t lr = crash_code_addr(DM_UC_SS(uc)->__lr);
+    if (lr >= 4) crash_guest_text("lr_minus_4", lr - 4);
+#endif
     for (int i = 0; i < 29; i++) fprintf(stderr, "x%d=%#llx%s", i, DM_UC_SS(uc)->__x[i], i % 6 == 5 ? "\n" : " ");
     fprintf(stderr, "\n");
     for (int i = 0; i < g_nnote_hook; i++) g_note_hook[i]();   // (before the long dumps below: the most useful lines come first)

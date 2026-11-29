@@ -84,7 +84,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Crash/torn writes, rotation, concurrent publishers, overflow and reused tickets.
 - Acceptance: Useful committed tail after abrupt process exit, fixed footprint, no added GPU waits or blocking recorder I/O.
 - Risk: Flush delay, process death and partial records.
-- Initial SHA `2dd277c4d1a3fc61e3ca2a33fec16125218af3ff`; replay and pool additions in the next implementation commit (see journal). Focused host process, archive, recorder, present and NVN tests passed. Native CI and device capture overhead pending.
+- Initial SHA `2dd277c4d1a3fc61e3ca2a33fec16125218af3ff`; replay and pool additions in `92a75894be520d9d8b786d17e73bd88edd3f27f9`. Focused host process, archive, recorder, present and NVN tests passed. Native CI and device capture overhead pending.
 
 ### [!] M0.4 — Quantify diagnostic overhead and document ownership
 
@@ -106,7 +106,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Map module offsets and build IDs; verify decoded instruction against registers.
 - Acceptance: Traceable main+0x142a0e0 and LR main+0x14864b4 chain with precise missing inputs when blocked.
 - Risk: An older NSO or differently patched module misidentifies the object.
-- Phase II SHA pending. Blocker: matching rewritten main or verified same-build disassembly is absent. Next identify main's NSO build ID and use its executable mapping to decode PC/LR. M1.2 remains independent.
+- Phase II SHA pending. Blocker: matching rewritten main or verified same-build disassembly is absent. Registers and stack are available. Obtain the build ID and executable text at PC and LR-4. M1.2 remains independent.
 
 ### [~] M1.2 — Audit source-side object ownership and apparent-success paths
 
@@ -130,15 +130,15 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M2 — Presentation and sustained FPS
 
-### [ ] M2.1 — Measure mandatory dependency work per output
+### [~] M2.1 — Measure mandatory dependency work per output
 
 - Source: gfx_vk_present.c:pace_desired, gfx_vk_present_admission.h, gfx_vk_replay_work.h.
-- Dependencies: M0.1; M3.1 contract.
+- Dependencies: M0.1 and the existing replay work ledger. M3.1 extends the cost contract for all stages.
 - Implementation: Replace global-cursor veto and repeated recent-scene charge with bounded ticket/serial-scoped remaining-work estimate; keep half-vsync offset.
 - Regression: Unknown, already retired, delayed and unrelated submissions.
 - Acceptance: Unrelated completion/submit does not change retired output readiness; no repeated charge.
 - Risk: Split queues and unknown GPU execution.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA pending. Confirmed global-cursor invalidation in present_one. Next test retired versus unrelated later submission, then add a source-specific readiness and work estimate.
 
 ### [ ] M2.2 — Predict optional FG admission and correct real deadline after skipped slots
 

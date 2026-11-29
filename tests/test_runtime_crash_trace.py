@@ -66,3 +66,62 @@ int main(int argc, char **argv) {
         self.assertEqual(current['incomplete_slots'], 3)
         self.assertEqual([row['event'] for row in current['events']], ['wsi_result'])
         self.assertEqual(previous['error'], 'incorrect crash trace size')
+
+    @unittest.skipUnless(shutil.which('cc'), 'C compiler required')
+    def test_fault_instruction_excerpt_stays_within_guest_text(self):
+        source = (Path(__file__).resolve().parents[1] /
+                  'nxnative/dm/host/crash.c').read_text()
+        start = source.index('static void crash_guest_text(')
+        end = source.index('\n#endif', start)
+        stub = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef size_t vm_size_t;
+typedef uintptr_t vm_address_t;
+enum { KERN_SUCCESS = 0 };
+static unsigned mach_task_self(void) { return 0; }
+typedef struct {
+    unsigned char *base;
+    uint64_t size, text_end;
+    char name[16], build_id[33];
+} module_t;
+static uint32_t image[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+static module_t main_module = {(unsigned char *)image, sizeof image, 36,
+                               "main", "00000000000000000000000000000001"};
+static module_t *module_of(const void *p) {
+    uintptr_t address = (uintptr_t)p, base = (uintptr_t)image;
+    return address >= base && address - base < sizeof image ? &main_module : NULL;
+}
+static int vm_read_overwrite(unsigned task, vm_address_t address, vm_size_t size,
+                             vm_address_t out, vm_size_t *actual) {
+    (void)task;
+    memcpy((void *)out, (void *)address, size);
+    *actual = size;
+    return KERN_SUCCESS;
+}
+'''
+        driver = r'''
+int main(void) {
+    uintptr_t base = (uintptr_t)image;
+    crash_guest_text("pc", base);
+    crash_guest_text("lr_minus_4", base + 32);
+    crash_guest_text("data", base + 36);
+    crash_guest_text("unaligned", base + 1);
+    crash_guest_text("unmapped", 0);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            unit = root / 'excerpt.c'
+            unit.write_text(stub + source[start:end] + driver)
+            executable = root / 'excerpt'
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            str(unit), '-o', str(executable)], check=True)
+            lines = subprocess.run([str(executable)], check=True, text=True,
+                                   capture_output=True).stderr.splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn('offset=0 start=0 words=00000000,00000001', lines[0])
+        self.assertTrue(lines[0].endswith('00000007'))
+        self.assertIn('offset=0x20 start=0x14 words=00000005,00000006,00000007,00000008', lines[1])

@@ -248,3 +248,66 @@
   evidence in M1.1. The crash log includes PC/LR, registers and guest
   and host thread lists, but no instruction words at the fault site
   and no direct guest-handle mapping for host TID 0x4dd3.
+
+## 2026-11-28 18:21 CST — M1 source-side findings and missing guest inputs
+
+- Parent `92a75894be520d9d8b786d17e73bd88edd3f27f9`. Actions 46205811369
+  pending. M0.1 46204926562 and M0.2 46205167060 completed successfully.
+  No exact Phase II installed-build identity or device result yet.
+- The archived crash contains x0–x28 and a stack backtrace beginning at
+  main+0x1485824, but no guest text at main+0x142a0e0 or caller LR
+  main+0x14864b4. Multiple registers are zero (x3–x6, x11), so fault
+  address 0x9c alone does not identify a base register or structure member.
+  A workspace search for main.nso/main.bin/main.elf and main.fixups.tsv
+  found none. Require the exact rewritten text and matching build ID or
+  a verified disassembly excerpt, including the instruction at LR-4.
+- `hle_thread.c:thr_bt` intentionally skips the current TID. The current
+  fault summary prints only the host TID/name, so the omission of an RHI
+  backtrace is circumstantial rather than a direct mapping. The existing
+  `thr_cur_handle` reads the current thread's guest TSD. Use it through
+  the existing crash hook pattern. An exact executable-text excerpt
+  can be taken with the existing nonfaulting `vm_read_overwrite`
+  primitive already used for stack/register reads.
+- Source-side candidates under review. `nvnSyncWait` preserves its
+  original token across async replay, and timed waits explicitly fail
+  when the token is unmapped. `nvnQueueWaitSync` logs and returns success
+  on an unresolved fence; no fault-adjacent use established. NVN window
+  acquire waits for previous asynchronous present job and CPU retirement
+  before publishing the earlier render fence. An absent window or lack
+  of a present result is distinct from render completion. No change to
+  these contracts until a deterministic contradiction is established.
+- Next: add bounded exact guest PC/caller words and guest TID mapping
+  to `crash.c` without any new signal-handler locks. Preserve M1.1
+  historical blocker. Continue M2.1 after confirming the effect of the
+  global replay cursor in `present_one` and timing it in isolation.
+
+## 2026-11-28 18:22 CST — M1 crash context and full host result
+
+- Parent `92a75894be520d9d8b786d17e73bd88edd3f27f9`. This entry's
+  introducing commit is the checkpoint SHA. Changed
+  `crash.c:crash_guest_text/on_crash` and
+  `hle_thread.c:svc_thread_main_init/crash_guest_thread_note`.
+  Future Android crashes record up to eight mapped text words at each
+  fault/call site, the module/build prefix and a direct guest-handle
+  correlation when registered. Reads are bounded by text limits and
+  use the existing fault-returning memory primitive. No new handler
+  lock and no changes to crash recovery or guest execution.
+- Added host extraction coverage for text start/end, nontext, unmapped,
+  and misaligned PC. `test_runtime_crash_trace.py` passed 3/3 and
+  `test_trace_runtime.py` passed 7/7. Same archive replay passed without
+  inventing text or a guest handle. `git diff --check` passed.
+- Full local host discovery on the `92a75894` checkout with scratch JDK
+  and Python dependencies ran 935 tests in 65.537 s, 19 skipped, zero
+  failures/errors. Command `PATH="$PWD/../phase2-jdk/bin:$PATH" ASAN_OPTIONS=detect_leaks=0 ../phase2-venv/bin/python -m unittest discover tests`.
+  Leak detection, new crash excerpt's native Android path and target
+  device remain unverified. This result covers the earlier crash tail
+  and replay/pool additions.
+- M1.1 for the historical crash remains blocked on the verified guest
+  text; M1.2 remains open. The diagnostic addresses lack a direct
+  mapping for the archived fault. M2.1 can proceed independently.
+  `gfx_vk_present.c:present_one` currently invalidates an already
+  signalled source/previous output fence if the global replay latest
+  serial has advanced. `pace_desired` then charges a full recent scene
+  and 3 ms for every affected output. Next isolate the cursor regression
+  and use ticket-scoped replay serial/cost, preserving the half-vsync
+  desired-time offset and existing Vulkan queue ordering.

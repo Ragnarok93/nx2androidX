@@ -141,6 +141,10 @@ DISPLAY_COUNTER = re.compile(
 CRASH = re.compile(
     r'CRASH sig=(?P<signal>\d+) addr=(?P<address>\S+) pc=(?P<pc>\S+) '
     r'lr=(?P<lr>\S+) sp=(?P<sp>\S+) thread (?P<host_tid>0x[0-9a-fA-F]+)')
+CRASH_THREAD = re.compile(r'CRASH_THREAD host_tid=(0x[0-9a-fA-F]+) guest_handle=(0x[0-9a-fA-F]+)$')
+CRASH_TEXT = re.compile(
+    r'CRASH_TEXT site=(pc|lr_minus_4) module=(\S+) build=(\S+) offset=(\S+) '
+    r'start=(\S+) words=([0-9a-f]{8}(?:,[0-9a-f]{8}){0,7})$')
 REPLAY = re.compile(
     r'REPLAY_CPU source=(\d+) elapsed_ns=(\d+) active_ns=(\d+) active_known=([01])$')
 DISPLAY = re.compile(
@@ -211,6 +215,13 @@ def log_report(blob, head_clipped, have_frame_table):
                     identity_values[field].add(match[1])
         if match := CRASH.search(line):
             crash = match.groupdict()
+        if crash and (match := CRASH_THREAD.search(line)) and match[1] == crash['host_tid']:
+            crash['guest_handle'] = match[2]
+        if crash and (match := CRASH_TEXT.search(line)):
+            crash.setdefault('guest_text', []).append({
+                'site': match[1], 'module': match[2], 'build': match[3],
+                'offset': match[4], 'start': match[5], 'words': match[6].split(','),
+            })
         if match := DISPLAY_COUNTER.search(line):
             frames, resyncs, late = map(int, match.groups())
             counter = {'frames': frames, 'resyncs': resyncs, 'late_vsyncs': late,

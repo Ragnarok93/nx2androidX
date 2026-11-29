@@ -385,9 +385,20 @@ static void ctx_fill(const thr_t *t, hz_ctx_t *o) {   // holding G, t is stopped
     }
 }
 
+#ifdef DM_ANDROID
+static void crash_guest_thread_note(void) {
+    const thr_t *thread = pthread_getspecific(g_keythr);
+    if (thread) LOG("CRASH_THREAD host_tid=%#x guest_handle=%#x",
+                    (unsigned)mach_thread_self(), thread->handle);
+}
+#endif
+
 // Register the main thread and return its handle (passed to nnosInitialize as the main thread handle)
 uint32_t svc_thread_main_init(void) {
     pthread_key_create(&g_keythr, NULL);
+#ifdef DM_ANDROID
+    crash_add_note_hook(crash_guest_thread_note);
+#endif
     qos_map_init();
     pause_install();
     thr_t *t = calloc(1, sizeof *t);
