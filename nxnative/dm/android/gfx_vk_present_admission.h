@@ -30,3 +30,21 @@ static inline double dm_present_real_period(double period, double hold, unsigned
     return planned && accepted <= planned && isfinite(hold) && hold > 0 ?
         hold * (planned+1.0-accepted) : period;
 }
+
+// Preserve the existing expired-deadline check when execution cost is
+// unknown. A finite measured batch must finish before the optional cutoff.
+static inline int dm_present_generation_fits(uint64_t now, uint64_t deadline, double cost_ms) {
+    if (!deadline) return 1;
+    if (now >= deadline) return 0;
+    return !isfinite(cost_ms) || cost_ms <= 0 ||
+        cost_ms < (deadline - now) / 1e6;
+}
+
+// During backlog recovery, skipped optional slots no longer reserve display
+// time. Keep at least one output hold after the last scheduled image.
+static inline double dm_present_recovery_period(double period, double hold,
+        unsigned planned, unsigned accepted, uint64_t now, uint64_t deadline) {
+    if (accepted < planned && deadline && now >= deadline && isfinite(hold) && hold > 0)
+        return hold;
+    return dm_present_real_period(period, hold, planned, accepted);
+}

@@ -100,7 +100,23 @@ int main(void){
     assert(fabs(dm_present_real_period(1./60.,1./120.,1,1)-1./120.)<1e-8);
     assert(fabs(dm_present_real_period(1./30.,1./120.,3,1)-.025)<1e-8);
 #endif
-    puts("finite WSI timeout, rejected acquire, chronological real interval: PASS");
+    uint64_t generation_deadline=now+8000000;
+    assert(dm_present_generation_fits(now,generation_deadline,7.0));
+    assert(!dm_present_generation_fits(now,generation_deadline,8.0));
+    assert(!dm_present_generation_fits(generation_deadline,generation_deadline,0));
+    assert(dm_present_generation_fits(now,generation_deadline,NAN));
+    assert(dm_present_generation_fits(now,0,55.0)); // no deadline available
+    for (unsigned planned=1; planned<=3; ++planned) {
+        for (unsigned accepted=0; accepted<=planned; ++accepted) {
+            double hold=1./120., period=hold*(planned+1);
+            double healthy=dm_present_recovery_period(period,hold,planned,accepted,now,generation_deadline);
+            assert(fabs(healthy-hold*(planned+1-accepted))<1e-8);
+            double late=dm_present_recovery_period(period,hold,planned,accepted,generation_deadline,generation_deadline);
+            assert(fabs(late-hold)<1e-8);
+        }
+    }
+    assert(dm_present_recovery_period(1./60.,0,0,0,now,now)==1./60.);
+    puts("finite WSI timeout, predictive admission, and chronological real interval: PASS");
 }
 '''
         with tempfile.TemporaryDirectory() as d:

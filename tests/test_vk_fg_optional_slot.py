@@ -89,11 +89,7 @@ int main(void){
     def test_expired_batch_and_busy_slot_do_not_enter_recording(self):
         android = ROOT / 'nxnative/dm/android'
         src = (android / 'dm_framegen.c').read_text()
-        start = src.index('    unsigned slot_index=F.fi++%NFG;')
-        # The deadline guard, when present, immediately precedes slot reuse.
-        marker = '    // Optional work cannot recover an already-expired WSI deadline.'
-        if marker in src:
-            start = src.index(marker)
+        start = src.index('    // Only a recent stable matching batch predicts')
         body = src[start:src.index('    VkCommandBuffer cb = slot->cb;', start)]
         code = r'''
 #include <assert.h>
@@ -101,14 +97,19 @@ int main(void){
 #include <stdio.h>
 #include "gfx_vk_fg_cadence.h"
 #include "gfx_vk_present_admission.h"
+#include "gfx_vk_fg_timing.h"
 #define NFG 3
+#define LSFG_GRAPH_EMPTY 0
 #define VK_TIMEOUT 2
 #define VK_ERROR_DEVICE_LOST (-4)
 typedef int VkResult;
 typedef struct {int cb;} fg_slot;
 static struct {
     unsigned fi,count,warm_streak;
-    uint64_t source_ns;
+    uint64_t source_ns,timing_epoch,timing_serial;
+    dm_fg_timing timing_latest;
+    int flow,cold_init;
+    struct {int phase;} graph;
     struct {double smoothed_interval;unsigned issued;} pacer;
     fg_slot fr[NFG];
 } F;
@@ -118,6 +119,7 @@ static int result_value, begins;
 static VkResult begin_slot(fg_slot *s){(void)s;begins++;return result_value;}
 static int try_batch(unsigned ng, double period, int fixed_base, uint64_t rns){
     const char *admission_reason=NULL;
+    struct {unsigned width,height;} e={1920,1080};
     (void)period;(void)fixed_base;(void)rns;
     (void)mono_s;
 ''' + body + r'''
@@ -144,6 +146,16 @@ int main(void){
     // No optional output deadline exists for a history-only opportunity.
     result_value=0;now=1.020;
     assert(try_batch(0,1./60.,60,8333333)==1&&begins==4);
+    F.flow=50;F.timing_epoch=2;F.timing_serial=10;
+    F.timing_latest=(dm_fg_timing){
+        .serial=9,.epoch=2,.scale=50,.width=1920,.height=1080,
+        .generated=1,.valid=1,.total_ms=5.0};
+    now=1.011;reset_history();
+    assert(try_batch(1,1./60.,60,8333333)==0&&begins==4); // predicted to miss
+    F.timing_latest.epoch=1;reset_history();
+    assert(try_batch(1,1./60.,60,8333333)==1&&begins==5); // stale estimate
+    F.timing_latest.epoch=2;F.timing_latest.total_ms=2.0;reset_history();
+    assert(try_batch(1,1./60.,60,8333333)==1&&begins==6); // inside deadline
 }
 '''
         with tempfile.TemporaryDirectory() as d:

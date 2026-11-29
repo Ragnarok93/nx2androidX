@@ -43,15 +43,22 @@ regressions and map concrete defects to the recorded fault evidence.
 source's exact replay serial and local fences. Test
 `python3 -m unittest discover -s tests -p test_vk_pace_dependencies.py -v`.
 
-**Active M2.2** — extend `dm_framegen.c:dm_fg_frame` existing before-dispatch
-deadline check using measured cost when available. Update late real-frame
-deadline policy in `gfx_vk_present_admission.h:dm_present_real_period`;
-preserve healthy fixed cadence and generated chronology. Start with
-`tests/test_vk_present_admission.py`, then run an integrated 60→40→60
-trace with refresh and optional partial acceptance.
+**M2.2 implemented, validation pending** — predictive before-recording
+FG admission uses same-batch timing. An expired optional suffix no longer
+adds skipped slots to the real output deadline. Run focused present/FG
+discovery and resolution validation, then an integrated WSI stress trace.
+
+**Active M3.1** — inspect `dm_framegen.c:fg_timing_read/dm_fg_frame` and
+`gfx_vk_source_budget.h:dm_source_budget_track_fg/dm_source_budget_fg_complete`.
+Track completed execution by serial and source across seed, transition and
+rejected WSI cases. Preserve stable-only results for quality policy where
+needed. Extend `test_vk_fg_timing.py`, `test_vk_source_budget.py` and
+`test_vk_adpf_gpu_join.py`.
 
 **Validation** — reference Actions 46200328626 jobs succeeded. Artifact
 contents and installed runtime identity unverified. Phase II exact-head CI
 and hardware gates open. Actions 46204926562 and 46205167060 correspond
 to M0.1 and M0.2. Actions 46205630358 covers the initial crash tail. Local full
-suite on 92a75894 passed 935 cases with 19 skipped and leak detection disabled.
+suite on 92a75894 ran 935 cases, with 19 skipped and zero failures. Leak
+detection was disabled. M2.1 Actions 46206316463 failed its host fixture;
+the corrective checkpoint passes the resolution suite locally.

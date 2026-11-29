@@ -52,6 +52,7 @@ static int g_present_failed,g_want=37,g_sfmt=37,spatial_requested,spatial_active
 static const char *spatial_reason;
 static _Atomic uint64_t g_fg_out_ns,g_hud_last_ns;
 static uint64_t g_pace_target,g_pace_ideal;
+static uint64_t mono_ns(void){return 100000000;}
 static _Atomic int g_fg_images;
 static int configured=2160,mode=SP_SGSR2,force_fail,fail_resolve,fg_on=1;
 static spatial_image resolve;

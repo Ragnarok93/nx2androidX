@@ -941,12 +941,23 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         if (ng > fit) { ng = fit; capped = 1; F.pacer.issued = ng; }
     }
 
-    // Optional work cannot recover an already-expired WSI deadline.
+    // Only a recent stable matching batch predicts the active graph's
+    // execution. An unknown cost retains the expired-deadline check.
     if (ng) {
         double scheduled_hold = dm_fg_output_hold(period, F.pacer.smoothed_interval, fixed_base, (unsigned)ng, rns);
         uint64_t deadline = dm_present_optional_deadline(F.source_ns, scheduled_hold, (unsigned)ng);
-        if (deadline && !dm_present_optional_wait((uint64_t)(mono_s()*1e9), deadline, scheduled_hold)) {
-            admission_reason = "generated GPU deadline expired";
+        uint64_t now = (uint64_t)(mono_s()*1e9);
+        dm_fg_timing timing = F.timing_latest;
+        double cost_ms = 0;
+        if (timing.valid && timing.epoch == F.timing_epoch && timing.serial &&
+            timing.serial <= F.timing_serial && F.timing_serial - timing.serial < 8 &&
+            timing.scale == (unsigned)F.flow && timing.width == e.width &&
+            timing.height == e.height && timing.generated == ng &&
+            F.graph.phase == LSFG_GRAPH_EMPTY && !F.cold_init)
+            cost_ms = timing.total_ms;
+        if (!dm_present_generation_fits(now, deadline, cost_ms)) {
+            admission_reason = now >= deadline ? "generated GPU deadline expired" :
+                "generated GPU cost exceeds deadline";
             F.count = F.warm_streak = F.pacer.issued = 0;
             ng = 0;
             goto report;

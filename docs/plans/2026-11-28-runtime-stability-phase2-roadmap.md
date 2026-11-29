@@ -138,17 +138,17 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Unknown, already retired, delayed and unrelated submissions.
 - Acceptance: Unrelated completion/submit does not change retired output readiness; no repeated charge.
 - Risk: Split queues and unknown GPU execution.
-- Phase II SHA is the commit introducing source-specific pacing (see journal). Focused tests passed for exact serials, partial estimate, and preserved offset. Integrated native/device and deeper cost-ledger validation pending.
+- Phase II SHA `40608f39daa9e02ad414bf62d726efa9e6079970`. Focused tests passed for exact serials, partial estimate, and preserved offset. Integrated native/device and deeper cost-ledger validation pending.
 
-### [~] M2.2 — Predict optional FG admission and correct real deadline after skipped slots
+### [?] M2.2 — Predict optional FG admission and correct real deadline after skipped slots
 
 - Source: gfx_vk_present.c:present_one, gfx_vk_present_admission.h:dm_present_real_period, dm_framegen.c, lsfg_pacer.c.
-- Dependencies: M2.1; M3.2 evidence for predictive cost.
+- Dependencies: M2.1. Initial admission uses stable matching samples. M3.2 expands coverage to all executed batches.
 - Implementation: Evaluate optional work before dispatch, maintain chronological prefix and mandatory real ownership. Count deadline suppression separately, preserve selected fixed multiplier.
 - Regression: Fixed 2×/3×/4×, Adaptive, partial acceptance, WSI saturation and refresh.
 - Acceptance: Real deadline independent of rejected optional slots that consumed no mandatory service; deterministic 60→40→60 recovery.
 - Risk: Over-conservative estimates suppress healthy FG.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the commit introducing predictive admission (see journal). Focused host tests passed. Integrated WSI, native CI and device acceptance pending.
 
 ### [ ] M2.3 — Classify residual long waits across software and WSI
 
@@ -162,7 +162,7 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M3 — Execution cost ledger
 
-### [ ] M3.1 — Specify shared execution versus output accounting
+### [~] M3.1 — Specify shared execution versus output accounting
 
 - Source: gfx_vk_source_budget.h, gfx_vk_replay_work.h, gfx_vk_recon_headroom.h, gfx_vk_flow_feedback.h.
 - Dependencies: M0.1.

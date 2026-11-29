@@ -2002,7 +2002,8 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
                          ticket,optional_deadline, &optional_reason, source_dependency)) break;
         ++accepted_generated;
     }
-    double real_period = dm_present_real_period(period, hold, (unsigned)ng, (unsigned)accepted_generated);
+    double real_period = dm_present_recovery_period(period, hold, (unsigned)ng,
+        (unsigned)accepted_generated, optional_deadline ? mono_ns() : 0, optional_deadline);
     int accepted_real = present_one(source, source->img, rect, picture, flip_y,
                                     real_period, ticket, 1, ticket,0, NULL, source_dependency);
     // Retired FG cost belongs to its original serial, even if this source

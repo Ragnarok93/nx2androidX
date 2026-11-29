@@ -357,6 +357,10 @@ replay serial, pending replay groups and the current reconstruction/FG
 and preceding presentation fences. Completed dependencies contribute
 zero. Missing timing uses a refresh-bounded estimate. The estimate drives
 desired display time independently of Vulkan resource synchronization.
+Frame generation compares the remaining optional deadline to a recent
+matching batch cost before recording. Under backlog, skipped generated
+slots stop extending the real output's next display interval. Fixed mode
+retains its selected multiplier for subsequent source batches.
 
 A 1:1 picture uses the original image at zero sharpness. Sharpening at
 native size uses RCAS on the existing pixel grid. A direct replay

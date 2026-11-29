@@ -342,3 +342,38 @@
   cost before that deadline. Inspect `dm_fg_frame` around its existing
   optional admission, and test `dm_present_real_period` under late,
   rejected optional prefixes without changing fixed-mode selection.
+
+## 2026-11-28 18:28 CST — M2.2 predictive FG admission and real deadline
+
+- Parent `40608f39daa9e02ad414bf62d726efa9e6079970`. Resulting SHA
+  is this entry's Git commit. M2.1 Actions 46206316463 failed its host
+  regression step with `ValueError: substring not found` in
+  `test_resolution_present_path.py` (fixture used the old scheduler
+  argument). Software Vulkan passed and APK was skipped. Updated the
+  fixture to retain the queue-lock and submit-order assertions against
+  the new timing computation. Resolution suite now passed 72/72 locally.
+- `dm_fg_frame` uses a recent stable matching timing sample (epoch,
+  scale, extent, generated count, last eight serials) to reject work
+  predicted to miss its optional deadline before recording. Unknown
+  cost retains the existing expiration check. Suppression preserves
+  configured Fixed/Adaptive mode and pending graph ownership.
+  `dm_present_recovery_period` reserves only one hold for the real
+  output after a rejected optional suffix and expired deadline.
+  A healthy batch retains the original full source interval.
+- RED `test_vk_present_admission.py` failed on the missing deadline
+  helpers. First FG suite run had 24 passes/1 fixture failure
+  `expired optional batch reached recording` because its extraction
+  skipped the renamed guard. Added matching timing fields and
+  predictive/stale cases. First output fixture compile lacked its
+  `mono_ns` fake. With both fixed: presentation discovery 10/10,
+  FG discovery 25/25, `test_vk_output_present.py` 1/1,
+  resolution discovery 72/72, pacing 1/1 and `git diff --check` passed.
+  Existing cadence model covers 60→40→60 but the integrated WSI/device
+  workload, asynchronous ordering and combined signed APK are pending.
+- Next M3.1/M3.2: `fg_timing_read` drops configuration-epoch changes
+  and records no query envelope for a dual-graph seed. The source
+  ledger only binds full accepted generated batches, so genuine work
+  disappears when WSI rejects a generated suffix. Use the existing
+  serial-correlated source budget to retain submitted work independently
+  of acceptance. Keep stage spans separate from exclusive GPU time.
+  M2.3 wait attribution remains open and its recorder repair is retained.
