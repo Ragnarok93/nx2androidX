@@ -157,3 +157,65 @@
   targets, `gfx_vk_present.c` source and output states, and `DiagnosticArchive.java`
   rotation policy. Design bounded asynchronous crash snapshots and test
   torn records before adding a publication path.
+
+## 2026-11-28 18:13 CST — M0.3 recorder design and transfer correction
+
+- Startup identity commit `2f5d0e87375d2bea8c717bd4ba919b2b29fa5fcb`
+  triggered Actions 46205167060 (in progress). Its first publication
+  truncated the architecture file during connector transfer. Restored
+  the complete verified blob in `af9d6372c34d5c9e61c7ccbaebe7ca2227134c04`.
+  The combined diff against `fb3edbd2` shows only the intended 10 added
+  architecture lines. `git diff --check fb3edbd2` passed and the branch
+  was clean. Future publication verifies each staged blob against Git
+  before moving the remote branch.
+- `present_enqueue` has the earliest available source stamp. The
+  software FIFO releases ownership either from its worker or the
+  synchronous fallback. `present_one` observes actual submit/WSI return
+  and completion through an existing fence wait. `pace_poll` supplies
+  display feedback independently. Existing full frame capture writes
+  a TSV on export, so it can't retain the latest rows on abnormal exit.
+- Implement a small opt-in process-local tail backed by a shared file
+  prepared before rendering. Writers publish fixed records with atomic
+  stamps and payload checks, no explicit per-record file calls or GPU
+  waits. Old records are bounded; a writer never waits for a contested
+  slot. Keep readiness, CPU queue retirement and WSI acceptance distinct.
+  Retain each launch's tail separately. Validate corruption and process
+  exit behavior with C/Python tests. Linux page-cache durability across
+  process exit is the target. Device process death, memory pressure and
+  diagnostic overhead still require physical validation.
+
+## 2026-11-28 18:17 CST — M0.3 crash tail for presentation and recorder
+
+- Parent `af9d6372c34d5c9e61c7ccbaebe7ca2227134c04`. Resulting SHA is
+  this entry's Git commit. Added `crash_trace.c/.h`, startup rotation in
+  `front_android.c:host_start_common`, and bounded archive admission in
+  `DiagnosticArchive.java:collect`. The archive recognizes a fixed
+  28,704-byte file for each of four launches. A private file is initialized
+  and mapped before producers can publish. Competing writer claims drop
+  the new sample instead of waiting. The trace does not rely on a
+  successful final export. A process exit and an OS/power failure have
+  different durability guarantees.
+- `present_enqueue` and its worker record source observation and CPU
+  retirement. `present_one` records the successful submission before
+  entering WSI, its result after return, and existing output-slot fence
+  observations. `pace_poll` records compositor feedback. `vk_dq_drain`
+  records entry to the timed condition wait with target and completed
+  cursors. No new shared-queue or GPU wait. `crash_trace_report` checks
+  layout, slot sequence, and incomplete records before reporting an event.
+  The journal contains observed events, so skipped or overwritten evidence
+  stays incomplete. A completion can be absent if a slot is not reused
+  before the process dies.
+- `cc -D_GNU_SOURCE -std=c11 -Wall -Wextra -Werror -fsyntax-only nxnative/dm/android/crash_trace.c`
+  passed. Focused crash trace tests 2/2 passed (SIGKILL, wrap, rotation,
+  torn writes and bad headers), legacy trace 7/7 passed, existing
+  `test_vk_present*.py` discovery 10/10 and `test_vk_dq_drain.py` 1/1
+  passed. With scratch JDK 21.0.13.1, `test_standalone_diagnostics.py`
+  passed 2/2 including archive scope and file-size limits.
+  Full host retry with JDK and leak detection disabled is running.
+  No new native APK or hardware data is claimed here.
+- M0.3 remains in progress. Next record guest NVN pool/object lifetime
+  and replay submit/completion independently, using observed generation
+  or serialization identity where available. Keep high-frequency
+  instrumentation bounded and avoid dereferencing pooled/recycled memory.
+  Source enqueue intervals in the crash tail are still retention-limited.
+  M0.4 device overhead measurement remains open.

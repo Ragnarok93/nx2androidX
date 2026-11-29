@@ -3,6 +3,7 @@
 // presented with FIFO (vsync) pacing. Headless (dmhost from adb shell): frames are counted, and DM_VK_SHOT=n1,n2,... writes those presented frames as PPM files to
 // DM_VK_SHOT_DIR (default DM_ROOT), which is how a run without a screen is checked.
 #include "gfx_vk.h"
+#include "crash_trace.h"
 #include <android/native_window.h>
 #include <jni.h>
 #include <string.h>
@@ -90,6 +91,15 @@ static int g_present_failed;
 // belong to swapchain images: reacquisition proves the old present wait
 // has completed, while the graphics submission fence alone does not.
 static VkSemaphore g_acq[8], g_done_sem[8]; static VkFence g_pfence[8]; static VkCommandPool g_ppool; static VkCommandBuffer g_pcb[8]; static uint32_t g_pi;
+#ifdef __ANDROID__
+static struct { uint64_t ticket; uint32_t id; } g_trace_outputs[8];
+
+static void crash_trace_present(enum dm_crash_trace_event event, uint64_t ns,
+                                uint64_t source, uint64_t id, uint64_t detail) {
+    if (source && vk_pass_dump_user_active())
+        dm_crash_trace_record(event, ns, source, id, detail);
+}
+#endif
 static VkQueryPool g_pres_cost_queries;
 static dm_present_gpu_cost g_pres_cost;
 static ANativeWindow *g_win;
@@ -176,7 +186,12 @@ static void present_cost_close(uint64_t ticket) {
     dm_present_gpu_close(&g_pres_cost,ticket);
     present_cost_publish(ticket);
 }
-static void present_cost_reset(void) {dm_present_gpu_clear(&g_pres_cost);}
+static void present_cost_reset(void) {
+    dm_present_gpu_clear(&g_pres_cost);
+#ifdef __ANDROID__
+    memset(g_trace_outputs, 0, sizeof g_trace_outputs);
+#endif
+}
 void dm_perf_source_gpu_publish(uint64_t ticket,uint64_t epoch,int64_t ns);
 // The present owner retries only recent complete rows: replay completion may
 // arrive after the presentation query. Neither owner waits for GPU timing.
@@ -1320,6 +1335,10 @@ static void pace_poll(void) {
             const dm_display_output *out=present_time_record(pt[i].presentID,pt[i].actualPresentTime);
             if (pt[i].actualPresentTime > g_pace_anchor) g_pace_anchor = pt[i].actualPresentTime;
             if(!out)continue; // duplicate or expired mapping is not new pressure
+#ifdef __ANDROID__
+            crash_trace_present(DM_TRACE_DISPLAY, pt[i].actualPresentTime,
+                                out->source, out->id, out->ticket != 0);
+#endif
             if (out->source && g_refresh_ns && pt[i].desiredPresentTime &&
                 pt[i].actualPresentTime > pt[i].desiredPresentTime &&
                 pt[i].actualPresentTime-pt[i].desiredPresentTime > g_refresh_ns)g_pace_slip++;
@@ -1435,6 +1454,11 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     }
     uint64_t stall_fence = mono_ns();
     present_cost_retire(k); // the existing slot wait already completed
+#ifdef __ANDROID__
+    crash_trace_present(DM_TRACE_OUTPUT_COMPLETE, stall_fence,
+                        g_trace_outputs[k].ticket, g_trace_outputs[k].id, 0);
+    g_trace_outputs[k].ticket = 0;
+#endif
     spatial_forget_fence(g_pfence[k]);
     uint64_t acquire_wait = optional ? dm_present_optional_wait(stall_fence, optional_deadline_ns, period) :
         dm_present_required_wait(vk_refresh_cycle_ns());
@@ -1563,10 +1587,24 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     VkPresentTimesInfoGOOGLE pti = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, NULL, 1, &ptm};
     if (V.has_dtiming) pi.pNext = &pti;
     uint64_t stall_pace = mono_ns();
+#ifdef __ANDROID__
+    int trace_output = source_ticket && period >= 0 && vk_pass_dump_user_active();
+    if (trace_output) {
+        g_trace_outputs[k].ticket = source_ticket;
+        g_trace_outputs[k].id = ptm.presentID;
+        dm_crash_trace_record(DM_TRACE_OUTPUT_SUBMIT, stall_submit, source_ticket,
+                              ptm.presentID, with_meta != 0);
+    }
+#endif
     r = vkQueuePresentKHR(V.q, &pi);
     uint64_t stall_present = mono_ns();
     if (V.has_dtiming && r >= 0) present_time_map(ptm.presentID,ticket,source_ticket,stall_present,ptm.desiredPresentTime);
     pthread_mutex_unlock(&g_vk_queue_mu);
+#ifdef __ANDROID__
+    if (trace_output)
+        dm_crash_trace_record(DM_TRACE_WSI_RESULT, stall_present, source_ticket,
+                              ptm.presentID, (uint64_t)(int64_t)r);
+#endif
     // Slow calls are attributed individually; no per-frame log traffic or
     // GPU wait is added for healthy presentation.
     if (stall_present - stall_start >= 50000000ull)
@@ -2073,6 +2111,11 @@ static void *present_thread(void *arg) {
         pthread_cond_broadcast(&g_pq_cv);
         pthread_mutex_unlock(&g_pq_mu);
         // Capture mutex never nests inside the presentation queue mutex.
+#ifdef __ANDROID__
+        if (e.trace.retire_ns)
+            crash_trace_present(DM_TRACE_SOURCE_RETIRE, e.trace.retire_ns, e.n,
+                                e.lifecycle_epoch, e.trace.has_image);
+#endif
         if (e.trace.source_ns) vk_capture_scale_queue(e.n, e.trace);
     }
     return NULL;
@@ -2097,6 +2140,9 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
     if (vk_pass_dump_user_active()) {
         trace.source_ns = source_ns;
         trace.has_image = im != NULL;
+#ifdef __ANDROID__
+        dm_crash_trace_record(DM_TRACE_SOURCE, source_ns, n, lifecycle_epoch, trace.has_image);
+#endif
     }
     int docked = dm_opmode() != 0, flip_y = vk_window_bottom_up();
     static int sync = -1; static pthread_once_t once = PTHREAD_ONCE_INIT;
@@ -2123,6 +2169,11 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
             pthread_cond_broadcast(&g_pq_cv);
         }
         pthread_mutex_unlock(&g_pq_mu);   // done at once (after any queued ones)
+#ifdef __ANDROID__
+        if (trace.retire_ns)
+            crash_trace_present(DM_TRACE_SOURCE_RETIRE, trace.retire_ns, n,
+                                lifecycle_epoch, trace.has_image);
+#endif
         if (trace.source_ns) vk_capture_scale_queue(n, trace);
         return n;
     }

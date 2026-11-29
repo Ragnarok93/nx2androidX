@@ -245,6 +245,17 @@ records remain available to logs-only exports, including the retained
 startup prefix of a clipped log. Analysis associates a startup prefix with
 its own log member and keeps event streams independent.
 
+An armed capture also publishes an independent fixed-size process tail
+through a preallocated shared file. Entries distinguish source observation,
+CPU-side retirement, presentation submission, observed fence completion,
+WSI result, compositor timing, and entry into the recorder's blocking
+wait. Writers never acquire a trace mutex or wait for a GPU event.
+The host prepares and rotates files at startup. The archive recognizes
+only the fixed-size current and previous tails. The decoder skips torn
+entries and keeps tails from different launches separate. The tail retains
+recent events after process termination while a normal frame table still
+requires export. The tail provides no power-loss durability guarantee.
+
 Internal resolution controls use the Vulkan renderer independently of game
 engine hooks. Closed lifetimes may use reduced physical backing on either
 NVN replay path. Asynchronous replay uses its existing immutable command

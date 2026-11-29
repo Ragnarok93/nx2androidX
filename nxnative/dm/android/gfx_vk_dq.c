@@ -6,6 +6,8 @@
 // submission must hold everything recorded before it. A call whose arguments the wrapper cannot copy (an unknown pNext chain) is made directly after such a wait.
 // Producers: the replay thread and the present thread (its blits into its own pool) at once: each record is written under a spinlock
 #include "gfx_vk.h"
+#include "crash_trace.h"
+#include "gfx_vk_capture_scale.h"
 #include <sched.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -83,6 +85,12 @@ void vk_dq_drain(void) {
     uint64_t waiter = ++g_drain_waiter_id;
     ++g_drain_waiters;
     struct timespec dl = drain_deadline();
+#ifdef __ANDROID__
+    if (vk_pass_dump_user_active())
+        dm_crash_trace_record(DM_TRACE_DQ_WAIT,
+                              (uint64_t)(dl.tv_sec - 1) * 1000000000u + (uint64_t)dl.tv_nsec, 0, w,
+                              atomic_load_explicit(&g_rd, memory_order_relaxed));
+#endif
     while (atomic_load(&g_rd) < w) {
         if (w < atomic_load(&g_drain_target)) atomic_store(&g_drain_target, w);
         if (atomic_load(&g_rd) >= w) break;

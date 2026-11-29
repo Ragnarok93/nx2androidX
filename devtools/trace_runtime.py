@@ -10,6 +10,7 @@ import json
 import math
 import re
 import statistics
+import struct
 import zipfile
 from collections import defaultdict
 from pathlib import PurePosixPath
@@ -114,6 +115,19 @@ def report(blob):
 
 
 LOG_MEMBER = re.compile(r'log(?:\.prev(?:\.[23])?)?\.txt(?:\.startup\.txt)?')
+CRASH_TRACE_MEMBER = re.compile(r'crash_trace(?:\.prev(?:\.[23])?)?\.bin')
+CRASH_TRACE_HEADER = struct.Struct('<8sQQQ')
+CRASH_TRACE_RECORD = struct.Struct('<7Q')
+CRASH_TRACE_CAPACITY = 512
+CRASH_TRACE_EVENTS = {
+    1: 'source_observed',
+    2: 'source_cpu_retired',
+    3: 'output_submitted',
+    4: 'output_fence_observed_complete',
+    5: 'wsi_result',
+    6: 'displayed',
+    7: 'recorder_wait_entered',
+}
 LOG_TAIL_BYTES = 8 << 20
 TRACE_LIMIT = 32 << 20
 NUMBER = r'(\d+(?:\.\d+)?)'
@@ -262,14 +276,47 @@ def log_report(blob, head_clipped, have_frame_table):
     }
 
 
+def crash_trace_report(blob):
+    expected_bytes = CRASH_TRACE_HEADER.size + CRASH_TRACE_CAPACITY * CRASH_TRACE_RECORD.size
+    if len(blob) != expected_bytes:
+        raise ValueError('incorrect crash trace size')
+    magic, capacity, record_bytes, start_ns = CRASH_TRACE_HEADER.unpack_from(blob)
+    if (magic, capacity, record_bytes) != (b'DMTAIL01', CRASH_TRACE_CAPACITY, CRASH_TRACE_RECORD.size):
+        raise ValueError('unrecognized crash trace format')
+
+    records, incomplete = [], 0
+    for slot, record in enumerate(CRASH_TRACE_RECORD.iter_unpack(blob[CRASH_TRACE_HEADER.size:])):
+        sequence, kind, stamp, ticket, serial, detail, check = record
+        if not sequence:
+            continue
+        if (sequence >> 63 or (sequence - 1) % capacity != slot
+                or kind not in CRASH_TRACE_EVENTS
+                or check != sequence ^ kind ^ stamp ^ ticket ^ serial ^ detail):
+            incomplete += 1
+            continue
+        if kind == 5 and detail >> 63:
+            detail -= 1 << 64
+        records.append({'sequence': sequence, 'event': CRASH_TRACE_EVENTS[kind],
+                        'timestamp_ns': stamp, 'source': ticket or None,
+                        'serial': serial, 'detail': detail})
+    records.sort(key=lambda record: record['sequence'])
+    return {'kind': 'crash trace', 'start_monotonic_ns': start_ns,
+            'incomplete_slots': incomplete, 'events': records,
+            'limitations': ['Latest bounded events from one process, with possible gaps.',
+                            'Record sequence is publication order. Event timestamps may precede it.',
+                            'CPU-side source retirement is separate from GPU completion and display.']}
+
+
 def archive_report(archive):
-    tables, logs = [], []
+    tables, logs, crash_traces = [], [], []
     for member in archive.infolist():
         name = PurePosixPath(member.filename).name
         if name == 'scaling_frames.tsv':
             tables.append(member)
         elif LOG_MEMBER.fullmatch(name):
             logs.append(member)
+        elif CRASH_TRACE_MEMBER.fullmatch(name):
+            crash_traces.append(member)
     result = []
     for member in tables:
         if member.file_size > TRACE_LIMIT:
@@ -295,8 +342,15 @@ def archive_report(archive):
             # startup evidence without merging ticketed event streams.
             entry['same_run_startup_member'] = startup['member']
             entry['startup_identity'] = startup['identity']
+    for member in crash_traces:
+        try:
+            if member.file_size > 32 * 1024:
+                raise ValueError('oversized crash trace')
+            result.append({'member': member.filename, **crash_trace_report(archive.read(member))})
+        except ValueError as error:
+            result.append({'member': member.filename, 'kind': 'crash trace', 'error': str(error)})
     if not result:
-        raise ValueError('no scaling_frames.tsv or recognized runtime logs')
+        raise ValueError('no scaling_frames.tsv, crash traces or recognized runtime logs')
     return result
 
 

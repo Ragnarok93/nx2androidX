@@ -64,6 +64,8 @@ public final class DiagnosticArchiveFixture {
         put(root, "log.prev.2.txt", bytes("older run"));
         put(root, "log.prev.3.txt", bytes("oldest retained run"));
         put(root, "capture_meta.txt", bytes("capture=player-armed\n"));
+        put(root, "crash_trace.prev.bin", new byte[32 + 512 * 56]);
+        put(root, "crash_trace.bin", bytes("truncated"));
         put(root, "pass_dump_manifest.tsv", bytes(
             "dump\tpresent\tpass\ttarget\n0\t1500\t18\t0\n2\t1500\t18\t-1\n"));
         put(root, "gpu_draw_inputs.tsv", bytes("present\traw_hex\n1500\t02000000\n"));
@@ -123,6 +125,8 @@ public final class DiagnosticArchiveFixture {
         Map<String, byte[]> zip = unpack(output.toByteArray());
         check(zip.containsKey("README.txt") && zip.containsKey("archive-status.txt"), "report metadata");
         check(zip.containsKey("metadata/capture_meta.txt"), "capture settings metadata");
+        check(zip.containsKey("crash/crash_trace.prev.bin"), "prior fixed-size crash tail");
+        check(!zip.containsKey("crash/crash_trace.bin"), "truncated crash tail excluded");
         check(zip.containsKey("metadata/capture_timeline.tsv"), "continuous timeline");
         check(Arrays.equals(zip.get("metadata/scaling_frames.tsv"),
             bytes("ticket\tlatched_pct\n1500\t75\n")), "scaling trace retained");

@@ -36,10 +36,13 @@ final class DiagnosticArchive {
     static boolean allowedName(String name) {
         return name.equals("log.txt") || name.equals("log.prev.txt") ||
                name.equals("log.prev.2.txt") || name.equals("log.prev.3.txt") ||
-               metadataName(name) || name.equals("surface_samples.raw") ||
+               crashTraceName(name) || metadataName(name) || name.equals("surface_samples.raw") ||
                name.matches("pass_[0-9]{2}\\.ppm(?:\\.f32)?") ||
                name.matches("pass_[0-9]{2}\\.raw") ||
                name.matches("frame_[0-9]{6}\\.ppm");
+    }
+    private static boolean crashTraceName(String name) {
+        return name.matches("crash_trace(?:\\.prev(?:\\.[23])?)?\\.bin");
     }
     private static boolean logName(String name) {
         return name.startsWith("log") && name.endsWith(".txt");
@@ -53,6 +56,7 @@ final class DiagnosticArchive {
     }
     private static String entryName(String name) {
         return logName(name) ? "logs/" + name :
+               crashTraceName(name) ? "crash/" + name :
                metadataName(name) ? "metadata/" + name : "captures/" + name;
     }
     private static void entry(ZipOutputStream zip, String name, byte[] data) throws IOException {
@@ -122,6 +126,7 @@ final class DiagnosticArchive {
         for (File f : children) {
             if (!allowedName(f.getName()) || !f.isFile() || Files.isSymbolicLink(f.toPath())) continue;
             String name = f.getName();
+            if (crashTraceName(name) && f.length() != 32 + 512L * 56) continue;
             if (name.equals("pass_dump_manifest.tsv") && !manifestCurrent) continue;
             if (restrictPasses && name.startsWith("pass_") &&
                     !name.equals("pass_dump_manifest.tsv") &&
@@ -131,7 +136,7 @@ final class DiagnosticArchive {
             if (name.equals("surface_usage.tsv") && !catalogCurrent) continue;
             if ((name.equals("surface_samples.tsv") || name.equals("surface_samples.raw")) &&
                     !surfacesCompleted) continue;
-            if (!archivePrefix.isEmpty() && (logName(name) || name.startsWith("frame_") || name.equals("temporal-shaders.json") || name.equals("scaling_frames.tsv"))) continue;
+            if (!archivePrefix.isEmpty() && (logName(name) || crashTraceName(name) || name.startsWith("frame_") || name.equals("temporal-shaders.json") || name.equals("scaling_frames.tsv"))) continue;
             if (!f.getCanonicalPath().startsWith(prefix)) continue;
             inputs.add(new ArchiveInput(f, archivePrefix));
         }

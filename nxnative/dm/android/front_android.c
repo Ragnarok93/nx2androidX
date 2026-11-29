@@ -6,6 +6,7 @@
 //   (KEYCODE_BUTTON_*, sticks, triggers, hat) feed player 1's pad; touches go to the game's touch screen; shaking the device shakes player 1's controller;
 //   leaving and coming back pauses as on iOS.
 #include "dm.h"
+#include "crash_trace.h"
 #include "front.h"
 #include "front_profile.h"
 #include "radv_test_flags.h"
@@ -1906,6 +1907,7 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
     snprintf(p, sizeof p, "%s/log.txt", g_root); rename(p, prev);
     if (!freopen(p, "w", stderr)) __android_log_print(ANDROID_LOG_ERROR, "dmhost", "cannot write %s", p);
     setvbuf(stderr, NULL, _IOLBF, 0);
+    dm_crash_trace_start(g_root);
     setenv("DM_ROOT", g_root, 1);
     snprintf(p, sizeof p, "%s/RomFS", g_root); setenv("DM_ROMFS", p, 0);
     // the player's games share the app's one internal folder: the title id (dm_java_start's DM_GAME_ID) keeps
