@@ -18,30 +18,33 @@
 // keep the guest's function, which calls Malloc through the vtable
 // Fixed addresses: each row runs only on the main build it was found in (AGENTS.md)
 #include "hle.h"
+#include "ue_malloc_policy.h"
 #include <malloc/malloc.h>
 #include <stdatomic.h>
 
 // Slot layouts: which slots the host fills and which do nothing (up to 6; 0 ends the list); the others keep the guest's own functions
-enum { UE5, UE4_27, UE5_6, UE4_24 };
+enum { UE5, UE4_27, UE5_6, UE4_24, UE3 };
 static const struct { int nslot, malloc_, try_malloc, realloc_, try_realloc, free_, quantize, get_size, nothing[6]; } k_lay[] = {
+    [UE3] = { 25, 4, 0, 5, 0, 6, 3, 20, { 13, 21, 22 } }, // UE3 DWORD size ABI, Batman 1.0.5
     [UE5] = { 26, 6, 7, 8, 9, 10, 11, 12, { 13, 14, 15, 19 } },      // Trim, the TLS cache setup and teardown, DumpAllocatorStats
     [UE4_24] = { 18, 3, 0, 4, 0, 5, 6, 7, { 8, 9, 10, 14 } }, // no TryMalloc/TryRealloc in this ABI
     [UE4_27] = { 21, 3, 4, 5, 6, 7, 8, 9, { 10, 11, 12, 16 } },
     [UE5_6] = { 32, 6, 7, 8, 9, 10, 13, 14, { 15, 16, 17, 18, 19, 23 } },   // Trim, the four TLS cache calls, DumpAllocatorStats
 };
-static const struct { const char *build, *what; int layout; uint64_t obj, vtable, cut; } k_ue[] = {
+static const struct { const char *build, *what; int layout; uint64_t obj, vtable, cut; uint32_t cut_insn; } k_ue[] = {
+    { "feae83dc9e9fb34c77d0a62f1fa9ae9f", "Batman: Arkham Knight 1.0.5", UE3, 0x51818c0, 0x329a408, 0x192ec14, 0x140004a4 },
     // Octopath Traveler 0 1.0.5: the FMallocBinned3 object (main+0x68022c8, bss), its vtable (main+0x5b06f38, 26 slots), the cut constructor call (main+0x12e40, a nop after the rewrite)
-    { "9fe60a212cff9b9a3656ab63d4f882e5", "Octopath Traveler 0 1.0.5", UE5, 0x68022c8, 0x5b06f38, 0x12e40 },
+    { "9fe60a212cff9b9a3656ab63d4f882e5", "Octopath Traveler 0 1.0.5", UE5, 0x68022c8, 0x5b06f38, 0x12e40, 0xd503201f },
     // Octopath Traveler 0 1.0.5 (Chinese release): the same game as the row above, its own main build with the engine's data 0x3000 bytes higher: the FMallocBinned3 object (main+0x68052c8, bss), its vtable (main+0x5b09f38, 26 slots), the cut constructor call (main+0x12e40, a nop after the rewrite)
-    { "e3e401c28d9fd3b1f9e033bb7bb31d42", "Octopath Traveler 0 1.0.5 (Chinese)", UE5, 0x68052c8, 0x5b09f38, 0x12e40 },
+    { "e3e401c28d9fd3b1f9e033bb7bb31d42", "Octopath Traveler 0 1.0.5 (Chinese)", UE5, 0x68052c8, 0x5b09f38, 0x12e40, 0xd503201f },
     // DRAGON QUEST VII Reimagined 1.2.0: no fixed object (0: made by GCreateMalloc, given at the gate), its vtable (main+0x5e4c0e8, 21 slots), the cut constructor call (main+0x32758dc)
-    { "f7ec03e4cb9de3bd8319d4e899d2e9cc", "DRAGON QUEST VII Reimagined 1.2.0", UE4_27, 0, 0x5e4c0e8, 0x32758dc },
+    { "f7ec03e4cb9de3bd8319d4e899d2e9cc", "DRAGON QUEST VII Reimagined 1.2.0", UE4_27, 0, 0x5e4c0e8, 0x32758dc, 0xd503201f },
     // Sparking! ZERO base 1.0.0: build-specific allocator evidence from the imported ue_malloc.tsv.
-    { "764daf48e0d3500e369c1baffa5159d6", "DRAGON BALL: Sparking! ZERO 1.0.0", UE4_27, 0, 0x8624128, 0x1db9b10 },
+    { "764daf48e0d3500e369c1baffa5159d6", "DRAGON BALL: Sparking! ZERO 1.0.0", UE4_27, 0, 0x8624128, 0x1db9b10, 0xd503201f },
     // FINAL FANTASY RESONANCE 1.0.1: the FMallocBinned3 object (main+0x77c6210, bss), its vtable (main+0x67df800, 32 slots), the cut constructor call (main+0x137f0)
-    { "84e182f72ee1da4f477804bd05b54c15", "FINAL FANTASY RESONANCE 1.0.1", UE5_6, 0x77c6210, 0x67df800, 0x137f0 },
+    { "84e182f72ee1da4f477804bd05b54c15", "FINAL FANTASY RESONANCE 1.0.1", UE5_6, 0x77c6210, 0x67df800, 0x137f0, 0xd503201f },
     // FINAL FANTASY RESONANCE 1.0.1 (Asian release): the same engine and the same addresses as the row above, in its own main build: the FMallocBinned3 object (main+0x77c6210, bss), its vtable (main+0x67df800, 32 slots), the cut constructor call (main+0x137f0)
-    { "b7f965b9d7227db8e29f04e84ea7331b", "FINAL FANTASY RESONANCE 1.0.1 (Asian)", UE5_6, 0x77c6210, 0x67df800, 0x137f0 },
+    { "b7f965b9d7227db8e29f04e84ea7331b", "FINAL FANTASY RESONANCE 1.0.1 (Asian)", UE5_6, 0x77c6210, 0x67df800, 0x137f0, 0xd503201f },
 };
 enum { NSLOT = 32 };
 
@@ -52,9 +55,10 @@ static void used(int64_t d) {
     while (after > peak && !atomic_compare_exchange_weak(&g_peak, &peak, after)) {}
     if (after > peak && after >> 28 != peak >> 28) LOG("[mem] Unreal heap (host malloc zone) up to %.2f GB in use", after / 1073741824.0);
 }
-static size_t align_of(uint32_t a) { return a > 16 ? a : 16; }   // 0 = DEFAULT_ALIGNMENT, 16 bytes as Binned3 gives
 static void *alloc(size_t n, uint32_t a) {
-    void *p = align_of(a) == 16 ? malloc_zone_malloc(g_zone, n ? n : 1) : malloc_zone_memalign(g_zone, align_of(a), n ? n : 1);
+    size_t alignment = ue_malloc_alignment(n, a);
+    if (!alignment) return NULL;
+    void *p = alignment == 16 ? malloc_zone_malloc(g_zone, n ? n : 1) : malloc_zone_memalign(g_zone, alignment, n ? n : 1);
     if (p) used((int64_t)malloc_size(p));
     return p;
 }
@@ -62,10 +66,13 @@ static void release(void *p) { if (p) { used(-(int64_t)malloc_size(p)); malloc_z
 static void *realloc_aligned(void *p, size_t n, uint32_t a) {
     if (!p) return alloc(n, a);
     if (!n) { release(p); return NULL; }
-    size_t old = malloc_size(p);
-    if (align_of(a) == 16) { void *q = malloc_zone_realloc(g_zone, p, n); if (q) used((int64_t)malloc_size(q) - (int64_t)old); return q; }
-    if (!((uintptr_t)p & (align_of(a) - 1)) && old >= n) return p;
-    void *q = alloc(n, a); if (!q) return NULL;
+    size_t old = malloc_size(p), alignment = ue_malloc_alignment(n, a);
+    if (!alignment) return NULL;
+    if (alignment == 16) { void *q = malloc_zone_realloc(g_zone, p, n); if (q) used((int64_t)malloc_size(q) - (int64_t)old); return q; }
+    int fits = !((uintptr_t)p & (alignment - 1)) && old >= n;
+    if (fits && (n > old / 2 || malloc_good_size(n) >= old)) return p;
+    // Allocate before releasing the original. Failure never loses the caller's block.
+    void *q = alloc(n, a); if (!q) return fits ? p : NULL;
     memcpy(q, p, old < n ? old : n); release(p); return q;
 }
 
@@ -84,8 +91,13 @@ static void *m_TryRealloc(void *self, void *p, size_t n, uint32_t a) { (void)sel
 static void m_Free(void *self, void *p) { (void)self; release(p); }
 static size_t m_QuantizeSize(void *self, size_t n, uint32_t a) { (void)self; (void)a; return malloc_good_size(n); }
 static bool m_GetAllocationSize(void *self, void *p, size_t *out) { (void)self; if (!p) return false; *out = malloc_size(p); return true; }
+static void *m_Malloc32(void *self, uint32_t n, uint32_t a) { return m_Malloc(self, n, a); }
+static void *m_Realloc32(void *self, void *p, uint32_t n, uint32_t a) { return m_Realloc(self, p, n, a); }
+static uint32_t m_QuantizeSize32(void *self, uint32_t n, uint32_t a) { size_t q = m_QuantizeSize(self, n, a); return q > UINT32_MAX ? n : (uint32_t)q; }
+static bool m_GetAllocationSize32(void *self, void *p, uint32_t *out) { (void)self; if (!p || !out) return false; size_t n = malloc_size(p); if (n > UINT32_MAX) return false; *out = (uint32_t)n; return true; }
 static void m_Nothing(void *self) { (void)self; }   // Trim (its bool argument is ignored), the thread-local cache setup and teardown, DumpAllocatorStats
-static void *g_vt[NSLOT];
+static void *g_legacy_vt[NSLOT + 2];
+#define g_vt (g_legacy_vt + 2)
 static const char *g_what;
 
 // Observation gate OBS_UE_MALLOC: the allocator object GCreateMalloc just made (x19), before anything calls it
@@ -143,15 +155,26 @@ void dm_ue_malloc_install(void) {
     }
     for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main"))
         for (int k = 0; k < (int)(sizeof k_ue / sizeof k_ue[0]); k++) if (!strcmp(g_mod[i].build_id, k_ue[k].build)) {
-            uint8_t *b = g_mod[i].base; int L = k_ue[k].layout;
-            if (*(uint32_t *)(b + k_ue[k].cut) != 0xd503201f) { LOG("[RED] %s: main is rewritten without the allocator cut (its patches.py): Unreal's own FMallocBinned3 runs", k_ue[k].what); return; }
+            module_t *m = &g_mod[i]; uint8_t *b = m->base; int L = k_ue[k].layout;
+            uint64_t vt = k_ue[k].vtable, obj = k_ue[k].obj, cut = k_ue[k].cut, end = m->key_page_off;
+            size_t bytes = sizeof(void *) * k_lay[L].nslot;
+            if (cut > m->text_end || m->text_end - cut < 4 || cut & 3 ||
+                vt < m->data_off || vt - m->data_off < 16 || (vt & 7) ||
+                end > m->size || vt > end || bytes > end - vt ||
+                (obj && (obj < m->data_off || (obj & 7) || obj > end || end - obj < sizeof(void *))))
+                die("%s: invalid registered allocator layout", k_ue[k].what);
+            if (*(uint32_t *)(b + cut) != k_ue[k].cut_insn) { LOG("[RED] %s: main is rewritten without the allocator cut (its patches.py): guest allocator runs", k_ue[k].what); return; }
             if (!k_ue[k].obj && !gate_obs_present(OBS_UE_MALLOC)) { LOG("[RED] %s: main is rewritten without the allocator gate (OBS of its patches.py): the allocator would have no vtable", k_ue[k].what); return; }
-            memcpy(g_vt, b + k_ue[k].vtable, sizeof g_vt[0] * k_lay[L].nslot);   // the relocated vtable: the trivial slots stay the guest's
-            g_vt[k_lay[L].malloc_] = (void *)m_Malloc; g_vt[k_lay[L].try_malloc] = (void *)m_TryMalloc; g_vt[k_lay[L].realloc_] = (void *)m_Realloc;
-            g_vt[k_lay[L].try_realloc] = (void *)m_TryRealloc; g_vt[k_lay[L].free_] = (void *)m_Free;
-            g_vt[k_lay[L].quantize] = (void *)m_QuantizeSize; g_vt[k_lay[L].get_size] = (void *)m_GetAllocationSize;
+            memcpy(g_legacy_vt, b + vt - 16, bytes + 16); // retain Itanium header and original trivial slots
+            g_vt[k_lay[L].malloc_] = L == UE3 ? (void *)m_Malloc32 : (void *)m_Malloc;
+            g_vt[k_lay[L].realloc_] = L == UE3 ? (void *)m_Realloc32 : (void *)m_Realloc;
+            if (k_lay[L].try_malloc) g_vt[k_lay[L].try_malloc] = (void *)m_TryMalloc;
+            if (k_lay[L].try_realloc) g_vt[k_lay[L].try_realloc] = (void *)m_TryRealloc;
+            g_vt[k_lay[L].free_] = (void *)m_Free;
+            g_vt[k_lay[L].quantize] = L == UE3 ? (void *)m_QuantizeSize32 : (void *)m_QuantizeSize;
+            g_vt[k_lay[L].get_size] = L == UE3 ? (void *)m_GetAllocationSize32 : (void *)m_GetAllocationSize;
             for (int s = 0; s < 6 && k_lay[L].nothing[s]; s++) g_vt[k_lay[L].nothing[s]] = (void *)m_Nothing;
-            g_zone = malloc_create_zone(0, 0); malloc_set_zone_name(g_zone, "guest Unreal heap"); g_what = k_ue[k].what;
+            g_zone = malloc_create_zone(0, 0); if (!g_zone) die("Unreal: cannot create allocator zone"); malloc_set_zone_name(g_zone, "guest Unreal heap"); g_what = k_ue[k].what;
             if (!k_ue[k].obj) { gate_obs_set(OBS_UE_MALLOC, obj_made); continue; }
             *(void **)(b + k_ue[k].obj) = g_vt;
             LOG("%s: Unreal's allocator (FMallocBinned3 at main+%#llx) runs on a host malloc zone", k_ue[k].what, (unsigned long long)k_ue[k].obj);

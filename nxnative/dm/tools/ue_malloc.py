@@ -111,6 +111,7 @@ def find(img, text_end, ro_off, data_off):
 # The legacy host rows keep their existing build-specific allocator ABI.
 # Do not mix a newly detected x0 constructor gate with the legacy x19 gate.
 LEGACY_BUILDS = frozenset({
+    'feae83dc9e9fb34c77d0a62f1fa9ae9f',  # UE3 inlined constructor, exact registered branch
     '9fe60a212cff9b9a3656ab63d4f882e5', 'e3e401c28d9fd3b1f9e033bb7bb31d42',
     'f7ec03e4cb9de3bd8319d4e899d2e9cc', '764daf48e0d3500e369c1baffa5159d6',
     '84e182f72ee1da4f477804bd05b54c15', 'b7f965b9d7227db8e29f04e84ea7331b',
