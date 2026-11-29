@@ -1354,7 +1354,7 @@ static pthread_mutex_t g_sub_mu = PTHREAD_MUTEX_INITIALIZER;
 // Whatever else touches the replay's state from the game's threads (memory pools made and destroyed, CPU texel readback) takes g_sub_mu, which the replay thread holds per job
 enum { JOB_SUBMIT, JOB_PRESENT }; enum { JOB_RING = 4096 };
 #define ASYNC_FENCE (1ull << 63)
-typedef struct { int kind, n; uint64_t *h; NVNqueue *q; const tex_t *tex; double period; int crop[4]; uint64_t *ticket; uint64_t t_enq;
+typedef struct { int kind, n; uint64_t *h; NVNqueue *q; tex_t tex; double period; int crop[4]; uint64_t *ticket; uint64_t t_enq;
 #ifdef __ANDROID__
     dm_perf_work_sample perf_work;
 #endif
@@ -1458,7 +1458,7 @@ static void *replay_main(void *arg) {
 #ifdef __ANDROID__
             dm_perf_frame_use(j.perf_work);
 #endif
-            uint64_t tk=mtl_present(j.tex,j.period,j.crop);
+            uint64_t tk=mtl_present(&j.tex,j.period,j.crop);
             job_present_complete(&j,g_job_done+1,tk);gfx_leave();uint64_t dt=now_ns()-t0;
             atomic_fetch_add(&g_nvn_ns,dt);atomic_store(&g_fs_replay_ns,fs_racc+dt);fs_racc=0;
         }
@@ -1583,7 +1583,7 @@ static uint64_t *resolution_snapshot(const uint64_t *handles, int count) {
 NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h) {
     if (nvn_async()) { uint64_t *c = malloc(sizeof *c * (size_t)(n > 0 ? n : 1)); for (int i = 0; i < n; i++) c[i] = rec_copy(h[i]); ((queue_t *)q)->submits++;
         static uint64_t ns, last; if (++ns % 600 == 0) { LOG("[nvn] submissions copied for the replay thread: %.2f MB each (last 600)", (g_flat_bytes - last) / 600.0 / 1048576); last = g_flat_bytes; }
-        job_push((nvn_job){JOB_SUBMIT, n, c, q}); return; }
+        job_push((nvn_job){.kind=JOB_SUBMIT,.n=n,.h=c,.q=q}); return; }
     submit_now(q, n, h);
 }
 static void submit_now_window(NVNqueue *q,int n,const NVNcommandHandle *h,int window_n,int held) {
@@ -1664,7 +1664,6 @@ static const char *const g_nops[] = {
     "nvnCommandBufferPopDebugGroupId",
     "nvnCommandBufferInsertDebugMarkerStatic",
     "nvnCommandBufferWaitEvent",
-    "nvnWindowFinalize",
 };
 __attribute__((constructor)) static void nvn_nops_register(void) {
     // Empty implementations overwrite the unimplemented stubs after the slot table is initialized; a misspelled name (not in main's name table) reports a failure and aborts at startup
@@ -1713,6 +1712,37 @@ NVN(nvnWindowInitialize, NVNboolean, NVNwindow *w, const NVNwindowBuilder *b) {
     LOG("[nvn] WindowInitialize swap chain %d textures, interval %d, first %dx%d format %#x", o->ntex, o->interval,
         o->ntex ? (int)CTX(o->tex[0])->d.width : 0, o->ntex ? (int)CTX(o->tex[0])->d.height : 0, o->ntex ? CTX(o->tex[0])->d.format : 0);
     return 1;
+}
+// Freeze guest texture metadata before the asynchronous replay boundary.
+static nvn_job window_present_job(NVNqueue *q, win_t *o, int idx, double period) {
+    nvn_job j = {.kind=JOB_PRESENT,.q=q,.tex=*CTX(o->tex[idx]),.period=period,.ticket=&o->ticket[idx]};
+    memcpy(j.crop, o->crop, sizeof j.crop);
+    return j;
+}
+
+// The caller externally synchronizes destruction against new window API calls.
+// Retire only this window's published replay jobs, then its latest backend
+// consumer. A guest window may be freed or reused immediately after finalize;
+// the replay worker must never perform a late CAS into that storage.
+static void window_present_retire(win_t *o) {
+    uint64_t latest_job, latest_present;
+    do {
+        latest_job = latest_present = 0;
+        for (unsigned i = 0; i < sizeof o->ticket / sizeof o->ticket[0]; ++i) {
+            uint64_t ticket = __atomic_load_n(&o->ticket[i], __ATOMIC_ACQUIRE);
+            if (ticket & ASYNC_FENCE) {
+                uint64_t id = ticket & ~ASYNC_FENCE;
+                if (id > latest_job) latest_job = id;
+            } else if (ticket > latest_present) latest_present = ticket;
+        }
+        if (latest_job) job_wait(latest_job, ~0ull);
+    } while (latest_job);
+    if (latest_present) mtl_present_wait(latest_present);
+}
+NVN(nvnWindowFinalize, void, NVNwindow *w) {
+    win_t *o = (win_t *)w;
+    window_present_retire(o);
+    o->magic = 0;
 }
 NVN(nvnWindowGetPresentInterval, int, const NVNwindow *w) { return ((const win_t *)w)->interval; }   // Link's Awakening reads it back every frame
 NVN(nvnWindowSetPresentInterval, void, NVNwindow *w, int v) {   // the caller in the log: where a 60 fps cut starts looking (Pokémon Legends: Z-A)
@@ -2386,7 +2416,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
 #endif
     if (idx >= 0 && idx < o->ntex && idx < 4) {
         o->done[idx] = nvn_fence_now();
-        if (nvn_async()) { nvn_job j = {.kind=JOB_PRESENT,.q=q,.tex=CTX(o->tex[idx]),.period=present_period(o)/1e9,.ticket=&o->ticket[idx]}; memcpy(j.crop, o->crop, sizeof j.crop);
+        if (nvn_async()) { nvn_job j = window_present_job(q,o,idx,present_period(o)/1e9);
 #ifdef __ANDROID__
             j.perf_work=dm_perf_frame_take();
 #endif

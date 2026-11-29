@@ -6,7 +6,7 @@ Branch `fix/ffr-performance-audit-20261128`; start `9948642c1fe0651ef44f86188b84
 |---|---|---|---|---|
 | M0.1 | IN PROGRESS | Git, Actions, build.py, loader, shader startup | baseline | Exact runtime, builder signer, guest and DMSV identity separated |
 | M0.2 | IN PROGRESS | devtools/trace_runtime.py; tests/test_trace_runtime.py | M0.1; archive recovered | Replay 185945 archive, per-session independent summaries, source and display, FG, pool, ADPF and drop fixtures |
-| M1.1 | OPEN | hle_nvn.c job_push/present_complete/acquire/window finalize | M0.1 | Extend present ticket test: concurrent producer, delayed completion, replacement, cancellation; no stale objects |
+| M1.1 | IN PROGRESS | hle_nvn.c job_push/present_complete/acquire/window finalize | M0.1 | Extend present ticket test: concurrent producer, delayed completion, replacement, cancellation; no stale objects |
 | M1.2 | OPEN | hle_nvn.c QueueWaitSync/SyncWait/QueueFenceSync; gfx_vk_dq.c | M1.1 contract audit | Unresolved sync and concurrent replay tests; distinct CPU/GPU/WSI/display, no device idle |
 | M1.3 | BLOCKED | Matching guest main and crash producers | M0.1; executable unavailable | Exact PC/LR instruction, register, caller/object; source audit independent |
 | M2.1 | OPEN | gfx_vk_core.c zcf/slab/pool_back/pool_copy_back/pool_find/mtl_pool_del; hle_nvn finalize | M0.2 for capture | Per-pool sizes, mapping/lock/retirement/pressure attribution |
