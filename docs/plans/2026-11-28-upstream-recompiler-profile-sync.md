@@ -476,3 +476,13 @@ The normal Android porter represents an omitted version as an empty string. Prov
 - `uv run --no-project --python 3.14.10 --with-requirements requirements.txt python -m unittest discover -s tests -p test_merged_dumps.py -v` passed all 12 tests. The focused case first reproduced the omitted-version failure.
 - The earlier directed-rounding checkpoint is `08ee241dd8e792f8ed056fc5c4e43e86a94feb0e` ([Actions](https://github.com/Ragnarok93/nx2androidX/actions/runs/46244894762)). Local suite at that checkpoint ran 1,097 tests, eight NDK-header skips. Local setup used .NET 10.0.404 with serial MSBuild, JDK 21, Lavapipe, and leak detection disabled due to sandbox ptrace restrictions. The independent Android workflow provides the complete native-link and signed APK gate.
 - Genuine CNMT/game payloads, secondary-program launch and Portal Proficiency remain open. The extractor currently resolves only program index 0 on the merged path. The AOC path requires a matching Data/PublicData NCA and strict RomFS checks. Portal Proficiency (`010016E004797001`) requires a legitimate dump to establish whether it has an empty verified Data NCA or uses a different verified package representation. Do not create ownership from a filename, ticket name or extraction failure.
+
+### M6a — donor inventory baseline and batch 19
+
+Enumerated both pinned donor trees with `git ls-tree -r` and subtracted local `nxnative/dm/games/<id>/game.tsv` paths at the verified resume head. The result matched all 107 inventory rows and 92 distinct missing IDs, including donor revision and `game.tsv` blob IDs. Added independent source-import, Android-registration, recompilation and device-validation columns and a decision on every row. Imported three complete pinned `seedds/nxnative` directories. Verified each of the nine files with `git hash-object` against the pinned Git tree.
+
+- `01006BD001E06000` Minecraft: Nintendo Switch Edition, v1114112 (1.0.17).
+- `0100D2C024D06000` Love Is All Around 2, v131072 (1.16.0.223).
+- `0100DCD01525A000` Persona 3 Portable, v131072 (1.0.2).
+
+89 unique IDs remain in the baseline census. Recompute by filtering rows with `source_import=pending`; imported rows remain as receipts. No Android registrations, recompilations or device claims from this batch. Next, stage the uniquely sourced Switch 1 profiles in batches, then resolve duplicate donors, large assets and existing Android overrides individually.
