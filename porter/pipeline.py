@@ -7,7 +7,7 @@ import errno, hashlib, importlib.util, json, mmap, os, re, shutil, socket, struc
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from porter import collection, collection_payload, config, datapack, direct_romfs, dumps, fpslocker, install, paths, product_cache, profiles, programs, resources, romfs_pack, signing, toolchain
+from porter import collection, collection_payload, config, datapack, direct_romfs, dumps, fpslocker, glslc_inputs, install, paths, product_cache, profiles, programs, resources, romfs_pack, signing, toolchain
 from porter.revision import PLAYER_API_REVISION
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
@@ -1262,6 +1262,9 @@ class Port:
         self.gl = gfx == 'gl'
         if self.gl: say(f"{self.app_name} renders with OpenGL ({src['graphics'][1]}): the Android host hands its GL calls to the device's OpenGL ES driver"); return
         if gfx != 'nvn': raise BuildError(f'{self.app_name} renders with {gfx} ({src["graphics"][1]}): the Android host replays NVN or OpenGL ES only so far')
+        self.glsl_capture_receipt = None
+        if src['glslc_capture'][0]:
+            self.check_cached_glslc()
         # Game Freak's GFPAKs and Trinity packs with Oodle entries: decoded by the game's own decoder on the Android device (device_oodle), or on this machine when the porter
         # runs on the phone app (local_oodle); PKZ packs still need the Mac host
         self.oodle_why = src['oodle_packs'][1] if src['oodle_packs'][0] and ('GFPAK' in src['oodle_packs'][1] or 'Trinity' in src['oodle_packs'][1]) else ''
@@ -1308,8 +1311,23 @@ class Port:
             # The split needs the game's own decoder only for the Oodle entries of GFPAK / Trinity packs. A pure Unreal game's shader code archives are decoded by device_ue (its own
             # rounds), so the split gets no decoder: it would boot the game for a job of zero entries (and crash on a dump whose build the profile does not register).
             self.oodle_run = self.device_oodle if self.oodle_why else None
-        for k in ('glslc_capture',) + (() if self.ue_lz5 else ('ue_legacy',)) + (() if self.ue_why else ('ue_decode',)) + (() if self.oodle_why else ('oodle_packs',)):
+        for k in (() if self.ue_lz5 else ('ue_legacy',)) + (() if self.ue_why else ('ue_decode',)) + (() if self.oodle_why else ('oodle_packs',)):
             if src[k][0]: raise BuildError(f'{self.app_name} needs a step that boots the game in the Mac host ({src[k][1]}), which the Android port cannot run yet')
+
+    def check_cached_glslc(self):
+        """Reuse only an exact, already supplied single-build capture set; never boot a guest."""
+        if (getattr(self, 'provisional', False) or getattr(self, 'derived', '') or
+                not getattr(self, 'pkg_ver', None) or self.versions != [self.pkg_ver]):
+            raise BuildError(f'{self.app_name}: offline GLSLC capture reuse requires one exact registered build')
+        builds = self.g.builds().get(self.pkg_ver, {})
+        if not set(self.g.words('modules')) <= set(builds) or nsp.build_mismatch(self.game, self.pkg_ver, self.g):
+            raise BuildError(f'{self.app_name}: GLSLC captures cannot be reused for a different executable build')
+        directory = self.game / 'glslc_capture'
+        try:
+            self.glsl_capture_receipt = glslc_inputs.verify(directory, nsp.glslc_wanted(self.g))
+        except (OSError, ValueError) as exc:
+            raise BuildError(f'{self.app_name}: supply the exact GLSLC captures from your own game in {directory}: {exc}; automatic capture is not implemented') from exc
+        say(f'reusing {len(self.glsl_capture_receipt)} verified offline GLSLC captures')
 
     # ---- the game's own Oodle decoder, for the shader split (Pokémon Legends: Arceus's GFPAKs, Pokémon Legends: Z-A's Trinity packs) ----
     ODEV = '/data/local/tmp/nx2a-oodle'   # dmhost, the rewritten modules and the job, removed afterwards
@@ -1612,10 +1630,22 @@ class Port:
         pkg = self.work / 'shader' / 'pkg'
         try:
             if getattr(self, "ue_why", ""): self.device_ue()   # Unreal's shader code archives, decoded with the game's own Oodle (on the device, or here on the phone app) into <version dir>/ue_shaders before the split reads them
-            nsp.split_shaders(PY, NXNATIVE, [self.dirs[v] / 'RomFS' for v in sv], [self.dirs[v] / 'ExeFS/main' for v in sv], pkg, self.env, self.logs, self.g, bool(self.derived or self.provisional or local_tables),
+            # The splitter's cache key fingerprints the capture folder beside each
+            # RomFS, not an arbitrary inherited DM_GLSLC_CAPTURE override.
+            split_env = dict(self.env)
+            split_env.pop('DM_GLSLC_CAPTURE', None)
+            nsp.split_shaders(PY, NXNATIVE, [self.dirs[v] / 'RomFS' for v in sv], [self.dirs[v] / 'ExeFS/main' for v in sv], pkg, split_env, self.logs, self.g, bool(self.derived or self.provisional or local_tables),
                                oodle=self.device_ue_inline if getattr(self, 'ue_inline_why', '') else getattr(self, 'oodle_run', None),   # inline UE uses one local streaming decoder
                                aoc=self.aoc)   # DLC with shaders of its own (Xenoblade Chronicles 3's archives)
         finally: self.device_oodle_end()
+        receipt = getattr(self, 'glsl_capture_receipt', None)
+        if receipt is not None:
+            try:
+                if glslc_inputs.verify(self.game / 'glslc_capture', {row[0] for row in receipt}) != receipt:
+                    raise ValueError('capture content changed')
+            except (OSError, ValueError) as exc:
+                nsp.rmtree(pkg.with_name(pkg.name + '.key'))
+                raise BuildError(f'GLSLC capture inputs changed during split: {exc}; port again') from exc
         self.dmsv = self.aw / 'shaders.dmsv'; kf = self.aw / 'shaders.dmsv.key'; cap = self.aw / 'captured_shaders'
         PROG.stage('Vulkan shaders', step='building the translator')
         xlate, xkey = self.translator()
