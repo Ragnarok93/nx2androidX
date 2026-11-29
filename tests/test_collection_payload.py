@@ -1,9 +1,12 @@
 import json
+import shutil
+import zipfile
 import struct
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from porter import collection, collection_payload
@@ -57,6 +60,46 @@ class CollectionPayload(unittest.TestCase):
         self.assertEqual((self.out / f'programs/{PID:016X}/RomFS/Data/file').read_bytes(), b'romfs')
         with self.assertRaises(FileExistsError):
             collection_payload.assemble(self.plan, self.inputs, 6, self.out)
+
+    def test_directory_assembly_rejects_insufficient_storage_before_copy(self):
+        self.seal()
+        with patch.object(shutil, 'disk_usage', return_value=shutil._ntuple_diskusage(100, 99, 1)):
+            with patch.object(collection_payload, '_digest', wraps=collection_payload._digest) as digest:
+                with self.assertRaisesRegex(OSError, 'insufficient'):
+                    collection_payload.assemble(self.plan, self.inputs, 6, self.out)
+                digest.assert_not_called()
+        self.assertFalse(self.out.exists())
+        self.assertFalse(list(self.root.glob('.collection.partial-*')))
+
+    def test_direct_archive_matches_directory_without_staging_payloads(self):
+        self.seal()
+        archive = self.root / 'collection.zip'
+        self.assertTrue(callable(getattr(collection_payload, 'write_archive', None)))
+        manifest = collection_payload.write_archive(self.plan, self.inputs, 6, archive, 1 << 20)
+        tree_manifest = collection_payload.assemble(self.plan, self.inputs, 6, self.out)
+        self.assertEqual(manifest, tree_manifest)
+        with zipfile.ZipFile(archive) as zf:
+            self.assertEqual(set(zf.namelist()), {p.relative_to(self.out).as_posix()
+                                                for p in self.out.rglob('*') if p.is_file()})
+            for name in zf.namelist():
+                self.assertEqual(zf.read(name), (self.out / name).read_bytes())
+        self.assertFalse(list(self.root.glob('.collection.zip.partial-*')))
+        with self.assertRaises(FileExistsError):
+            collection_payload.write_archive(self.plan, self.inputs, 6, archive, 1 << 20)
+
+    def test_archive_budget_and_corruption_never_publish(self):
+        self.seal()
+        archive = self.root / 'collection.zip'
+        self.assertTrue(callable(getattr(collection_payload, 'write_archive', None)))
+        with self.assertRaisesRegex(ValueError, 'budget'):
+            collection_payload.write_archive(self.plan, self.inputs, 6, archive, 64)
+        self.assertFalse(archive.exists())
+        self.assertFalse(list(self.root.glob('.collection.zip.partial-*')))
+        (self.inputs[PID] / 'RomFS/Data/file').write_bytes(b'xxxxx')
+        with self.assertRaisesRegex(ValueError, 'payload'):
+            collection_payload.write_archive(self.plan, self.inputs, 6, archive, 1 << 20)
+        self.assertFalse(archive.exists())
+        self.assertFalse(list(self.root.glob('.collection.zip.partial-*')))
 
     def test_modified_or_missing_payload_is_never_published(self):
         self.seal()

@@ -3,6 +3,7 @@
 Receipts detect stale or damaged products, not malicious producers. A collection
 is not yet an installable APK. No save data or mutable runtime state is imported.
 """
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import stat
 import struct
 import tempfile
+import zipfile
 
 from porter import collection
 
@@ -46,7 +48,7 @@ def _files(root):
     return result
 
 
-def _digest(path, target=None):
+def _digest(path, target=None, *, sink=None):
     digest, size = hashlib.sha256(), 0
     with path.open('rb') as src:
         before = os.fstat(src.fileno())
@@ -54,11 +56,11 @@ def _digest(path, target=None):
             raise ValueError('collection payload is not a regular file')
         if target is not None:
             target.parent.mkdir(parents=True, exist_ok=True)
-        with (target.open('xb') if target is not None else open(os.devnull, 'wb')) as dst:
+        with (target.open('xb') if target is not None else nullcontext(sink)) as dst:
             while chunk := src.read(BLOCK):
                 digest.update(chunk)
                 size += len(chunk)
-                if target is not None:
+                if dst is not None:
                     dst.write(chunk)
         after = os.fstat(src.fileno())
         if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns) or size != before.st_size:
@@ -110,6 +112,50 @@ def seal(root):
     return receipt
 
 
+def _inspect(plan, inputs, player_api_revision, destination):
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    if set(inputs) != {p.program for p in plan.programs}:
+        raise ValueError('collection payload roster does not match plan')
+    roots = {pid: Path(path) for pid, path in inputs.items()}
+    if any(destination.resolve().is_relative_to(root.resolve()) for root in roots.values()):
+        raise ValueError('collection destination is inside a product')
+    products, members, common_dlc, system = {}, {}, None, {}
+    for p in plan.programs:
+        src = roots[p.program]
+        paths = _files(src)
+        receipt = json.loads((src / RECEIPT).read_text(encoding='utf-8'))
+        expected = receipt.get('files') if isinstance(receipt, dict) and receipt.get('schema') == 1 else None
+        if not isinstance(expected, dict) or paths.keys() != expected.keys():
+            raise ValueError('collection payload differs from sealed file inventory')
+        for name, path in paths.items():
+            record = expected[name]
+            if not isinstance(record, dict) or type(record.get('size')) is not int or record['size'] != path.stat().st_size:
+                raise ValueError('collection payload size differs from sealed receipt')
+        products[p.program] = _validate(src, expected)
+        dlc = {name: value for name, value in expected.items() if name.startswith('aoc/')}
+        if common_dlc is not None and common_dlc != dlc:
+            raise ValueError('collection programs contain different DLC payloads')
+        common_dlc = dlc
+        for name, value in expected.items():
+            if name.startswith('sysdata/'):
+                if name in system and system[name] != value:
+                    raise ValueError('collection programs contain conflicting system data')
+                system[name] = value
+        members[p.program] = (paths, expected, _json_bytes(receipt))
+    manifest = collection.manifest(plan, products, player_api_revision)
+    for entry in manifest['programs']:
+        entry['payload_key'] = hashlib.sha256(members[int(entry['program_id'], 16)][2]).hexdigest()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    return manifest, members
+
+
+def _publish(staged, destination):
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    staged.rename(destination)
+
+
 def assemble(plan, inputs, player_api_revision, destination):
     """Materialize verified bytes, then publish a new collection by rename.
 
@@ -119,48 +165,82 @@ def assemble(plan, inputs, player_api_revision, destination):
     existing collection; upgrade/migration is a separate transaction.
     """
     destination = Path(destination)
-    if destination.exists() or destination.is_symlink():
-        raise FileExistsError(destination)
-    if set(inputs) != {p.program for p in plan.programs}:
-        raise ValueError('collection payload roster does not match plan')
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    roots = {pid: Path(path) for pid, path in inputs.items()}
-    if any(destination.resolve().is_relative_to(root.resolve()) for root in roots.values()):
-        raise ValueError('collection destination is inside a product')
+    manifest, members = _inspect(plan, inputs, player_api_revision, destination)
+    # Conservative estimate includes a filesystem metadata allowance; actual
+    # free space may still change or be subject to quota during the operation.
+    required = len(_json_bytes(manifest)) + BLOCK
+    for paths, expected, receipt in members.values():
+        required += len(receipt) + sum(r['size'] + 4096 for r in expected.values())
+    free = shutil.disk_usage(destination.parent).free
+    if free < required:
+        raise OSError(f'insufficient collection staging storage: need {required} bytes, free {free}')
     staged = Path(tempfile.mkdtemp(dir=destination.parent, prefix=f'.{destination.name}.partial-'))
     try:
-        products, keys, common_dlc, system = {}, {}, None, {}
         for p in plan.programs:
-            src = roots[p.program]
-            paths = _files(src)
-            receipt = json.loads((src / RECEIPT).read_text(encoding='utf-8'))
-            expected = receipt.get('files') if isinstance(receipt, dict) and receipt.get('schema') == 1 else None
-            if not isinstance(expected, dict) or paths.keys() != expected.keys():
-                raise ValueError('collection payload differs from sealed file inventory')
+            paths, expected, receipt = members[p.program]
             dst = staged / p.root
-            actual = {name: _digest(path, dst / name) for name, path in paths.items()}
-            if actual != expected:
-                raise ValueError('collection payload bytes differ from sealed receipt')
-            products[p.program] = _validate(dst, actual)
-            dlc = {name: value for name, value in actual.items() if name.startswith('aoc/')}
-            if common_dlc is not None and common_dlc != dlc:
-                raise ValueError('collection programs contain different DLC payloads')
-            common_dlc = dlc
-            for name, value in actual.items():
-                if name.startswith('sysdata/'):
-                    if name in system and system[name] != value:
-                        raise ValueError('collection programs contain conflicting system data')
-                    system[name] = value
-            (dst / RECEIPT).write_bytes(_json_bytes(receipt))
-            keys[p.program] = hashlib.sha256(_json_bytes(receipt)).hexdigest()
-        manifest = collection.manifest(plan, products, player_api_revision)
-        for entry in manifest['programs']:
-            entry['payload_key'] = keys[int(entry['program_id'], 16)]
+            for name, path in paths.items():
+                if _digest(path, dst / name) != expected[name]:
+                    raise ValueError('collection payload bytes differ from sealed receipt')
+            (dst / RECEIPT).write_bytes(receipt)
         (staged / MANIFEST).write_bytes(_json_bytes(manifest))
-        if destination.exists() or destination.is_symlink():
-            raise FileExistsError(destination)
-        staged.rename(destination)
+        _publish(staged, destination)
         return manifest
     finally:
         if staged.exists():
             shutil.rmtree(staged)
+
+
+class _BudgetWriter:
+    """Bound writes including ZIP headers and central directory, not just data."""
+    def __init__(self, stream, limit):
+        self.stream, self.limit = stream, limit
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+    def write(self, data):
+        if self.stream.tell() + len(data) > self.limit:
+            raise ValueError('collection archive exceeds output byte budget')
+        return self.stream.write(data)
+
+
+def write_archive(plan, inputs, player_api_revision, destination, byte_limit):
+    """Stream a verified inner data ZIP directly from sealed products.
+
+    No duplicate uncompressed tree. ZIP64 is allowed inside the APK asset;
+    the caller must supply the remaining classic outer APK asset budget.
+    This does not generate or sign an APK. Inputs and destination parent must
+    remain under the trusted caller's control during assembly.
+    """
+    if type(byte_limit) is not int or byte_limit <= 0:
+        raise ValueError('invalid collection archive byte budget')
+    destination = Path(destination)
+    manifest, members = _inspect(plan, inputs, player_api_revision, destination)
+    free = shutil.disk_usage(destination.parent).free
+    limit = min(byte_limit, free - BLOCK)
+    if limit <= 0:
+        raise OSError('insufficient collection archive storage')
+    with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=f'.{destination.name}.partial-', delete=False) as stream:
+        staged = Path(stream.name)
+        try:
+            with zipfile.ZipFile(_BudgetWriter(stream, limit), 'w', compression=zipfile.ZIP_DEFLATED,
+                                 compresslevel=1, allowZip64=True) as zf:
+                for p in plan.programs:
+                    paths, expected, receipt = members[p.program]
+                    for name, path in sorted(paths.items()):
+                        info = zipfile.ZipInfo(p.root + '/' + name)
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        info._compresslevel = 1
+                        info.file_size = expected[name]['size']
+                        with zf.open(info, 'w') as sink:
+                            if _digest(path, sink=sink) != expected[name]:
+                                raise ValueError('collection payload bytes differ from sealed receipt')
+                    zf.writestr(p.root + '/' + RECEIPT, receipt)
+                zf.writestr(MANIFEST, _json_bytes(manifest))
+            stream.flush()
+            stream.close()
+            _publish(staged, destination)
+            return manifest
+        finally:
+            staged.unlink(missing_ok=True)
