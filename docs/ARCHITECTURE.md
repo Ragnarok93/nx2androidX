@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 22884)
-Total output lines: 799
-
 # Architecture
 
 nx2android turns a player's own Switch game files into a data pack the phone app runs. The player picks the game's file, clicks **Port**, and gets the pack; the app runs the game from it, with no per-game app of its own. Every game the tool supports is a **game profile**; everything all games share is the **core**.
@@ -286,7 +283,281 @@ eligible guest enlargement before the later composition draws. Ordinary
 replay checks that a complete stored clear defined the same-frame source
 and that the selected view, sampler, format and write sequence still
 satisfy the source contract.
-A rejected replay submission invalidates its clear p…6884 tokens truncated…es byte for byte, as a console's save tools copy them (so a console's save folder imports as it is, and an export goes back to a console the same way); `saves/<name>.device/` beside it holds the device save.
+A rejected replay submission invalidates its clear proofs and earlier proofs
+in that frame. Storage-image bindings and CPU texture uploads invalidate the
+affected image's proof. The descriptor memo revisits storage bindings when
+a new clear is recorded.
+
+The FFR docked reference capture showed a 1384×780 image feeding an
+edge-directed 1728×972 enlargement and then a smoothstep-filtered 1920×1080
+draw. Both write zero alpha. The audited final fragment program is
+identified by its translated binary certificate. Its Bilinear variant
+changes the coordinate warp and retains the guest UV clamps, level-zero
+sample and alpha stores. The guest vertex stage, scissor and output
+attachment continue to define the raster coverage and preserve loaded
+pixels outside the draw. The native pipeline remains the fallback when
+the resource proof or variant creation fails.
+Set `DM_VK_LOG_FS` to a fragment shader key to log its loaded SPIR-V
+digest and replay rejection in the normal runtime log. This requires
+no GPU image or draw-input readbacks. A pending order-only barrier
+keeps the proof if the current pass survives. A split restores the
+original draw because its proof was collected against the earlier pass.
+
+The FSR 1 and GSR 1 variants use the same replay admission. They also check
+the guest uniform's full-source bounds and the interpolated output grid
+before using neighborhood taps. An unsupported mapping follows the guest's
+smoothstep sample. FSR 1 uses EASU and evaluates the RCAS neighborhood in the
+same draw when sharpening is enabled. GSR 1 shares its filter with the
+presentation path. Sharpness is a draw constant, so slider changes reuse
+the same pipeline. These variants preserve the guest attachment extent and
+its downstream composition.
+
+GSR 2 can run its image-driven passes outside the guest render pass,
+before a certified indexed enlargement draw. Replay proves the source is a
+complete, current, transferable scene image, copies it into one of two
+budgeted snapshots and keeps the prior snapshot across guest image rotation.
+The guest still owns the destination, viewport, scissor, sampled alpha
+contract and later composition. The replacement fragment reads the temporal
+RGB result on a verified full-source grid, applies optional RCAS after
+accumulation and retains smoothstep sampling for an unsupported mapping.
+The backend advances once per submitted draw. Resource or slot pressure
+falls back through GSR 1 to the original guest pipeline. Replay only retires
+descriptors and images after their submission fence.
+
+The optional software Vulkan guest probe runs the local SPIR-V modules with
+synthetic vertices, uniforms and samplers. It tests a private reconstruction
+image committed to the guest extent, including the original alpha contract,
+an alpha-sensitive consumer and allocation fallback. In a full GPU capture,
+`DM_VK_PASSDUMP_INPUT_VS` selects a vertex shader for direct-indexed draw
+samples in addition to the existing indirect path. The report carries the
+logical index count and base offsets. Sampled vertex prefixes still need to
+cover every referenced vertex before they can establish raster coverage.
+
+The signed Android workflow requires the resolution host tests, SPIR-V
+validation and software Vulkan readbacks. Those fixtures cover the replay
+geometry and reconstruction recorders. Gameplay coverage and output on
+Xclipse and Adreno require device validation.
+
+A 1:1 picture uses the original image at zero sharpness. Sharpening at
+native size uses RCAS on the existing pixel grid. A direct replay
+submission carrying a sharpened draw suppresses repeated sharpening for
+that source frame. After replay GSR 2, further enlargement stays spatial
+so that the composited image stays outside temporal history. Replay
+processing changes contribute to the LSFG source encoding. Explicit
+targets below the guest extent use a Bilinear downsample. The drawable
+and swapchain have independent sizes.
+
+When LSFG is configured and the reconstruction target exceeds the
+drawable, reconstruction produces a display-sized resolve in the same
+submission. LSFG and the real presenter read that resolved image in queue
+order. A missing resolve preserves the offscreen real frame and resets LSFG
+warmup. Pause-menu redraw uses the last completed real image. Vivid applies display-referred SDR contrast and saturation after LSFG, followed by the runtime overlay. sRGB images use compatible UNORM views for the spatial shaders so they filter display-encoded values, then present and composite with their sRGB encoding intact.
+
+### Adaptive LSFG flow scale
+
+Flow Scale has three directly selectable modes: Fixed (25–100% slider),
+Adaptive (Quality 70–100%, Balanced 55–80%, Low 25–55%, or Auto 25–100%),
+and Auto (fixed resolution tiers, no extra row). The Fixed and Adaptive
+submenus appear only in their respective modes. Adaptive presets use
+five-point transitions and seed the initial scale within their bounds.
+The selector remembers the last Fixed percentage and Adaptive preset
+independently. Existing fg_flow positive values, zero and -1 retain their
+meanings; -2/-3/-4 encode Quality/Balanced/Low. The legacy environment
+opt-in `DM_LSFG_ADAPTIVE_AUTO=1` still enables live behavior for top-level
+Auto. Both non-Fixed modes display the last graph scale on an accepted real
+frame. Older runtimes may interpret the negative codes as fixed Auto.
+Manual flow and default fixed Auto do not run live adaptive requests.
+
+The controller observes retired per-slot timestamp queries correlated to
+actual accepted real/generated presentations, estimates remaining GPU
+budget, and requests a bounded new graph. Only successful generation
+submission acknowledges a new applied scale. It preserves the existing
+floor and refresh caps. Three consecutive warm real-source alpha entries
+are required before beta/generation; suppressed frames seed only when warm.
+
+A single background job builds a queue-free private graph within the
+additional memory cap, retaining the shared generated-output views. A
+pending graph seeds three chronological real sources in existing FG
+submissions; budget-substituted warmup may replace optional generation.
+Publication transfers the old graph to retiring ownership, tracked by
+submission-slot fences. No third graph is admitted. Cancellation is
+cooperative between driver work units; a single driver call may still
+block. Signalled retirement is collected without waiting even when
+generation is suppressed. Geometry/manual teardown retains its legacy
+queue-idle/drain contract.
+
+The existing background monitor reports OS and Vulkan heap headroom and
+Android thermal status. Unknown or stale memory vetoes new graph
+allocation; upward quality recovery also requires known low thermal
+pressure and sufficient OS headroom. A shared time-bounded recovery
+reservation coordinates LSFG, GSR 2 cooldown recovery and adaptive internal
+resolution increases, while immediate safety reductions remain independent.
+The trace records decision evidence in `scaling_frames.tsv` at every debug
+level; shadow evaluation may run during captures without activating live
+transitions. Software Vulkan tests use synthetic modules and are not proof
+of proprietary LSFG interpolation quality. Live Adaptive Auto remains
+explicitly opt-in until mobile hardware acceptance.
+
+Standalone exports from new porter installations derive a reproducible private signing key and certificate from the base Switch title ID and a private porter seed. The versioned derivation is independent of runtime code, game updates and output paths. The seed survives porter updates and tool resets. A missing derived key can be regenerated from its seed and verified against the recorded certificate fingerprint. Game updates, build options and export formats share that key. The version-code floor is stored per Android package, and a recompile uses the same application ID when built for the same package. Installations with a legacy signing key keep using it for titles without a dedicated key because older exports may have no local title record. Signing files live in the porter's private state, outside the build workspace and exported APK. Moving upgrade work to another installation requires the original key or the original seed. Keep the package version records when moving full recompiles.
+
+The Upgrade tab and `python -m porter upgrade-apk` reuse existing rewritten modules, game data, and compatible shader bundles. The upgrade verifies the original signer, runtime ABI, profile and rewrite inputs, and replaces the standalone runtime and its display assets. The package identity, save directory, and imported driver files remain in place.
+
+### Temporal Vulkan backend
+
+The image-driven GSR 2 path uses two consecutive real frames with matching
+source extents. Two physical-sized source surfaces alternate, so the current
+source stays available for the next frame without a second source copy. An
+8-by-8 tile motion pass and Qualcomm's two-pass fragment accumulation share
+the existing reconstruction submission. A limited coarse-to-fine search
+checks luma agreement, reverse matches and ambiguity. The accumulation
+shader checks actual color at the reprojected pixel and removes history
+from rejected regions, including newly revealed pixels and changed overlays.
+A HUD already blended into a game image is reconstructed with that image.
+For pixel-accurate temporal accumulation, replay-certified game inputs are
+still preferable.
+
+Gaps in real-frame tickets and changes in the stream, geometry, operation
+mode or surface generation invalidate history.
+The backend budgets images and uniforms against Vulkan allocation requirements
+and a fraction of the local heap. The replay and presentation paths time their own reconstruction work with
+GPU queries and apply a cadence-based budget. Queue backlog, display misses
+and frame work can bring on a cooldown even when reconstruction meets its
+stage budget. The stage check allows five percent timing tolerance and
+queue backlog counts only real frames waiting behind the current one.
+The policy uses the larger of CPU replay and GPU work to
+account for overlap. Replays with unavailable timing use the spatial fallback.
+Results are converted to the presentation format before LSFG. Replay-stage
+results enter the existing guest composition before its presentation handoff.
+
+The GSR 2 backend accepts replay-certified scene color, [0,1] standard or
+reversed depth, object motion, camera reprojection, jitter and exposure.
+Three-pass compute also requires opaque-only color. Its first pass samples
+depth directly and normalizes it before nearest-depth selection. It decodes
+packed UE motion or signed NDC, UV or render-pixel motion with alpha coverage
+and explicit direction and axis conventions. Uncovered pixels use camera
+reprojection. The camera helper converts the producer's jittered
+world-to-clip matrices into an unjittered clip-to-previous-clip transform
+and top-left pixel jitter. Depth-aspect sampling avoids dependence on the
+D24S8 image-to-buffer representation.
+
+A replay adapter that can identify both jittered and unjittered transforms
+can derive jitter without a separate shader field. The backend checks that
+their difference is a subpixel homogeneous XY shift with unchanged Z and W.
+It derives depth direction, near plane and horizontal FOV from the verified
+view projection. It also accepts a shader's precomposed current-to-previous
+clip transform, normalizing axis orientation, depth and jitter based on the
+proven source conventions. Jitter uses actual render pixels. The sampled
+depth must match projected Z with a zero-to-one viewport range. The exposure
+ratio follows the [Qualcomm integration contract](https://github.com/SnapdragonGameStudios/snapdragon-gsr/blob/main/sgsr/v2/README.md#common-settings).
+The fragment variant resets history when exposure changes. Replay must prove
+the uniform roles and resource bindings before supplying these inputs.
+
+The backend owns its bounded intermediates and ping-pong history. The replay
+caller owns command submission, slot retirement, image lifetimes and the
+output consumer. Each successful real-frame submission advances history once.
+The host Vulkan probe checks that equivalent input encodings produce the
+same motion and depth intermediates, with known perspective, jitter and
+object motion.
+
+After publishing or validating the cached Vulkan shader bundle, the porter
+indexes candidate compute and fragment modules in `temporal-shaders.json`.
+The index links NVN shader keys to SPIR-V image operations, storage writes,
+fixed uniform byte offsets, and traceable inputs to sample coordinates.
+The indexer reads the same descriptor records in legacy and RSCL-enabled
+shader bundles. The RSCL trailer adds scaling metadata after the C1 bytes.
+Its independent receipt is keyed to the shader bundle and analyzer, so
+backfilling or changing the analyzer does not retranslate guest shaders.
+Candidate analysis uses bounded memory and a bounded byte budget. It runs at
+port time on the bundle already produced by the build. Both standalone export
+formats include the index, and the opt-in diagnostics ZIP includes it without
+exporting translated shader code. The index reports static evidence. Replay
+still needs verified semantic bindings before enabling temporal reconstruction.
+
+Older FFR captures contain image bindings, render areas and presentation
+sources. The rolling replay capture now also includes exact prefixes of the
+GPU constant buffers bound to compute shaders. Copies are scheduled before
+dispatch, after replay has resolved the actual descriptor and any shadow,
+and share the existing diagnostic allocation. Compute-uniform rows join to
+image bindings by present, submission, dispatch ordinal and shader key.
+A build-specific adapter can also be established offline by tracing the
+translated temporal shader's sampled and uniform accesses and correlating
+the shader key and descriptor slots with archived replay bindings. A live
+adapter must still verify the same shader and resources, frame and view
+identity, and coverage before allowing history to advance. Gameplay uses
+the spatial pipeline while the FFR adapter's input bindings are being
+established.
+
+Legacy packs without saved profiles cannot use this path and receive a clear suggestion to port again. Compilation failure offers retry or a full re-port; load failures and identifiable native crashes also suggest a full re-port without claiming that old data caused the error. Full re-port still requires source game files and keys, so keeping a backup is useful. Saves, user settings and selected drivers are retained during runtime updates.
+
+
+Shader reuse checks the generated bundle against its receipt. Windows uses size
+and modification time for the fast path. POSIX also checks change time and file
+identity. A metadata change triggers a digest check. On Windows, a same-size
+edit that preserves the original modification time can pass the fast path.
+Translator output trees are checked by relative name, size and hash, including
+dependencies. The exporter records expected keys and stages and failed keys and
+reasons in `android/shaders.dmsv.report.json`. Individually valid products from
+interrupted batches can still be included. The porter accounts for every
+expected shader and requires at least one emitted shader before publication.
+Partial bundles are reused when their inputs are unchanged, with the failure
+count in the receipt note. The report is published before the receipt and its
+digest is checked on reuse. A changed input or missing or changed report
+triggers translation. The shader key covers the three Android export helpers
+(`shader_vk.py`, `dmsv.py`, `shader_products.py`), the shared shader tools, profile,
+captures and translator. The new receipt format rebuilds existing ports once.
+
+| Stage | What | Output (in `<game folder>/<title ID>_build/`) |
+|---|---|---|
+| inputs | Find the base game, updates and DLC (NSP / XCI / NSZ / XCZ files, regardless of extension case) next to the file that was picked, match the profile, pick the version; check the game folder's drive has room (about twice the picked game's files, the other games in the folder not counted, NSZ / XCZ counted decompressed and once more for their NSP, less an earlier port's build folder; the app's mode asks for once: its pack holds no RomFS, it points at the build folder's own) | |
+| decompress | Only with NSZ / XCZ files that a stage below will read (a reused extraction reads none): each becomes an NSP (an XCZ: an NSP of its secure partition, with or without the leading 0x1000-byte card key area), its NCZs expanded and encrypted again with the keys their section tables carry, every NCA checked against its SHA-256 name (`porter/dumps.py`). Deleted once the DLC are extracted, or when the port fails | `tmp/dumps/` (temporary) |
+| extract | `nx_extract` (built with the .NET SDK); XCI cards may also retain their leading 0x1000-byte key area, and an NSP's PFS0 header takes precedence over card-magic bytes in its payload | `extract/<version>/{ExeFS,RomFS}`, `aoc/` |
+| system data | Only for a profile with `sysdata` and a `--firmware` folder (the player's own system content files, `.nca`): `nx_extract --sysdata` writes each title's RomFS; without the folder the port says so in red and the host's stand-in is used (for the font titles, the host's own stand-in fonts) | `sysdata/<title ID>/` |
+| 60 fps | Only with `--fps60` (below): the profile's own cap, or the build's FPSLocker-Warehouse config converted for the host | `android/fpslock/{fpslock.tsv,patches.py,<build ID>.yaml}` |
+| rewrite | `patch_nso.py` with `DM_TARGET=android` | `android/patched_<version>/` |
+| shaders | `shader_split.py` (the DLC's own shaders too, `aoc/` given as `DM_SPLIT_AOC`), then `shader_vk.py` (SPIR-V, each module zstd-compressed in the bundle: 3.5x smaller; `tools/dmsv.py` holds the format) with the translator built from the repository's source (`dm/gfx/tools/dmsh_xlate` over `dm/third_party/ryujinx`, once per player in their nx2android folder), plus the shaders captured on the device (below). Shaders in Oodle-compressed archives (Pokémon Legends) are decoded first, with the game's own decoder: on the device the port already uses, or on the phone itself when the porter runs there | `shader/pkg`, `android/shaders.dmsv`, `android/captured_shaders/` |
+| host | `dm/android/build.py --release` with the player's NDK (`--debug`: a development build, debug information and `DM_CTL`) | `android/host/libdmhost.so` (`android/host-debug/`); with `--app`: `libdmplay.so` instead (the host statically linked with the player's JNI entry, the app's `:play` process loads it) |
+| apk | The legacy path only (`--game-apk`): `dm/android/apk/mkapk.py`, signed with the player's own key, with the game's gamepad theme only (`dm/android/themes/themes.tsv`: its pack, else the ergo pack) as `assets/overlay/` | `<out>/<App>.apk` — unmaintained in this fork, and it has no launcher page any more (the game is the entry) |
+| data | The files the app reads from the pack's own folder | `<out>/<App>-data/{mods,RomFS,aoc,sysdata,shaders.dmsv,nintendo_ext.ttf,env.txt,settings.txt,nx2a-data.json}` (+ `fpslock.tsv` with `--fps60`); the button-icon font is made in `android/font/`; the pack also carries the host (`host/libdmplay.so`), the Vulkan drivers (`drivers/`: the player's own, plus the loader's four hooks — the loader itself is the app's, see below), the gamepad's theme (`overlay/`) and the icon (`icon.png`), all named in the manifest. The manifest (`nx2a-data.json`) names the game, its package, the version, the device features it needs and the profile's own `status` (`playable` / `wip` / `boots` / `experimental`): the app shows an experimental port as such, so a player is told it was never brought up on Android. The game's Chinese and Korean text needs the console's shared fonts 1-4, which the host has none of: the shared font is the one the tools ship (`dm/tools/shared_cjk.ttf`, built by `dm/tools/cjk_font.py`) or the player's own (`--shared-font`), and `env.txt` points at it (`DM_SHARED_FONT`); with `--app` that is the file in the payload, so the pack does not carry it, and the desktop's mode puts it in the pack, which the install copies into the app's files folder. With `--app` the pack holds no RomFS: `env.txt` points at the build folder's own (`DM_ROMFS=<path>`) and the manifest says the same (`romfs_at`), so the same game is not stored twice on the phone; the app then needs that folder to run the game, and the work folder cannot be cleared on its own. With `android.tsv romfs zstd` the RomFS is stored zstd-compressed instead of raw (the packer writes the packed files into the build folder, `env.txt` says `DM_ROMFS_ZSTD=1`, and the host reads them back) |
+| install | The legacy path only (`--game-apk`): `adb install`, the profile's `requires` checked against the device, the data pack pushed (optional); the PC tool's `--romfs-at` reads the RomFS from a folder already on the device | |
+
+An NSP or XCI contains NCA entries. If LibHac cannot open an entry's header,
+`nx_extract` names both the input container and the NCA entry, includes LibHac's
+reason, and stops with exit code 4. This diagnostic does not establish whether
+the input or the keys caused the rejection. `--allow-damaged` does not bypass
+header failures; filesystem integrity errors keep their existing handling.
+
+RomFS in the data pack is hard-linked to the extraction when the volume allows it, so it takes no extra space. On the phone it is not copied at all: the pack points at the build folder's own copy (`DM_ROMFS`), so a game is stored once, not twice.
+
+Generated NVN APKs declare Android Performance Game Mode through `android.game_mode_config`
+and the Android 12 metadata fallback (`mkapk.py --game-mode-performance`, selected
+by the porter's existing graphics classification). GL ports and standalone APK
+writer calls without that flag retain OEM interventions and make no opt-in claim.
+The native activity reads the selected mode
+on every resume (API 31+). Performance keeps the game's requested presentation
+period instead of the host's adaptive 60/40/30 downshift, still bounded by the
+profile's `fps_ceiling` (lifted by `--fps60`); Standard restores the
+default policy with fresh frame history. Explicit `DM_ADAPTIVE_FPS` or a valid
+`DM_FPS_PIN` takes precedence. The presenting thread samples both overrides on its first frame and every 30 frames afterward. Guest frame acquisition reads the cached atomic policy. Mode changes take effect on the next presenting frame using the cached overrides, with fresh adaptive history. A profile ceiling keeps its pacing step so ADPF load hints exclude the present-thread wait imposed by the cap. The mode does not
+unlock an engine cap, force GPU/CPU clocks or override thermal limits; device
+performance still needs measurement. Declaring support disables OEM interventions
+for that mode, as required by the [Android Game Mode API](https://developer.android.com/games/optimize/adpf/gamemode/gamemode-api).
+Battery mode is not declared supported. Older Android or an unavailable service
+retains the default policy. A re-port/reinstall is needed to add the declaration
+to an existing APK; selecting a mode does not rewrite an old APK.
+
+`--vulkan-driver <lib.so>` packs a Vulkan driver (Mesa's Turnip) in the APK under a `lib*.so` name, beside libadrenotools and its hook libraries, and the data pack's `env.txt` names it (`DM_VK_DRIVER`; `gfx_vk_core.c` loads it through adrenotools, and falls back to the device's driver when it does not load). `python -m porter driver <lib.so> [--package …]` changes the driver of a port already on the device without the game's files (`porter/driver.py`): the installed APK is pulled, written again by `dm/android/apk/apkdriver.py` with the new library in place of the old (every other entry kept, page-aligned and signed again with the original APK's key by `apksign.py`, the ZIP writer and v2 signer `mkapk.py` uses), installed over the app (its saves stay), and `env.txt`'s `DM_VK_DRIVER` row names it; `--system` drops the library and the row (the device's driver). An APK ported without `--vulkan-driver` has no libadrenotools and is refused: it needs one port with a driver first.
+
+`python -m porter host [--package …]` brings a port on the device to this checkout's host without the game's files (`porter/host.py`): `libdmhost.so` is built again by `dm/android/build.py` from the repository's profile (the title ID from the data pack's `nx2a-data.json`; a debug build for a debuggable app) and put in the installed APK by `apkdriver.py --host`, the driver library kept, with the overlay's font and its license files (`assets/font/`, `pipeline.ui_font_assets`; `--asset` replaces or adds them), which an APK ported before the font came lacks. The game's rewritten modules on the device must fit it: `mods/build_src.sha256` (patch_nso.py) holds the hashes of the rewriter and the patch files that made them, and when any of them differs from this checkout's (the rewriter, `sdk_patches.py`, the game's own `patches.py`, or patches registered for it since) the update is refused and the game needs a port again; other games' patch files are keyed by their own build IDs and do not count, and a changed `sdk_patches.py` does not either when it and the game's `patches.py` still give each of the port's modules (by the build ID in `mods/<module>.cuts.tsv`) the cuts and observation gates its `.cuts.tsv` and `.obs.tsv` list, as after a cut added for another SDK build. The port must also have been made from the repository's profile, since `DM_GAME_MEM_ALIAS` and the rest of `game_profile.h` are compiled into `libdmhost.so`: its version (`nx2a-data.json` `version`) must be one the profile's `build` rows register, and `nx2a-data.json` `profile_h` (the sha256 of the `game_profile.h` the port's host was built with, which `porter port` writes) must equal this checkout's, or differ from it only by defines added to `game_profile.h` since then (`ADDED_DEFINES` in `porter/host.py`) that are at their off value, which change neither the layout nor the data pack (a new define that is off by default goes in that list); a derived profile's port (a version the profile does not register, with its automatic alias headroom, issue #26), an `--alias-headroom` port, any other profile change since and a pack from before `profile_h` are refused, and the game needs a port again. The title ID must be 16 hexadecimal digits. Nothing else in the data pack changes (`env.txt`, `shaders.dmsv`): a new shader translator or profile row needs a port again.
+
+## Android text input
+
+`hle_swkbd.c` handles the guest's encodings and length limits. The Android front end dispatches Java keyboard requests through `keyboard_android.inc`. Each request runs JNI on a short-lived host pthread because a non-main guest thread can run on a stack outside its pthread stack range. The guest joins the worker before using the result or falling back to the controller keyboard when the optional Java method is absent.
+
+## Saves
+
+The app keeps the game's save in its internal storage (`$DM_SAVE`, and `<DM_SAVE>_device` for a game that mounts a device save too: `hle_fs.c`), which a reinstall keeps, an uninstall deletes, and adb cannot read in a release build (it is not debuggable). The save manager (`dm/android/saves_android.c`) copies it in and out through the app's files folder, which adb, porter and the PC reach without a permission:
+
+- `saves/<YYYYMMDD-HHMMSS>/`: one export, the save's files byte for byte, as a console's save tools copy them (so a console's save folder imports as it is, and an export goes back to a console the same way); `saves/<name>.device/` beside it holds the device save.
 - **Export save** (the pause menu's Game tab) copies the committed save (never `.work`: a transaction in flight is not a save) on a thread of its own, through a hidden `.part` folder renamed when whole, and starts again if the game commits meanwhile.
 - **Import save** opens a picker of the folders in `saves/`, newest first. The import is applied at the next start, before the host mounts anything (`ANativeActivity_onCreate` → `dm_saves_start`), so it never meets a commit: the menu writes `saves/import.txt` and the app ends. At the start the save it replaces is exported first (`<stamp>-before-import`), the folder is copied to `<DM_SAVE>.import` and swapped in with one `renameat2(RENAME_EXCHANGE)`.
 - `porter saves` (the GUI's **Saves** tab) does the same from the PC: `apps`, `list`, `export [dest] [--name …]` (a fresh export: the app is stopped and started with `saves/export.txt`, exports and ends without starting the game, then the folder is pulled), `import <folder or .zip>` (pushed under a hidden name, renamed, named in `saves/import.txt`, and the app started to apply it). Each request carries a token the app writes back in `saves/result.txt` with its outcome.
