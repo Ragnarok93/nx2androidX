@@ -222,6 +222,49 @@ static void imp_tick(uint8_t *base, int target) {
     }
 }
 
+static int ue_writable(uint64_t addr, size_t len) {
+    vm_address_t at = (vm_address_t)addr; vm_size_t sz = 0;
+    vm_region_basic_info_data_64_t info; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t port = 0;
+    int result = vm_region_64(mach_task_self(), &at, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &port);
+#if defined(__APPLE__)
+    if (port) mach_port_deallocate(mach_task_self(), port);
+#endif
+    return result == KERN_SUCCESS && at <= addr && addr - at <= sz && sz - (addr - at) >= len &&
+           (info.protection & VM_PROT_WRITE) && !(info.protection & VM_PROT_EXECUTE);
+}
+
+static int ue_cvar_valid(const module_t *m, uint64_t off) {
+    return off && !(off & 7) && off >= m->data_off && m->key_page_off <= m->size &&
+           off <= m->key_page_off && m->key_page_off - off >= 24;
+}
+// CVar objects keep the pointer to the game/render thread values at +0x10.
+// Only change plausible values; reread registration after permission setup.
+static void ue_cvar_tick(const module_t *m, uint64_t off, int interval, int target, const char *name) {
+    uint64_t obj, again;
+    uint32_t cur[2], bits;
+    if (!ue_cvar_valid(m, off) || (target != 30 && target != 40 && target != 60)) return;
+    uint64_t slot = (uint64_t)(uintptr_t)(m->base + off + 16);
+    if (!rd(slot, &obj, sizeof obj) || !obj || (obj & 3) || obj > UINT64_MAX - sizeof cur ||
+        !rd(obj, cur, sizeof cur)) return;
+    if (interval) {
+        if (cur[0] > 4 || cur[1] > 4) return;
+        bits = target == 30 ? 2u : 1u;
+    } else {
+        float a, b, desired = (float)target;
+        memcpy(&a, &cur[0], 4); memcpy(&b, &cur[1], 4);
+        if (!((a == 0 || (a >= 10 && a <= 120)) && (b == 0 || (b >= 10 && b <= 120)))) return;
+        memcpy(&bits, &desired, 4);
+    }
+    if (cur[0] == bits && cur[1] == bits) return;
+    uint32_t *dst = (uint32_t *)(uintptr_t)obj;
+    dm_guest_write_prepare(dst, sizeof cur);
+    if (!ue_writable(obj, sizeof cur) || !rd(slot, &again, sizeof again) || again != obj) return;
+    __atomic_store_n(dst, bits, __ATOMIC_RELAXED); __atomic_store_n(dst+1, bits, __ATOMIC_RELAXED);
+    static unsigned notices;
+    if (notices++ < 24) LOG("main: detected Unreal %s -> %d (%d FPS)", name, interval ? (int)bits : target, target);
+}
+
 // The fixed simulation step is not the same as a presentation interval or an
 // uncapped t.MaxFPS. Only use metadata from this main's offline detector.
 static void ue_fixed_tick(const module_t *m, int target) {
@@ -236,16 +279,7 @@ static void ue_fixed_tick(const module_t *m, int target) {
         !ue_fixed_should_write(flags, (uint8_t)m->ue_fixed_flag, cur, target)) return;
     uint32_t *p = (uint32_t *)(uintptr_t)addr;
     dm_guest_write_prepare(p, sizeof *p);
-    // Do not write an arbitrary readable or executable mapping.
-    vm_address_t at = (vm_address_t)addr; vm_size_t sz = 0;
-    vm_region_basic_info_data_64_t info; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-    mach_port_t port = 0;
-    int result = vm_region_64(mach_task_self(), &at, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &port);
-#if defined(__APPLE__)
-    if (port) mach_port_deallocate(mach_task_self(), port);
-#endif
-    if (result != KERN_SUCCESS || at > addr || addr - at > sz || sz - (addr - at) < sizeof *p ||
-        !(info.protection & VM_PROT_WRITE) || (info.protection & VM_PROT_EXECUTE)) return;
+    if (!ue_writable(addr, sizeof *p)) return;
     // Recheck the global and flag after permission preparation.
     uint64_t again; uint8_t flag_now;
     if (!rd((uint64_t)(uintptr_t)(m->base + m->ue_fixed_ptr), &again, sizeof again) || again != obj ||
@@ -257,7 +291,7 @@ static void ue_fixed_tick(const module_t *m, int target) {
 }
 
 void dm_fps_lock_tick(void) {
-    static int state = -2, rows[NLOCKS], nrow, nlog[NLOCKS], target; static uint8_t *base; static const char *src; static const module_t *fixed;
+    static int state = -2, rows[NLOCKS], nrow, nlog[NLOCKS], target; static uint8_t *base; static const char *src; static const module_t *fixed, *automatic;
     if (state == -1) return;
     if (state == -2) {
         state = -1;
@@ -266,13 +300,16 @@ void dm_fps_lock_tick(void) {
             if (nrow && getenv("DM_FPS_LOCKS")) LOG("main: the host's own frame limit rows for this build; %s not used", getenv("DM_FPS_LOCKS"));
             else if (!nrow) { imp_load(g_mod[i].build_id); if (g_nimp) base = g_mod[i].base; }
             const module_t *m = &g_mod[i];
-            if (!nrow && !g_nimp && !m->fps_state_off && m->key_page_off <= m->size &&
-                ue_fixed_metadata_valid(m->ue_fixed_ptr, m->ue_fixed_field, m->ue_fixed_flag, m->data_off, m->key_page_off))
-                fixed = m;
+            if (!nrow && !g_nimp && !m->fps_state_off && m->key_page_off <= m->size) {
+                if (ue_fixed_metadata_valid(m->ue_fixed_ptr, m->ue_fixed_field, m->ue_fixed_flag, m->data_off, m->key_page_off))
+                    fixed = m;
+                // Interval alone is not sufficient evidence that changing FPS is safe.
+                if (fixed || ue_cvar_valid(m, m->ue_cvar_fps)) automatic = m;
+            }
         }
-        if (!nrow && !g_nimp && !fixed) return;
+        if (!nrow && !g_nimp && !automatic) return;
         const char *e = getenv("DM_FPS_TARGET"); int t = e ? atoi(e) : DM_GAME_FPS_TARGET; src = e ? "DM_FPS_TARGET" : "game profile fps_target";
-        if (t != 0 && t != 30 && t != 60 && !(fixed && t == 40)) { LOG("[RED] DM_FPS_TARGET=%s: must be 0, 30 or 60; leaving the game's frame limit", e); t = 0; }
+        if (t != 0 && t != 30 && t != 60 && !(automatic && t == 40)) { LOG("[RED] DM_FPS_TARGET=%s: must be 0, 30 or 60; leaving the game's frame limit", e); t = 0; }
         if (!t) { for (int r = 0; r < nrow; r++) LOG("main: %s left as the game sets it (%s)", k_locks[rows[r]].what, src);
                   if (g_nimp) LOG("main: %d FPSLocker write(s) left out (%s 0)", g_nimp, src); }
         if (fixed) LOG("main: detected Unreal fixed simulation rate (target %d; only while bUseFixedFrameRate is set)", t);
@@ -287,7 +324,13 @@ void dm_fps_lock_tick(void) {
     if (!unlocked && want != 30 && want != 40 && want != 60) return;
     if (unlocked && !dm_fps_lock_supported()) return;
     if (g_nimp) { imp_tick(base, want == 40 ? 60 : want); return; }
-    if (fixed) { ue_fixed_tick(fixed, want); return; }
+    if (automatic) {
+        if (fixed) ue_fixed_tick(fixed, want);
+        ue_cvar_tick(automatic, automatic->ue_cvar_fps, 0, want, "t.MaxFPS");
+        ue_cvar_tick(automatic, automatic->ue_cvar_rhi, 1, want, "rhi.SyncInterval");
+        ue_cvar_tick(automatic, automatic->ue_cvar_nvn, 1, want, "nvn.SyncInterval");
+        return;
+    }
     target = want;
     for (int r = 0; r < nrow; r++) {
         int k = rows[r];

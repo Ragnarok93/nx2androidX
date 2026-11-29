@@ -17,7 +17,7 @@ import lz4.block
 from capstone import *
 from capstone.arm64 import ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG
 import nso_asm
-import ue_malloc, loader_census, ue_fixed_rate, fps_target, ue_region, nso_syms
+import ue_malloc, loader_census, ue_fixed_rate, fps_target, ue_region, nso_syms, ue_cvar
 from nso_asm import *   # the instruction encoders (B, ADRP, LDRX, ...), shared with the per-build patch files
 
 src, outdir, NAME = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -95,6 +95,17 @@ if BUILD_ID in PATCHES['FRAME_STEP'] and NAME == 'main':
 cuts = list(PATCHES['CUTS'].get(BUILD_ID, []))
 registered_obs = list(PATCHES['OBS'].get(BUILD_ID, []))
 UE_FIXED_PTR, UE_FIXED_FIELD, UE_FIXED_FLAG = None, None, None
+UE_CVARS = {}
+if NAME == 'main' and not FS_STATE_OFF and not any(any(k in row[3].lower() for k in ('fixedframerate', 'fixed frame rate', 'battle step', 'frame ratio')) for row in cuts):
+    for name, key in (('t.MaxFPS', 'UE_CVAR_FPS'), ('rhi.SyncInterval', 'UE_CVAR_RHI'), ('nvn.SyncInterval', 'UE_CVAR_NVN')):
+        obj, why = ue_cvar.find(IMG, TEXT_END, RO_OFF, DATA_OFF, name)
+        if obj is not None and obj % 8 == 0 and DATA_OFF <= obj <= segs[2][1] + segs[2][2] + bss - 24:
+            UE_CVARS[key] = obj
+            print(f'{NAME}: {why}')
+        elif why.startswith('[RED]') or obj is not None: print(f'{NAME}: [RED] invalid or ambiguous CVar: {why}')
+    if len(set(UE_CVARS.values())) != len(UE_CVARS):
+        print(f'{NAME}: [RED] CVar metadata aliases different registrations; no automatic CVar writes')
+        UE_CVARS.clear()
 if NAME == 'main' and not FS_STATE_OFF:
     UE_FIXED_PTR, UE_FIXED_FIELD, UE_FIXED_FLAG, fixed_why = ue_fixed_rate.metadata(
         IMG, TEXT_END, RO_OFF, DATA_OFF, segs[2][1] + segs[2][2] + bss, cuts)
@@ -1197,11 +1208,12 @@ else:
     open(P('patched.bin'), 'wb').write(IMG + bytearray(PATCH_OFF - len(IMG)) + patch)
 import hashlib
 with open(os.path.join(outdir, 'build_src.sha256'), 'w') as f:   # the same for every module: the rewriter and every patch file, by path from dm/tools
-    for src_ in (os.path.abspath(__file__), nso_code.__file__, nso_asm.__file__, ue_malloc.__file__, loader_census.__file__, ue_fixed_rate.__file__, fps_target.__file__, ue_region.__file__, nso_syms.__file__, *PATCH_FILES): f.write(hashlib.sha256(open(src_, 'rb').read()).hexdigest() + f'  {os.path.relpath(os.path.abspath(src_), os.path.dirname(os.path.abspath(__file__)))}\n')
+    for src_ in (os.path.abspath(__file__), nso_code.__file__, nso_asm.__file__, ue_malloc.__file__, loader_census.__file__, ue_fixed_rate.__file__, fps_target.__file__, ue_region.__file__, nso_syms.__file__, ue_cvar.__file__, *PATCH_FILES): f.write(hashlib.sha256(open(src_, 'rb').read()).hexdigest() + f'  {os.path.relpath(os.path.abspath(src_), os.path.dirname(os.path.abspath(__file__)))}\n')
 with open(P('fixups.tsv'), 'w') as f:
     f.write(f'# PATCH_OFF\t{PATCH_OFF:#x}\n# KEY_PAGE_OFF\t{KEY_PAGE_OFF:#x}\n# KEY_PAGE_SIZE\t0x4000\n# TEXT_END\t{TEXT_END:#x}\n# RO_OFF\t{RO_OFF:#x}\n# DATA_OFF\t{DATA_OFF:#x}\n')
     if FAR: f.write(f'# IMAGE_SIZE\t{IMAGE_SIZE:#x}\n# FILE_IMAGE_LEN\t{FILE_IMAGE_LEN:#x}\n')   # patch area before the base (negative PATCH_OFF): whole image size, length of the image part of the file
     for k in KEY_INDEX: f.write(f'# KEY_{k}_IDX\t{KEY_INDEX[k]}\n')
+    for key, obj in UE_CVARS.items(): f.write(f'# {key}\t{obj:#x}\n')
     if UE_FIXED_PTR is not None: f.write(f'# UE_FIXED_RATE_PTR\t{UE_FIXED_PTR:#x}\n# UE_FIXED_RATE_FIELD\t{UE_FIXED_FIELD:#x}\n# UE_FIXED_RATE_FLAG\t{UE_FIXED_FLAG:#x}\n')
     if UE_CALLS: f.write(f'# UE_MALLOC_VT\t{UE_VT:#x}\n# UE_MALLOC_SLOT\t{UE_SLOT:#x}\n')
     if FS_STATE_OFF: f.write(f'# FPS_STATE_OFF\t{FS_STATE_OFF:#x}\n')   # frame step state page (FRAME_STEP): the loader writes the target fps there
