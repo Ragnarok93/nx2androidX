@@ -55,6 +55,10 @@ DIRTY
 static int fail_fixed = -1;   // the n-th fixed mapping in gfx_vk_core.c's zc_fill fails (0: the next one)
 static void *checked_mmap(void *a, size_t n, int prot, int flags, int f, off_t off) { if ((flags & MAP_FIXED) && fail_fixed >= 0 && fail_fixed-- == 0) { errno = ENOMEM; return MAP_FAILED; } return mmap(a, n, prot, flags, f, off); }
 #define mmap checked_mmap
+// This fixture exercises only lazy, dirty-tracker-owned read-only swaps.
+// Eager restoration is covered by test_vk_pool_eager_nested; entering that
+// path here would violate the concurrent-writer test's ownership contract.
+static void copy_back(uint8_t *mem,uint64_t size) { (void)mem; (void)size; abort(); }
 ZCFILL
 #undef mmap
 static void handle_fault(int sig, siginfo_t *info, void *uc) { (void)sig; if (!fault_hook(info->si_addr, 1, uc)) _exit(99); }   // not the tracker's: a lost or stuck write
