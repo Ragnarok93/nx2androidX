@@ -1438,16 +1438,15 @@ static int present_exact_copy(const vkimg_t *im, VkImage src, int cw, int ch,
 // chain and the prior output. An unrelated replay submission does not
 // change a completed source dependency. This estimate cannot authorize
 // resource reuse or substitute for any Vulkan synchronization.
-static uint64_t pace_dependencies_remaining(uint64_t ticket, VkFence source_chain) {
-    int chain_ready = source_chain &&
-        vkWaitForFences(V.dev, 1, &source_chain, VK_TRUE, 0) == VK_SUCCESS;
+static uint64_t pace_dependencies_remaining(vk_replay_dependency dependency,
+        VkFence source_chain, VkFence reused) {
+    // The slot wait proved the old fence complete before its reset. After
+    // submit this handle identifies new output work, not the old dependency.
+    int chain_ready = source_chain && (source_chain == reused ||
+        vkWaitForFences(V.dev, 1, &source_chain, VK_TRUE, 0) == VK_SUCCESS);
     int previous_pending = g_pace_last_fence && g_pace_last_fence != source_chain &&
+        g_pace_last_fence != reused &&
         vkWaitForFences(V.dev, 1, &g_pace_last_fence, VK_TRUE, 0) != VK_SUCCESS;
-    vk_replay_dependency dependency = {0};
-    if (!chain_ready) {
-        vk_replay_dependency vk_replay_source_dependency(uint64_t);
-        dependency = vk_replay_source_dependency(ticket);
-    }
     return vk_pace_dependency_ns(g_refresh_ns, vk_fence_done(), dependency.last_serial,
         dependency.pending, dependency.submits, dependency.recent_ns,
         chain_ready, source_chain && !chain_ready, previous_pending);
@@ -1605,8 +1604,15 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     extern pthread_mutex_t g_vk_queue_mu;
     uint64_t stall_record = mono_ns();
     if (period >= 0) pace_poll();
-    uint64_t remaining_ns = period > 0 && V.has_dtiming && g_pace_on ?
-        pace_dependencies_remaining(source_ticket, source_dependency) : 0;
+    uint64_t remaining_ns = 0;
+    int dependency_timed = period > 0 && V.has_dtiming && g_pace_on;
+    vk_replay_dependency dependency = {0};
+    // Source-work history takes its own CPU mutex. Snapshot it outside the
+    // queue lock, then refresh only retirement evidence after submission.
+    if (dependency_timed && source_dependency != g_pfence[k]) {
+        vk_replay_dependency vk_replay_source_dependency(uint64_t);
+        dependency = vk_replay_source_dependency(source_ticket);
+    }
     const unsigned path = (unsigned)exact_copy | ((unsigned)!!vivid << 1) |
         ((unsigned)!!flip_y << 2) | ((unsigned)!!overlay << 3) |
         ((unsigned)(overlay && ovm) << 4) | ((unsigned)(overlay && fps) << 5) |
@@ -1634,6 +1640,8 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         return 0;
     }
     uint64_t stall_submit = mono_ns();
+    if (dependency_timed)
+        remaining_ns = pace_dependencies_remaining(dependency, source_dependency, g_pfence[k]);
     if (measure_cost && dm_present_gpu_submit(&g_pres_cost, k)) {
         g_compose_slot_key[k] = compose_key;
         g_compose_slot_id[k] = g_pace_id + 1;
