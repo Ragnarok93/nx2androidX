@@ -236,3 +236,5 @@ Backport the donor shader_key_skip profile contract: validate the range once, us
 ### M4b — classic UE3 shader cache reader
 
 Adapt seedds/nxnative 3ea0dd1's UE3 code-first and control-first records and 32/64-bit chunk tables, stored/zlib/Oodle blocks, strict totals and trailing padding. Limit routing to BMSG and explicitly named classic shader caches; decode compressed packages into a temporary file rather than accumulate the body in RAM. Detect the compressed cache in Android graphics survey and reuse the local single-worker streaming decoder. No remote ADB streaming or compact/shared XCOM/Arkham Asylum support claimed. Added synthetic package, corrupt-input and scan routing tests. Native gameplay, actual shader-key table regeneration and decoder boot remain unverified. Full red-green not run locally.
+
+M4b follow-up: spill each recognized UE3 shader immediately, flush before deduplication, and explicitly create the scratch directory before decoding. APK run 46233572001 completed successfully for the preceding allocator/profile checkpoint. No local full checkout: git ls-remote again failed to resolve github.com.

@@ -2104,7 +2104,7 @@ def ue3_shaders(d, label):
                 st = glslc_stage(ctl, code)
                 why = check(label, st, ctl, code) if st else 'no stage in the code area header'
                 if why: red(f'{label}: shader record at {c:#x} ({st}): {why}')
-                out.append((f'{label}#UE3@{c:x}', st, ctl, code))
+                out.append((f'{label}#UE3@{c:x}', st, *spill(ctl, code, skey(ctl, code))))
                 continue
         n = struct.unpack_from('<I', d, c + 0x704)[0]; a = c - n
         if a < 12 or d[a:a + 4] not in (GFX_MAGIC, CS_MAGIC): continue
@@ -2114,13 +2114,15 @@ def ue3_shaders(d, label):
         st = glslc_stage(ctl, code)
         why = check(label, st, ctl, code) if st else 'no stage in the code area header'
         if why: red(f'{label}: shader record at {c:#x} ({st}): {why}')
-        out.append((f'{label}#UE3@{c:x}', st, ctl, code))
+        out.append((f'{label}#UE3@{c:x}', st, *spill(ctl, code, skey(ctl, code))))
+    spill_flush()
     return out
 
 
 def ue3_cache_file(path, label, head):
     """Read classic UE3 caches without copying a compressed package into heap memory."""
     import tempfile
+    if SPILL_DIR: os.makedirs(SPILL_DIR, exist_ok=True)
     with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
         if head[:4] == b'BMSG':
             return ue3_shaders(data, label)
