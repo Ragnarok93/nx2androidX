@@ -80,6 +80,35 @@ class MergedDumps(unittest.TestCase):
         self.assertTrue(nsp.merged_selection_matches(self.root, 'v0', base, base))
         self.assertFalse(nsp.merged_selection_matches(self.root, 'v327680', base, base))
 
+    def test_scan_discovers_same_game_dlc_from_merged_and_subfolder_bundles(self):
+        other = self.BASE + 0x10000
+        base = self.dump('Merged [v327680].nsp', [self.BASE, self.BASE + 0x800,
+                         self.BASE + 0x1001, self.BASE + 0x1002, other + 0x1001])
+        folder = self.root / 'DLC'
+        folder.mkdir()
+        bundle = self.dump('DLC bundle.nsp', [self.BASE + 0x1003, self.BASE + 0x1004])
+        dest = folder / bundle.name
+        bundle.rename(dest)
+        app, fam = nsp.scan_nsps(self.root, base=base)
+        self.assertEqual(app, self.BASE)
+        self.assertEqual(fam['base'], base)
+        self.assertEqual(fam['dlc'], [(self.BASE + 0x1001, None, base),
+                                      (self.BASE + 0x1002, None, base),
+                                      (self.BASE + 0x1003, None, dest),
+                                      (self.BASE + 0x1004, None, dest)])
+        self.assertEqual(fam['updates'], [])
+
+    def test_scan_ticketless_meta_is_not_hidden_by_another_ticket(self):
+        base = self.dump('Merged.nsp', [self.BASE])
+        with patch.object(nsp, 'header_key', return_value=bytes(32)), \
+                patch.object(nsp, 'aes_ecb', return_value=True), \
+                patch.object(nsp, 'dump_files', return_value=[
+                    (f'{self.BASE:016x}{0:016x}.tik', 0), ('dlc.cnmt.nca', 0)]), \
+                patch.object(nsp, 'meta_title', return_value=self.BASE + 0x1001):
+            app, fam = nsp.scan_nsps(self.root, keys='unused')
+        self.assertEqual(app, self.BASE)
+        self.assertEqual(fam['dlc'], [(self.BASE + 0x1001, None, base)])
+
     def test_duplicate_tickets_are_one_title(self):
         path = self.dump('Duplicate.nsp', [self.BASE, self.BASE])
         with patch.object(nsp, 'say') as say:
@@ -102,7 +131,7 @@ class MergedDumps(unittest.TestCase):
         self.assertEqual(fam['base'], base)
         self.assertEqual(fam['updates'], [(262144, update)])
         self.assertEqual(nsp.nsp_versions(fam, []), {'v0': None, 'v262144': update})
-        say.assert_called_once()
+        self.assertTrue(any('embedded update candidate' in c.args[0] for c in say.call_args_list))
 
     def test_meta_titles_on_cartridge_join_ticket_titles(self):
         # The existing encrypted-header tests cover meta_title; here the base is
@@ -136,7 +165,8 @@ class MergedDumps(unittest.TestCase):
                     self.assertEqual(info['title_id'], f'{base:016X}')
                 else:
                     self.assertIn('no base game', info['error'])
-                self.assertIn('[RED] Merged.nsp:', err.getvalue())
+                if status == 0:
+                    self.assertIn('[RED] Merged.nsp:', err.getvalue())
 
 
 if __name__ == '__main__':

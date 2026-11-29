@@ -201,3 +201,8 @@ Resume from green integration 3429a7c (46229671456). Adapt direct upstream CNMT 
 ### M5 follow-up — Sparking! ZERO 2.0.76 experimental registration
 
 Add the exact v327680 build row from seedds/nxnative 3ea0dd1, retaining v0 and v131072 Android evidence. Use the upstream inline shader labels in addition to the legacy labels. Honor registered version_shaders mappings in Android setup to avoid extracting a second full v0 tree solely for an alternate shader rebuild. Regenerate variant tables only in its work directory. Keep the tested shared memory settings and experimental status. Upstream's Mac PSO manifest/depth-mode prewarm and 120 FPS policy are not imported here; Android gameplay, DLC and shader correctness remain unverified. The merged metadata gate and automatic allocator/FPS paths must be exercised on actual files before promoting.
+
+### M1c — bundled DLC inventory
+
+- Adapt upstream multi-title discovery: combine ticket and readable content-meta header IDs even in NSP, keep all same-application DLC candidates in a merged or DLC-only bundle, including first-level subfolders. Skip unrelated titles; do not use a merged update's filename version as the DLC's version. Preserve the standalone title_of warning API. Explicitly selected base wins over duplicate base files. Count physical dump paths once in storage preflight.
+- Keep strict explicit-title AOC extraction. Ticket/header inventory is not proof of valid DLC content. Missing data still fails instead of fabricating license ownership; actual empty data NCA and license-only validation remain open. Embedded update versions still require CNMT selection, and cannot be inferred reliably from ticket filenames alone. Added synthetic scanner regressions. Full red-green not run locally; await CI.

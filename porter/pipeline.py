@@ -803,9 +803,10 @@ class Port:
                     'checking additional disk needs when a stage writes new assets')
             return
         fam = self.fam
-        files = [fam['base'], *[p for _, p in fam['updates']], *[p for _, _, p in fam['dlc']]]
+        files = set([fam['base'], *[p for _, p in fam['updates']], *[p for _, _, p in fam['dlc']]])
         game, temp = sum(dumps.size(f) for f in files), sum(dumps.size(f) for f in files if dumps.compressed(f))
-        dlc = sum(dumps.size(p) for _, _, p in fam['dlc'])
+        # A merged dump may supply many DLC IDs; count each physical source once.
+        dlc = sum(dumps.size(p) for p in {p for _, _, p in fam['dlc']})
         built = sum(f.stat().st_size for f in self.work.rglob('*') if f.is_file()) if self.work.is_dir() else 0
         # the work folder may not be there yet: the space is the one of the folder that will hold it
         where = self.work

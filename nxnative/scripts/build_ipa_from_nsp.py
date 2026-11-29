@@ -470,22 +470,27 @@ def meta_titles(path, hk=None):
         return [t for n, o in dump_files(f) if n.endswith(('.nca', '.ncz')) and (t := meta_title(f, o, hk)) is not None]
 
 
+def titles_of(path, hk=None):
+    """Inventory tickets and readable content-meta headers, not just the first title."""
+    with open(path, 'rb') as f:
+        files = dump_files(f)
+        tids = {int(n[:16], 16) for n, _ in files if re.fullmatch(r'[0-9A-Fa-f]{32}\\.tik', n, re.I)}
+        if hk and aes_ecb(hk[:16]):
+            tids.update(t for n, o in files if n.lower().endswith(('.nca', '.ncz'))
+                        and (t := meta_title(f, o, hk)) is not None)
+    return sorted(tids)
+
+
 def title_of(path, hk=None):
     """The ticket name (the first 16 digits of the rights ID = title ID), else the content meta NCA's header (hk: prod.keys' header_key; an untagged cartridge dump has no ticket:
     "hr-bdlwa.xci", issue #28), else [title ID] in the file name. A file name's tag can be wrong (FFT's base NSP is tagged …0001, its ticket is …0000)"""
-    with open(path, 'rb') as f:
-        files = dump_files(f)
-        tids = [int(n[:16], 16) for n, _ in files if re.match(r'[0-9A-Fa-f]{32}\.tik$', n)]
-        # a cartridge may carry its update's ticket only (Crayon Shin-chan: …800.tik beside the base game's ticketless NCAs): its meta NCAs count too
-        if hk and aes_ecb(hk[:16]) and (not tids or Path(path).suffix.lower() in ('.xci', '.xcz')):
-            tids += [t for n, o in files if n.endswith(('.nca', '.ncz')) and (t := meta_title(f, o, hk)) is not None]
-        if tids:
-            tids = sorted(set(tids))   # several rights IDs can name the same title
-            if len(tids) > 1:
-                say(f'[RED] {path.name}: multiple titles in one file; using {tids[0]:016X}. '
-                    f'Other titles ({", ".join(f"{t:016X}" for t in tids[1:])}) are not selected as updates or DLC '
-                    'from this file. Supply the base game, update and DLC as separate files.')
-            return tids[0]   # the base game …000 before its update …800 and DLC
+    tids = titles_of(path, hk)
+    if tids:
+        if len(tids) > 1:
+            say(f'[RED] {path.name}: multiple titles in one file; using {tids[0]:016X}. '
+                f'Other titles ({", ".join(f"{t:016X}" for t in tids[1:])}) are not selected as updates or DLC '
+                'from this file. Supply the base game, update and DLC as separate files.')
+        return tids[0]
     m = re.search(r'\[([0-9A-Fa-f]{16})\]', path.name)
     return int(m.group(1), 16) if m else None
 
@@ -516,22 +521,39 @@ def scan_nsps(nsp_dir, exts=('nsp', 'xci'), keys=None, base=None):
     hk = header_key(keys) if keys else None
     want = None
     if base is not None:
-        bt = title_of(base, hk)
+        known = titles_of(base, hk)
+        bt = known[0] if known else title_of(base, hk)
         want = _app_of_tid(bt) if bt is not None else None
 
-    def take(p):
-        """Put the file in its game's place: the base, an update or a DLC. Nothing when it is not the picked game's."""
-        if p.stat().st_size == 0:   # an empty file left by an incomplete download (the Zelda BotW folder holds a 0-byte DLC NSP next to the complete (1).nsp)
+    def take(p, subfolder=False, selected=None):
+        """Keep all DLC for the selected application, but never another game's DLC."""
+        if p.stat().st_size == 0:
             say(f'skipping an empty file: {p.name}'); return None
-        tid = title_of(p, hk)
-        if tid is None: unknown.append(p); return None
-        low = tid & 0xFFF   # base …000, update …800, DLC = base + 0x1000 + index
-        app = _app_of_tid(tid)
-        if want is not None and app != want: return None   # the other games of the folder are not the one that was picked
+        tids = titles_of(p, hk)
+        if not tids:
+            tid = title_of(p, hk)
+            if tid is None:
+                if not subfolder: unknown.append(p)
+                return None
+            tids = [tid]
+        app = selected if selected is not None else (want if want is not None else _app_of_tid(tids[0]))
+        ours = [t for t in tids if _app_of_tid(t) == app]
+        if not ours: return None
+        if any(t not in ours for t in tids):
+            say(f'[RED] {p.name}: ignoring unrelated titles; selected application {app:016X}')
         f = fams.setdefault(app, {'base': None, 'updates': [], 'dlc': []})
-        if low == 0: f['base'] = p
-        elif low == 0x800: f['updates'].append((version_of(p), p))
-        else: f['dlc'].append((tid, version_of(p), p))
+        for tid in ours:
+            low = tid & 0xFFF
+            if low == 0:
+                if not subfolder and (f['base'] != base or p == base): f['base'] = p
+            elif low == 0x800:
+                # Embedded update selection remains the existing verified CNMT
+                # path. Never classify a combined base as a separate update.
+                if app not in ours: f['updates'].append((version_of(p), p))
+                elif not hk:
+                    say(f'[RED] {p.name}: embedded update candidate; header_key is required to identify merged content reliably')
+            else:
+                f['dlc'].append((tid, version_of(p) if len(tids) == 1 else None, p))
         return app
 
     # a base game may be a cartridge dump (.xci: Monster Hunter Rise); nx_extract reads its secure partition. The suffix case is accepted on every host; a directory named *.nsp is not a dump
@@ -542,13 +564,7 @@ def scan_nsps(nsp_dir, exts=('nsp', 'xci'), keys=None, base=None):
     if ours is not None and nsp_dir.is_dir():
         for d in sorted(x for x in nsp_dir.iterdir() if x.is_dir()):
             for p in sorted(p for p in d.glob('*') if p.is_file() and p.suffix.lower()[1:] in exts):
-                if p.stat().st_size == 0: say(f'skipping an empty file: {p.name}'); continue
-                tid = title_of(p, hk)
-                if tid is None or _app_of_tid(tid) != ours: continue   # another game's file (or an unreadable one): left out
-                f = fams.setdefault(ours, {'base': None, 'updates': [], 'dlc': []})
-                low = tid & 0xFFF
-                if low == 0x800: f['updates'].append((version_of(p), p))
-                elif low != 0: f['dlc'].append((tid, version_of(p), p))   # a base game in a subfolder is not taken: the picked file is the base
+                take(p, subfolder=True, selected=ours)
     if base is not None and want is None and fams:
         # the picked file's title could not be read (no ticket, no tag): it is the base game
         fam = next(iter(fams.values()))
@@ -564,9 +580,15 @@ def scan_nsps(nsp_dir, exts=('nsp', 'xci'), keys=None, base=None):
     if len(fams) > 1: raise BuildError('more than one game in the folder, keep one game per folder: ' + ', '.join(f'{t:016X}' for t in fams))
     app, fam = next(iter(fams.items()))
     if fam['base'] is None: raise BuildError(f'no base game NSP found in {nsp_dir} (title ID {app:016X})')
+    # Drop embedded candidates from a duplicate base file that was not selected.
+    # A DLC-only or update bundle can still contribute its same-game DLC.
+    fam['dlc'] = [(t, v, p) for t, v, p in fam['dlc']
+                  if p == fam['base'] or app not in titles_of(p, hk)]
     if fam['base'] is not None and holds_update(fam['base'], app, hk):   # the dump holds the game's update inside it (a cartridge dump rebuilt with it)
         fam['merged'] = True
         say(f'{fam["base"].name} holds the update inside it (a cartridge dump rebuilt with it): it is one version')
+    if fam['dlc']:
+        say(f'{len(set(t for t, _, _ in fam["dlc"]))} DLC title candidate(s) for {app:016X}; data verified during extraction')
     return app, fam
 
 
