@@ -508,3 +508,13 @@ Imported 8 complete pinned seedds/nxnative source directories. Verified every up
 - `0100A250097F0000` — donor tree `4fdce871763c30c00c8226aa833d86c7adddfc64`
 
 Next, continue source import and record any patch dependencies before registering a port.
+
+### M6a — donor profile batch 21
+
+Resume verified `4ea4a2b9164ec1a6150c114f880e66757faa8645` (seven commits ahead of 813036d3). Imported three complete pinned seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1 source directories. The contents API returned all 12 original blobs; uploading them to this repository returned identical SHA values, and file modes were retained. Inventory rows, file counts, byte totals and game.tsv blob IDs matched the pinned trees. No existing profiles or Android runtime code changed. 78 distinct donor-only IDs remain pending.
+
+- 010095300B6A4000 — South Park: The Stick of Truth 1.01 (v65536), tree 806a105464cffebc190c9144ed37aad1ec4a3878; fingerprinted Onyx 60 FPS patch, OAF reader and Android pacing/memory need validation.
+- 01006BB00800A000 — NARUTO SHIPPUDEN: Ultimate Ninja STORM 3 Full Burst 1.0.1 (v65536), tree c40bafd973e6a281294efe5a9a0cbeecb2761d05; fingerprinted CyberConnect2 60 FPS patch, CRI CPK reader and Android pacing/memory need validation.
+- 0100FE701475A000 — Teenage Mutant Ninja Turtles: Shredder's Revenge 1.0.9 (v589824), tree 250ea90aae0444a1c4a8c7a0accc10b3a452ffbe; fingerprinted offline EOS null-lobby fix and duplicate SDK module loading require Android validation.
+
+CI observations: [46244089139](https://github.com/Ragnarok93/nx2androidX/actions/runs/46244089139) confirmed all three jobs successful; [46244894762](https://github.com/Ragnarok93/nx2androidX/actions/runs/46244894762) and [46245017403](https://github.com/Ragnarok93/nx2androidX/actions/runs/46245017403) also successful. At inspection [46245186555](https://github.com/Ragnarok93/nx2androidX/actions/runs/46245186555) was in progress. No fresh executable tests or device validation in this session: local git ls-remote failed with DNS resolution, .NET/spirv-val absent, no checkout or connected phone. Source verification only. Next: inspect latest CI, audit Maxwell 64-bit conversion/comparison candidates, continue unique donor imports and retain separate Android registration/recompilation/device gates. Do not merge into the performance branch.
