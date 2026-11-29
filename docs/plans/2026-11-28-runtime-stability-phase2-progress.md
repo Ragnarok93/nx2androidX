@@ -534,3 +534,32 @@
   evidence supports a larger residual. Keep safety margin and nominal
   fallback for incomplete observations. Verify both reconstruction
   owners and recovery behavior using the existing host policies.
+
+## 2026-11-28 18:41 CST — M7.1 presentation temporal cost join
+
+- Parent `de0013dec773066ebefe8a918f74f0300e18b9fd`. Resulting SHA is this
+  entry's commit. `present_window` now joins the executed FG envelope
+  into GSR 2 headroom even when WSI rejects the generated suffix.
+  Stable matching graph/extent and a real present are still required
+  for prospective headroom. The source execution ledger records costs
+  independently. The integrated GSR 2 owner already receives measured
+  execution through that ledger.
+- Retained nominal 20% initialization and the existing measured
+  40% safety cap for this checkpoint. A WSI-incomplete batch can have
+  valid execution evidence but not a complete estimate of future
+  presentation work. Do not raise the cap from the historical 8.753 ms
+  observation alone. Remaining work is candidate headroom above 40%
+  with measured mandatory costs, fair same-workload probes, and the
+  handheld/docked image and output matrix.
+- `test_vk_output_present.py` 1/1 passed, including an executed
+  three-output FG batch with zero accepted generated outputs and a
+  valid reconstruction cost row. `test_vk_recon_headroom.py` 1/1,
+  `test_vk_flow*.py` discovery 4/4 and `git diff --check` passed.
+- M8.1 next: replay the recorded 600-source windows into repeatable
+  descriptor/pipeline/submit/GPU measurements. The crash tail has
+  33 windows (median replay 5.39 ms, descriptors 1.92 ms, pipeline keys
+  0.26 ms, submit 0.61 ms, GPU 10.45 ms). It reports 14 on-demand
+  graphics builds at 4.83 ms total across those windows, with zero in
+  28 windows. Late windows are mostly descriptor/replay/GPU work.
+  Separate outstanding prewarm work and current admission rejection
+  reasons before changing thresholds or barriers.

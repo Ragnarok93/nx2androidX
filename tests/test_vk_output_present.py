@@ -82,7 +82,9 @@ typedef struct {const char *reason;double period_ms,measured_ms;uint64_t refresh
     unsigned graph_phase,pending_flow,seed_policy,seed_count;
     uint64_t active_bytes,extra_bytes,build_limit;} dm_fg_decision;
 static int test_flow=50;
-static dm_fg_decision dm_fg_last_decision(void){return (dm_fg_decision){.reason=fg_on?"test fg":"disabled",.period_ms=33.333,.planned=fg_on?1:0,.active_flow=fg_on?test_flow:0};}
+static dm_fg_decision dm_fg_last_decision(void){return (dm_fg_decision){
+    .reason=fg_on?"test fg":"disabled",.period_ms=33.333,.planned=fg_on?(unsigned)gen_count:0,
+    .active_flow=fg_on?test_flow:0,.submission_serial=fg_on?123:0};}
 static spatial_image *spatial_display_resolved(uint64_t ticket){return resolved_ticket==ticket?&resolve:NULL;}
 static int reconstruction_pressure(dm_flow_cadence cadence,uint64_t ticket){assert(cadence.period_us && ticket);return 0;}
 static void vk_pipeline_prewarm_source(uint64_t ticket,uint64_t epoch,int stressed){(void)ticket;(void)epoch;(void)stressed;}
@@ -209,6 +211,8 @@ int main(void){
     assert(present_calls==2&&observed[0].image==33&&observed[0].deadline);
     assert(observed[1].meta&&observed[1].ticket==22&&observed[1].period>.0399&&observed[1].period<.0401);
     assert(!cap.generated_accepted&&cap.present_accepted&&!strcmp(cap.fg_present_reason,"generated acquire deadline"));
+    dm_recon_cost_row *cost=&g_recon_headroom.rows[22%DM_RECON_COST_SLOTS];
+    assert(cost->ticket==22&&cost->serial==123&&cost->generated==3&&!cost->known);
     dm_recon_menu_status empty={0};
     dm_recon_menu_label(&empty,0,status,sizeof status);assert(!strcmp(status,"Last: waiting"));
     assert(dm_recon_menu_publish(&empty,1,SP_NATIVE,0,0,1920,1080));

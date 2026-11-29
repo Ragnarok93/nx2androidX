@@ -74,11 +74,16 @@ transaction ownership. Successful publication starts the quiet timer.
 Focused graph, reservation and restore tests passed. Verify exact CI and
 autonomous 50→25→50% recovery on the target.
 
-**Active M7.1** — `gfx_vk_present.c` and `gfx_vk_recon_headroom.h` still
-gate budget updates on fully accepted FG batches. Use the executed batch
-timing envelope and both owners' measured residual. Start with
-`test_vk_recon_headroom.py` and `test_vk_guest_flow_cost.py`. Preserve
-source history and nominal fallback when timing is incomplete.
+**M7.1 implemented in part** — presentation temporal headroom counts
+executed FG cost even when optional WSI outputs are rejected. Keep
+nominal initialization and existing measured cap pending complete
+same-workload evidence. Fair probes and full reconstruction matrix
+remain open.
+
+**Active M8.1** — baseline retained replay/descriptor/GPU rollups
+in `devtools/trace_runtime.py`. Measure the rejection reasons of the
+shared prewarm gate through `gfx_vk_prewarm_admission.h` and the existing
+replay diagnostics. Keep M8.2 optimization targeted to verified hot paths.
 
 **Validation** — reference Actions 46200328626 jobs succeeded. Artifact
 contents and installed runtime identity unverified. Phase II exact-head CI

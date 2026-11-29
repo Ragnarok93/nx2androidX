@@ -256,7 +256,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Controlled cost excess, partial acceptance, stale samples and graph deadline.
 - Acceptance: Every decision has a bounded reason and same-source evidence when known.
 - Risk: New diagnostics can add per-frame overhead.
-- Phase II SHA is the tentative preflight ownership commit (see journal). Focused host passed. Complete diagnostics, native CI, fairness and autonomous device recovery pending.
+- Phase II SHA `de0013dec773066ebefe8a918f74f0300e18b9fd`. Focused host passed. Complete diagnostics, native CI, fairness and autonomous device recovery pending.
 
 ### [?] M6.2 — Use transaction-aware warm/cold recovery
 
@@ -266,11 +266,11 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: 50→25→50, pressure, startup allocation failure, delayed timing, competing recovery.
 - Acceptance: Bounded healthy recovery, no third graph or oscillation in stress; no manual/fixed contract regression.
 - Risk: Warm/cold estimates may differ from actual residency.
-- Phase II SHA is the tentative preflight ownership commit (see journal). Focused host passed. Complete diagnostics, native CI, fairness and autonomous device recovery pending.
+- Phase II SHA `de0013dec773066ebefe8a918f74f0300e18b9fd`. Focused host passed. Complete diagnostics, native CI, fairness and autonomous device recovery pending.
 
 ## M7 — GSR 2 and reconstruction
 
-### [~] M7.1 — Use measured headroom and fair temporal probes
+### [?] M7.1 — Use measured headroom and fair temporal probes
 
 - Source: gfx_vk_flow_budget.h, gfx_vk_flow_feedback.h, gfx_vk_recon_headroom.h, gfx_vk_quality_recovery.h.
 - Dependencies: M3.3; coordinate M6.2.
@@ -278,7 +278,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Repeated same-workload fallback/recovery, delayed timing and competing FG.
 - Acceptance: GSR 2 autonomously returns under sustained headroom without menu or setting change.
 - Risk: Speculative probes can disturb base cadence.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the execution-backed temporal headroom commit (see journal). Focused host passed. Fair probe coordination and complete measured/device headroom acceptance pending.
 
 ### [ ] M7.2 — Verify reconstruction and composition contracts
 
@@ -292,7 +292,7 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M8 — Pipeline and replay efficiency
 
-### [ ] M8.1 — Profile demand and prewarm coverage
+### [~] M8.1 — Profile demand and prewarm coverage
 
 - Source: gfx_vk_shader.c, gfx_vk_prewarm_admission.h, gfx_vk_exec.c.
 - Dependencies: M0.3 or existing counters.

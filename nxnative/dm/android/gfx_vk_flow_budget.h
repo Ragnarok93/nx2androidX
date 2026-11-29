@@ -14,8 +14,8 @@ static inline dm_flow_cadence dm_flow_cadence_estimate(double guest_period, int 
     double period = guest_period;
     if (cap_fps > 0 && period < 1.0 / cap_fps) period = 1.0 / cap_fps;
     if (period == 0.0) return (dm_flow_cadence){0, 2.0f};
-    // Limit the effect to one fifth of the source interval. Measured
-    // frame pressure can suspend it even when its stage time fits.
+    // Seed the allowance at one fifth of the source interval. Matched
+    // execution evidence may raise it; pressure can still suspend the pass.
     return (dm_flow_cadence){(uint32_t)(period * 1000000.0 + 0.5), (float)(period * 200.0)};
 }
 
