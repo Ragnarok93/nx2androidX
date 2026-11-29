@@ -133,7 +133,7 @@ static class P {
         }
         if (a.Length < 4) { Console.Error.WriteLine("usage: nx_extract <prod.keys> <base.nsp> <update.nsp|-> <out dir> [base RomFS dir] [--manifest] [--allow-damaged] [--allow-damaged-media]\n       nx_extract <prod.keys> --aoc <dlc.nsp> <out dir>\n       nx_extract <prod.keys> --sysdata <firmware dir> <title id> <out dir>"); return 2; }
         KeySet ks = ExternalKeyReader.ReadKeyFile(a[0]);
-        if (a[1] == "--aoc") return Aoc(ks, a[2], a[3]);
+        if (a[1] == "--aoc") return Aoc(ks, a[2], a[3], a.Length > 4 ? a[4] : null);
         if (a[1] == "--sysdata") { if (a.Length < 5) { Console.Error.WriteLine("usage: nx_extract <prod.keys> --sysdata <firmware dir> <title id> <out dir>"); return 2; } return SysData(ks, a[2], Convert.ToUInt64(a[3], 16), a[4]); }
         var basePkg = OpenNsp(ks, a[1]); var updPkg = a[2] == "-" ? null : OpenNsp(ks, a[2]);
         RequireKeys(new[] { MissingKey(ks, basePkg, a[1]), updPkg == null ? null : MissingKey(ks, updPkg, a[2]) });
@@ -213,10 +213,21 @@ static class P {
     }
 
     // DLC NSP: one data NCA (content type PublicData / Data) + a meta NCA + the ticket; only the data NCA's RomFS is written
-    static int Aoc(KeySet ks, string nsp, string outDir) {
+    static int Aoc(KeySet ks, string nsp, string outDir, string tidArg = null) {
         var pkg = OpenNsp(ks, nsp);
-        RequireKeys(new[] { MissingKey(ks, pkg, nsp) });
-        Nca data = Pick(pkg, NcaContentType.PublicData) ?? Pick(pkg, NcaContentType.Data) ?? throw new Exception("no data NCA in the DLC NSP");
+        ulong? tid = null;
+        if (tidArg != null) {
+            try { tid = Convert.ToUInt64(tidArg, 16); }
+            catch (Exception) { Console.Error.WriteLine($"[RED] the DLC's title ID must be a hex number: {tidArg}"); return 2; }
+        }
+        // A merged or DLC-only bundle can hold several data NCAs. Select the requested
+        // title ID before testing keys or reading its RomFS; never mount another DLC's data.
+        Nca data = Pick(pkg, NcaContentType.PublicData, tid) ?? Pick(pkg, NcaContentType.Data, tid);
+        if (data == null) {
+            Console.Error.WriteLine($"[RED] no data NCA of DLC {(tidArg ?? "(unspecified)")} in {Path.GetFileName(nsp)}");
+            return 4;
+        }
+        RequireKeys(new[] { MissingKey(ks, new List<Nca> { data }, nsp) });
         Console.WriteLine($"add-on content {data.Header.TitleId:x16}");
         Directory.CreateDirectory(outDir);
         Copy(new RomFsFileSystem(data.OpenStorage(NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid)), outDir, null);

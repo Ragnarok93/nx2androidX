@@ -146,3 +146,7 @@ Source backports from direct upstream 7e1ea3e: UnityFS node streaming, DrinkBox 
 ## Candidate profile schema and validation gate
 
 All 29 new Android registrations now explicitly have experimental status; original upstream status and test device are preserved as comments. The parser accepts upstream documentation and driver/pacing hints without allowing them to override the local runtime's user-selected policies; their behavioral mapping remains open. The integration branch is added to the existing Android Actions push trigger for executable CI validation. No release is authorized.
+
+## DLC selection checkpoint
+
+Port the direct upstream explicit DLC title-ID argument to the shared extractor and caller. Keep strict integrity/recovery and key diagnostics; preflight the selected DLC rather than unrelated package entries. Full merged CNMT selection and real license-only DLC validation are still open. Do not claim the prior ResultFsOutOfRange is resolved without a fresh extraction.
