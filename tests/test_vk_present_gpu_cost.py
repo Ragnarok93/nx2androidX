@@ -48,7 +48,7 @@ int main(void){
     assert(dm_source_budget_display(&b,10,2.5));assert(!dm_source_budget_display(&b,10,0.));
     assert(fabs(dm_source_budget_residual(&b,10,123,8.)-6.166)<1e-8);
     dm_recon_headroom h={0};dm_recon_cost_key k={{1,2,3}};
-    dm_recon_headroom_begin(&h,10,&k,0,0,0,0,0,0);
+    dm_recon_headroom_begin(&h,10,&k,0,0,0,0,0,0,0,0,0);
     assert(dm_recon_headroom_display(&h,10,3.));
     dm_recon_limit lim=dm_recon_headroom_limit(&h,11,&k,16.666,3.333f,replay);
     assert(lim.ticket==10&&fabs(lim.ms-5.666)<.001);
