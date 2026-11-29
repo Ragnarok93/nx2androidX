@@ -163,6 +163,13 @@ class RuntimeTrace(unittest.TestCase):
         self.assertEqual(report['logical_chunk_counts']['created'], [2,4,6,8,10])
         self.assertEqual(report['pending_bytes']['count'], 1)
         self.assertEqual(report['pending_bytes']['p50'], 20)
+        physical = new.replace('pending_bytes=20', 'pending_allocation_bytes=24 retained_allocation_bytes=80')
+        combined = tr.pool_reuse_report([new, physical, physical + ' pending_bytes=20'])
+        self.assertEqual(combined['windows'], 2)
+        self.assertEqual(combined['malformed_windows'], 1)
+        self.assertEqual(combined['pending_bytes']['p50'], 20)
+        self.assertEqual(combined['pending_allocation_bytes']['p50'], 24)
+        self.assertEqual(combined['retained_allocation_bytes']['p50'], 80)
         historical = tr.log_report((base + '\n').encode(), True, False)['pool_reuse_observations']
         self.assertIsNone(historical['pending_bytes']['p50'])
         absent = tr.log_report(b'[dm] old runtime\n', True, False)['pool_reuse_observations']

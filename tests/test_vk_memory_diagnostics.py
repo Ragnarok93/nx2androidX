@@ -99,11 +99,11 @@ typedef struct { uint32_t width, height, layers, format; uint64_t usage; uint32_
 #define AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN 48
 #define AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER 16777216
 #define POOL_USAGE VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-typedef struct { VkBuffer buf; VkDeviceMemory mem; AHardwareBuffer *ahb; int zero_copy; uint64_t boff; void *slab; uint32_t slot; uint64_t left; } vkpool_t;
+typedef struct { VkBuffer buf; VkDeviceMemory mem; AHardwareBuffer *ahb; int zero_copy; uint64_t boff; void *slab; uint32_t slot; uint64_t left, allocation_bytes; } vkpool_t;
 static struct { VkDevice dev; } V;
 static int failure, released, closed, destroyed, freed, messages, swaps, anon, moved, allocs, quiet_rc, quiets, fixed_prot = PROT_READ | PROT_WRITE;
 typedef struct slab_t { int fd; uint8_t *map; VkBuffer buf; uint64_t slot_bytes; } slab_t;   // no slab and no kept buffer here: a hardware buffer of its own
-typedef struct { AHardwareBuffer *ahb; VkBuffer buf; VkDeviceMemory mem; } zcfree_t;
+typedef struct { AHardwareBuffer *ahb; VkBuffer buf; VkDeviceMemory mem; uint64_t allocation_bytes; } zcfree_t;
 static int slab_take(uint64_t size, slab_t **out, uint32_t *slot) { (void)size; (void)out; (void)slot; return 0; }
 static void slab_give(slab_t *s, uint32_t i, uint64_t fence) { (void)s; (void)i; (void)fence; assert(0); }
 static int reuse, deferred;
@@ -111,7 +111,7 @@ static AHardwareBuffer reused_ahb;
 static int zcf_take(uint64_t size, zcfree_t *out) {
     if (!reuse) return 0;
     assert(size == 64);
-    *out = (zcfree_t){&reused_ahb,(VkBuffer)(uintptr_t)3,(VkDeviceMemory)(uintptr_t)4};
+    *out = (zcfree_t){&reused_ahb,(VkBuffer)(uintptr_t)3,(VkDeviceMemory)(uintptr_t)4,96};
     return 1;
 }
 static void zcf_defer_free(const zcfree_t *e,int charged) {
@@ -212,7 +212,7 @@ int main(void) {
         }
     }
     failure = -1; released = closed = destroyed = 0; vkpool_t p = {0};
-    assert(pool_zero_copy(&p, memory, 64, 0, NULL) == 0 && p.zero_copy && p.ahb);
+    assert(pool_zero_copy(&p, memory, 64, 0, NULL) == 0 && p.zero_copy && p.ahb && p.allocation_bytes==64);
     assert(closed == 3 && released == 0 && destroyed == 0 && memcmp(memory, temporary, 64) == 0 && !swaps);
     // a lazy pool backed while the game runs: the pages replaced under the tracker and mapped read-only for it; pages it does not hold are left alone
     fixed_prot = PROT_READ; released = closed = 0; memset(memory, 41, sizeof memory); vkpool_t l = {0};

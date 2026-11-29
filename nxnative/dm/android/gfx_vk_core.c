@@ -504,11 +504,11 @@ static void pool_cache_sync(vkpool_t *p, int invalidate, uint64_t lo, uint64_t h
 // ball's capture assets load (they drop old pools as they make new ones; the game waits on them, frames of 100-220 ms), and a pool dropped from a game thread no longer
 // waits for the GPU. An entry is taken only once the GPU has passed the submission open or next when
 // it was kept; the oldest the GPU is done with make room
-typedef struct { AHardwareBuffer *ahb; VkBuffer buf; VkDeviceMemory mem; uint64_t size, fence; } zcfree_t;
+typedef struct { AHardwareBuffer *ahb; VkBuffer buf; VkDeviceMemory mem; uint64_t size, fence, allocation_bytes; } zcfree_t;
 enum { ZCF_N = 128 };
 #define ZCF_BYTES (384ull << 20)
 static zcfree_t g_zcf[ZCF_N]; static int g_nzcf; static uint64_t g_zcf_bytes; static pthread_mutex_t g_zcf_mu = PTHREAD_MUTEX_INITIALIZER;
-static uint64_t g_zcf_pending_bytes; static int g_zcf_pending_count; // charged until physical destruction
+static uint64_t g_zcf_pending_bytes; static int g_zcf_pending_count; // Vulkan allocationSize, charged until destruction
 static uint64_t g_zcf_hit, g_zcf_miss, g_zcf_kept;   // under g_zcf_mu (the pool line)
 static vk_pool_reuse_observation g_zcf_observation;
 static _Atomic uint64_t g_zcf_budget = ZCF_BYTES;   // reduced by the pressure monitor, never during a GPU submit
@@ -522,7 +522,7 @@ static void zcf_destroy_retired(zcf_retired *r) {
     zcf_free_now(&r->entry);
     if (r->charged) {
         pthread_mutex_lock(&g_zcf_mu);
-        g_zcf_pending_bytes -= r->entry.size;
+        g_zcf_pending_bytes -= r->entry.allocation_bytes;
         --g_zcf_pending_count;
         pthread_mutex_unlock(&g_zcf_mu);
     }
@@ -536,20 +536,20 @@ static int zcf_take(uint64_t size, zcfree_t *out) {
     for (int i = 0; i < g_nzcf; i++) if (g_zcf[i].size == size) {
         same_size = 1;
         if (g_zcf[i].fence > done) continue;
-        *out = g_zcf[i]; memmove(g_zcf + i, g_zcf + i + 1, (size_t)(g_nzcf - i - 1) * sizeof *g_zcf); g_nzcf--; g_zcf_bytes -= size; r = 1; break; }
+        *out = g_zcf[i]; memmove(g_zcf + i, g_zcf + i + 1, (size_t)(g_nzcf - i - 1) * sizeof *g_zcf); g_nzcf--; g_zcf_bytes -= out->allocation_bytes; r = 1; break; }
     vk_pool_observe_take(&g_zcf_observation,r,entries,same_size);
     if (r) g_zcf_hit++; else g_zcf_miss++;
     pthread_mutex_unlock(&g_zcf_mu);
     return r;
 }
-static int zcf_put(AHardwareBuffer *ahb, VkBuffer buf, VkDeviceMemory mem, uint64_t size) {
-    if (!zcf_on()) return 0;
-    zcfree_t entry = {ahb, buf, mem, size, pool_retire_fence()}, victim = {0};
+static int zcf_put(AHardwareBuffer *ahb, VkBuffer buf, VkDeviceMemory mem, uint64_t size, uint64_t allocation_bytes) {
+    if (!zcf_on() || !allocation_bytes || allocation_bytes < size) return 0;
+    zcfree_t entry = {ahb, buf, mem, size, pool_retire_fence(), allocation_bytes}, victim = {0};
     uint64_t done = vk_fence_done();
     pthread_mutex_lock(&g_zcf_mu);
     uint64_t budget = atomic_load_explicit(&g_zcf_budget, memory_order_relaxed);
-    if (!budget || size > budget / 4) {
-        vk_pool_observe_put(&g_zcf_observation,budget,size,0,0);
+    if (!budget || allocation_bytes > budget / 4) {
+        vk_pool_observe_put(&g_zcf_observation,budget,allocation_bytes,0,0);
         pthread_mutex_unlock(&g_zcf_mu);
         return 0;
     }
@@ -557,29 +557,29 @@ static int zcf_put(AHardwareBuffer *ahb, VkBuffer buf, VkDeviceMemory mem, uint6
     // replacement against bytes that the worker has not released yet.
     int kept = g_nzcf + g_zcf_pending_count < ZCF_N &&
         g_zcf_pending_bytes <= budget && g_zcf_bytes <= budget - g_zcf_pending_bytes &&
-        size <= budget - g_zcf_pending_bytes - g_zcf_bytes;
+        allocation_bytes <= budget - g_zcf_pending_bytes - g_zcf_bytes;
     if (!kept && !g_zcf_pending_count) {
         // Evict at most one completed victim for a future admission.
         // This call rejects the new buffer; its ordinary retirement path
         // remains responsible for it.
-        uint64_t excess = g_zcf_bytes + size > budget ? g_zcf_bytes + size - budget : 0;
+        uint64_t excess = g_zcf_bytes + allocation_bytes > budget ? g_zcf_bytes + allocation_bytes - budget : 0;
         for (int i = 0; i < g_nzcf; ++i) {
-            if (g_zcf[i].fence > done || g_zcf[i].size < excess) continue;
+            if (g_zcf[i].fence > done || g_zcf[i].allocation_bytes < excess) continue;
             victim = g_zcf[i];
             memmove(g_zcf + i, g_zcf + i + 1, (size_t)(g_nzcf - i - 1) * sizeof *g_zcf);
             --g_nzcf;
-            g_zcf_bytes -= victim.size;
-            g_zcf_pending_bytes += victim.size;
+            g_zcf_bytes -= victim.allocation_bytes;
+            g_zcf_pending_bytes += victim.allocation_bytes;
             ++g_zcf_pending_count;
             break;
         }
     }
     if (kept) {
         g_zcf[g_nzcf++] = entry;
-        g_zcf_bytes += size;
+        g_zcf_bytes += allocation_bytes;
         ++g_zcf_kept;
     }
-    vk_pool_observe_put(&g_zcf_observation,budget,size,kept,victim.buf!=VK_NULL_HANDLE);
+    vk_pool_observe_put(&g_zcf_observation,budget,allocation_bytes,kept,victim.buf!=VK_NULL_HANDLE);
     pthread_mutex_unlock(&g_zcf_mu);
     if (victim.buf) zcf_defer_free(&victim,1);
     return kept;
@@ -594,9 +594,9 @@ static void zcf_trim_to(uint64_t budget) {
     pthread_mutex_lock(&g_zcf_mu);
     for (int i = 0; i < g_nzcf && g_zcf_bytes > budget;) {
         if (g_zcf[i].fence > done) { i++; continue; }
-        old[n++] = g_zcf[i]; bytes += g_zcf[i].size;
-        g_zcf_bytes -= g_zcf[i].size;
-        g_zcf_pending_bytes += g_zcf[i].size;
+        old[n++] = g_zcf[i]; bytes += g_zcf[i].allocation_bytes;
+        g_zcf_bytes -= g_zcf[i].allocation_bytes;
+        g_zcf_pending_bytes += g_zcf[i].allocation_bytes;
         ++g_zcf_pending_count;
         memmove(g_zcf + i, g_zcf + i + 1, (size_t)(g_nzcf - i - 1) * sizeof *g_zcf);
         g_nzcf--;
@@ -946,7 +946,7 @@ static int pool_zero_copy(vkpool_t *p, uint8_t *mem, uint64_t size, int lazy, co
     for (int i = 0; i < nfd; i++) close(fds[i]);
     if (rc) { p->left = zc_unplace(mem, done, lazy, in); ZC_DROP(); return rc == 1 || rc == 2 ? rc : -1; }   // (a slice swapped before the failing one goes back first)
 #undef ZC_DROP
-    if (reuse) { p->buf = re.buf; p->mem = re.mem; p->ahb = ahb; p->zero_copy = 1; return 0; }   // imported already
+    if (reuse) { p->buf = re.buf; p->mem = re.mem; p->ahb = ahb; p->allocation_bytes = re.allocation_bytes; p->zero_copy = 1; return 0; }   // imported already
     VkAndroidHardwareBufferPropertiesANDROID ap = {VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID};
     VkExternalMemoryBufferCreateInfo eb = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, NULL, VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID};
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &eb, 0, size, POOL_USAGE, VK_SHARING_MODE_EXCLUSIVE};
@@ -962,7 +962,7 @@ static int pool_zero_copy(vkpool_t *p, uint8_t *mem, uint64_t size, int lazy, co
         if (vr) { vkDestroyBuffer(V.dev, p->buf, NULL); p->buf = VK_NULL_HANDLE; }
     }
     if (vr) { p->left = zc_unplace(mem, size, lazy, in); AHardwareBuffer_release(ahb); return -2; }   // the pool's pages back off the buffer before it goes
-    p->ahb = ahb; p->zero_copy = 1;
+    p->ahb = ahb; p->allocation_bytes = ap.allocationSize; p->zero_copy = 1;
     return 0;
 }
 // Pools inside pools. A game may make a pool over memory that lies inside another of its pools: Kirby and the Forgotten Land keeps its resource heap (1.4 GB) in one
@@ -1158,14 +1158,14 @@ static void pool_note(int kind, uint64_t bytes, uint64_t ns, uint64_t lock_ns, u
                      (unsigned long long)g_pn_n[1], g_pn_b[1] / 1048576.0, g_pn_ns[1] / 1e6, sbytes / 1048576.0, (unsigned long long)kn, kb / 1048576.0);
             if (g_pn_n[2] && k > 0 && (size_t)k < sizeof b)
                 snprintf(b + k, sizeof b - (size_t)k, "; %llu given their buffer at first use (%.1f MB, %.1f ms)", (unsigned long long)g_pn_n[2], g_pn_b[2] / 1048576.0, g_pn_ns[2] / 1e6);
-            // Report logical chunk classes and actual cache decision reasons
+            // Report logical chunk classes and allocation-size cache charges
             // only with the existing busy-window log; never log per allocation.
             int n = snprintf(detail,sizeof detail,
-                "POOL_REUSE_WINDOW budget_bytes=%llu hit=%llu empty=%llu size_miss=%llu fence_blocked=%llu admitted=%llu budget_zero=%llu entry_limit=%llu capacity=%llu evicted=%llu pending_bytes=%llu",
+                "POOL_REUSE_WINDOW budget_bytes=%llu hit=%llu empty=%llu size_miss=%llu fence_blocked=%llu admitted=%llu budget_zero=%llu entry_limit=%llu capacity=%llu evicted=%llu pending_allocation_bytes=%llu retained_allocation_bytes=%llu",
                 (unsigned long long)budget,(unsigned long long)obs.hit,(unsigned long long)obs.empty,
                 (unsigned long long)obs.size_miss,(unsigned long long)obs.fence_blocked,
                 (unsigned long long)obs.admitted,(unsigned long long)obs.budget_zero,
-                (unsigned long long)obs.entry_limit,(unsigned long long)obs.capacity,(unsigned long long)obs.evicted,(unsigned long long)pending_bytes);
+                (unsigned long long)obs.entry_limit,(unsigned long long)obs.capacity,(unsigned long long)obs.evicted,(unsigned long long)pending_bytes,(unsigned long long)kb);
             for (unsigned i=0;i<3 && n>0 && (size_t)n<sizeof detail;i++)
                 n += snprintf(detail+n,sizeof detail-(size_t)n," %s=%llu,%llu,%llu,%llu,%llu",
                     i==0?"created":i==1?"destroyed":"lazy_backed",
@@ -1302,7 +1302,7 @@ static int pool_back(vkpool_t *p, uint64_t serial) {
         if (inn && !rc) { static int n; if (n++ < 8) VKLOG("memory pool %#llx +%#llx: given its buffer around the %d pools inside it", (unsigned long long)lo, (unsigned long long)size, inn); }
         pthread_rwlock_wrlock(&g_pool_mu);
         if (!rc) {   // (the whole pool on the new buffer: pages an earlier try left on a dropped one included)
-            p->buf = q.buf; p->mem = q.mem; p->ahb = q.ahb; p->boff = q.boff; p->slab = q.slab; p->slot = q.slot; p->zero_copy = 1; p->left = 0; __atomic_store_n(&p->lazy, 0, __ATOMIC_RELEASE);
+            p->buf = q.buf; p->mem = q.mem; p->ahb = q.ahb; p->boff = q.boff; p->slab = q.slab; p->slot = q.slot; p->allocation_bytes = q.allocation_bytes; p->zero_copy = 1; p->left = 0; __atomic_store_n(&p->lazy, 0, __ATOMIC_RELEASE);
             __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);   // a descriptor set memo built with vk_zero_buffer() for it is not reused (set_memo_get keys on vk_pool_gen)
         } else {
             if (q.left > p->left) p->left = q.left;   // from mem, so the longest covers the others
@@ -1369,7 +1369,7 @@ void mtl_pool_del(const void *mem) {
         free(p.baseline);
         { void vk_tbuf_drop_pool(uint64_t); vk_tbuf_drop_pool(p.serial); }   // the texel buffer views over its buffer (gfx_vk_tex.c), before the buffer itself goes or is kept
         if (p.slab) slab_give(p.slab, p.slot, pool_retire_fence());   // the slot goes back to its slab (the GPU may still read it until that submission is done)
-        else if (p.buf && !(p.zero_copy && p.ahb && zcf_put(p.ahb, p.buf, p.mem, p.hi - p.lo))) {   // (kept for the next pool of its size; a lazy pool may have no buffer)
+        else if (p.buf && !(p.zero_copy && p.ahb && zcf_put(p.ahb, p.buf, p.mem, p.hi - p.lo, p.allocation_bytes))) {   // (kept for the next pool of its size; a lazy pool may have no buffer)
             vk_defer_free_buffer(p.buf, p.mem);   // the AHardwareBuffer goes with the imported memory's last reference
             if (p.ahb) AHardwareBuffer_release(p.ahb);
         }

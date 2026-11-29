@@ -29,7 +29,7 @@ class PoolReuseEviction(unittest.TestCase):
 #define VK_NULL_HANDLE 0
 #define VKLOG(...) ((void)0)
 typedef int AHardwareBuffer, VkBuffer, VkDeviceMemory;
-typedef struct {AHardwareBuffer *ahb; VkBuffer buf; VkDeviceMemory mem; uint64_t size,fence;} zcfree_t;
+typedef struct {AHardwareBuffer *ahb; VkBuffer buf; VkDeviceMemory mem; uint64_t size,fence,allocation_bytes;} zcfree_t;
 typedef struct { zcfree_t entry; int charged; } zcf_retired;
 enum {ZCF_N=4};
 static zcfree_t g_zcf[ZCF_N];
@@ -54,26 +54,26 @@ int main(void){
     // these in cache and defer the new buffer through its caller.
     vk_retire_begin(&g_df,22);
     g_nzcf=4;g_zcf_bytes=96;
-    g_zcf[0]=(zcfree_t){0,1,0,8,12};
-    g_zcf[1]=(zcfree_t){0,2,0,8,10};
-    g_zcf[2]=(zcfree_t){0,3,0,60,25}; // busy
-    g_zcf[3]=(zcfree_t){0,4,0,20,13};
-    assert(!zcf_put(0,5,0,25)&&!freed&&g_zcf_bytes==96&&g_nzcf==4);
+    g_zcf[0]=(zcfree_t){0,1,0,8,12,8};
+    g_zcf[1]=(zcfree_t){0,2,0,8,10,8};
+    g_zcf[2]=(zcfree_t){0,3,0,60,25,60}; // busy
+    g_zcf[3]=(zcfree_t){0,4,0,20,13,20};
+    assert(!zcf_put(0,5,0,25,25)&&!freed&&g_zcf_bytes==96&&g_nzcf==4);
     // A single eligible victim is queued, never destroyed by the producer.
-    assert(!zcf_put(0,6,0,24)&&!freed&&queued==1&&waiting.buf==4);
+    assert(!zcf_put(0,6,0,24,24)&&!freed&&queued==1&&waiting.buf==4);
     assert(g_zcf_bytes==76&&g_nzcf==3&&g_zcf_pending_bytes==20&&g_zcf_pending_count==1);
-    assert(!zcf_put(0,7,0,24)&&queued==1); // no admission against pending bytes
+    assert(!zcf_put(0,7,0,24,24)&&queued==1); // no admission against pending bytes
     atomic_store(&g_zcf_budget,0);
-    assert(!zcf_put(0,7,0,8)&&!freed&&g_zcf_bytes==76);
+    assert(!zcf_put(0,7,0,8,8)&&!freed&&g_zcf_bytes==76);
     atomic_store(&g_zcf_budget,100);
     zcf_retired *r=malloc(sizeof *r);assert(r);*r=(zcf_retired){waiting,1};
     zcf_destroy_retired(r);
     assert(!g_zcf_pending_bytes&&!g_zcf_pending_count&&freed==1);
-    assert(zcf_put(0,6,0,24)&&g_zcf_bytes==100&&g_nzcf==4);
+    assert(zcf_put(0,6,0,24,24)&&g_zcf_bytes==100&&g_nzcf==4);
     assert(g_zcf[2].buf==3&&g_zcf[3].buf==6&&g_zcf[3].fence==22);
     assert(g_zcf_observation.capacity==3 && g_zcf_observation.admitted==1 &&
         g_zcf_observation.evicted==1 && g_zcf_observation.budget_zero==1);
-    assert(!zcf_put(0,8,0,26) && g_zcf_observation.entry_limit==1);
+    assert(!zcf_put(0,8,0,26,26) && g_zcf_observation.entry_limit==1);
     zcfree_t out;
     assert(!zcf_take(60,&out));
     assert(!zcf_take(61,&out));
@@ -89,22 +89,22 @@ int main(void){
     assert(vk_pool_observe_class(UINT64_MAX)==4);
     // Idle after completed replay: immediately reusable, without a future submit.
     done=22;
-    assert(zcf_put(0,9,0,8));
+    assert(zcf_put(0,9,0,8,8));
     assert(g_zcf[0].fence==22 && zcf_take(8,&out) && out.buf==9);
     // An open reservation must still block the exact same allocation.
     vk_retire_begin(&g_df,23);
-    assert(zcf_put(0,10,0,8));
+    assert(zcf_put(0,10,0,8,8));
     assert(g_zcf[0].fence==23 && !zcf_take(8,&out));
     done=23;
     assert(zcf_take(8,&out) && out.buf==10);
     // Startup with no submitted work also requires no future submission.
     g_df=(vk_retire_queue){0};done=0;
-    assert(zcf_put(0,11,0,8));
+    assert(zcf_put(0,11,0,8,8));
     assert(g_zcf[0].fence==0 && zcf_take(8,&out) && out.buf==11);
     // Pressure trim transfers completed entries and retains busy backing.
     g_nzcf=2;g_zcf_bytes=24;done=21;
-    g_zcf[0]=(zcfree_t){0,1,0,8,20};
-    g_zcf[1]=(zcfree_t){0,2,0,16,22};
+    g_zcf[0]=(zcfree_t){0,1,0,8,20,8};
+    g_zcf[1]=(zcfree_t){0,2,0,16,22,16};
     atomic_store(&g_zcf_budget,0);
     zcf_trim_to(0);
     assert(freed==1 && queued==2 && waiting.buf==1 && g_nzcf==1 && g_zcf_bytes==16);
@@ -117,6 +117,20 @@ int main(void){
     assert(g_zcf_pending_bytes==16 && g_zcf_pending_count==1);
     r=malloc(sizeof *r);assert(r);*r=(zcf_retired){waiting,1};zcf_destroy_retired(r);
     assert(freed==3 && !g_zcf_pending_bytes && !g_zcf_pending_count);
+    atomic_store(&g_zcf_budget,100);
+    // Guest range length remains the lookup key, but the imported allocation
+    // size is the budget charge and remains charged through destruction.
+    assert(!zcf_put(0,12,0,8,26));
+    assert(!zcf_put(0,12,0,8,0));
+    assert(!zcf_put(0,12,0,8,7));
+    assert(zcf_put(0,12,0,8,24)&&g_zcf_bytes==24);
+    assert(!zcf_take(24,&out));
+    assert(zcf_take(8,&out)&&out.allocation_bytes==24&&!g_zcf_bytes);
+    assert(zcf_put(0,13,0,8,24));
+    zcf_trim_to(0);
+    assert(g_zcf_pending_bytes==24&&g_zcf_pending_count==1&&!g_zcf_bytes);
+    r=malloc(sizeof *r);assert(r);*r=(zcf_retired){waiting,1};zcf_destroy_retired(r);
+    assert(freed==4&&!g_zcf_pending_bytes&&!g_zcf_pending_count);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
