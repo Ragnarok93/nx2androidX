@@ -25,6 +25,7 @@ static int g_swap=1,g_pace_on=1;
 static uint64_t g_refresh_ns=10000000,g_pace_anchor=1000000000;
 static uint64_t g_pace_target,g_pace_ideal,g_pace_n,g_pace_resync,g_pace_slip,g_pace_ready,g_pace_horizon;
 static uint32_t g_pace_id;
+static int g_pace_source_recovery;
 static uint64_t now=1000000000;
 static uint64_t mono_ns(void) { return now; }
 static uint64_t pace_snap(uint64_t t) { return vk_pace_snap(t,g_refresh_ns,g_pace_anchor); }
@@ -49,6 +50,37 @@ int main(void) {
     seed(); assert(output(0,1,0,now,now,.01)>now); // generated output cannot release phase
     seed(); assert(output(0,0,0,now,now,-1)==0 && g_pace_target); // redraw leaves phase alone
     seed(); assert(output(1,0,0,now,now,.01)>now); // not a real source ticket
+    g_pace_source_recovery=1;
+    seed(); assert(output(0,1,0,0,now,.01)>now); // generated cannot consume real recovery
+    assert(g_pace_source_recovery);
+    seed(); assert(output(1,0,46,0,now,.01)==0); // rejected source or genuine source gap
+    assert(!g_pace_target&&!g_pace_ideal);
+    g_pace_source_recovery=0;
+    assert(output(1,0,47,0,now,.01)>now); // timed cadence resumes
+    const unsigned rates[]={30,40,60}, panels[]={60,90,120};
+    for(unsigned i=0;i<3;i++) for(unsigned j=0;j<3;j++) {
+        double period=1.0/rates[i];
+        uint64_t step=(uint64_t)(period*1e9);
+        now=UINT64_C(10000000000);
+        g_refresh_ns=UINT64_C(1000000000)/panels[j];
+        g_pace_anchor=now;
+        g_pace_target=g_pace_ideal=0;
+        g_pace_source_recovery=1;
+        assert(!output(1,0,48,0,now,period));
+        g_pace_source_recovery=0;
+        now+=step;
+        assert(output(1,0,49,0,now,period)>now);
+        uint64_t first=g_pace_target,previous=first,resync=g_pace_resync;
+        for(unsigned k=1;k<=120;k++) {
+            now+=step;
+            assert(output(1,0,49+k,0,now,period)>now);
+            assert(g_pace_target>previous);
+            previous=g_pace_target;
+        }
+        uint64_t expected=first+120*step;
+        uint64_t error=previous>expected?previous-expected:expected-previous;
+        assert(error<=g_refresh_ns && g_pace_resync==resync);
+    }
     return 0;
 }
 '''
@@ -64,6 +96,7 @@ int main(void) {
 #include <stddef.h>
 #include "gfx_vk_present_admission.h"
 static uint64_t now=1000,seen_cutoff;
+static int g_pace_source_recovery, accept=1;
 static double seen_period;
 static uint64_t mono_ns(void) { return now; }
 typedef struct { int img; } Image;
@@ -72,7 +105,7 @@ static int present_one(Image *source,int img,const int *rect,int picture,int fli
                        uint64_t cutoff,const char **reason,int dependency) {
     (void)source;(void)img;(void)rect;(void)picture;(void)flip_y;(void)dependency;
     assert(ticket && with_meta && source_ticket==ticket && !reason);
-    seen_cutoff=cutoff;seen_period=period;return 1;
+    seen_cutoff=cutoff;seen_period=period;return accept;
 }
 static void batch(int ng,int accepted_generated,uint64_t optional_deadline) {
     Image im={1},*source=&im;
@@ -80,13 +113,46 @@ static void batch(int ng,int accepted_generated,uint64_t optional_deadline) {
     double period=.025,hold=.0125;
     uint64_t ticket=42;
 '''+block+r'''
-    assert(accepted_real);
+    assert(accepted_real==accept);
 }
 int main(void) {
     batch(1,0,1000); assert(seen_cutoff==1000 && seen_period==.0125);
     batch(1,0,1001); assert(seen_cutoff==1001 && seen_period==.025);
     batch(1,1,1000); assert(!seen_cutoff && seen_period==.0125);
     batch(0,0,0); assert(!seen_cutoff && seen_period==.025);
+    accept=0; batch(0,0,0); assert(g_pace_source_recovery);
+    accept=1; batch(0,0,0); assert(!g_pace_source_recovery);
+    return 0;
+}
+'''
+        self.compile_run(code)
+
+    def test_source_discontinuity_arms_recovery_without_hiding_fps(self):
+        present = (ANDROID/'gfx_vk_present.c').read_text()
+        start = present.index('            if (source_reset & DM_RECON_SOURCE_PAUSE)')
+        end = present.index('            // A failed oversized target',start)
+        block = present[start:end]
+        code = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#include "gfx_vk_source_continuity.h"
+static uint64_t g_pace_target=10,g_pace_ideal=10;
+static _Atomic uint64_t g_hud_last_ns=42;
+static int g_pace_source_recovery;
+static void reset(unsigned source_reset) {
+'''+block+r'''
+}
+int main(void) {
+    reset(DM_RECON_SOURCE_STALL);
+    assert(g_pace_source_recovery && g_hud_last_ns==42);
+    g_pace_source_recovery=0;
+    reset(DM_RECON_SOURCE_GAP);
+    assert(g_pace_source_recovery && g_hud_last_ns==42);
+    reset(DM_RECON_SOURCE_PAUSE|DM_RECON_SOURCE_GAP);
+    assert(!g_pace_source_recovery && !g_pace_target && !g_pace_ideal && !g_hud_last_ns);
+    reset(DM_RECON_SOURCE_GEOMETRY);
+    assert(!g_pace_source_recovery);
     return 0;
 }
 '''

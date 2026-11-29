@@ -1265,6 +1265,8 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: thi
 static _Atomic uint64_t g_refresh_published;
 static uint64_t g_refresh_ns, g_pace_target, g_pace_ideal, g_pace_anchor, g_pace_n, g_pace_resync, g_pace_slip;
 static uint64_t g_pace_horizon, g_pace_ready;
+// Present-owner one-shot; cleared only after accepted real output or lifecycle reset.
+static int g_pace_source_recovery;
 static VkFence g_pace_last_fence; static int g_pace_on = 1;
 static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 // ---- the frame generation's state, for the paths outside the present thread ----
@@ -1315,7 +1317,7 @@ void dm_present_sample(uint64_t out[5]) {
     out[3] = atomic_load_explicit(&g_hud_span_n, memory_order_relaxed);
     out[4] = vk_refresh_cycle_ns();
 }
-static void pace_reset(void) { g_pace_target = g_pace_ideal = g_pace_anchor = g_refresh_ns = 0; g_pace_last_fence = VK_NULL_HANDLE; atomic_store(&g_refresh_published,0); }
+static void pace_reset(void) { g_pace_target = g_pace_ideal = g_pace_anchor = g_refresh_ns = 0; g_pace_last_fence = VK_NULL_HANDLE; g_pace_source_recovery = 0; atomic_store(&g_refresh_published,0); }
 static uint64_t pace_snap(uint64_t t) {   // the first vsync at or after t on the grid through the anchor
     return vk_pace_snap(t,g_refresh_ns,g_pace_anchor);
 }
@@ -1657,12 +1659,14 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // An incomplete generated batch carries its existing cutoff to the real
     // output. If it has expired by submission, do not reserve another
     // future display slot. WSI still owns FIFO ordering and GPU readiness.
-    int release_phase = !optional && with_meta && ticket && optional_deadline_ns &&
-        stall_submit >= optional_deadline_ns && period > 0 && period <= 1.0 &&
+    int release_optional = optional_deadline_ns && stall_submit >= optional_deadline_ns;
+    int release_phase = !optional && with_meta && ticket &&
+        (release_optional || g_pace_source_recovery) && period > 0 && period <= 1.0 &&
         V.has_dtiming && g_swap && g_pace_on && g_refresh_ns && g_pace_anchor;
     VkPresentTimeGOOGLE ptm = {++g_pace_id, period >= 0 ?
         pace_desired(release_phase ? 0.0 : period, remaining_ns, compose_ns, &decision) : 0};
-    if (release_phase) decision.action = VK_PACE_OPTIONAL_REBASE;
+    if (release_phase) decision.action = release_optional ?
+        VK_PACE_OPTIONAL_REBASE : VK_PACE_SOURCE_REBASE;
     VkPresentTimesInfoGOOGLE pti = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, NULL, 1, &ptm};
     if (V.has_dtiming) pi.pNext = &pti;
     uint64_t refresh_ns = g_refresh_ns;
@@ -1684,7 +1688,8 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         vk_pass_dump_user_active())
         VKLOG("[perf] PACE_REBASE source=%llu id=%u kind=%s reason=%s grid_ns=%llu earliest_ns=%llu desired_ns=%llu dependency_ns=%llu refresh_ns=%llu wsi_result=%d compose_ns=%llu compose_measured=%d",
             (unsigned long long)source_ticket, ptm.presentID, with_meta ? "real" : "generated",
-            decision.action == VK_PACE_OPTIONAL_REBASE ? "optional-cutoff" :
+            decision.action == VK_PACE_SOURCE_REBASE ? "source-discontinuity" :
+                decision.action == VK_PACE_OPTIONAL_REBASE ? "optional-cutoff" :
                 decision.action == VK_PACE_DEADLINE_REBASE ? "deadline" : "horizon",
             (unsigned long long)decision.grid_ns, (unsigned long long)decision.earliest_ns,
             (unsigned long long)ptm.desiredPresentTime, (unsigned long long)remaining_ns,
@@ -1911,6 +1916,9 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
                 // Resume the cadence, not the old future deadline or HUD span.
                 g_pace_target = g_pace_ideal = 0;
                 atomic_store(&g_hud_last_ns, 0);
+                g_pace_source_recovery = 0;
+            } else if (source_reset & (DM_RECON_SOURCE_GAP | DM_RECON_SOURCE_STALL)) {
+                g_pace_source_recovery = 1;
             }
             // A failed oversized target must not suppress a new smaller one.
             if (source_reset & (DM_RECON_SOURCE_GEOMETRY | DM_RECON_SOURCE_MODE |
@@ -2098,6 +2106,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     int accepted_real = present_one(source, source->img, rect, picture, flip_y,
                                     real_period, ticket, 1, ticket,
                                     accepted_generated < ng ? optional_deadline : 0, NULL, source_dependency);
+    g_pace_source_recovery = !accepted_real;
     // Retired FG cost belongs to its original serial, even if this source
     // changed settings or did not generate. Seed/transition intervals with
     // unmeasured work cannot become optimistic headroom evidence.
