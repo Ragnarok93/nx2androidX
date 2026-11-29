@@ -232,3 +232,7 @@ Three more byte-identical source profiles from the same pinned seedds/nxnative r
 ### M4a — UE3 shader identity prerequisites
 
 Backport the donor shader_key_skip profile contract: validate the range once, use the same NVN1 control-section normalization for split/dedup, Vulkan capture validation, and live NVN SHA256. The default mask is empty. Preserve the original control bytes for translation, and never mask the structural size/stage region. No NVN2 changes. Added synthetic mask and malformed profile cases; CI pending, full red-green not performed locally. The compressed cache reader remains a separate checkpoint.
+
+### M4b — classic UE3 shader cache reader
+
+Adapt seedds/nxnative 3ea0dd1's UE3 code-first and control-first records and 32/64-bit chunk tables, stored/zlib/Oodle blocks, strict totals and trailing padding. Limit routing to BMSG and explicitly named classic shader caches; decode compressed packages into a temporary file rather than accumulate the body in RAM. Detect the compressed cache in Android graphics survey and reuse the local single-worker streaming decoder. No remote ADB streaming or compact/shared XCOM/Arkham Asylum support claimed. Added synthetic package, corrupt-input and scan routing tests. Native gameplay, actual shader-key table regeneration and decoder boot remain unverified. Full red-green not run locally.

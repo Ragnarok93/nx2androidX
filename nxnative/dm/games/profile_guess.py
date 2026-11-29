@@ -245,7 +245,14 @@ def build_sources(exefs, romfs, modules):
     legacy = set(uepak.unreal_paks(str(romfs), legacy=True))
     modern_inline = [p for p in inline if p not in legacy]
     src = shader_sources(imports, glsl_src, glslc_mods, spirv, max(len(archives), len(uepak.io_shader_tocs(str(romfs)))), trinity, len(uepak.legacy_decoder_paks(str(romfs))), gl_names, gl_src, gl_files, oodle_pkz, oodle_gfpak)
-    src['ue_inline'] = (bool(modern_inline), f'{len(modern_inline)} Unreal pak(s) with inline package shaders')
+    ue3 = 0
+    for d, _, names in os.walk(romfs):
+        for n in names:
+            if not n.lower().startswith(('combinedshadercache-', 'refshadercache-')) or not n.lower().endswith(('.xxx', '.upk')): continue
+            with open(os.path.join(d, n), 'rb') as f:
+                h = f.read(6)
+                ue3 += len(h) == 6 and h[:4] == bytes.fromhex('c1832a9e') and 0 < struct.unpack_from('<H', h, 4)[0] < 0x8000
+    src['ue_inline'] = (bool(modern_inline or ue3), f'{len(modern_inline)} Unreal inline pak(s), {ue3} classic UE3 package shader cache(s)')
     return src
 
 
