@@ -5,6 +5,10 @@
 > **一句话：本 fork 只做 Android 端，产品是手机 app（APK）。** 看到仓库里的 PC / iOS 相关目录，
 > 不要因此以为项目要往那个方向做。
 
+## Fork-specific scope (authoritative, supersedes inherited player descriptions below)
+
+nx2androidX is an Android **porter/exporter**, not a game player. It recompiles the user's own game files and exports standalone, independently installed game APKs (embedded data by default in CLI; explicit APK + companion data supported for large games). The builder must not execute/replay ports inside itself. Existing legacy player code is inherited compatibility code, not a product target; do not extend its UI, JNI, services or data-pack playback. Native runtime compatibility, Vulkan, LSFG, reconstruction, pacing and game settings belong in the exported APK. Multi-program collection compatibility is permitted only in an exported standalone game APK; intermediate collection products are build artifacts, never an in-app playback feature. Pause the experimental collection runtime switch work until the recompiler, archive, engine and eligible profile backports are complete. Do not replace Phase III runtime behavior with donor player implementations.
+
 ## 1. 项目身份
 
 **nx2androidX 的产品只有一个：Android 手机 app（APK）。**

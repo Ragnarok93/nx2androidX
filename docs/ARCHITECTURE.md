@@ -1,13 +1,13 @@
 # Architecture
 
-nx2android turns a player's own Switch game files into a data pack the phone app runs. The player picks the game's file, clicks **Port**, and gets the pack; the app runs the game from it, with no per-game app of its own. Every game the tool supports is a **game profile**; everything all games share is the **core**.
+**Fork boundary:** nx2androidX recompiles the user's own Switch game files and exports an independently installed standalone Android game APK. The builder does not run recompiled games inside itself. The CLI defaults to an embedded-data APK; explicit APK plus companion data export remains available for large titles. Each exported APK owns its runtime, saves, graphics and lifecycle. Multi-program support must also live inside the exported collection APK. Existing player ABI and in-app playback descriptions elsewhere in this document are inherited implementation history, not a product roadmap. Every game the tool supports is a **game profile**; everything all games share is the **core**.
 
 ```
 gui/  (PySide6 desktop app)
   │  runs `python -m porter port … --progress json`, draws the JSON events
   ▼
 porter/  (headless port pipeline, also a CLI)
-  │  inputs → extract → rewrite → shaders → host → data pack   (the legacy --game-apk adds the apk stage)
+  │  inputs → extract → rewrite → shaders → host → data pack → standalone APK
   │  reuses nxnative/scripts/build_ipa_from_nsp.py's steps (imported, not copied)
   ▼
 nxnative/  (our fork of seedds/nxnative + the Android port)

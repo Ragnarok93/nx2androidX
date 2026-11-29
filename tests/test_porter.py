@@ -758,13 +758,23 @@ class Misc(unittest.TestCase):
         self.assertTrue(cli._parser().parse_args(['port', 'x', '--mt-replay']).mt_replay); self.assertFalse(cli._parser().parse_args(['port', 'x']).mt_replay)
         self.assertFalse(pipeline.Options(Path(".")).mt_replay)
 
-    def test_app_option(self):   # the nx2android app's mode is the default (no APK, no install; the pack carries the host); --game-apk turns it off
+    def test_export_only_port_modes(self):
         from porter import cli
-        self.assertTrue(cli._parser().parse_args(['port', 'x']).app); self.assertTrue(cli._parser().parse_args(['port', 'x', '--app']).app)
-        self.assertFalse(cli._parser().parse_args(['port', 'x', '--game-apk']).app)
-        self.assertFalse(pipeline.Options(Path(".")).app)   # the pipeline's own default is untouched: the CLI decides the mode
+        for flags, embedded in (([], True), (['--self-contained-apk'], True), (['--game-apk'], False)):
+            with self.subTest(flags=flags):
+                args = cli._parser().parse_args(['port', 'x', *flags])
+                self.assertFalse(args.app)
+                self.assertEqual(args.self_contained, embedded)
+                self.assertFalse(args.collection_product)
+        self.assertFalse(pipeline.Options(Path(".")).app)
         err = io.StringIO()
-        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit): cli._parser().parse_args(['port', 'x', '--app', '--game-apk'])
+        for flags in (['--app'], ['--app', '--game-apk'], ['--game-apk', '--self-contained-apk']):
+            with self.subTest(flags=flags), contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+                cli._parser().parse_args(['port', 'x', *flags])
+        self.assertTrue(cli._parser().parse_args(['port', 'x', '--collection-product']).collection_product)
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
+            cli._parser().parse_args(['port', '--help'])
+        self.assertNotIn('--collection-product', out.getvalue())
 
     def test_sysdata_no_firmware_text(self):   # the [RED] line without --firmware: MiiModel's wording as before; the shared fonts say what the host draws instead
         mii = pipeline.sysdata_no_firmware('Mario Kart 8 Deluxe', [0x0100000000000802])

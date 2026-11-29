@@ -4,16 +4,16 @@ from pathlib import Path
 
 
 def _parser():
-    ap = argparse.ArgumentParser(prog='porter', description='Port your own Switch game files into a self-contained Android APK or a legacy data pack (docs/ARCHITECTURE.md).')
+    ap = argparse.ArgumentParser(prog='porter', description='Port your own Switch game files into a standalone Android APK (docs/ARCHITECTURE.md).')
     sub = ap.add_subparsers(dest='cmd', required=True)
     d = sub.add_parser('doctor', help='check the tools a port needs'); d.add_argument('--json', action='store_true'); d.add_argument('-k', '--keys')
     p = sub.add_parser('profiles', help='list the games the tool can port'); p.add_argument('--all', action='store_true', help='also the iOS profiles not ported to Android'); p.add_argument('--json', action='store_true')
     i = sub.add_parser('inspect', help='what a game holds and whether it can be ported'); i.add_argument('folder', help='the game file (NSP / XCI / NSZ / XCZ) or the folder with it'); i.add_argument('--json', action='store_true')
     i.add_argument('-k', '--keys', help='prod.keys (default: the configured one): reads the title ID of a dump with no [title ID] in its name')
-    po = sub.add_parser('port', help='port a game to a standalone APK or a legacy data pack')
+    po = sub.add_parser('port', help='port a game to a standalone APK')
     po.add_argument('folder', help='the game file (NSP / XCI / NSZ / XCZ) or its folder: the updates and the DLC next to it are taken')
     po.add_argument('-k', '--keys', help='prod.keys (default: the configured one)')
-    po.add_argument('-o', '--out', help='output folder for the APK or legacy data pack (default: the game folder)')
+    po.add_argument('-o', '--out', help='output folder for the APK and optional companion data (default: the game folder)')
     po.add_argument('-p', '--version', default='', help='version to pack, v<N> (default: the newest in the folder)')
     po.add_argument('--program', default='', help='experimental standalone secondary program title ID; requires --self-contained-apk and explicit -p v<N> (not a collection APK)')
     po.add_argument('-l', '--language', default='', help='game language, a code or a name (default: English)')
@@ -22,16 +22,12 @@ def _parser():
                          "the port never fails for it, and the game's own first language is packed when it does not have it")
     po.add_argument('--app-name', default='', help='the app\'s name on the device (default: the game\'s name)')
     mode = po.add_mutually_exclusive_group()
-    mode.add_argument('--app', action='store_true', dest='app',
-                      help="the nx2android app's mode (the default): no APK and no install step — the data pack carries the host "
-                           "(libdmplay.so), the Vulkan drivers and the icon, and the app runs the game itself")
-    mode.add_argument('--game-apk', action='store_false', dest='app',
-                      help="legacy split-folder APK: the game data stays in a companion -data directory; use --self-contained-apk for one complete APK; APK install options work with either mode")
+    mode.add_argument('--game-apk', action='store_false', dest='self_contained',
+                      help='export a standalone APK plus companion -data directory')
     mode.add_argument('--self-contained-apk', action='store_true', dest='self_contained',
-                      help='export one installable APK per game, with the complete data pack embedded and extracted on first launch')
-    mode.add_argument('--collection-product', action='store_true',
-                      help='stage a relocatable player-ABI pack for one explicit collection program; not an APK')
-    po.set_defaults(app=True)
+                      help='export one installable APK per game (default), with the complete data pack embedded')
+    mode.add_argument('--collection-product', action='store_true', help=argparse.SUPPRESS)
+    po.set_defaults(app=False, self_contained=True)
     po.add_argument('--install', action='store_true', help='install the exported APK on the connected device afterwards')
     po.add_argument('--device', default='', help='adb serial of the device to install on')
     po.add_argument('--replace-signer', action='store_true', help='uninstall an app of the same package signed with another key first (deletes its saves)')
@@ -233,7 +229,7 @@ def cmd_port(a):
         except BuildError as e: print(e, file=sys.stderr); return 2
     opts = pipeline.Options(folder=Path(a.folder), keys=Path(a.keys) if a.keys else None, firmware=Path(a.firmware) if a.firmware else None, out=Path(a.out) if a.out else None, version=a.version, language=a.language,
                                 language_preferred=a.language_preferred,
-                                app_name=a.app_name, app=a.app and not (a.self_contained or a.collection_product), self_contained=a.self_contained or a.collection_product, install=a.install, device=a.device, replace_signer=a.replace_signer, debug=a.debug, experimental=a.experimental, package=a.package, fps60=a.fps60, allow_damaged_media=a.allow_damaged_media, touch=a.touch, mt_replay=a.mt_replay, vulkan_driver=a.vulkan_driver,
+                                app_name=a.app_name, app=False, self_contained=a.self_contained or a.collection_product, install=a.install, device=a.device, replace_signer=a.replace_signer, debug=a.debug, experimental=a.experimental, package=a.package, fps60=a.fps60, allow_damaged_media=a.allow_damaged_media, touch=a.touch, mt_replay=a.mt_replay, vulkan_driver=a.vulkan_driver,
                                 vulkan_driver_dir=a.vulkan_driver_dir, shared_font=a.shared_font,
                                 vercode_offset=offset, alias_headroom=a.alias_headroom, romfs_at=a.romfs_at, romfs_push=a.romfs_push, external_display=a.external_display, native_keyboard=a.native_keyboard, jobs=a.jobs, no_lsfg=a.no_lsfg, program=a.program, collection_product=a.collection_product)
     return _with_progress(a.progress, lambda: pipeline.emit_result(pipeline.Port(opts).run()))
