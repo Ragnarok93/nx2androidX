@@ -1,44 +1,46 @@
 #pragma once
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 // One cross-thread recovery window. This is an admission lease, not a GPU
 // fence or a resource owner. Only quality increases consume it; emergency
-// fallbacks and explicit user changes never wait for it.
-typedef struct { _Atomic uint64_t until_ns; atomic_uint fg_busy; } dm_quality_recovery;
-// Present owner publishes actual in-flight graph work. The timer remains
-// an independent minimum quiet interval; an expired lease is not retirement.
+// fallbacks and explicit user changes never wait for lease expiry.
+// Serialize the busy bit and deadline as one transaction. Probe admission
+// is nonblocking; mandatory publications take only this short CPU lock,
+// which is never held across graph work, external calls or GPU waits.
+typedef struct { pthread_mutex_t mu; uint64_t until_ns; unsigned fg_busy; } dm_quality_recovery;
+#define DM_QUALITY_RECOVERY_INIT { .mu = PTHREAD_MUTEX_INITIALIZER }
 static inline void dm_quality_recovery_fg_busy(dm_quality_recovery *p,int busy) {
-    atomic_store_explicit(&p->fg_busy,!!busy,memory_order_release);
+    pthread_mutex_lock(&p->mu);
+    p->fg_busy=!!busy;
+    pthread_mutex_unlock(&p->mu);
 }
-// A tentative LSFG transaction excludes peer probes during preflight
-// without consuming a timed lease. The present owner releases it on
-// failure or keeps it busy until admitted graph work has retired.
+// Tentative LSFG preflight does not consume a timed lease. Release on
+// failure or keep busy until admitted graph work has retired.
 static inline int dm_quality_recovery_fg_begin(dm_quality_recovery *p, uint64_t now) {
-    unsigned idle = 0;
-    if (!atomic_compare_exchange_strong_explicit(&p->fg_busy,&idle,1,
-            memory_order_acq_rel,memory_order_relaxed)) return 0;
-    if (atomic_load_explicit(&p->until_ns,memory_order_acquire) <= now) return 1;
-    dm_quality_recovery_fg_busy(p,0);
-    return 0;
+    if(pthread_mutex_trylock(&p->mu))return 0;
+    int allowed=!p->fg_busy && p->until_ns<=now;
+    if(allowed)p->fg_busy=1;
+    pthread_mutex_unlock(&p->mu);
+    return allowed;
+}
+static inline uint64_t dm_quality_recovery_end(uint64_t now,unsigned hold_ms) {
+    uint64_t duration=(uint64_t)hold_ms*UINT64_C(1000000);
+    return now>UINT64_MAX-duration?UINT64_MAX:now+duration;
 }
 static inline int dm_quality_recovery_claim(dm_quality_recovery *p,uint64_t now,unsigned hold_ms) {
-    if(!hold_ms||atomic_load_explicit(&p->fg_busy,memory_order_acquire))return 0;
-    uint64_t duration=(uint64_t)hold_ms*UINT64_C(1000000);
-    uint64_t end=now>UINT64_MAX-duration?UINT64_MAX:now+duration;
-    uint64_t prev=atomic_load_explicit(&p->until_ns,memory_order_relaxed);
-    if(prev>now || end<=now)return 0;
-    if(!atomic_compare_exchange_strong_explicit(&p->until_ns,&prev,end,
-        memory_order_acq_rel,memory_order_relaxed))return 0;
-    // A concurrently initiated safety reduction may publish busy after
-    // our first check. Keep the conservative lease, but refuse the probe.
-    return !atomic_load_explicit(&p->fg_busy,memory_order_acquire);
+    if(!hold_ms||pthread_mutex_trylock(&p->mu))return 0;
+    uint64_t end=dm_quality_recovery_end(now,hold_ms);
+    int allowed=!p->fg_busy && p->until_ns<=now && end>now;
+    if(allowed)p->until_ns=end;
+    pthread_mutex_unlock(&p->mu);
+    return allowed;
 }
-// Downward LSFG transitions do not need admission, but prevent another
-// quality recovery from starting while their pending graph is prepared.
+// Downward LSFG transitions need no admission; publish their quiet interval
+// independently of probe admission and never shorten a live lease.
 static inline void dm_quality_recovery_hold(dm_quality_recovery *p,uint64_t now,unsigned hold_ms) {
-    uint64_t duration=(uint64_t)hold_ms*UINT64_C(1000000);
-    uint64_t end=now>UINT64_MAX-duration?UINT64_MAX:now+duration;
-    uint64_t prev=atomic_load_explicit(&p->until_ns,memory_order_relaxed);
-    while(prev<end&&!atomic_compare_exchange_weak_explicit(&p->until_ns,&prev,end,
-        memory_order_acq_rel,memory_order_relaxed)){}
+    uint64_t end=dm_quality_recovery_end(now,hold_ms);
+    pthread_mutex_lock(&p->mu);
+    if(p->until_ns<end)p->until_ns=end;
+    pthread_mutex_unlock(&p->mu);
 }

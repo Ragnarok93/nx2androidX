@@ -615,7 +615,7 @@ static void zcf_trim_to(uint64_t budget) {
 // here; in-flight buffers remain until a later pass observes their completion.
 // Pressure sampling is off the present thread. A short trylock copies the
 // coherent sample; a busy monitor is treated as unknown, not a wait.
-static dm_quality_recovery quality_recovery;
+static dm_quality_recovery quality_recovery=DM_QUALITY_RECOVERY_INIT;
 int vk_quality_recovery_try(unsigned hold_ms) {
     return dm_quality_recovery_claim(&quality_recovery,mem_diag_ns(),hold_ms);
 }

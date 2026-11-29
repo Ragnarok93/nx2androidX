@@ -8,7 +8,7 @@ class QualityRecovery(unittest.TestCase):
 #include <assert.h>
 #include <pthread.h>
 #include "gfx_vk_quality_recovery.h"
-static dm_quality_recovery gate;
+static dm_quality_recovery gate=DM_QUALITY_RECOVERY_INIT;
 static atomic_uint ready,go,wins;
 static void *request(void *unused){
     (void)unused;atomic_fetch_add(&ready,1);
@@ -31,7 +31,7 @@ int main(void){
     assert(dm_quality_recovery_claim(&gate,27000000000ULL,4000));
     assert(dm_quality_recovery_claim(&gate,UINT64_MAX-1,4000));
     assert(!dm_quality_recovery_claim(&gate,UINT64_MAX,4000));
-    dm_quality_recovery startup={0};
+    dm_quality_recovery startup=DM_QUALITY_RECOVERY_INIT;
     assert(dm_quality_recovery_fg_begin(&startup,100));
     assert(!dm_quality_recovery_fg_begin(&startup,101));
     assert(!dm_quality_recovery_claim(&startup,102,4000));
