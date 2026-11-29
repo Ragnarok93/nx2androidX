@@ -595,6 +595,10 @@ int vk_rs_cache_exchange(vkimg_t *const owners[VK_RS_GROUP_SIZE], uint32_t w, ui
     unsigned changed=0;
     if (!nx_rs_exchange_plan(states,VK_RS_GROUP_SIZE,w,h,&changed)) return 0;
     if (!changed) return 1;
+    // Preflight every changed owner before allocating any replacement. The
+    // asynchronous presenter can still hold the native generation.
+    for (unsigned i=0;i<VK_RS_GROUP_SIZE;i++)
+        if ((changed & (1u<<i)) && (!owners[i] || owners[i]->rs_presented)) return 0;
     for (unsigned i=0;i<VK_RS_GROUP_SIZE;i++) if (changed & (1u<<i)) {
         vk_rs_variant *next=vk_rs_variant_create(owners[i],w,h);
         staged.slot[i]=next;
@@ -1146,7 +1150,6 @@ vkimg_t *vk_tex_for_present(const tex_t *t) {
         }
     }
     vkimg_t *im=vk_tex_get(t,0);
-    if (im && vk_rs_provenance()) im->rs_presented=1;
     if (vk_rs_tracking()) vk_rs_note(im,NX_RO_PRESENT);
     // Presentation currently expects logical-sized images and may queue a
     // pointer for asynchronous use. Restore before handing it to that queue.
@@ -1158,6 +1161,9 @@ vkimg_t *vk_tex_for_present(const tex_t *t) {
         if (own) mtl_wait(mtl_sub_commit(),~0ull);
         if (!ok) die("[vk] resolution: native presentation backing could not be restored");
     }
+    // Ownership is independent of whether provenance diagnostics are enabled.
+    // Mark only after native restoration, before exposing the cache owner.
+    if (im) im->rs_presented=1;
     return im;
 }
 // g_img_mu held. Mirror the native read-only IMAGE-cleared wrapper fallback,

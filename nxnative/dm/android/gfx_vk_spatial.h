@@ -117,8 +117,17 @@ static void spatial_collect_sources(void) {
 }
 
 static void spatial_drop_images(void) {
+    // Surface destruction is not itself a GPU retirement certificate. Check
+    // all reconstruction and downstream consumers before releasing anything.
+    // The normal teardown has already drained WSI; these probes never wait.
+    for (unsigned i = 0; i < SP_SLOTS; i++)
+        if ((g_spatial.live_sources & (1u << i)) &&
+            (!g_spatial.fence[i] || vkWaitForFences(V.dev, 1, &g_spatial.fence[i], VK_TRUE, 0) != VK_SUCCESS)) return;
+    for (int i = 0; i < SP_IMAGE_COUNT; i++)
+        if (g_spatial.image[i].last_use &&
+            vkWaitForFences(V.dev, 1, &g_spatial.image[i].last_use, VK_TRUE, 0) != VK_SUCCESS) return;
 #if SP_TEMPORAL
-    if (g_flow.fence && vkWaitForFences(V.dev, 1, &g_flow.fence, VK_TRUE, UINT64_MAX)) return;
+    if (g_flow.fence && vkWaitForFences(V.dev, 1, &g_flow.fence, VK_TRUE, 0) != VK_SUCCESS) return;
     vk_gsr2_destroy(g_flow.ctx);
     memset(&g_flow, 0, sizeof g_flow);
 #endif
