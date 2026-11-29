@@ -1,0 +1,5 @@
+# Imported Android candidate from igawa6/peanuts-native c10d5fea0463334ce4016501c7cb69366ce526cc
+# Requires upstream UE4 allocator alignment and automatic allocator integration; donor Android first encounter, not this fork.
+status	experimental
+package	org.nx2a.crisiscoreff7reunion
+orientation	landscape

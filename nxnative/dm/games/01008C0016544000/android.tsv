@@ -1,0 +1,5 @@
+# Imported Android candidate from igawa6/peanuts-native c10d5fea0463334ce4016501c7cb69366ce526cc
+# Donor tested Android; verify shader union, SDK memory and local driver selection.
+status	experimental
+package	org.nx2a.seaofstars
+orientation	landscape

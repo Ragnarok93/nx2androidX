@@ -1,0 +1,5 @@
+# Imported Android candidate from igawa6/peanuts-native c10d5fea0463334ce4016501c7cb69366ce526cc
+# Existing direct-upstream profile preserved. Peanuts Native Android evidence: UE3 archive/allocator and Turnip fixes outstanding; not verified on this fork.
+status	experimental
+package	org.nx2a.batmanarkhamknight
+orientation	landscape

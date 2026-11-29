@@ -162,3 +162,7 @@ Adapt upstream semaphore-free forkpool approach to local Vulkan exporter. Preser
 ## Unreal detection checkpoint
 
 Import seedds/nxnative 3ea0dd1's FMallocBinned3, engine-region, fixed-rate and FPS target detectors, the checked NSO loader, defined-symbol lookup, and synthetic detector fixtures. Tools can be invoked against extracted modules independently; no automatic code cuts or host hooks enabled yet. The local host's allocator ABI uses x19 and build-ID layouts; upstream uses x0 and fixup-described layouts. Reconcile gate ABI, loader fields, allocator layouts, and FPS ownership before activating automatic patches. Avoid disabling any existing build-specific patches until verified.
+
+## Cross-network profile transfer checkpoint
+
+Imported Crisis Core FFVII Reunion and Sea of Stars profile files byte-for-byte from igawa6/peanuts-native c10d5fe, with independent experimental Android registrations. Added experimental Android registration for Batman Arkham Knight, preserving the direct-upstream profile including depth_mode zero; donor Turnip options are not silently enabled. Large shader metadata uses Git blob reads rather than the Contents API's empty >1 MiB response; destination object hashes match donor hashes. Donor runtime dependencies and gameplay evidence remain separate; Batman requires UE3 shader reader/allocator, Crisis Core requires automatic UE allocator and aligned allocations, Sea of Stars needs shader-union and VA validation. No existing profile file was overwritten. Remaining donor candidates need the same dependency review.
