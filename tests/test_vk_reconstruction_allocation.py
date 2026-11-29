@@ -16,6 +16,8 @@ class ReconstructionAllocation(unittest.TestCase):
         start=header.index('    int wants_post = (mode == SP_BILINEAR || flow)')
         end=header.index('    if (direct) {',start)
         block=header[start:end]
+        failed=header.index("recovery_failed:",end)
+        cleanup=header[failed:header.index("\n}",failed)]
         source=r'''
 #include <assert.h>
 #include <stdint.h>
@@ -36,7 +38,8 @@ static VkFormat g_sfmt=37;
 static struct { spatial_image image[SP_IMAGE_COUNT]; dm_recon_shared_retry shared_output_retry; VkExtent2D report_allocated;
     uint64_t report_alloc_wait_ns, rcas_retry_after, retry_after; unsigned report_alloc_waits; } g_spatial;
 static unsigned cap, failure_shared, shared_attempts, evictions, deferred, last_mode, sharpened, direct_available;
-static unsigned first_mandatory, first_optional, attempts;
+static unsigned first_mandatory, first_optional, attempts, recovery_cancels;
+static void vk_quality_recovery_temporal_finish(int submitted) { assert(!submitted); ++recovery_cancels; }
 '''+match+r'''
 static void spatial_image_drop(spatial_image *s) { if(s==&g_spatial.image[SP_INTERMEDIATE] && s->texture.img) ++evictions; *s=(spatial_image){0}; }
 static int spatial_wait(uint64_t fence,uint64_t *elapsed) { assert(fence); ++*elapsed; return 0; }
@@ -67,6 +70,7 @@ static spatial_image *run(int requested,int flow,float sharpness,unsigned w,uint
     spatial_image *output=&g_spatial.image[SP_OUTPUT],*intermediate=&g_spatial.image[SP_INTERMEDIATE];
     const char *reason=NULL;
     int disable_post=0,reclaimed_optional=0;
+    int recovery_reserved=flow; // model an admitted temporal attempt at the allocation seam
 select_spatial_bilinear:;
 select_backend:;
     int raster=!flow&&mode!=SP_BILINEAR;
@@ -75,8 +79,9 @@ select_backend:;
     VkImageUsageFlags stage_usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|(raster?VK_IMAGE_USAGE_SAMPLED_BIT:VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
 '''+block+r'''
     last_mode=mode;sharpened=post||rcas;return output;
+'''+cleanup+r'''
 }
-static void reset(unsigned budget) { memset(&g_spatial,0,sizeof g_spatial);cap=budget;failure_shared=shared_attempts=evictions=deferred=last_mode=sharpened=first_mandatory=first_optional=attempts=0; }
+static void reset(unsigned budget) { memset(&g_spatial,0,sizeof g_spatial);cap=budget;failure_shared=shared_attempts=evictions=deferred=last_mode=sharpened=first_mandatory=first_optional=attempts=recovery_cancels=0; }
 int main(void) {
     reset(85);
     assert(run(SP_BILINEAR,0,1,1920,100));
@@ -103,6 +108,12 @@ int main(void) {
     reset(85);
     assert(run(SP_FSR1,0,1,1920,100));
     assert(last_mode==SP_FSR1&&!sharpened);
+    reset(0);
+    assert(!run(SP_SGSR2,1,1,1920,100));
+    assert(last_mode==SP_NATIVE && deferred==1 && recovery_cancels==1);
+    reset(0);
+    assert(!run(SP_BILINEAR,0,0,1920,100));
+    assert(last_mode==SP_NATIVE && !recovery_cancels);
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as d:
