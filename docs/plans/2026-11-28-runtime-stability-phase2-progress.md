@@ -594,3 +594,40 @@
   admission counter coverage. M9.1 next: run exact-head suite and a
   combined deterministic source/pacing/acceptance/cost regression.
   Verify Android APK receipt and signer in the exact Actions run.
+
+## 2026-11-28 18:45 CST — M9.1 integrated host trace and M9.2 build receipt
+
+- Parent `c3465a1349536cc40e3d0399bca84c6448fa7c31`. Its Actions
+  46207758920 is running. M5 ADPF Actions 46206974661 succeeded.
+  Resulting SHA is this entry's commit.
+- Added `tests/test_vk_source_pipeline_trace.py` to combine actual PACER,
+  optional admission, deadline recovery, replay dependency and execution
+  ledger helpers on one deterministic 720-source clock. Injected 60→40→60
+  source cadence, a refresh change, WSI deadline rejection after
+  generation submission, and matched whole-stage timing. The test
+  asserts bounded planned output, autonomous recovery, preserved real
+  cadence and retained executed cost after rejection. This uses a
+  synthetic service and compositor model.
+- Updated the existing Android workflow to require the source commit
+  in the native smoke ELF and the builder's packaged runtime source
+  stamp. It prints the smoke ELF build ID, verifies the existing
+  expected signer and prints the APK SHA-256. Builder identity and
+  the separately built installed game runtime's ELF identity remain
+  distinct. No tag/release publication.
+- Focused integrated test 1/1, payload stamp tests 2/2, workflow YAML
+  parse, `bash -n` for both changed steps, and whitespace check passed.
+  Full local host suite current build is running alongside Actions.
+  Required independent SPIR-V/software Vulkan checks are in Actions
+  because the local environment has no SPIR-V validator or Vulkan ICD.
+- Before baseline from the original crash member: accepted real output
+  to compositor display p50/p95/p99 24.49/40.68/49.12 ms across 18,051
+  records, resync 7.76%, replay-window averages p50 5.39 ms, descriptor
+  p50 1.92 ms and GPU p50 10.45 ms. Logged long-frame samples are
+  selected and cannot supply full-session source cadence. No matched
+  hardware after capture, post-change crash outcome or p50/p95/p99
+  source throughput comparison is available.
+- Next: inspect exact-head workflow jobs, signer, runtime source stamp,
+  native smoke ELF build ID and artifact receipt. If green, perform
+  physical M9.3 against the documented regression and matched device
+  matrix. Hardware-only gates and historical guest symbolization
+  remain open. Continue to retain specific unfinished subtask actions.

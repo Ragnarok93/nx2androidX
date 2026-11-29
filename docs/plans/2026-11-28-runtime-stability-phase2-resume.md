@@ -84,11 +84,17 @@ remain open.
 windows and the runtime records prewarm result counts by admission reason.
 M8.2 requires matched new runtime measurements before changing hot paths.
 
-**Active M9.1** — run the full unittest suite at the latest checkpoint.
-Add a deterministic trace that combines source cadence, optional admission,
-WSI output suppression and executed cost. Verify signed Actions and
-artifact receipt for the same code. Preserve incomplete M1–M8 entries
-until their acceptance evidence is available.
+**M9.1 implemented in part, M9.2 active** — run the integrated
+`test_vk_source_pipeline_trace.py` test and full host discovery.
+Identify exact Actions run by the commit that introduced the integrated
+trace/receipt. Review host/SPIR-V and Vulkan jobs, builder signer/stamp,
+smoke ELF build ID and uploaded artifact, then update the journal.
+
+**M9.3 blocked on hardware** — no matched capture for the improved
+runtime. Use FFR 1.0.1, internal scaling Off, matched settings, 60 minutes
+per primary regression, Xclipse (RADV and Samsung where supported) and
+Adreno. Verify the installed ELF. See the roadmap acceptance matrix and
+baseline stats in the journal. Keep incomplete M1–M8 entries open.
 
 **Validation** — reference Actions 46200328626 jobs succeeded. Artifact
 contents and installed runtime identity unverified. Phase II exact-head CI

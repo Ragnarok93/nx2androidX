@@ -300,7 +300,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Synthetic demand bursts, cache compatibility and representative trace.
 - Acceptance: Quantified demand/prewarm hit and wait distributions before gate changes.
 - Risk: Synthetic compile cost may understate driver stalls.
-- Phase II SHA is the prewarm observation commit (see journal). Focused host passed. Live gate and native CI validation pending.
+- Phase II SHA `c3465a1349536cc40e3d0399bca84c6448fa7c31`. Focused host passed. Live gate and native CI validation pending.
 
 ### [ ] M8.2 — Optimize measured replay hot paths
 
@@ -314,7 +314,7 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M9 — Validation and delivery
 
-### [~] M9.1 — Run integrated host/native and shader validation matrix
+### [?] M9.1 — Run integrated host/native and shader validation matrix
 
 - Source: tests/, devtools/, .github/workflows/resolution-scaling-validation.yml.
 - Dependencies: Applicable M0–M8 commits.
@@ -322,9 +322,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Full unittest discover plus workflow jobs and mixed workload deterministic traces.
 - Acceptance: Separate host/native results recorded with exact commands/checkpoint; no unexplained regression.
 - Risk: Toolchain availability and workload parity.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the integrated trace/build receipt commit (see journal). Focused host passed. Full suite and exact CI in progress.
 
-### [ ] M9.2 — Verify signed APK and installed update compatibility
+### [~] M9.2 — Verify signed APK and installed update compatibility
 
 - Source: .github/workflows/android-apk.yml, packaging/android-apk/signing-cert.sha256, porter/runtime_update.py.
 - Dependencies: M9.1.
@@ -332,9 +332,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Actions artifact, apksigner and readelf; runtime upgrade regression.
 - Acceptance: Exact success run, artifact identity and matching loaded runtime; no tag/release required.
 - Risk: Builder and installed runtime SHA can diverge.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the integrated trace/build receipt commit (see journal). APK/ELF checks added to workflow. Wait for exact workflow and artifact receipt.
 
-### [ ] M9.3 — Complete physical acceptance and matched before/after assessment
+### [!] M9.3 — Complete physical acceptance and matched before/after assessment
 
 - Source: devtools/trace_runtime.py, device harness, progress journal.
 - Dependencies: M9.2 and physical devices.
@@ -342,4 +342,4 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Matched gameplay and capture review, all supported modes.
 - Acceptance: No repeat crash or progressive source collapse, no unexplained >100 ms non-loading stalls, <1% steady resync target, bounded memory/queue, autonomous flow/GSR 2 recovery and correct graphics; report p50/p95/p99, stalls, throughput, queue age, churn, timing completeness and recon residency.
 - Risk: Logs-only baseline cannot supply missing percentiles; physical access and matched runtime identity required.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Blocked on exact signed build and access to Xclipse/Adreno devices with the matching game and workload. Next run the 60-minute matched matrix and record the required before/after statistics.

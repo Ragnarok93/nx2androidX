@@ -151,6 +151,11 @@ jobs:
           test -s "$so"
           test -s "$RUNNER_TEMP/nx2a-native-host-smoke/dmhost"
           test -s "$RUNNER_TEMP/nx2a-native-host-smoke/libdmplay.so"
+          readelf="$ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          identity=$("$readelf" --notes "$so" | sed -n 's/.*Build ID: //p')
+          test -n "$identity"
+          grep -aFq "$GITHUB_SHA" "$so"
+          echo "Native smoke runtime: Git $GITHUB_SHA, ELF build ID $identity"
           nmtool="$ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
           "$nmtool" -D --undefined-only "$so" | tee "$RUNNER_TEMP/nx2a-native-undef.txt"
           ! grep -E '\b(dm_haptics_android_device|dm_haptics_android_device_player)\b' "$RUNNER_TEMP/nx2a-native-undef.txt"
@@ -207,6 +212,17 @@ jobs:
             exit 1
           fi
           echo "Verified APK signing certificate: $actual"
+          python - "$apk" "$GITHUB_SHA" <<'PY'
+          import sys
+          from zipfile import ZipFile
+
+          with ZipFile(sys.argv[1]) as apk:
+              stamp = apk.read("assets/tool/nxnative/dm/android/runtime-source-commit.txt").decode("ascii").strip()
+          if stamp != sys.argv[2]:
+              raise SystemExit(f"APK source identity mismatch: {stamp!r} != {sys.argv[2]!r}")
+          print(f"Verified APK runtime source stamp: {stamp}")
+          PY
+          sha256sum "$apk"
       - name: remove the runner keystore
         if: always() && github.event_name != 'pull_request'
         run: rm -f -- "$RUNNER_TEMP/nx2android.keystore"
