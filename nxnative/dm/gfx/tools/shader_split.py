@@ -2304,6 +2304,27 @@ def scan_file(args):
     """→ (relative path, {key: …}, pairs, extra); extra = this file's Unity type trees, or 'defer' (no type tree, scanned again in the second pass)"""
     path, rel = args[:2]
     stem, ext = os.path.splitext(path)
+    if os.path.basename(path).lower() in ('shadercache.nx', 'startupshadercache.nx'):
+        import shadercache_nx
+        uniq = {}
+        try:
+            if SPILL_DIR: os.makedirs(SPILL_DIR, exist_ok=True)
+            for offset, ctl, code in shadercache_nx.records(path, scratch=SPILL_DIR or None):
+                where = f'/{rel}#NXBLK@0x{offset:x}'
+                st = sph_stage(code)
+                if st is None or st == 'cs': red(f'{where}: invalid graphics stage {st}')
+                why = check(where, st, ctl, code)
+                if why: red(f'{where}: {why}')
+                key = skey(ctl, code)
+                if key in uniq:
+                    spill_flush()
+                    if not same_shader(uniq[key][2:4], (ctl, code)):
+                        red(f'key {key} differs in shader cache ({where})')
+                else:
+                    uniq[key] = (where, st, *spill(ctl, code, key))
+        except (ValueError, OSError) as e:
+            red(f'{rel}: shader cache extraction failed: {e}')
+        return rel, uniq, set(), {}
     if ext == '.zxnb':   # a MonoGame XNB compressed with raw DEFLATE (Shredder's Revenge's .zxnb assets): the split's magic prefilter never sees the 'XNBS' inside, so the file is inflated here
         with open(path, 'rb') as f: raw = f.read()
         try: data = zlib.decompress(raw, -zlib.MAX_WBITS)
