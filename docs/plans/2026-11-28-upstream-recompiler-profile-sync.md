@@ -385,3 +385,11 @@ Resume b53bb00. Corrected PIXLD run 46239536762 completed successfully; FTZ and 
 ### M1f — compressed merged metadata inventory without decompression
 
 Backport the upstream NCZ header-only inventory approach. Standard NSZ/XCZ keep CNMT NCAs uncompressed and preserve the first 0x4000 bytes of other NCAs. Only --merged-meta accepts this bounded header view for content-ID/program validation; actual extraction still uses full verified decompression. Reject short NCZ headers and compressed Meta NCAs explicitly, never read program data from a header-only view. Enable the metadata path for known-profile compressed merged dumps. No full-game temporary allocation for discovery. Synthetic tests check normal extraction does not admit NCZ, the inventory view has the expected size, source bytes are unchanged, and malformed/unsupported metadata fails. Provisional survey and lightweight inspect UI still need reconciliation. Real compressed CNMT fixtures and full CI pending; local .NET unavailable, red/green not observed.
+
+### M6a — donor profile batch 13
+
+Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified. No existing files overwritten or Android status promoted. Remaining inventory updated in the same commit: 107 unique IDs.
+
+- 010064800F66A000: Borderlands: Game of the Year Edition (v131072 1.0.2)
+- 0100801011C3E000: Persona 5 Strikers (v0 1.0.0)
+- 01008F2005154000: South Park: The Fractured But Whole (v327680 1.05)
