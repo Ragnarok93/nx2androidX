@@ -474,7 +474,7 @@ def titles_of(path, hk=None):
     """Inventory tickets and readable content-meta headers, not just the first title."""
     with open(path, 'rb') as f:
         files = dump_files(f)
-        tids = {int(n[:16], 16) for n, _ in files if re.fullmatch(r'[0-9A-Fa-f]{32}\\.tik', n, re.I)}
+        tids = {int(n[:16], 16) for n, _ in files if re.fullmatch(r'[0-9A-Fa-f]{32}\.tik', n, re.I)}
         if hk and aes_ecb(hk[:16]):
             tids.update(t for n, o in files if n.lower().endswith(('.nca', '.ncz'))
                         and (t := meta_title(f, o, hk)) is not None)
@@ -545,7 +545,7 @@ def scan_nsps(nsp_dir, exts=('nsp', 'xci'), keys=None, base=None):
         for tid in ours:
             low = tid & 0xFFF
             if low == 0:
-                if not subfolder and (f['base'] != base or p == base): f['base'] = p
+                if not subfolder and (base is None or f['base'] != base or p == base): f['base'] = p
             elif low == 0x800:
                 # Embedded update selection remains the existing verified CNMT
                 # path. Never classify a combined base as a separate update.
