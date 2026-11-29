@@ -493,3 +493,18 @@ Backported the Maxwell and bounds portions of pinned donor ancestor `2da2c1456d0
 
 - `NX2A_TEST_VULKAN=1 python -m unittest discover -s tests -p test_maxwell_rounding.py -v` passed both tests. Validated all 12 emitted modules with `spirv-val --target-env vulkan1.3`. Lavapipe readback returned the loaded words for 0x8448 and 0x100 - 0x40, then zero for the out-of-bank load. The directed arithmetic suite still passed all 3,072 comparisons. Native Android regressions remain open.
 - Baseline profile import checkpoint `aab6530084ed4a5708c33348aeb47525d06c5717`; provisional selection checkpoint `4193e828d21f402524cc557e7028fe34b35149da` ([Actions](https://github.com/Ragnarok93/nx2androidX/actions/runs/46245017403)). The pinned translator still requires audit of Maxwell-relevant 64-bit conversion, comparison lowering and any Android-specific dependencies before marking M3 complete.
+
+### M6a — donor profile batch 20
+
+Imported 8 complete pinned seedds/nxnative source directories. Verified every uploaded blob SHA against the donor and preserved each file mode. 81 distinct donor-only IDs remain pending. Android registration, recompilation and device validation have no new evidence.
+
+- `01007330027EE000` — donor tree `7dbc43e442f6692c72081b569018dd7ba7e5c0a0`
+- `0100ED400EEC2000` — donor tree `a017d7ad697311621a90b2a7657a37a5d5c7f0b4`
+- `010025801CEA8000` — donor tree `6398b953b7a0640f1045f294bb384b382d2309ba`
+- `01007F600B134000` — donor tree `edc3e0431e3ea65d050190356cfff1e8660ca6a9`
+- `010087701B092000` — donor tree `60ef5d983c20802458f6c7c9e73070f22a61dd00`
+- `0100E910103B4000` — donor tree `398159f9844171a8dff4ee8d350b9aa543e6975f`
+- `010081A00EE62000` — donor tree `9800f649c5ddbbf80d95aaeb4299cbba196c8b4a`
+- `0100A250097F0000` — donor tree `4fdce871763c30c00c8226aa833d86c7adddfc64`
+
+Next, continue source import and record any patch dependencies before registering a port.
