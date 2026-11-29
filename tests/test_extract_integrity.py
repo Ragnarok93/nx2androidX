@@ -169,6 +169,32 @@ class ExtractIntegrity(unittest.TestCase):
                 self.assertNotIn('program 0100', r.stdout)
                 self.assertFalse(out.exists())
 
+    def test_program_selection_uses_exact_cnmt_content_ids(self):
+        for mode, expected in (('base', 'selection 02 - -'),
+                               ('base-only', 'selection 02 - -'),
+                               ('patched', 'selection 01 04 03')):
+            with self.subTest(mode=mode):
+                r, out = self.run_case('program-select-' + mode)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(r.stdout.strip(), expected)
+                self.assertFalse(out.exists())
+
+    def test_program_selection_refuses_missing_and_unverified_content(self):
+        for mode, reason in (('foreign', 'does not belong'),
+                             ('missing', 'not present'),
+                             ('version', 'version is not present'),
+                             ('update-only', 'self-contained')):
+            with self.subTest(mode=mode):
+                r, out = self.run_case('program-select-' + mode)
+                self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+                self.assertIn(reason, r.stderr)
+                self.assertNotIn('selection ', r.stdout)
+                self.assertFalse(out.exists())
+        r, out = self.run_case('program-usage')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('explicit --version', r.stderr)
+        self.assertFalse(out.exists())
+
     def test_card_prefix_and_nsp_header_detection(self):
         for mode in ('card', 'card-prefix', 'card-nsp', 'card-small-nsp'):
             with self.subTest(mode=mode):

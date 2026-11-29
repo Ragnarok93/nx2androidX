@@ -219,6 +219,18 @@ static class IntegrityFixture {
             records.Add((app | 0x800UL, patch));
             if (mode == "program-meta-duplicate-version") records.Add((app | 0x800UL, patch));
         }
+        if (mode.StartsWith("program-select")) {
+            ulong program = mode == "program-select-foreign" ? app + 0x1000 :
+                mode == "program-select-missing" ? app + 7 :
+                mode == "program-select-update-only" ? app + 2 :
+                mode == "program-select-patched" ? app : app + 1;
+            uint version = mode == "program-select-base" ? 0U :
+                mode == "program-select-version" ? 65536U : 131072U;
+            var result = ((Nca Base, Nca Update, Nca Control))Call("SelectProgram", records, names, program, version);
+            string Id(Nca n) => n == null ? "-" : names[n].Substring(0, 2);
+            Console.WriteLine($"selection {Id(result.Base)} {Id(result.Update)} {Id(result.Control)}");
+            return 0;
+        }
         return (int)Call("PrintProgramInventory", records, names);
     }
     static int Main(string[] args) {
@@ -229,7 +241,9 @@ static class IntegrityFixture {
                 if (mode.StartsWith("copy")) return CopyCase(mode, args[1]);
                 if (mode.StartsWith("nca")) return NcaCase(mode, args[1]);
                 if (mode.StartsWith("patch-id")) return PatchIdentityCase(mode);
-                if (mode.StartsWith("program-meta")) return ProgramInventoryCase(mode);
+                if (mode.StartsWith("program-meta") || mode.StartsWith("program-select")) return ProgramInventoryCase(mode);
+                if (mode == "program-usage")
+                    return (int)Call("Main", (object)new[] { "missing.keys", "--merged", "missing.nsp", args[1], "--program", "010099801C4FA001" });
                 // Exercise the production error boundary with no copyrighted data or real key material.
                 if (mode == "keys-required") {
                     Call("RequireKeys", new (int Rev, string Key, string File)?[] {

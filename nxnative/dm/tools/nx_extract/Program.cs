@@ -139,6 +139,19 @@ static class P {
             mergedVersion = version;
             var parsed = new List<string>(a); parsed.RemoveAt(versionIdx + 1); parsed.RemoveAt(versionIdx); a = parsed.ToArray();
         }
+        ulong? selectedProgram = null;
+        int programIdx = Array.IndexOf(a, "--program");
+        if (programIdx >= 0) {
+            if (a.Length < 2 || a[1] != "--merged" || !mergedVersion.HasValue ||
+                a.Count(x => x == "--program") != 1 || programIdx + 1 >= a.Length ||
+                a[programIdx + 1].Length != 16 ||
+                !ulong.TryParse(a[programIdx + 1], System.Globalization.NumberStyles.AllowHexSpecifier,
+                                System.Globalization.CultureInfo.InvariantCulture, out ulong programId)) {
+                Console.Error.WriteLine("[RED] --program requires a 16-digit program title ID with --merged and explicit --version"); return 2;
+            }
+            selectedProgram = programId;
+            var parsed = new List<string>(a); parsed.RemoveAt(programIdx + 1); parsed.RemoveAt(programIdx); a = parsed.ToArray();
+        }
         int verifyIdx = Array.IndexOf(a, "--verify-romfs");
         if (verifyIdx >= 0) {
             if (verifyIdx + 1 >= a.Length || a[verifyIdx + 1].StartsWith("--") || manifest) {
@@ -155,7 +168,7 @@ static class P {
         KeySet ks = ExternalKeyReader.ReadKeyFile(a[0]);
         if (a[1] == "--aoc") return Aoc(ks, a[2], a[3], a.Length > 4 ? a[4] : null);
         if (a[1] == "--sysdata") { if (a.Length < 5) { Console.Error.WriteLine("usage: nx_extract <prod.keys> --sysdata <firmware dir> <title id> <out dir>"); return 2; } return SysData(ks, a[2], Convert.ToUInt64(a[3], 16), a[4]); }
-        if (a[1] == "--merged") return Merged(ks, a[2], a[3], a.Length > 4 ? a[4] : null, manifest, verifyRomfs, mergedVersion);
+        if (a[1] == "--merged") return Merged(ks, a[2], a[3], a.Length > 4 ? a[4] : null, manifest, verifyRomfs, mergedVersion, selectedProgram: selectedProgram);
         var basePkg = OpenNsp(ks, a[1]); var updPkg = a[2] == "-" ? null : OpenNsp(ks, a[2]);
         RequireKeys(new[] { MissingKey(ks, basePkg, a[1]), updPkg == null ? null : MissingKey(ks, updPkg, a[2]) });
         // A package can hold the game's update as well (a cartridge dump rebuilt with the update merged in): the game is
@@ -481,14 +494,19 @@ static class P {
     // A program inventory is metadata/header discovery only, never an
     // authorization to launch or a claim that a BKTR patch is self-contained.
     // Use the CNMT IdOffset byte rather than inferring an index from filenames.
-    static Dictionary<int, Nca> ProgramEntries(byte[] bytes, ulong application, Dictionary<Nca, string> names, bool isBase) {
+    sealed class ProgramSet {
+        public readonly Dictionary<int, Nca> Programs = new();
+        public readonly Dictionary<int, Nca> Controls = new();
+    }
+
+    static ProgramSet ProgramEntries(byte[] bytes, ulong application, Dictionary<Nca, string> names, bool isBase) {
         int extended = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(0xE));
         int count = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(0x10));
         int metaCount = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(0x12));
         if (extended < (isBase ? 0x10 : 0x18) ||
             0x20L + extended + 0x38L * count + 0x10L * metaCount + 0x20 > bytes.Length)
             throw new PackageDamaged("program CNMT declared tables exceed its size");
-        var programs = new Dictionary<int, Nca>();
+        var entries = new ProgramSet();
         var slots = new HashSet<(byte Kind, int Index)>();
         var contentIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < count; i++) {
@@ -509,13 +527,14 @@ static class P {
             if (expected == NcaContentType.Program) {
                 if (isBase && IsPatch(found[0]))
                     throw new PackageDamaged("base program inventory refers to a patch NCA");
-                programs.Add(index, found[0]);
-            }
+                entries.Programs.Add(index, found[0]);
+            } else entries.Controls.Add(index, found[0]);
         }
-        return programs;
+        return entries;
     }
 
-    static int PrintProgramInventory(List<(ulong Title, byte[] Bytes)> records, Dictionary<Nca, string> names) {
+    static (ulong Application, ProgramSet Base, SortedDictionary<uint, ProgramSet> Updates) ReadProgramInventory(
+        List<(ulong Title, byte[] Bytes)> records, Dictionary<Nca, string> names) {
         foreach (var r in records) {
             if (r.Bytes.Length < 0x20 || BinaryPrimitives.ReadUInt64LittleEndian(r.Bytes) != r.Title)
                 throw new PackageDamaged("CNMT common header is truncated or does not match its NCA");
@@ -527,23 +546,31 @@ static class P {
         if (app == 0 || (app & 0xfffUL) != 0)
             throw new PackageDamaged("invalid program inventory application ID");
         var basePrograms = ProgramEntries(apps[0].Bytes, app, names, isBase: true);
-        if (!basePrograms.ContainsKey(0))
+        if (!basePrograms.Programs.ContainsKey(0))
             throw new PackageDamaged("program inventory is missing the base launcher");
-        var updates = new SortedDictionary<uint, Dictionary<int, Nca>>();
+        var updates = new SortedDictionary<uint, ProgramSet>();
         foreach (var r in records.Where(r => r.Bytes[0xC] == 0x81)) {
             var identity = ReadPatchIdentity(r.Bytes, r.Bytes.Length, r.Title);
             if (identity.Application != app || identity.Version == 0 || updates.ContainsKey(identity.Version))
                 throw new PackageDamaged("unrelated or duplicate program inventory patch version");
             updates.Add(identity.Version, ProgramEntries(r.Bytes, app, names, isBase: false));
         }
+        return (app, basePrograms, updates);
+    }
+
+    static int PrintProgramInventory(List<(ulong Title, byte[] Bytes)> records, Dictionary<Nca, string> names) {
+        var inventory = ReadProgramInventory(records, names);
+        ulong app = inventory.Application;
+        var basePrograms = inventory.Base.Programs;
+        var updates = inventory.Updates;
         // Publish only after all snapshots are validated, so a malformed
         // later patch cannot leave behind a seemingly usable partial inventory.
         foreach (int index in basePrograms.Keys.OrderBy(i => i))
             Console.WriteLine($"program {app:X16} 0 {app + (ulong)index:X16} base");
         foreach (var patch in updates) {
-            foreach (int index in basePrograms.Keys.Union(patch.Value.Keys).OrderBy(i => i)) {
+            foreach (int index in basePrograms.Keys.Union(patch.Value.Programs.Keys).OrderBy(i => i)) {
                 bool hasBase = basePrograms.TryGetValue(index, out Nca baseNca);
-                bool hasUpdate = patch.Value.TryGetValue(index, out Nca updateNca);
+                bool hasUpdate = patch.Value.Programs.TryGetValue(index, out Nca updateNca);
                 string source = !hasBase ? "update-only" :
                     !hasUpdate || ReferenceEquals(baseNca, updateNca) ? "base-only" : "patched";
                 Console.WriteLine($"program {app:X16} {patch.Key} {app + (ulong)index:X16} {source}");
@@ -552,7 +579,35 @@ static class P {
         return 0;
     }
 
-    static int Merged(KeySet ks, string path, string outDir, string cmpDir, bool manifest, string verifyRomfs, uint? version, bool programInventory = false) {
+    // Exact selection shares the same CNMT resolution as inventory. A program
+    // newly introduced by a patch is discoverable but not extractable here:
+    // a missing base is not evidence that all its sections are standalone.
+    static (Nca Base, Nca Update, Nca Control) SelectProgram(
+        List<(ulong Title, byte[] Bytes)> records, Dictionary<Nca, string> names, ulong program, uint version) {
+        var inventory = ReadProgramInventory(records, names);
+        if (program < inventory.Application || program - inventory.Application > 255)
+            throw new PackageDamaged("selected program does not belong to the application");
+        int index = (int)(program - inventory.Application);
+        ProgramSet update = null;
+        if (version != 0 && !inventory.Updates.TryGetValue(version, out update))
+            throw new PackageDamaged("selected program content version is not present");
+        inventory.Base.Programs.TryGetValue(index, out Nca baseNca);
+        Nca updateNca = null, control = null;
+        if (update != null) {
+            update.Programs.TryGetValue(index, out updateNca);
+            update.Controls.TryGetValue(index, out control);
+        }
+        if (baseNca == null) {
+            if (updateNca != null)
+                throw new PackageDamaged("update-only program requires verified self-contained sections");
+            throw new PackageDamaged("selected program is not present at the requested version");
+        }
+        if (ReferenceEquals(baseNca, updateNca)) updateNca = null;
+        if (control == null) inventory.Base.Controls.TryGetValue(index, out control);
+        return (baseNca, updateNca, control);
+    }
+
+    static int Merged(KeySet ks, string path, string outDir, string cmpDir, bool manifest, string verifyRomfs, uint? version, bool programInventory = false, ulong? selectedProgram = null) {
         var names = new Dictionary<Nca, string>();
         var ncas = OpenNamedNsp(ks, path, names, headerOnlyNcz: outDir == null);
         var metaNcas = ncas.Where(n => n.Header.ContentType == NcaContentType.Meta).ToList();
@@ -569,7 +624,7 @@ static class P {
                 if (n < 0x20 || n > (16 << 20)) { Console.Error.WriteLine("[RED] invalid CNMT size"); return 4; }
                 byte[] v = new byte[n]; f.Get.Read(out long read, 0, v, ReadOption.None).ThrowIfFailure();
                 if (read != n) { Console.Error.WriteLine("[RED] incomplete CNMT"); return 4; }
-                if (programInventory) {
+                if (programInventory || selectedProgram.HasValue) {
                     rawMetas.Add((nca.Header.TitleId, v));
                     continue;
                 }
@@ -580,6 +635,17 @@ static class P {
             }
         }
         if (programInventory) return PrintProgramInventory(rawMetas, names);
+        if (selectedProgram.HasValue) {
+            if (!version.HasValue || outDir == null)
+                throw new PackageDamaged("program selection requires an explicit version and output directory");
+            var selection = SelectProgram(rawMetas, names, selectedProgram.Value, version.Value);
+            var needed = new List<Nca> { selection.Base };
+            if (selection.Update != null) needed.Add(selection.Update);
+            if (selection.Control != null) needed.Add(selection.Control);
+            RequireKeys(new[] { MissingKey(ks, needed, path) });
+            Console.WriteLine($"selected program {selectedProgram.Value:X16} content version v{version.Value}");
+            return ExtractTitles(selection.Base, selection.Update, selection.Control, outDir, cmpDir, manifest, verifyRomfs);
+        }
         var apps = metas.Where(m => m.Type == ContentMetaType.Application).ToArray();
         if (apps.Length != 1) { Console.Error.WriteLine("[RED] merged dump must hold exactly one application content meta"); return 4; }
         var app = apps[0];
