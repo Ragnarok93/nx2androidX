@@ -214,7 +214,7 @@ REPLAY = re.compile(
 DISPLAY = re.compile(
     r'DISPLAY_FEEDBACK source=(\d+) id=(\d+) kind=(real|generated|redraw) '
     r'accepted_ns=(\d+) requested_ns=(\d+) desired_ns=(\d+) actual_ns=(\d+) '
-    r'earliest_ns=\d+ margin_ns=\d+$')
+    r'earliest_ns=(\d+) margin_ns=(\d+)$')
 LONG_FRAME = re.compile(
     rf'whole frame {NUMBER} ms, submit\+present {NUMBER} ms, GPU {NUMBER} ms; '
     r'new pipelines (\d+) \+ shader libraries (\d+)')
@@ -352,6 +352,55 @@ def pool_reuse_report(lines):
     }
 
 
+def summarize_display_delay(outputs):
+    # WSI feedback, not measured GPU time. A requested hold can be normal
+    # fractional cadence; neither a positive hold nor margin proves overload.
+    result = {}
+    for kind in ('real', 'generated', 'redraw'):
+        rows = outputs[kind]
+        ready, holds, residual, margins = [], [], [], []
+        timed = untimed = positive = run = longest = 0
+        previous = None
+        for source, ident, accepted, requested, desired, actual, earliest, margin in rows:
+            if not (0 < accepted <= earliest <= actual and
+                    requested == desired and requested <= actual):
+                run, previous = 0, None
+                continue
+            ready.append((earliest - accepted) / 1e6)
+            residual.append((actual - max(earliest, requested)) / 1e6)
+            margins.append(margin / 1e6)
+            if requested:
+                timed += 1
+                holds.append(max(0, requested - earliest) / 1e6)
+            else:
+                untimed += 1
+            evidence = requested > earliest and margin > 0
+            if evidence:
+                positive += 1
+            # Do not bridge missing output IDs, generated frames, source gaps,
+            # reordered feedback or unknown/untimed records. ID wraps at 32 bits.
+            if kind == 'real' and source and evidence:
+                adjacent = previous is not None and source == previous[0] + 1 and \
+                    ident == (previous[1] + 1) % (1 << 32) and actual > previous[2]
+                run = run + 1 if adjacent else 1
+                longest = max(longest, run)
+                previous = (source, ident, actual)
+            else:
+                run, previous = 0, None
+        result[kind] = {
+            'records': len(rows), 'valid_records': len(ready),
+            'invalid_records': len(rows) - len(ready),
+            'timed_records': timed, 'untimed_records': untimed,
+            'accepted_to_earliest_ms': distribution(ready),
+            'requested_hold_ms': distribution(holds),
+            'after_eligible_ms': distribution(residual),
+            'present_margin_ms': distribution(margins),
+            'positive_margin_hold_records': positive,
+            'longest_adjacent_real_hold_run': longest if kind == 'real' else None,
+        }
+    return result
+
+
 def present_schedule_report(lines):
     acquire = re.compile(r'\bPRESENT_ACQUIRE_REJECT source=([1-9][0-9]{0,19}) kind=(real|generated) '
                          r'attempts=([12]) elapsed_ns=([0-9]{1,20}) result=(-?[0-9]{1,10})$')
@@ -361,6 +410,7 @@ def present_schedule_report(lines):
                         r'(?: compose_ns=([0-9]{1,20}) compose_measured=([01]))?$')
     rejects = defaultdict(list)
     reasons = defaultdict(list)
+    display = defaultdict(list)
     for line in lines:
         if match := acquire.search(line):
             _, kind, attempts, ns, result = match.groups()
@@ -369,7 +419,11 @@ def present_schedule_report(lines):
             _, _, kind, reason, grid, earliest, _, dependency, _, result, compose, measured = match.groups()
             reasons[kind, reason, int(result)].append(
                 (int(earliest) - int(grid), int(dependency), int(compose) if compose is not None else None, measured))
+        elif match := DISPLAY.search(line):
+            source, ident, kind, *times = match.groups()
+            display[kind].append(tuple(map(int, (source, ident, *times))))
     return {
+        'display_delay': summarize_display_delay(display),
         'acquire_rejections': [
             {'kind': kind, 'result': result, 'attempts': attempts, 'elapsed_ms': distribution(times)}
             for (kind, result, attempts), times in sorted(rejects.items())
@@ -383,7 +437,10 @@ def present_schedule_report(lines):
             for (kind, reason, result), times in sorted(reasons.items())
         ],
         'limitations': ['Retained event records only. Generated rejections and rebase records require capture.',
-                        'Earliest candidate and dependency are estimates. Queue-present results do not prove display.'],
+                        'Earliest candidate and dependency are estimates. Queue-present results do not prove display.',
+                        'Display-delay decomposition uses only consistent, nonzero WSI feedback; requested holds can be intentional cadence.',
+                        'After-eligible delay includes display quantization and other WSI delays; present margin is not GPU headroom.',
+                        'Adjacent real hold runs are lower bounds in log order, not proof of sustained FPS loss.'],
     }
 
 
@@ -431,7 +488,7 @@ def log_report(blob, head_clipped):
                 sample = (elapsed / 1e6, active / 1e6 if known else None)
                 replay[ticket] = None if ticket in replay else sample
         if match := DISPLAY.search(line):
-            ticket, _, kind, accepted, requested, _, actual = match.groups()
+            ticket, _, kind, accepted, requested, _, actual, _, _ = match.groups()
             outputs[kind].append(tuple(map(int, (ticket, accepted, requested, actual))))
         if match := LONG_FRAME.search(line):
             whole, submit, gpu = map(float, match.groups()[:3])
