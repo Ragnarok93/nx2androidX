@@ -108,6 +108,11 @@ class MergedDumps(unittest.TestCase):
         with self.assertRaisesRegex(nsp.BuildError, 'select an embedded version explicitly'):
             nsp.merged_survey_version(fam)
         self.assertEqual(nsp.merged_survey_version(fam, 'v65536'), 'v65536')
+        sibling = self.root / 'same_version.nsp'
+        fam['updates'].append((65536, sibling))
+        self.assertEqual(nsp.nsp_versions(fam, [])['v65536'], sibling)
+        self.assertEqual(nsp.nsp_versions(fam, [], embedded_only=True),
+                         {'v0': base, 'v65536': base, 'v196608': base})
 
     def test_scan_discovers_same_game_dlc_from_merged_and_subfolder_bundles(self):
         other = self.BASE + 0x10000

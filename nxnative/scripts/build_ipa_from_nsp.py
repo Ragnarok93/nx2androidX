@@ -613,7 +613,7 @@ def parse_merged_versions(output, app):
     return sorted(versions)
 
 
-def nsp_versions(fam, builds):
+def nsp_versions(fam, builds, *, embedded_only=False):
     """The versions the folder holds: {version: its update NSP, or None for v0 (the base game alone)}. An update is known by the [v<N>] tag in its file name; a single update without one
     is taken for the newest update the profile registers (its build IDs are checked once extracted), and is left out when the profile registers none or other updates are there"""
     reg = sorted((b for b in builds if b != 'v0'), key=vnum)
@@ -626,8 +626,9 @@ def nsp_versions(fam, builds):
             out = {f'v{v}': fam['base'] for v in fam['merged_versions']}
         elif tag is not None and tag > 0: out[f'v{tag}'] = fam['base']
         elif tag is None and reg: out[reg[-1]] = fam['base']
-        for v, p in fam['updates']:
-            if v is not None: out[f'v{v}'] = p
+        if not embedded_only:
+            for v, p in fam['updates']:
+                if v is not None: out[f'v{v}'] = p
         return out
     out = {'v0': None}
     for v, p in fam['updates']:

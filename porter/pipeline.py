@@ -585,7 +585,10 @@ class Port:
         # and program header regions; inventory does not decompress payloads.
         if self.fam.get('merged') and 'merged_versions' not in self.fam:
             self.inspect_merged_versions()
-        have = nsp.nsp_versions(self.fam, builds)
+        # A provisional merged survey deliberately read embedded content.
+        # A same-version sibling update must not replace the surveyed source.
+        have = nsp.nsp_versions(self.fam, builds, embedded_only=True) if (
+            self.provisional and self.fam.get('merged')) else nsp.nsp_versions(self.fam, builds)
         self.derived, self.derived_mem, self.lost = '', '', []
         if self.provisional:   # the version the survey saw
             self.pkg_ver = o.version or g.get('package')
