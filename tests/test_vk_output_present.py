@@ -60,7 +60,7 @@ static uint64_t resolved_ticket;
 static unsigned rec_calls,fg_calls,present_calls,capture_calls,reset_flags;
 static VkExtent2D rec_target,fg_input,display={1920,1080};
 static VkImage fg_image;
-static int reject_generated, gen_count=1;
+static int reject_generated, gen_count=1, suppress_fg;
 static unsigned fg_encoding;
 static VkExtent2D g_sext={1920,1080},g_next={1920,1080};
 static struct {VkImage image;int w,h,meta,flip;VkExtent2D display;uint64_t ticket,deadline;double period;} observed[4];
@@ -84,7 +84,7 @@ typedef struct {const char *reason;double period_ms,measured_ms;uint64_t refresh
 static int test_flow=50;
 static dm_fg_decision dm_fg_last_decision(void){return (dm_fg_decision){
     .reason=fg_on?"test fg":"disabled",.period_ms=33.333,.planned=fg_on?(unsigned)gen_count:0,
-    .active_flow=fg_on?test_flow:0,.submission_serial=fg_on?123:0};}
+    .active_flow=fg_on?test_flow:0,.submission_serial=fg_on&&!suppress_fg?123:0};}
 static spatial_image *spatial_display_resolved(uint64_t ticket){return resolved_ticket==ticket?&resolve:NULL;}
 static int reconstruction_pressure(dm_flow_cadence cadence,uint64_t ticket){assert(cadence.period_us && ticket);return 0;}
 static void vk_pipeline_prewarm_source(uint64_t ticket,uint64_t epoch,int stressed){(void)ticket;(void)epoch;(void)stressed;}
@@ -117,7 +117,7 @@ static int dm_fg_frame(vkimg_t *im,const int *rect,int flip,unsigned encoding,un
     fg_encoding=encoding;
     fg_image=im?im->img:0;
     fg_calls++;fg_input=(VkExtent2D){(unsigned)rect[2],(unsigned)rect[3]};reset_flags=reset;
-    if(!fg_on||!im)return 0;
+    if(!fg_on||!im||suppress_fg)return 0;
     for(int i=0;i<gen_count;i++)gen[i]=33+i;
     *hold=.01;*out_period=.01;*consumer=44;return gen_count;
 }
@@ -213,6 +213,14 @@ int main(void){
     assert(!cap.generated_accepted&&cap.present_accepted&&!strcmp(cap.fg_present_reason,"generated acquire deadline"));
     dm_recon_cost_row *cost=&g_recon_headroom.rows[22%DM_RECON_COST_SLOTS];
     assert(cost->ticket==22&&cost->serial==123&&cost->generated==3&&!cost->known);
+    // A seed-only submit has no optional present but retains its query identity.
+    reject_generated=0;gen_count=0;real(23,1);
+    cost=&g_recon_headroom.rows[23%DM_RECON_COST_SLOTS];
+    assert(cost->ticket==23&&cost->serial==123&&!cost->generated&&!cost->known);
+    // Fully suppressed FG is known zero even though the graph remains enabled.
+    suppress_fg=1;real(24,1);
+    cost=&g_recon_headroom.rows[24%DM_RECON_COST_SLOTS];
+    assert(cost->ticket==24&&!cost->serial&&!cost->generated&&cost->known&&!cost->fg_ms);
     dm_recon_menu_status empty={0};
     dm_recon_menu_label(&empty,0,status,sizeof status);assert(!strcmp(status,"Last: waiting"));
     assert(dm_recon_menu_publish(&empty,1,SP_NATIVE,0,0,1920,1080));

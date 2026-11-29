@@ -52,6 +52,30 @@ int main(void){
     dm_recon_headroom_begin(&h,21,&k,1,0,50,1920,1080,0);
     replay_ticket=21;replay_cost=4.;assert(!dm_recon_headroom_limit(&h,22,&k,16.666,3.333f,replay).ticket);
     dm_recon_headroom_clear(&h);assert(!dm_recon_headroom_limit(&h,22,&k,16.666,3.333f,replay).ticket);
+    // A seed-only submission has real cost despite zero generated outputs.
+    dm_recon_headroom_begin(&h,30,&k,1,60,50,1920,1080,0);
+    replay_ticket=30;replay_cost=11.;
+    assert(!dm_recon_headroom_limit(&h,31,&k,16.666,3.333f,replay).ticket);
+    assert(!dm_recon_headroom_complete(&h,60,50,1920,1080,1,3.));
+    assert(!dm_recon_headroom_complete(&h,60,40,1920,1080,0,3.));
+    assert(dm_recon_headroom_complete(&h,60,50,1920,1080,0,3.));
+    p=dm_recon_headroom_limit(&h,31,&k,16.666,3.333f,replay);
+    assert(p.ticket==30 && fabs(p.ms-1.666)<.001);
+    assert(!dm_recon_headroom_limit(&h,31,&other,16.666,3.333f,replay).ticket);
+    // An enabled but suppressed graph has known zero execution.
+    dm_recon_headroom_begin(&h,31,&k,0,0,50,1920,1080,0);
+    replay_ticket=31;
+    p=dm_recon_headroom_limit(&h,32,&k,16.666,3.333f,replay);
+    assert(p.ticket==31 && fabs(p.ms-4.666)<.001);
+    // Missing submission identity and contradictory records stay unknown.
+    dm_recon_headroom_begin(&h,32,&k,1,0,50,1920,1080,0);
+    replay_ticket=32;
+    assert(!dm_recon_headroom_limit(&h,33,&k,16.666,3.333f,replay).ticket);
+    dm_recon_headroom_begin(&h,33,&k,0,77,50,1920,1080,0);
+    assert(!dm_recon_headroom_complete(&h,77,50,1920,1080,0,1.));
+    dm_recon_headroom_begin(&h,34,&k,0,0,50,1920,1080,1);
+    replay_ticket=34;
+    assert(!dm_recon_headroom_limit(&h,35,&k,16.666,3.333f,replay).ticket);
 #endif
 }
 '''

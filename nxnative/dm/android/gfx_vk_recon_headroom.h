@@ -20,14 +20,14 @@ typedef struct { dm_recon_cost_row rows[DM_RECON_COST_SLOTS]; } dm_recon_headroo
 typedef struct { uint64_t ticket; float ms; int stressed; } dm_recon_limit;
 static inline void dm_recon_headroom_clear(dm_recon_headroom *h) { memset(h,0,sizeof *h); }
 static inline void dm_recon_headroom_begin(dm_recon_headroom *h,uint64_t t,const dm_recon_cost_key *key,
-        int fg_enabled,uint64_t serial,unsigned scale,unsigned w,unsigned height,unsigned generated) {
-    if(!t)return;
+        int submitted,uint64_t serial,unsigned scale,unsigned w,unsigned height,unsigned generated) {
+    if(!t||(submitted?(!serial||!scale||!w||!height):(serial||generated)))return;
     h->rows[t%DM_RECON_COST_SLOTS]=(dm_recon_cost_row){.key=*key,.ticket=t,.serial=serial,
-        .scale=scale,.w=w,.h=height,.generated=generated,.known=!fg_enabled&&!serial};
+        .scale=scale,.w=w,.h=height,.generated=generated,.known=!submitted};
 }
 static inline int dm_recon_headroom_complete(dm_recon_headroom *h,uint64_t serial,unsigned scale,
         unsigned w,unsigned height,unsigned generated,double ms) {
-    if(!serial||!generated||!isfinite(ms)||ms<0.)return 0;
+    if(!serial||!isfinite(ms)||ms<0.)return 0;
     for(unsigned i=0;i<DM_RECON_COST_SLOTS;i++) {
         dm_recon_cost_row *r=&h->rows[i];
         if(r->ticket&&r->serial==serial&&!r->known&&r->scale==scale&&r->w==w&&r->h==height&&r->generated==generated) {

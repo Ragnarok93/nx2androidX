@@ -2010,12 +2010,16 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     dm_fg_timing execution=cost_decision.execution;
     if(execution.valid)dm_recon_headroom_complete(&g_recon_headroom,execution.serial,
         execution.scale,execution.width,execution.height,execution.generated,execution.total_ms);
+    // An enabled graph is not proof of a submission. Seed-only work has
+    // a fence/serial even with no generated output; a genuinely suppressed
+    // source has neither. Use actual recorded work rather than the plan.
+    // Keep the prospective workload restricted to a stable matching graph.
+    int fg_submitted=fg_fence!=VK_NULL_HANDLE;
     if(headroom_valid&&accepted_real&&headroom_key.words[0]==dm_fg_budget_signature()&&
        headroom_fg==dm_fg_wants_input()&&
-       (!headroom_fg?(!fg_fence&&!ng):
-        (!cost_decision.graph_phase&&cost_decision.active_flow==headroom_scale&&fg_fence&&
-         cost_decision.submission_serial&&ng>0&&(unsigned)ng==cost_decision.planned))) {
-        dm_recon_headroom_begin(&g_recon_headroom,ticket,&headroom_key,headroom_fg,
+       (!headroom_fg?(!fg_submitted&&!ng):
+        (!cost_decision.graph_phase&&cost_decision.active_flow==headroom_scale))) {
+        dm_recon_headroom_begin(&g_recon_headroom,ticket,&headroom_key,fg_submitted,
             cost_decision.submission_serial,(unsigned)headroom_scale,(unsigned)rect[2],(unsigned)rect[3],(unsigned)ng);
     }
     uint64_t guest_fg_completed=0;
