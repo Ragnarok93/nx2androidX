@@ -80,6 +80,30 @@ class FindTest(unittest.TestCase):
         call, vt, slot, why = find(image(calls=2))
         self.assertEqual((call, vt, slot), ((CALLER + 4, CALLER + 12), VT, 19), why)
 
+    def test_patch_plan_all_calls_and_preserves_image(self):
+        img = image(calls=2)
+        original = bytes(img)
+        calls, vt, slot, cuts, obs, _ = ue_malloc.patch_plan(img, TEXT, RO, DATA, END, 'new', [], [])
+        self.assertEqual((calls, vt, slot), ((CALLER + 4, CALLER + 12), VT, 19))
+        self.assertEqual([c[0] for c in cuts], list(calls))
+        self.assertEqual([o[:3] for o in obs], [(c, 22, 'd503201f') for c in calls])
+        for off, old, new, _ in cuts:
+            self.assertEqual(bytes.fromhex(old), original[off:off+4])
+            self.assertEqual(bytes.fromhex(new), struct.pack('<I', NOP))
+        self.assertEqual(bytes(img), original)
+
+    def test_patch_plan_no_partial_activation(self):
+        img = image(calls=2)
+        for build, cuts, obs, end in [
+            ('764daf48e0d3500e369c1baffa5159d6', [], [], END),
+            ('new', [(CALLER + 12, bytes(img[CALLER+12:CALLER+16]).hex(), '1f2003d5', 'other')], [], END),
+            ('new', [], [(CALLER, 21, 'd503201f', 'legacy')], END),
+            ('new', [], [], VT+8),
+        ]:
+            with self.subTest(build=build, cuts=cuts, obs=obs, end=end):
+                result = ue_malloc.patch_plan(img, TEXT, RO, DATA, end, build, cuts, obs)
+                self.assertEqual(result[:5], ((), 0, 0, [], []))
+
     def test_a_jump_to_the_constructor_is_red(self):   # a tail call: a nop there would fall through
         img = image(); put(img, CALLER + 16, B(CALLER + 16, CTOR))
         call, _, _, why = find(img)

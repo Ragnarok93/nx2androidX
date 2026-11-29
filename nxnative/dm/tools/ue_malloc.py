@@ -108,6 +108,42 @@ def find(img, text_end, ro_off, data_off):
     if not calls or b.get(c): return None, None, None, f'[RED] FMallocBinned3 constructor at {c:#x}: {len(calls)} calls and {len(b.get(c, []))} jumps, not calls alone'
     return tuple(calls), vt, slot, f'FMallocBinned3 ({LAYOUTS[slot]}): its constructor at {c:#x}, called at {", ".join(f"{x:#x}" for x in calls)}; its vtable {vt:#x}, the name getter slot {slot}'
 
+# The legacy host rows keep their existing build-specific allocator ABI.
+# Do not mix a newly detected x0 constructor gate with the legacy x19 gate.
+LEGACY_BUILDS = frozenset({
+    '9fe60a212cff9b9a3656ab63d4f882e5', 'e3e401c28d9fd3b1f9e033bb7bb31d42',
+    'f7ec03e4cb9de3bd8319d4e899d2e9cc', '764daf48e0d3500e369c1baffa5159d6',
+    '84e182f72ee1da4f477804bd05b54c15', 'b7f965b9d7227db8e29f04e84ea7331b',
+})
+SLOT_COUNTS = {17: 20, 19: 21, 22: 26, 26: 32}
+OBS_UE_MALLOC_AUTO = 22
+
+def patch_plan(img, text_end, ro_off, data_off, data_end, build_id, cuts, obs):
+    """Plan all constructor cuts and gates atomically, without modifying the image."""
+    def skip(why):
+        return (), 0, 0, [], [], why
+    if build_id in LEGACY_BUILDS or any(row[1] == 21 for row in obs):
+        return skip('registered allocator path retained')
+    if any('mallocbinned' in row[3].lower() for row in cuts):
+        return skip('registered allocator cut retained')
+    if img.find(NAME, ro_off, data_off) < 0:
+        return skip('no FMallocBinned3 name')
+    calls, vt, slot, why = find(img, text_end, ro_off, data_off)
+    if not calls:
+        return skip(why)
+    if not (data_off + 16 <= vt and vt + SLOT_COUNTS[slot] * 8 <= data_end):
+        return skip('[RED] allocator vtable outside initialized data')
+    if any(c < 0 or c % 4 or c + 4 > text_end or
+           struct.unpack_from('<I', img, c)[0] >> 26 != 0x25 for c in calls):
+        return skip('[RED] allocator call is not an in-range BL')
+    if any(c < at + len(bytes.fromhex(old)) and at < c + 4
+           for c in calls for at, old, _, _ in cuts) or any(c == row[0] for c in calls for row in obs):
+        return skip('[RED] automatic allocator overlaps a registered patch')
+    planned_cuts = [(c, bytes(img[c:c + 4]).hex(), struct.pack('<I', NOP).hex(),
+                     why + ': replace constructor with host allocator gate') for c in calls]
+    planned_obs = [(c, OBS_UE_MALLOC_AUTO, f'{NOP:08x}', 'FMallocBinned3 constructor object in x0') for c in calls]
+    return calls, vt, slot, planned_cuts, planned_obs, why
+
 if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import nso

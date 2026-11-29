@@ -174,3 +174,9 @@ Runs 46228687728, 46228805351 and 46229029407 reached Python tests. The first as
 ## M1 merged content selection
 
 Resume from green integration 3429a7c (46229671456). Adapt direct upstream CNMT selection using the local named-NCA boundary; reject missing/ambiguous program-0 content rather than falling back to unrelated program entries. Share the existing strict extractor, including companion byte verification and direct RomFS output. Route explicit merged versions, including v0, and invalidate old heuristic merged-extraction cache entries. Added routing/cache regression fixture. This does not yet discover every embedded DLC, establish actual CNMT fixtures with LibHac, or prove a device extraction. Local clone/network remains unavailable, so the focused red-green cycle could not be run; await CI evidence.
+
+### M2a — automatic FMallocBinned3 integration
+
+- Adapt upstream `ue_malloc.py` constructor detection into a transactional rewriter patch plan. Add separate x0 observation ID, emit/load vtable metadata, validate layout/bounds/gate at runtime, preserve the existing x19 and static-object build-specific hooks.
+- Include detector and relocation census in rewrite fingerprints. Add synthetic tests for all constructor calls, original bytes, legacy exclusions, overlaps and data bounds. CI and physical-device execution still required; no claims of working newly detected game builds.
+- Automatic VA-region sizing and engine fixed-rate control remain separate tasks; do not replace our pacing or graphics subsystems.

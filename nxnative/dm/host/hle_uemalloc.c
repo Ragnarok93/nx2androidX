@@ -22,9 +22,10 @@
 #include <stdatomic.h>
 
 // Slot layouts: which slots the host fills and which do nothing (up to 6; 0 ends the list); the others keep the guest's own functions
-enum { UE5, UE4_27, UE5_6 };
+enum { UE5, UE4_27, UE5_6, UE4_24 };
 static const struct { int nslot, malloc_, try_malloc, realloc_, try_realloc, free_, quantize, get_size, nothing[6]; } k_lay[] = {
     [UE5] = { 26, 6, 7, 8, 9, 10, 11, 12, { 13, 14, 15, 19 } },      // Trim, the TLS cache setup and teardown, DumpAllocatorStats
+    [UE4_24] = { 20, 3, 0, 4, 0, 5, 6, 7, { 8, 9, 10, 14 } }, // no TryMalloc/TryRealloc in this ABI
     [UE4_27] = { 21, 3, 4, 5, 6, 7, 8, 9, { 10, 11, 12, 16 } },
     [UE5_6] = { 32, 6, 7, 8, 9, 10, 13, 14, { 15, 16, 17, 18, 19, 23 } },   // Trim, the four TLS cache calls, DumpAllocatorStats
 };
@@ -93,8 +94,53 @@ static void obj_made(const uint64_t *regs) {
     static int once; if (!once++) LOG("%s: Unreal's allocator (FMallocBinned3, made at run time at %#llx) runs on a host malloc zone", g_what, (unsigned long long)regs[19]);
 }
 
+// Automatic constructor gates have a separate ABI from the legacy x19 path.
+static void *g_auto_vt[NSLOT + 2];
+static void auto_obj_made(const uint64_t *regs) {
+    if (!regs[0] || regs[0] % sizeof(void *)) die("Unreal automatic allocator: invalid constructor object");
+    *(void **)(uintptr_t)regs[0] = g_auto_vt + 2;
+}
+static void install_auto(module_t *m) {
+    int L;
+    switch (m->ue_malloc_slot) {
+        case 17: L = UE4_24; break;
+        case 19: L = UE4_27; break;
+        case 22: L = UE5; break;
+        case 26: L = UE5_6; break;
+        default: die("Unreal automatic allocator: unknown layout %llu", (unsigned long long)m->ue_malloc_slot); return;
+    }
+    uint64_t vt = m->ue_malloc_vt, end = m->key_page_off;
+    size_t bytes = sizeof(void *) * k_lay[L].nslot;
+    if (vt < m->data_off || vt - m->data_off < 16 || vt % sizeof(void *) ||
+        end > m->size || vt > end || bytes > end - vt ||
+        !gate_obs_present(OBS_UE_MALLOC_AUTO) || gate_obs_present(OBS_UE_MALLOC))
+        die("Unreal automatic allocator: invalid fixups or missing/conflicting gate");
+    memcpy(g_auto_vt, m->base + vt - 16, bytes + 16); // retain offset-to-top and RTTI
+    void **v = g_auto_vt + 2;
+    v[k_lay[L].malloc_] = (void *)m_Malloc; v[k_lay[L].realloc_] = (void *)m_Realloc;
+    if (k_lay[L].try_malloc) v[k_lay[L].try_malloc] = (void *)m_TryMalloc;
+    if (k_lay[L].try_realloc) v[k_lay[L].try_realloc] = (void *)m_TryRealloc;
+    v[k_lay[L].free_] = (void *)m_Free; v[k_lay[L].quantize] = (void *)m_QuantizeSize;
+    v[k_lay[L].get_size] = (void *)m_GetAllocationSize;
+    for (int n = 0; n < 6 && k_lay[L].nothing[n]; n++) v[k_lay[L].nothing[n]] = (void *)m_Nothing;
+    g_zone = malloc_create_zone(0, 0);
+    if (!g_zone) die("Unreal automatic allocator: cannot create zone");
+    malloc_set_zone_name(g_zone, "guest Unreal heap");
+    gate_obs_set(OBS_UE_MALLOC_AUTO, auto_obj_made);
+    LOG("Unreal automatic allocator: installed layout %llu at main+%#llx",
+        (unsigned long long)m->ue_malloc_slot, (unsigned long long)vt);
+}
+
 // Called once the modules are loaded and relocated, before any guest code runs
 void dm_ue_malloc_install(void) {
+    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) {
+        module_t *m = &g_mod[i];
+        if (m->ue_malloc_vt || m->ue_malloc_slot || gate_obs_present(OBS_UE_MALLOC_AUTO)) {
+            for (int k = 0; k < (int)(sizeof k_ue / sizeof k_ue[0]); k++)
+                if (!strcmp(m->build_id, k_ue[k].build)) die("Unreal automatic allocator conflicts with registered build");
+            install_auto(m); return;
+        }
+    }
     for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main"))
         for (int k = 0; k < (int)(sizeof k_ue / sizeof k_ue[0]); k++) if (!strcmp(g_mod[i].build_id, k_ue[k].build)) {
             uint8_t *b = g_mod[i].base; int L = k_ue[k].layout;
