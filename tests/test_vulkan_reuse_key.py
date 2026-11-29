@@ -46,7 +46,7 @@ class VulkanKey(unittest.TestCase):
 
     def test_the_repository_s_translator_inputs_are_in_the_key(self):
         names = {p.name for p in nsp.vulkan_files(NXNATIVE)}
-        for n in ('shader_vk.py', 'dmsv.py', 'dmsh_facts.py', 'dmsh_chain.py', 'shader_stage.py', 'game.py', 'forkpool.py', 'spv_post.py', 'spv_builder.py', 'spv_module.py', 'spv_half.py', 'spv_precise.py'):
+        for n in ('shader_vk.py', 'dmsv.py', 'dmsh_facts.py', 'dmsh_chain.py', 'shader_stage.py', 'game.py', 'forkpool.py', 'spv_post.py', 'spv_builder.py', 'spv_module.py', 'spv_half.py', 'spv_precise.py', 'spv_texture_offsets.py'):
             self.assertIn(n, names)
 
     def test_the_repository_s_split_readers_are_not_in_the_key(self):

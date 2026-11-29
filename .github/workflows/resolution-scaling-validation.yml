@@ -50,3 +50,4 @@ jobs:
           NX2A_TEST_VULKAN=1 python3 -m unittest discover -s tests -p test_maxwell_comparison.py -v
           NX2A_TEST_VULKAN=1 python3 -m unittest discover -s tests -p test_spv_half.py -v
           NX2A_TEST_VULKAN=1 python3 -m unittest discover -s tests -p test_spv_precise.py -v
+          python3 -m unittest discover -s tests -p test_spv_texture_offsets.py -v

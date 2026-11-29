@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'nxnative/dm/android/tools'
 sys.path.insert(0, str(TOOLS))
 import dmsv
-import spv_half, spv_precise
+import spv_half, spv_precise, spv_texture_offsets
 from resolution_meta import encode_resolution_meta
 
 
@@ -107,6 +107,7 @@ class ExportChecks(unittest.TestCase):
         env = dict(collections=collections, cf=cf, gc=gc, os=os, json=json, mmap=mmap, struct=struct,
                    tempfile=tempfile, subprocess=subprocess, dmsv=dmsv, Path=Path, re=re, signal=signal,
                    shader_products=products, spv_half=spv_half, spv_precise=spv_precise,
+                   spv_texture_offsets=spv_texture_offsets,
                    encode_resolution_meta=encode_resolution_meta, GAME=game, MAP=str(table), XLATE_DLL='translator.dll',
                    a=SimpleNamespace(pkg=str(self.root/'pkg'), out=str(self.out), capture=None, keys='',
                                      jobs=self.jobs, batch_size=self.batch_size, dotnet='dotnet', zstd=0, report=str(self.report)),
