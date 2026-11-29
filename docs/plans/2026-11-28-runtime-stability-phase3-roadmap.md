@@ -1,0 +1,52 @@
+# Runtime stability Phase III roadmap
+
+Branch `fix/ffr-performance-audit-20261128`; start `9948642c1fe0651ef44f86188b84eb5f21fff491`. Tested runtime d31e6d92502aab10ca6e186531bf4d699126e34c, ELF aee4b98ab20bbef1 (reported in user evidence, not independently replayed here). Phase II journals remain authoritative for existing changes. Use one checkpoint per subtask, record failing invariant, red/green test, commands/exit codes/skips, commit and remote verification; update resume before long operations. Statuses OPEN, IN PROGRESS, IMPLEMENTED, HOST VERIFIED, NATIVE VERIFIED, DEVICE VERIFIED, BLOCKED. Blocked evidence/device gates do not stop independent host work. Source paths below relative to nxnative/dm/android unless otherwise stated; hle_nvn.c is dm/gfx/nvn. Tests listed are required behaviors, not execution claims.
+
+| Task | Status | Source | Dependencies | Test and acceptance |
+|---|---|---|---|---|
+| M0.1 | IN PROGRESS | Git, Actions, build.py, loader, shader startup | baseline | Exact runtime, builder signer, guest and DMSV identity separated |
+| M0.2 | BLOCKED | devtools/trace_runtime.py; tests/test_trace_runtime.py | M0.1; raw archive unavailable | Replay 185945 archive, per-session independent summaries, source and display, FG, pool, ADPF and drop fixtures |
+| M1.1 | OPEN | hle_nvn.c job_push/present_complete/acquire/window finalize | M0.1 | Extend present ticket test: concurrent producer, delayed completion, replacement, cancellation; no stale objects |
+| M1.2 | OPEN | hle_nvn.c QueueWaitSync/SyncWait/QueueFenceSync; gfx_vk_dq.c | M1.1 contract audit | Unresolved sync and concurrent replay tests; distinct CPU/GPU/WSI/display, no device idle |
+| M1.3 | BLOCKED | Matching guest main and crash producers | M0.1; executable unavailable | Exact PC/LR instruction, register, caller/object; source audit independent |
+| M2.1 | OPEN | gfx_vk_core.c zcf/slab/pool_back/pool_copy_back/pool_find/mtl_pool_del; hle_nvn finalize | M0.2 for capture | Per-pool sizes, mapping/lock/retirement/pressure attribution |
+| M2.2 | OPEN | zcf_take/put, slab, class budgets | M2.1/M1 | Compatible retired reuse only, exact extents, alignment/import restrictions, pressure and eviction tests |
+| M2.3 | OPEN | pool_back/copy_back, g_lazy_mu, nested pool index | M2.1/M1 | Nested aliases, visibility, logical finalization, transactional mapping tests |
+| M2.4 | OPEN | Physical retirement worker and pressure trim | M1/M2.1 | Exact fences and bounded active/reusable/retired bytes; no critical-path driver destruction |
+| M2.5 | OPEN | g_pool_gen, descriptor memoization in core/exec | M2.2/M2.3 | Generation-safe dependency invalidation, recycled slot/alias tests |
+| M3.1 | OPEN | gfx_vk_present.c pace_desired/dependencies_remaining/poll/present_one/window/enqueue | M0.2 for capture | Source-correlated cause classification including RCAS/WSI/lock/display/pacing |
+| M3.2 | OPEN | gfx_vk_pace_policy.h, gfx_vk_replay_work.h, present admission | M3.1 | Measured remaining costs, uncertainty, no double charging or ownership changes |
+| M3.3 | OPEN | Present clock, bounded phase recovery | M3.2 | 60→40→60, 30/40/60 at 60/90/120 Hz; real first, bounded latency |
+| M3.4 | OPEN | Menu/redraw, epoch, queue, ADPF and graph reset | M3.1/M3.3 | Deterministic menu-equivalent recovery, autonomous recovery |
+| M4.1 | OPEN | gfx_vk_exec.c, gfx_vk_prewarm_admission.h | M0.2 for capture | Exact missing keys, first use vs persisted miss vs duplicate contention; 735.4 ms burst |
+| M4.2 | OPEN | Pipeline manifests, cache/key ownership and bounded preparation | M4.1 | Same-key exclusion, compatibility, no omitted draws, RCAS slider no variants |
+| M4.3 | OPEN | Replay descriptor/binding/key/alias/pass/record/submit paths | M2/M4.1 | Measured hot-path improvements, preserve barriers |
+| M4.4 | OPEN | gfx_vk_dq.c, guest/driver/OS waits | M0.2/M3.1 | Attribute 355.2 ms noncompile stall independently |
+| M5.1 | OPEN | dm_framegen.c, gfx_vk_fg_cadence/governor/coordination/pressure/timing.h, source_budget | M3.2 | Workload-aware admission, real throughput protection; fixed multiplier unchanged |
+| M5.2 | OPEN | dm_fg_shadow_present/governor_observe | M5.1 | No-submit gaps, seed/rejected output and source-only re-entry probes; independent backoffs |
+| M5.3 | OPEN | Adaptive flow graph profitability and recovery | M5.2 | 50→25→50, rollback, exact heap reservations, cold replacement |
+| M5.4 | OPEN | Per-heap eligibility, thermal/memory restriction | M2/M5.3 | No aliased heap summation or safeguard bypass |
+| M5.5 | OPEN | LSFG RCAS placement, history, budget | M7.1–M7.5 | Real/generated consistency; no double pass or needless graph rebuild |
+| M6.1 | OPEN | gfx_vk_recon_headroom.h, gfx_vk_source_budget.h, present_window | M0.1 source audit | Exact executed seed/no-submit vs unknown, ticket/serial/geometry/epoch match; headroom and output fixtures |
+| M6.2 | OPEN | gfx_vk_flow_budget.h/spatial.h and temporal owners | M3.2/M6.1 | Complete mandatory residual and conservative uncertainty; no arbitrary cap removal |
+| M6.3 | OPEN | gfx_vk_quality_recovery.h, FG and temporal owners | M5.2/M6.2 | Fair owner-aware pending/admission/cancel/timeout/backoff; safety reductions immediate |
+| M6.4 | OPEN | Temporal history and fallback contracts | M6.1/M7.4 design | Unique real frames, accurate motion/depth/exposure, no FG/RCAS feedback |
+| M7.1 | OPEN | gfx_vk_spatial.h, reconstruction.h, spatial_upscaler.h, present/exec.c, RCAS shaders | M0.1 | Independent RCAS ownership with all 5 backends, FSR1 EASU alone, intrinsic filter/license preserved |
+| M7.2 | OPEN | Graphics settings parsing/persistence and strength mapping | M7.1 | Independent toggle, saved 0–100%, Off/zero no pass; legacy migration |
+| M7.3 | OPEN | Android overlay, builder/export settings (locate paths) | M7.2 | One UI/Material3, visible inactive slider, live changes, restart/driver/upgrade persistence |
+| M7.4 | OPEN | Reconstruction→RCAS→LSFG→present; replay/composition exceptions | M7.1/M6.4 design | Correct color/encoding; no history/host UI/recursive redraw sharpening |
+| M7.5 | OPEN | Direct-source RCAS, staging and fusion | M7.4 | Software Vulkan reference equivalence, no identity blit, cached allocations/pipelines |
+| M7.6 | OPEN | Output target grid, resolution and orientation | M7.5 | Native/Auto/720/1080/1440/2160, super/downsampling, pressure and no 1080 cap |
+| M7.7 | OPEN | Scene-source discovery and pre-enlargement reconstruction | M7.1/M7.4 | Lower-res docked scene fixture; guest composition retained; native sharpening not upscaling |
+| M7.8 | OPEN | Internal scaling and adaptive source clock | M7.6/M7.7 | Pre-LSFG FPS only, viewport/scissor/dispatch/depth/UI correct; RCAS independent |
+| M7.9 | OPEN | Capture producers and trace analyzer | M7.4/M7.5 | Requested/effective RCAS/backend, strength, dimensions/formats/encoding, execution/direct/staged/fused/time/bytes/reason/count/ticket/epoch/LSFG; no double charge |
+| M7.10 | OPEN | Host and software Vulkan RCAS reference tests | M7.1–M7.9 | All 5 backends, Off/On, 0/25/50/75/100, toggle/switch/fallback, low memory, lifetime, migration, reference quality |
+| M8.1 | OPEN | perf_android.c, gfx_vk_adpf_source.h, worker accounting | M3/M5/M6/M7 | Active CPU vs wall/wait, participant/source generation, no overlapping double charge |
+| M8.2 | OPEN | Sustained thermal/memory cost | M2–M7 | Reduce workload not safeguards; report RCAS failures without preference change |
+| M8.3 | OPEN | Diagnostic Off/Performance/Detailed | M0.2/M8.1 | Bounded records, crash-tail durability, matched overhead measurements |
+| M9.1 | OPEN | test_vk_source_pipeline_trace.py, focused suites and software Vulkan | M1–M8 | Actual helpers, source recovery, pool churn, tickets, missing timing, WSI rejection, recovery contention, RCAS and lifecycle; ASan/UBSan/TSan limitations |
+| M9.2 | BLOCKED | Primary FFR 1.0.1 RADV Xclipse; Samsung/Adreno650 Turnip | M9.1; no device access | 30/40/60, handheld/docked, FG Off/2x/Adaptive plus 3x/4x, 5 backends, RCAS, flow/internal scale, outputs, cold/warm, 60 min primary cases |
+| M9.3 | OPEN | Android CI, runtime/shader ABI and installation upgrade | M9.1 | Exact-head signer/hash/Git/ELF/SPIR-V, preserve saves/settings/driver, no unnecessary recompile |
+| M9.4 | OPEN | Final report | M9.1–M9.3 | Before/after distributions and exact SHA/artifact, remaining limitations |
+
+Device objectives where eligible: source FPS within 5% of target, stable resync <1%, warmed long frames <100 ms except documented transitions, median CPU replay <5 ms where attainable, busy-second destruction <50 ms, eligible FG coverage >95%, safe bidirectional flow recovery, affordable GSR2 active, no RCAS dispatch Off/0%, native RCAS cheaper than old staged path, 60 minutes crash-free per primary configuration. No title hacks, global idle waits, invalid reuse, hidden fallback, fabricated timing or generated FPS. RCAS is real reference RCAS with independent toggle and saved strength; no forced FSR1 sharpening, double execution, history contamination or 1080p cap. Preserve thermal/memory protection and Phase II integration.
