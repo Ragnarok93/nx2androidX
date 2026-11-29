@@ -57,6 +57,14 @@ def packed_image(dim=1, getter=0):
 
 
 class FindTest(unittest.TestCase):
+    def test_metadata_rejects_out_of_bounds_or_conflicting_cuts(self):
+        img = image(creations=((GENGINE, True),))
+        good = ue_fixed_rate.metadata(img, TEXT, RO, DATA, END, [])
+        self.assertEqual(good[:3], (GENGINE, FIELD, 0x9c4 << 8 | 0x40))
+        self.assertEqual(ue_fixed_rate.metadata(img, TEXT, RO, DATA, GENGINE+4, [])[:3], (None, None, None))
+        cut = [(0x1000, '00000000', '00000000', 'bypass bUseFixedFrameRate')]
+        self.assertEqual(ue_fixed_rate.metadata(img, TEXT, RO, DATA, END, cut)[:3], (None, None, None))
+
     def test_ue51_layout_through_the_got_slot(self):   # Sparking! ZERO
         g, f, fl, why = find(image(creations=((GENGINE, True),), tail=True))
         self.assertEqual((g, f, fl), (GENGINE, FIELD, 0x9c4 << 8 | 0x40), why)

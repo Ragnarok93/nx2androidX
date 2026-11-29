@@ -144,6 +144,22 @@ def find(img, text_end, ro_off, data_off):
     return g, f, fl[0] << 8 | fl[1], (f'UEngine::FixedFrameRate at [{g:#x}]+{f:#x}, used while bit {fl[1]:#x} of +{fl[0]:#x} is set (GEngine, stored where the engine is made at '
                                       + ', '.join(f'{a:#x}' for a in at) + f'; reflection entry {min(fs):#x})')
 
+def metadata(img, text_end, ro_off, data_off, data_limit, cuts):
+    """Emit an all-or-nothing metadata tuple, never combine with registered timing cuts."""
+    if any(any(key in row[3].lower() for key in ('fixedframerate', 'fixed frame rate', 'battle step', 'frame ratio')) for row in cuts):
+        return None, None, None, 'registered timing cuts retained'
+    if img.find(NAME, ro_off, data_off) < 0:
+        return None, None, None, 'no UEngine::FixedFrameRate'
+    g, f, fl, why = find(img, text_end, ro_off, data_off)
+    if g is None:
+        return g, f, fl, why
+    mask = fl & 0xff
+    if not (data_off <= g <= data_limit - 8 and g % 8 == 0 and
+            0 < f < 0x4000 and f % 4 == 0 and 0 < fl >> 8 < 0x4000 and
+            mask and not mask & (mask - 1) and not f <= fl >> 8 < f + 4):
+        return None, None, None, '[RED] invalid fixed-rate metadata bounds'
+    return g, f, fl, why
+
 if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import nso

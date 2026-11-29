@@ -180,3 +180,9 @@ Resume from green integration 3429a7c (46229671456). Adapt direct upstream CNMT 
 - Adapt upstream `ue_malloc.py` constructor detection into a transactional rewriter patch plan. Add separate x0 observation ID, emit/load vtable metadata, validate layout/bounds/gate at runtime, preserve the existing x19 and static-object build-specific hooks.
 - Include detector and relocation census in rewrite fingerprints. Add synthetic tests for all constructor calls, original bytes, legacy exclusions, overlaps and data bounds. CI and physical-device execution still required; no claims of working newly detected game builds.
 - Automatic VA-region sizing and engine fixed-rate control remain separate tasks; do not replace our pacing or graphics subsystems.
+
+### M2b — fixed simulation-rate integration
+
+- M1 CNMT extraction: all three jobs in 46230897511 passed (host/SPIR-V, real Vulkan raster, APK). Allocator runs 46231424740 and 46231467000 passed both resolution validation jobs; APK result was pending at start of M2b.
+- Wire UE fixed-rate detector to emitted fixups and loader; include detector dependencies in the rewrite fingerprint. Require a complete aligned data/bss global and bounded float/flag metadata. Exclude registered timing cuts, existing host rows, frame-step stubs and imported FPSLocker rows. Write only a valid fixed-rate field while bUseFixedFrameRate is active, following existing explicit profile/env target (30/40/60). Do not enable the flag, change unlocked behavior, advertise fixed-only titles as supporting live rate, or change presentation/reconstruction policy.
+- Added synthetic metadata and native policy tests; full red-green execution unavailable locally. Verify via CI. Automatic CVar discovery/interval handling and VA-region gate ABI remain open. Sparking! ZERO 2.0.76 cannot be called working until these and encrypted shader extraction are validated.

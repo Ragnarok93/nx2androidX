@@ -3,6 +3,7 @@
 // (hle_nvn.c); the game sets the values after boot and may set them again, so each is written whenever it differs. Fixed addresses: each row runs only on the main build it was found in (AGENTS.md).
 // A port can also bring rows of its own from a FPSLocker config of its main build (DM_FPS_LOCKS, "Imported rows" below)
 #include "hle.h"
+#include "ue_fixed_policy.h"
 #include <mach/mach.h>
 #include <sys/mman.h>
 
@@ -221,8 +222,42 @@ static void imp_tick(uint8_t *base, int target) {
     }
 }
 
+// The fixed simulation step is not the same as a presentation interval or an
+// uncapped t.MaxFPS. Only use metadata from this main's offline detector.
+static void ue_fixed_tick(const module_t *m, int target) {
+    uint64_t obj, flag_off = m->ue_fixed_flag >> 8, addr;
+    uint8_t flags; float cur;
+    if (!rd((uint64_t)(uintptr_t)(m->base + m->ue_fixed_ptr), &obj, sizeof obj) ||
+        !obj || obj > UINT64_MAX - 0x4000 || (obj & 7) ||
+        !rd(obj + flag_off, &flags, sizeof flags) ||
+        !(flags & (uint8_t)m->ue_fixed_flag)) return;
+    addr = obj + m->ue_fixed_field;
+    if (!rd(addr, &cur, sizeof cur) ||
+        !ue_fixed_should_write(flags, (uint8_t)m->ue_fixed_flag, cur, target)) return;
+    uint32_t *p = (uint32_t *)(uintptr_t)addr;
+    dm_guest_write_prepare(p, sizeof *p);
+    // Do not write an arbitrary readable or executable mapping.
+    vm_address_t at = (vm_address_t)addr; vm_size_t sz = 0;
+    vm_region_basic_info_data_64_t info; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t port = 0;
+    int result = vm_region_64(mach_task_self(), &at, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &port);
+#if defined(__APPLE__)
+    if (port) mach_port_deallocate(mach_task_self(), port);
+#endif
+    if (result != KERN_SUCCESS || at > addr || addr - at > sz || sz - (addr - at) < sizeof *p ||
+        !(info.protection & VM_PROT_WRITE) || (info.protection & VM_PROT_EXECUTE)) return;
+    // Recheck the global and flag after permission preparation.
+    uint64_t again; uint8_t flag_now;
+    if (!rd((uint64_t)(uintptr_t)(m->base + m->ue_fixed_ptr), &again, sizeof again) || again != obj ||
+        !rd(obj + flag_off, &flag_now, sizeof flag_now) || !(flag_now & (uint8_t)m->ue_fixed_flag)) return;
+    float f = (float)target; uint32_t bits; memcpy(&bits, &f, sizeof bits);
+    __atomic_store_n(p, bits, __ATOMIC_RELAXED);
+    static unsigned notices;
+    if (notices++ < 8) LOG("main: Unreal FixedFrameRate %g -> %d (fixed simulation rate)", cur, target);
+}
+
 void dm_fps_lock_tick(void) {
-    static int state = -2, rows[NLOCKS], nrow, nlog[NLOCKS], target; static uint8_t *base; static const char *src;
+    static int state = -2, rows[NLOCKS], nrow, nlog[NLOCKS], target; static uint8_t *base; static const char *src; static const module_t *fixed;
     if (state == -1) return;
     if (state == -2) {
         state = -1;
@@ -230,12 +265,17 @@ void dm_fps_lock_tick(void) {
             for (int k = 0; k < NLOCKS; k++) if (!strcmp(g_mod[i].build_id, k_locks[k].build)) { rows[nrow++] = k; base = g_mod[i].base; }
             if (nrow && getenv("DM_FPS_LOCKS")) LOG("main: the host's own frame limit rows for this build; %s not used", getenv("DM_FPS_LOCKS"));
             else if (!nrow) { imp_load(g_mod[i].build_id); if (g_nimp) base = g_mod[i].base; }
+            const module_t *m = &g_mod[i];
+            if (!nrow && !g_nimp && !m->fps_state_off && m->key_page_off <= m->size &&
+                ue_fixed_metadata_valid(m->ue_fixed_ptr, m->ue_fixed_field, m->ue_fixed_flag, m->data_off, m->key_page_off))
+                fixed = m;
         }
-        if (!nrow && !g_nimp) return;
+        if (!nrow && !g_nimp && !fixed) return;
         const char *e = getenv("DM_FPS_TARGET"); int t = e ? atoi(e) : DM_GAME_FPS_TARGET; src = e ? "DM_FPS_TARGET" : "game profile fps_target";
-        if (t != 0 && t != 30 && t != 60) { LOG("[RED] DM_FPS_TARGET=%s: must be 0, 30 or 60; leaving the game's frame limit", e); t = 0; }
+        if (t != 0 && t != 30 && t != 60 && !(fixed && t == 40)) { LOG("[RED] DM_FPS_TARGET=%s: must be 0, 30 or 60; leaving the game's frame limit", e); t = 0; }
         if (!t) { for (int r = 0; r < nrow; r++) LOG("main: %s left as the game sets it (%s)", k_locks[rows[r]].what, src);
                   if (g_nimp) LOG("main: %d FPSLocker write(s) left out (%s 0)", g_nimp, src); }
+        if (fixed) LOG("main: detected Unreal fixed simulation rate (target %d; only while bUseFixedFrameRate is set)", t);
         target = t; state = 0;
     }
     // The Android graphics menu owns an atomic 30/40/60 target. A changed
@@ -247,6 +287,7 @@ void dm_fps_lock_tick(void) {
     if (!unlocked && want != 30 && want != 40 && want != 60) return;
     if (unlocked && !dm_fps_lock_supported()) return;
     if (g_nimp) { imp_tick(base, want == 40 ? 60 : want); return; }
+    if (fixed) { ue_fixed_tick(fixed, want); return; }
     target = want;
     for (int r = 0; r < nrow; r++) {
         int k = rows[r];
