@@ -213,6 +213,8 @@ static void adpf_publish_recent(uint64_t current) {
     }
 }
 static void swap_destroy(void) {
+    vk_quality_recovery_fg_cancel();
+    vk_quality_recovery_temporal_cancel();
     pace_reset();
     g_flow.ticket = 0;
     dm_flow_budget_invalidate(&g_flow.policy);
@@ -1882,6 +1884,8 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
             .flip_y=flip_y, .docked=docked};
         if (!dm_recon_source_accept(&g_recon_source, &frame, &source_reset)) return;
         if (source_reset) {
+            vk_quality_recovery_fg_cancel();
+            vk_quality_recovery_temporal_cancel();
             dm_source_budget_clear(&g_source_budget);
             dm_recon_headroom_clear(&g_recon_headroom);
             present_cost_reset();

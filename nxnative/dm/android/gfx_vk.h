@@ -75,6 +75,8 @@ int vk_quality_recovery_try(unsigned hold_ms);
 int vk_quality_recovery_temporal_begin(void);
 void vk_quality_recovery_temporal_finish(int submitted);
 int vk_quality_recovery_fg_begin(void);
+void vk_quality_recovery_fg_cancel(void);
+void vk_quality_recovery_temporal_cancel(void);
 void vk_quality_recovery_hold(unsigned hold_ms);
 void vk_quality_recovery_fg_busy(int busy); // present-owner graph transition state
 dm_fg_pressure_report vk_fg_pressure_snapshot(void);

@@ -225,6 +225,8 @@ static void fg_collect_retired(void) {
     }
 }
 static void fg_cancel_request(void) {
+    vk_quality_recovery_fg_cancel();
+    dm_fg_governor_gap(&F.shadow);
     lsfg_graph_measure_cancel(&F.upward_measure);
     lsfg_graph_owner_cancel(&F.graph);
     if(F.shadow.pending) dm_fg_governor_ack(&F.shadow,0,F.timing_epoch);
@@ -241,9 +243,16 @@ void dm_fg_prepare_workload(uint64_t key,uint64_t ns,int blocked) {
     // This source clock is required for fixed and manual modes too. Never
     // sample the time the worker happens to reach the generation stage.
     F.source_ns=ns;
-    if(!fg_live_enabled())return;
+    if(!fg_live_enabled()) {
+        vk_quality_recovery_fg_cancel();
+        return;
+    }
     F.coordination_ns=ns;
     if(dm_fg_coordination_update(&F.coordination,key,ns,blocked))fg_timing_invalidate();
+    if (blocked) {
+        vk_quality_recovery_fg_cancel();
+        dm_fg_governor_gap(&F.shadow);
+    }
     // An upward graph must not commit when competing work is recovering
     // or the source is already stressed. Downward relief remains eligible.
     if(F.upward_measure.running && !dm_fg_coordination_recover(&F.coordination,ns))
@@ -458,12 +467,15 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     int recover=live && real && dm_fg_coordination_recover(&F.coordination,F.coordination_ns)&&fg_heap_recovery_gate(mono_s());
     uint64_t recovery_cap=recover?report->pressure.up_cap:0;
     report->recovery_allowed=recover;
+    if (!recover && live) vk_quality_recovery_fg_cancel();
     int accepted=F.shadow_rows[j].accepted==(int)s.generated && s.generated;
     report->status=!accepted?"generated batch not accepted":matched_budget<=0?"GPU budget exhausted":
         s.total_ms>=.90*matched_budget?"FG cost near residual allowance":"hold";
     dm_fg_flow_request req=dm_fg_governor_observe(&F.shadow,&s,matched_budget,
         F.shadow_rows[j].elapsed,accepted,recover);
     report->requested_pct=req.pct;report->reason=req.reason;
+    if (live && (req.reason==FG_FLOW_DOWN || req.reason==FG_FLOW_ROLLBACK))
+        vk_quality_recovery_fg_cancel();
     if (req.reason!=FG_FLOW_HOLD) {
         report->status=live?"request evaluated":"shadow recommendation";
         VLOG("LSFG_FLOW_SHADOW serial=%llu epoch=%llu active=%d suggested=%u reason=%u gpu_ms=%.3f estimated_budget_ms=%.3f",

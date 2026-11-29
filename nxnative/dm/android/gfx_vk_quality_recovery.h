@@ -15,6 +15,13 @@ typedef struct {
     unsigned fg_busy, temporal_busy, first_waiter;
 } dm_quality_recovery;
 #define DM_QUALITY_RECOVERY_INIT { .mu = PTHREAD_MUTEX_INITIALIZER }
+// Cancel only an unadmitted request. Live graph/reservation ownership and
+// independent safety holds are retired by their existing completion paths.
+static inline void dm_quality_recovery_cancel(dm_quality_recovery *p,unsigned owner) {
+    pthread_mutex_lock(&p->mu);
+    p->pending_until[owner]=0;
+    pthread_mutex_unlock(&p->mu);
+}
 static inline void dm_quality_recovery_fg_busy(dm_quality_recovery *p,int busy) {
     pthread_mutex_lock(&p->mu);
     p->fg_busy=!!busy;

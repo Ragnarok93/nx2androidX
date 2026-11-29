@@ -628,6 +628,12 @@ void vk_quality_recovery_temporal_finish(int submitted) {
 int vk_quality_recovery_fg_begin(void) {
     return dm_quality_recovery_fg_begin(&quality_recovery,mem_diag_ns());
 }
+void vk_quality_recovery_fg_cancel(void) {
+    dm_quality_recovery_cancel(&quality_recovery,DM_RECOVERY_FG);
+}
+void vk_quality_recovery_temporal_cancel(void) {
+    dm_quality_recovery_cancel(&quality_recovery,DM_RECOVERY_TEMPORAL);
+}
 void vk_quality_recovery_hold(unsigned hold_ms) {
     dm_quality_recovery_hold(&quality_recovery,mem_diag_ns(),hold_ms);
 }

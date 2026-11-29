@@ -701,6 +701,9 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
     if (g_spatial.replay_flags & SP_REPLAY_SHARPENED) sharpness = 0;
 #if SP_TEMPORAL
     if (!wants_flow) {
+#ifndef SPATIAL_HOST_PROBE
+        vk_quality_recovery_temporal_cancel();
+#endif
         dm_flow_budget_invalidate(&g_flow.policy);
         g_flow.last_real_ticket = 0;
         g_flow.ticket = 0;
@@ -746,6 +749,9 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
         dm_flow_budget_invalidate(&g_flow.policy);
         g_flow.ticket = 0;
 #endif
+#if SP_TEMPORAL && !defined(SPATIAL_HOST_PROBE)
+        vk_quality_recovery_temporal_cancel();
+#endif
         spatial_report(requested, SP_NATIVE, "invalid source crop or output extent", ticket);
         return NULL;
     }
@@ -754,6 +760,9 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
 #if SP_TEMPORAL
         dm_flow_budget_invalidate(&g_flow.policy);
         g_flow.ticket = 0;
+#endif
+#if SP_TEMPORAL && !defined(SPATIAL_HOST_PROBE)
+        if (wants_flow) vk_quality_recovery_temporal_cancel();
 #endif
         wants_flow = 0;
         mode = SP_BILINEAR;
@@ -765,6 +774,9 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
         reason = native_grid ? "native-size sharpening" : "explicit output downsampling";
     }
     if (ticket < g_spatial.retry_after || !spatial_commands_ready()) {
+#if SP_TEMPORAL && !defined(SPATIAL_HOST_PROBE)
+        if (wants_flow) vk_quality_recovery_temporal_cancel();
+#endif
         spatial_report(requested, SP_NATIVE, "reconstruction resources unavailable", ticket);
         return NULL;
     }
@@ -787,6 +799,9 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
         // Actual source tickets, not successful temporal tickets, define a gap.
         // Failed or spatial fallback frames must not restart the overload policy.
         if (g_flow.last_real_ticket && ticket - g_flow.last_real_ticket != 1) {
+#ifndef SPATIAL_HOST_PROBE
+            vk_quality_recovery_temporal_cancel();
+#endif
             dm_flow_budget_source_reset(&g_flow.policy,DM_RECON_SOURCE_GAP);
             g_flow.ticket = 0;
         }
@@ -799,6 +814,9 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
         uint64_t generation = g_flow.policy.generation;
         dm_flow_budget_set_workload(&g_flow.policy, &key);
         if (generation != g_flow.policy.generation) {
+#ifndef SPATIAL_HOST_PROBE
+            vk_quality_recovery_temporal_cancel();
+#endif
             g_flow.retry_after = 0;
             g_flow.resource_failures = g_flow.resource_streak = 0;
         }
@@ -825,6 +843,8 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
 #ifndef SPATIAL_HOST_PROBE
     if (budget_allows && capable && recovery_due)
         recovery_allows = recovery_reserved = vk_quality_recovery_temporal_begin();
+    else if (wants_flow)
+        vk_quality_recovery_temporal_cancel();
 #endif
     flow = budget_allows && capable && recovery_allows &&
         spatial_flow_ready(iw, ih, w, h, format, crop, flip_y, physical != NULL, ticket);
@@ -1140,6 +1160,9 @@ select_backend:;
 submit_error:
 #if SP_TEMPORAL
     if (flow) vk_gsr2_commit(g_flow.ctx, 0);
+#endif
+#if SP_TEMPORAL && !defined(SPATIAL_HOST_PROBE)
+    if (!recovery_reserved && wants_flow) vk_quality_recovery_temporal_cancel();
 #endif
     g_spatial.submit_failed = 1;
     spatial_report(requested, SP_NATIVE, "reconstruction submission failed", ticket);
