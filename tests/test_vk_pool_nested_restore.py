@@ -1,0 +1,85 @@
+"""Test production nested-pool restore spans with a deterministic mapping boundary."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class PoolNestedRestore(unittest.TestCase):
+    def test_live_children_and_parent_boundaries(self):
+        source = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text()
+
+        def extract(signature):
+            start = source.index(signature)
+            return source[start:source.index('\n}', start) + 2]
+
+        finalize = extract('void mtl_pool_del(')
+        self.assertIn('nested |= parent || pool_within(&g_pool[j], &p);', finalize)
+        self.assertIn('if (nested) pool_copy_back(&p);', finalize)
+        self.assertLess(finalize.index('pool_copy_back(&p)'), finalize.index('if (nested) pthread_mutex_unlock(&g_nest_mu)'))
+        harness = r'''
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <stdint.h>
+#include <pthread.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <errno.h>
+typedef struct {uint64_t base,end,lo,hi,boff;int zero_copy,fd;} vkpool_t;
+static vkpool_t g_pool[8];static int g_npool;
+static pthread_rwlock_t g_pool_mu=PTHREAD_RWLOCK_INITIALIZER;
+static uint8_t memory[256], backing[4][256];
+static unsigned writes[256], owner[256];
+static unsigned reads, anonymous;
+static int pool_fd(const vkpool_t *p,int *own){*own=0;return p->zero_copy?p->fd:-1;}
+static void record(void *at,size_t n,unsigned id){size_t off=(uint8_t*)at-memory;assert(off+n<=sizeof memory);for(size_t i=off;i<off+n;i++){writes[i]++;owner[i]=id;}}
+static void copy_back(uint8_t *at,size_t n){anonymous++;record(at,n,0);}
+static void *mock_mmap(void *at,size_t n,int prot,int flags,int fd,off_t off){(void)prot;(void)flags;assert(fd>0&&fd<4&&off>=0&&(uint64_t)off+n<=256);if(!at){reads++;return backing[fd]+off;}record(at,n,(unsigned)fd);return at;}
+static int mock_munmap(void *at,size_t n){(void)at;(void)n;return 0;}
+#define mmap mock_mmap
+#define munmap mock_munmap
+#define VKLOG(...) ((void)0)
+''' + extract('static int pool_within(') + '\n' + extract('static void pool_copy_back(') + r'''
+static vkpool_t pool(unsigned lo,unsigned hi,unsigned base,unsigned end,int fd){uint64_t m=(uintptr_t)memory;return (vkpool_t){m+base,m+end,m+lo,m+hi,0,fd>0,fd};}
+static void reset(void){memset(writes,0,sizeof writes);memset(owner,0,sizeof owner);reads=anonymous=0;g_npool=0;}
+int main(void){
+    reset();vkpool_t p=pool(32,160,32,160,1);
+    g_pool[g_npool++]=pool(64,96,64,96,2);
+    pool_copy_back(&p);
+    for(unsigned i=32;i<160;i++)assert(writes[i]==(i<64||i>=96)&&"live child pages remapped by outer removal");
+    assert(anonymous==2 && !reads);
+    reset();p=pool(32,128,32,128,1);
+    g_pool[g_npool++]=pool(0,256,0,256,2);
+    g_pool[g_npool++]=pool(80,224,80,224,3);
+    pool_copy_back(&p);
+    for(unsigned i=32;i<128;i++)assert(writes[i]==1&&owner[i]==(i<80?2u:3u)&&"more specific parent start crossed");
+    assert(reads==2&&!anonymous);
+    reset();p=pool(32,160,32,160,1);
+    g_pool[g_npool++]=pool(0,256,0,256,2);
+    g_pool[g_npool++]=pool(48,96,48,96,3);
+    g_pool[g_npool++]=pool(80,112,80,112,1);
+    pool_copy_back(&p);
+    for(unsigned i=32;i<160;i++)assert(writes[i]==(i<48||i>=112));
+    assert(reads==2&&!anonymous);
+    reset();p=pool(32,128,32,128,1);
+    g_pool[g_npool++]=pool(0,256,0,256,2);
+    g_pool[g_npool++]=pool(80,224,80,224,0);
+    pool_copy_back(&p);
+    for(unsigned i=32;i<128;i++)assert(writes[i]==1&&owner[i]==(i<80?2u:0u));
+    assert(reads==1&&anonymous==1);
+    puts("nested restore boundaries passed");
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory) / 'restore.c'
+            case.write_text(harness)
+            executable = case.with_suffix('')
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            '-pthread', str(case), '-o', str(executable)], check=True)
+            result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)

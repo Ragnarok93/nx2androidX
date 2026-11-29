@@ -1014,12 +1014,25 @@ static void pool_copy_back(vkpool_t *p) {
         uint8_t *mem = (uint8_t *)(uintptr_t)a; uint64_t e = p->hi, next = p->hi; int fd = -1, own = 0; off_t off = 0;
         pthread_rwlock_rdlock(&g_pool_mu);
         const vkpool_t *o = NULL;   // the smallest pool around a
+        uint64_t child_end = a;
         for (int j = 0; j < g_npool; j++) {
-            const vkpool_t *q = &g_pool[j]; if (!pool_within(p, q)) continue;
+            const vkpool_t *q = &g_pool[j];
+            int child = pool_within(q, p), parent = pool_within(p, q);
+            if ((!child && !parent) || q->hi <= a) continue;
             if (q->lo > a) { if (q->lo < next) next = q->lo; }
-            else if (q->hi > a && (!o || q->end - q->base < o->end - o->base)) o = q;
+            else if (child) { if (q->hi > child_end) child_end = q->hi; }
+            else if (!o || q->end - q->base < o->end - o->base) o = q;
         }
-        if (o) { if (o->hi < e) e = o->hi; fd = pool_fd(o, &own); off = (off_t)(a - o->lo + o->boff); } else e = next;
+        // Live inner mappings own their pages even when the outer pool dies.
+        if (child_end > a) {
+            pthread_rwlock_unlock(&g_pool_mu);
+            a = child_end < p->hi ? child_end : p->hi;
+            continue;
+        }
+        // Re-evaluate at every ownership boundary, including a more specific
+        // enclosing pool which begins before the current parent ends.
+        e = next;
+        if (o) { if (o->hi < e) e = o->hi; fd = pool_fd(o, &own); off = (off_t)(a - o->lo + o->boff); }
         pthread_rwlock_unlock(&g_pool_mu);
         uint64_t n = e - a; int ok = 0;
         if (fd >= 0) {
@@ -1277,15 +1290,24 @@ void mtl_pool_del(const void *mem) {
         int i = 0; while (i < g_npool && g_pool[i].base != (uint64_t)(uintptr_t)mem) i++;
         if (i == g_npool) { pthread_rwlock_unlock(&g_pool_mu); pthread_mutex_unlock(&g_nest_mu); pthread_mutex_unlock(&g_lazy_mu); return; }
         vkpool_t p = g_pool[i]; g_pool[i] = g_pool[--g_npool]; pool_ord_remove(i); __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);
-        int inner = 0, inlazy = 0;   // its pages go back to the pool around it, as one step against that pool's remap, and against pool_back when that pool is lazy, still without its buffer
-        for (int j = 0; j < g_npool && p.zero_copy; j++) { inner |= pool_within(&p, &g_pool[j]); inlazy |= pool_within(&p, &g_pool[j]) && __atomic_load_n(&g_pool[j].lazy, __ATOMIC_ACQUIRE) == 1; }
+        int nested = 0, inlazy = 0;
+        for (int j = 0; j < g_npool && p.zero_copy; j++) {
+            int parent = pool_within(&p, &g_pool[j]);
+            nested |= parent || pool_within(&g_pool[j], &p);
+            inlazy |= parent && __atomic_load_n(&g_pool[j].lazy, __ATOMIC_ACQUIRE) == 1;
+        }
         pthread_rwlock_unlock(&g_pool_mu); if (!inlazy) pthread_mutex_unlock(&g_lazy_mu);
-        if (!inner) pthread_mutex_unlock(&g_nest_mu);
+        if (!nested) pthread_mutex_unlock(&g_nest_mu);
         uint64_t t0 = pool_ns();
-        if (p.zero_copy) pool_copy_back(&p);
+        // Replay serialization prevents pool insertion/removal during this
+        // operation. For a non-nested chunk there is no second table scan.
+        if (p.zero_copy) {
+            if (nested) pool_copy_back(&p);
+            else copy_back((uint8_t *)(uintptr_t)p.lo, p.hi-p.lo);
+        }
         else if (p.left) copy_back((uint8_t *)(uintptr_t)p.lo, p.left);   // a lazy pool's pages that a failed try left on a dropped buffer (zc_unplace)
         uint64_t mapped = trace ? pool_ns() - t0 : 0;
-        if (inner) pthread_mutex_unlock(&g_nest_mu);
+        if (nested) pthread_mutex_unlock(&g_nest_mu);
         if (inlazy) pthread_mutex_unlock(&g_lazy_mu);
         free(p.baseline);
         { void vk_tbuf_drop_pool(uint64_t); vk_tbuf_drop_pool(p.serial); }   // the texel buffer views over its buffer (gfx_vk_tex.c), before the buffer itself goes or is kept
