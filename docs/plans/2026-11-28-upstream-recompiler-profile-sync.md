@@ -264,3 +264,11 @@ Import all 9 donor source files from c10d5fea0463334ce4016501c7cb69366ce526cc, i
 ### M2g — profile-selected Unreal FPS variable
 
 Wire the upstream ue_fps_cvar profile contract into Android rewrite scheduling and fixup detection. Vengeance uses Project.FrameRateLimit, which its settings apply to t.MaxFPS; selecting t.MaxFPS alone was incomplete. Only known float FPS CVar names are accepted. Do not silently use another variable if the chosen registration is absent or ambiguous. Include selected CVar and rewrite target in cache fingerprint to prevent stale fixups; retain existing runtime guard and no unlocked-mode changes. Added synthetic constructor and rewrite reuse/invalid-input fixtures. Full CI pending, no full red-green run observed locally. Direct rewriter invocations without profile context still default to t.MaxFPS. Texture-pool CVar remains unconnected.
+
+### M6a — donor profile batch 4
+
+Three more complete profile directories from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified against source. No existing files replaced or Android status promoted. 115 native-only source directories remain at the pinned revision.
+
+- 010040701B948000: STAR WARS™: Battlefront Classic Collection (v262144 1.0.4)
+- 010050F00BC1A000: Resident Evil (v0 1.0.0)
+- 0100A0902789A000: SpongeBob SquarePants: Titans of the Tide (v0 1.4.0)
