@@ -40,9 +40,49 @@ class NativeHostHapticsAbiTests(unittest.TestCase):
         self.assertIn("[CC] + CC_EXTRA + LDFLAGS + ['-shared', '-Wl,-soname,libdmplay.so'", build)
 
     def test_phone_export_still_builds_and_links_standalone_native_library(self):
-        pipeline = (ROOT / "porter" / "pipeline.py").read_text(encoding="utf-8")
-        self.assertIn("'--lib'", pipeline)
-        self.assertIn("self.so = out / ('libdmplay.so' if self.o.app else 'libdmhost.so')", pipeline)
+        # Exercise the real host stage, not a particular spelling of its
+        # ternary expression. Only the external NDK command is simulated.
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from porter import pipeline
+
+        for app, product, mode, library in (
+            (False, False, '--lib', 'libdmhost.so'),
+            (True, False, '--play', 'libdmplay.so'),
+            (False, True, '--play', 'libdmplay.so'),
+        ):
+            with self.subTest(app=app, collection_product=product), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                state = SimpleNamespace(
+                    o=SimpleNamespace(app=app, collection_product=product, debug=False,
+                                      jobs=1, no_lsfg=False),
+                    aw=root / 'android', tools={'ndk': root / 'ndk'},
+                    g=SimpleNamespace(id='0100000000AAA000'), logs=root / 'logs', env={})
+
+                def build(args, log, **kwargs):
+                    self.assertIn(mode, args)
+                    self.assertNotIn('--play' if mode == '--lib' else '--lib', args)
+                    out = args[args.index('--out') + 1]
+                    gen = out / 'gen' / state.g.id
+                    gen.mkdir(parents=True)
+                    (gen / 'game_profile.h').write_text('test profile', encoding='utf-8')
+                    (out / library).write_bytes(b'fixture native library')
+
+                with patch.object(pipeline.nsp, 'run', side_effect=build) as run, \
+                     patch.object(pipeline, 'prebuilt_loader', return_value=True), \
+                     patch.object(pipeline, 'PROG'):
+                    pipeline.Port.host(state)
+                run.assert_called_once()
+                self.assertEqual(state.so.name, library)
+                self.assertTrue(state.so.is_file())
+                self.assertEqual(state.so.parent.name, 'host-collection' if product else 'host')
+                self.assertRegex(state.profile_h, r'^[0-9a-f]{64}
+
+
+if __name__ == "__main__":
+    unittest.main()
+)
 
 
 if __name__ == "__main__":
