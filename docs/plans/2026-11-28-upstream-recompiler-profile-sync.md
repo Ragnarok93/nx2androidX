@@ -312,3 +312,7 @@ Resume 0d3ffa7. Port seedds/nxnative 3ea0dd1's SR_VARIABLE_RATE register number 
 ### M4d — compact UE3 shader records
 
 Import the pinned seedds/nxnative compact control/code reconstruction for Arkham Asylum, with the existing control-section checks and shader identity rules. Integrate only as fallback for caches without stored control magic, using find() for bytes and memory maps. Spill each reconstructed payload immediately and flush via the existing classic cache reader. Import donor fixtures for single/two-module records, aligned constants, short metadata and malformed lookalikes. No shared UNIS buffer support in this checkpoint. No actual game data or full local red-green verification (dotnet/DNS limitations); CI and device validation outstanding.
+
+### M4e — shared UE3 shader buffers
+
+Adapt seedds/nxnative's UniShaderBuffer and UNIS v1 independent control/code offset records. The sidecar owns sibling GlobalShaderCache/RefShaderCache jobs once and preserves the sibling labels. Map both sidecar and sibling bodies; use disk-backed package decode and immediate payload spill. Validate export bounds, arrays, offsets, lengths and stage. Add source survey of sidecars plus synthetic offset/dedup/malformed/scan routing tests. This does not implement XCOM multi-program boot or establish game support. Full CI and real-cache verification pending.

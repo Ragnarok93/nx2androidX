@@ -253,7 +253,7 @@ def build_sources(exefs, romfs, modules):
     ue3 = 0
     for d, _, names in os.walk(romfs):
         for n in names:
-            if not n.lower().startswith(('combinedshadercache-', 'refshadercache-')) or not n.lower().endswith(('.xxx', '.upk')): continue
+            if not n.lower().startswith(('combinedshadercache-', 'refshadercache-', 'unishaderbuffer-')) or not n.lower().endswith(('.xxx', '.upk')): continue
             with open(os.path.join(d, n), 'rb') as f:
                 h = f.read(6)
                 ue3 += len(h) == 6 and h[:4] == bytes.fromhex('c1832a9e') and 0 < struct.unpack_from('<H', h, 4)[0] < 0x8000

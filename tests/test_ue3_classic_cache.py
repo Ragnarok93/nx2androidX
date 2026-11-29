@@ -164,3 +164,46 @@ class Ue3CompactRecordTests(unittest.TestCase):
             self.assertEqual(len(keys), 1)
             self.assertEqual(next(iter(keys.values()))[1], 'ps')
             self.assertEqual(pairs, set())
+
+
+class SharedCache(unittest.TestCase):
+    @staticmethod
+    def sections(seed):
+        stored = record(seed)
+        return bytes(stored[12:12+0x100]), bytes(stored[12+0x100:])
+
+    def sidecar(self):
+        c1, k1 = self.sections(1)
+        c2, k2 = self.sections(2)
+        header = split.UE3_TAG + struct.pack('<HHI', 846, 108, 32)
+        header += b'\x10\0\0\0UniShaderBuffer\0'
+        arrays = (k2 + k1, c1 + c2, b'reflection')
+        return header + bytes(0x30) + b''.join(struct.pack('<I', len(b)) + b for b in arrays)
+
+    @staticmethod
+    def ref(code_off, ctl_off):
+        return struct.pack('<I4s6I', 0x20, b'UNIS', 1, 0x100, code_off, 0x880, ctl_off, 0) + bytes(4)
+
+    def test_independent_offsets_and_duplicate_refs(self):
+        buffers = split.ue3_shared_buffers(self.sidecar(), 'sidecar')
+        got = split.ue3_shared_shaders(b'BMSG' + self.ref(0, 0x880) + self.ref(0x100, 0) + self.ref(0, 0x880), 'cache', *buffers)
+        c1, k1 = self.sections(1)
+        c2, k2 = self.sections(2)
+        self.assertEqual([(st, k, c) for _, st, k, c in got], [('ps', k1, c1), ('ps', k2, c2)])
+        with self.assertRaisesRegex(SystemExit, 'outside'):
+            split.ue3_shared_shaders(self.ref(0x200, 0), 'cache', *buffers)
+        with self.assertRaisesRegex(SystemExit, 'reflection array'):
+            split.ue3_shared_buffers(self.sidecar()[:-1], 'sidecar')
+
+    def test_sidecar_owns_siblings_once(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(split, 'SPILL_DIR', ''):
+            folder = Path(d)
+            sidecar = folder / 'UniShaderBuffer-NX64.upk'
+            cache = folder / 'GlobalShaderCache-NX64.bin'
+            sidecar.write_bytes(self.sidecar())
+            cache.write_bytes(b'BMSG' + self.ref(0, 0x880) + self.ref(0x100, 0))
+            self.assertEqual(split.scan_file((str(cache), cache.name))[1], {})
+            rel, keys, _, _ = split.scan_file((str(sidecar), sidecar.name))
+            self.assertEqual(rel, sidecar.name)
+            self.assertEqual(len(keys), 2)
+            self.assertTrue(all(x[0].startswith('/' + cache.name + '#UE3@') for x in keys.values()))

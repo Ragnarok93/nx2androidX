@@ -2204,6 +2204,84 @@ def ue3_shaders(d, label):
     return out
 
 
+def ue3_shared_buffers(d, label):
+    """UE3's UniShaderBuffer export (XCOM 2, main+0xcdf770): after the UObject fields and one word come three byte arrays, each length-prefixed, holding control, code and reflection."""
+    export, = field(d, '<I', 8, label)
+    if not 12 <= export <= len(d) or d.find(b'\x10\0\0\0UniShaderBuffer\0', 0, export) < 0: red(f'{label}: no UniShaderBuffer export')
+    at, arrays = export + 0x30, []
+    data = memoryview(d)
+    for name in ('control', 'code', 'reflection'):
+        size, = field(data, '<I', at, f'{label}: {name} array size')
+        at += 4
+        arrays.append(span(data, at, size, f'{label}: {name} array'))
+        at += size
+    if at != len(d): red(f'{label}: UniShaderBuffer arrays do not fill the export')
+    return arrays[0], arrays[1]
+
+
+def ue3_shared_shaders(d, label, controls, codes):
+    """UNIS v1 cache records refer to the shared NVN buffers by offset (main+0xcca610). The reflection bytes and their offset are local to the record."""
+    out, seen = [], set()
+    for m in re.finditer(b'UNIS\x01\0\0\0', d):
+        off = m.start()
+        if off < 4 or off + 0x20 > len(d): continue
+        size, _, _, nk, k, nc, c, nr, r = struct.unpack_from('<9I', d, off - 4)
+        if size != 0x20 + r + nr or off + size > len(d) or k & 0xff or c & 7 or nk < 0x34 or nc < 0x760: continue
+        ref = (k, nk, c, nc)
+        if ref in seen: continue
+        seen.add(ref)
+        where = f'{label}#UE3@{off:x}'
+        ctl, code = bytes(span(controls, c, nc, where)), bytes(span(codes, k, nk, where))
+        st = glslc_stage(ctl, code)
+        why = check(where, st, ctl, code) if st else 'no shader stage in the referenced sections'
+        if why: red(f'{where}: {why}')
+        out.append((where, st, *spill(ctl, code, skey(ctl, code))))
+    spill_flush()
+    return out
+
+
+def ue3_sidecar_name(path):
+    return re.fullmatch(r'UniShaderBuffer-(.+)\.upk', os.path.basename(path))
+
+
+def ue3_reference_sidecar(path):
+    m = re.fullmatch(r'GlobalShaderCache-(.+)\.bin|RefShaderCache-(.+)\.upk', os.path.basename(path))
+    if not m: return None
+    platform = m.group(1) or m.group(2)
+    p = os.path.join(os.path.dirname(path), f'UniShaderBuffer-{platform}.upk')
+    return p if os.path.isfile(p) else None
+
+
+def ue3_shared_cache(data, path, label):
+    """Resolve each sibling cache against the mapped shared buffers; never copy the whole package into RAM."""
+    import tempfile
+    platform = ue3_sidecar_name(path).group(1)
+    controls, codes = ue3_shared_buffers(data, label)
+    out = []
+    try:
+        for name in (f'GlobalShaderCache-{platform}.bin', f'RefShaderCache-{platform}.upk'):
+            cache = os.path.join(os.path.dirname(path), name)
+            if not os.path.isfile(cache): continue
+            where = os.path.join(os.path.dirname(label), name)
+            with open(cache, 'rb') as f:
+                if os.fstat(f.fileno()).st_size == 0: red(f'{where}: empty shared shader cache')
+                with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
+                    if ue3_package(d[:16]):
+                        with tempfile.TemporaryFile(dir=SPILL_DIR or os.path.dirname(path)) as decoded:
+                            ue3_decode(d, where, decoded)
+                            decoded.flush()
+                            if not decoded.tell(): red(f'{where}: empty decoded shared shader cache')
+                            with mmap.mmap(decoded.fileno(), 0, access=mmap.ACCESS_READ) as body:
+                                out.extend(ue3_shared_shaders(body, where, controls, codes))
+                    else:
+                        out.extend(ue3_shared_shaders(d, where, controls, codes))
+    finally:
+        controls.release()
+        codes.release()
+    if not out: red(f'{label}: no UNIS references in the sibling shader caches')
+    return out
+
+
 def ue3_cache_file(path, label, head):
     """Read classic UE3 caches without copying a compressed package into heap memory."""
     import tempfile
@@ -2217,6 +2295,7 @@ def ue3_cache_file(path, label, head):
             decoded.flush()
             if decoded.tell() == 0: red(f'{label}: empty decoded UE3 cache')
             with mmap.mmap(decoded.fileno(), 0, access=mmap.ACCESS_READ) as body:
+                if ue3_sidecar_name(path): return ue3_shared_cache(body, path, label)
                 return ue3_shaders(body, label)
 
 def scan_file(args):
@@ -2241,9 +2320,14 @@ def scan_file(args):
         print(f'skipped {rel}: {os.path.getsize(path):,} bytes, an Unreal modern pak or an IoStore container (the shaders are in the shader code archives)', flush=True)
         return rel, {}, set(), {}
     found = []; trees = {}
-    if head[:4] == b'BMSG' or (ue3_cache_name(path) and ue3_package(head)):
+    # The sidecar owns both sibling caches, preserving their original source labels.
+    if ue3_reference_sidecar(path):
+        return rel, {}, set(), trees
+    if ue3_sidecar_name(path) and not ue3_package(head):
+        red(f'{rel}: invalid UniShaderBuffer package header')
+    if head[:4] == b'BMSG' or ((ue3_cache_name(path) or ue3_sidecar_name(path)) and ue3_package(head)):
         found = ue3_cache_file(path, '/' + rel, head)
-        if not found: red(f'{rel}: recognized UE3 shader cache but no supported shader records (shared format not implemented)')
+        if not found: red(f'{rel}: recognized UE3 shader cache but no supported shader records')
         return rel, uniq_keys(found), var_pairs(found), trees
     if head[:4] == b'BSA\0':
         # Bethesda archives: read only shader-related members. Do not map/copy the
