@@ -13,7 +13,7 @@ Branch `fix/ffr-performance-audit-20261128`; start `9948642c1fe0651ef44f86188b84
 | M2.2 | OPEN | zcf_take/put, slab, class budgets | M2.1/M1 | Compatible retired reuse only, exact extents, alignment/import restrictions, pressure and eviction tests |
 | M2.3 | IN PROGRESS | pool_back/copy_back, g_lazy_mu, nested pool index | M2.1/M1 | Nested aliases, visibility, logical finalization, transactional mapping tests |
 | M2.4 | IN PROGRESS | Physical retirement worker and pressure trim | M1/M2.1 | Exact fences and bounded active/reusable/retired bytes; no critical-path driver destruction |
-| M2.5 | OPEN | g_pool_gen, descriptor memoization in core/exec | M2.2/M2.3 | Generation-safe dependency invalidation, recycled slot/alias tests |
+| M2.5 | IN PROGRESS | g_pool_gen, descriptor memoization in core/exec | M2.2/M2.3 | Generation-safe dependency invalidation, recycled slot/alias tests |
 | M3.1 | OPEN | gfx_vk_present.c pace_desired/dependencies_remaining/poll/present_one/window/enqueue | M0.2 for capture | Source-correlated cause classification including RCAS/WSI/lock/display/pacing |
 | M3.2 | OPEN | gfx_vk_pace_policy.h, gfx_vk_replay_work.h, present admission | M3.1 | Measured remaining costs, uncertainty, no double charging or ownership changes |
 | M3.3 | OPEN | Present clock, bounded phase recovery | M3.2 | 60→40→60, 30/40/60 at 60/90/120 Hz; real first, bounded latency |

@@ -1187,6 +1187,7 @@ static void pool_add_one(const void *mem, uint64_t size, uint64_t base, uint64_t
     for (int j = 0; j < g_npool; j++) if (g_pool[j].base != base && g_pool[j].lo < p->hi && g_pool[j].hi > p->lo) {
         near |= __atomic_load_n(&g_pool[j].lazy, __ATOMIC_ACQUIRE) == 1 ? 3 : 1;
         if (g_pool[j].end - g_pool[j].base > end - base) __atomic_store_n(&g_pool[j].has_inner, 1, __ATOMIC_RELEASE);   // nested guest pool: cached outer ranges are stale
+        else if (g_pool[j].end - g_pool[j].base < end - base) p->has_inner = 1;   // outer created after its inner pool
     }
     pthread_rwlock_unlock(&g_pool_mu);
     if (near && lazy) { lazy = 0; static int said; if (said++ < 8) VKLOG("memory pool %p +%#llx overlaps another pool: zero-copy now, not lazy", mem, (unsigned long long)size); }
@@ -1321,6 +1322,22 @@ void mtl_pool_del(const void *mem) {
 }
 extern int g_pool_slots;   // gfx_vk_exec.c: DM_VK_POOL_SLOTS (live)
 // back: a lazy pool is given its buffer (vk_pool_of); 0: it is only found (mtl_addr: the CPU's address of shader code at SetShaders, which the GPU may never read)
+static vkpool_t *pool_lookup_locked(uint64_t addr, uint64_t len, int *across) {
+    vkpool_t *r = NULL;
+    int lo = 0, hi = g_npool;   // the last pool by lo that starts at or below addr
+    while (lo < hi) { int m = (lo + hi) / 2; if (g_pool[g_pool_ord[m]].lo <= addr) lo = m + 1; else hi = m; }
+    if (lo > 0) { vkpool_t *p = &g_pool[g_pool_ord[lo - 1]]; if (addr + len <= p->hi) r = p; }
+    if (r && !__atomic_load_n(&r->has_inner, __ATOMIC_ACQUIRE)) return r;
+    // The most recent start is not necessarily the smallest logical pool.
+    // Keep the binary-search fast path for an unambiguous candidate.
+    for (int i = 0; i < g_npool; i++) {
+        vkpool_t *p = &g_pool[i];
+        if (addr >= p->lo && addr + len <= p->hi) {
+            if (!r || p->end-p->base < r->end-r->base) r = p;
+        } else if (addr >= p->lo && addr < p->hi && addr + len <= p->end) *across = 1;
+    }
+    return r;
+}
 static vkpool_t *pool_find(uint64_t addr, uint64_t len, int back) {
     // the pools this thread found, while none was added or removed: the replay looks up every buffer binding of every draw, and the read lock alone was ~6% of it.
     // One slot per hash of the address's 4 KB page (a hit is checked against the pool's range, so a slot shared by two pages only costs a miss). The last four
@@ -1341,12 +1358,7 @@ static vkpool_t *pool_find(uint64_t addr, uint64_t len, int back) {
 again:   // (pool_back found another pool in the entry: the one looked up was removed meanwhile)
     r = NULL; across = 0; lazy = 0; serial = 0;
     pthread_rwlock_rdlock(&g_pool_mu);
-    int lo = 0, hi = g_npool;   // the last pool by lo that starts at or below addr
-    while (lo < hi) { int m = (lo + hi) / 2; if (g_pool[g_pool_ord[m]].lo <= addr) lo = m + 1; else hi = m; }
-    if (lo > 0) { vkpool_t *p = &g_pool[g_pool_ord[lo - 1]]; if (addr + len <= p->hi) r = p; }
-    if (!r)   // not in that one: the scan as before (pools over the same memory, and the range across two chunks it reports)
-        for (int i = 0; i < g_npool; i++) if (addr >= g_pool[i].lo && addr + len <= g_pool[i].hi) { r = &g_pool[i]; break; }
-                                           else if (addr >= g_pool[i].lo && addr < g_pool[i].hi && addr + len <= g_pool[i].end) across = 1;
+    r = pool_lookup_locked(addr, len, &across);
     if (r) { serial = r->serial; lazy = __atomic_load_n(&r->lazy, __ATOMIC_ACQUIRE); if (lazy == 1 && r->lazy_at && pool_ns() < r->lazy_at) lazy = 2; }
     pthread_rwlock_unlock(&g_pool_mu);
     if (lazy && !back) return r;   // (not kept in the cache, which holds pools with their buffer)
