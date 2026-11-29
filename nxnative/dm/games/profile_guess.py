@@ -207,7 +207,9 @@ def shader_sources(imports, glsl_src, glslc_mods, spirv, unreal_paks, trinity_pa
 def build_sources(exefs, romfs, modules):
     """shader_sources from an extraction (its ExeFS and RomFS folders) and the modules the profile loads"""
     exefs = Path(exefs); main = nso(exefs / 'main')[0]
-    imports = {s for s, defined, _ in nso_syms.dynsyms(main) if not defined}; glsl_src = main.count(b'#version '); gl_names = main.count(b'glShaderSource'); gl_src = len(re.findall(GL_SRC, main))
+    syms = list(nso_syms.dynsyms(main))
+    lz5_export = any(s == 'LZ5_decompress_safe' and defined for s, defined, _ in syms)
+    imports = {s for s, defined, _ in syms if not defined}; del syms; glsl_src = main.count(b'#version '); gl_names = main.count(b'glShaderSource'); gl_src = len(re.findall(GL_SRC, main))
     glslc_mods = [m for m in modules if m != 'main' and glsl_src and 'glslcCompile' in imports and (exefs / m).exists()
                   and any(s == 'glslcCompile' and defined for s, defined, _ in nso_syms.dynsyms(nso(exefs / m)[0]))]
     spirv = 0
@@ -244,7 +246,10 @@ def build_sources(exefs, romfs, modules):
     inline = uepak.unreal_paks(str(romfs), inline=True, mains=mains, keys=keys)
     legacy = set(uepak.unreal_paks(str(romfs), legacy=True))
     modern_inline = [p for p in inline if p not in legacy]
-    src = shader_sources(imports, glsl_src, glslc_mods, spirv, max(len(archives), len(uepak.io_shader_tocs(str(romfs)))), trinity, len(uepak.legacy_decoder_paks(str(romfs))), gl_names, gl_src, gl_files, oodle_pkz, oodle_gfpak)
+    legacy_external = uepak.legacy_decoder_paks(str(romfs))
+    src = shader_sources(imports, glsl_src, glslc_mods, spirv, max(len(archives), len(uepak.io_shader_tocs(str(romfs)))), trinity, len(legacy_external), gl_names, gl_src, gl_files, oodle_pkz, oodle_gfpak)
+    src['ue_lz5'] = (bool(lz5_export and legacy_external and uepak.legacy_lz5_only(legacy_external)),
+                     'legacy LZ5 blocks and a defined LZ5_decompress_safe in main')
     ue3 = 0
     for d, _, names in os.walk(romfs):
         for n in names:

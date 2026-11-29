@@ -666,6 +666,23 @@ def legacy_decoder_paks(romfs):
         pk.f.close()
     return out
 
+def legacy_lz5_only(paths):
+    """True only for readable legacy archives whose external blocks are all LZ5."""
+    seen = False
+    for path in paths:
+        try:
+            pk = Pak(path)
+            try:
+                methods = {e['method'] for e in pk.files.values() if e['method'] and e['method'] not in ZLIB}
+            finally:
+                pk.f.close()
+        except (OSError, ValueError, struct.error):
+            return False
+        if methods - {'LZ5'}: return False
+        seen |= 'LZ5' in methods
+    return seen
+
+
 def job(romfs, main_nso, work, decode=None):
     """The shader code archives of every pak under the RomFS into <work>/archives, and one Oodle job (<work>/oodle.job) of every compressed shader in them; <work>/job.json lists them.
     The shader libraries of IoStore containers (Unreal Engine 5.6, FINAL FANTASY RESONANCE: no archive in the pak) go there already decoded: their container blocks and shader groups are

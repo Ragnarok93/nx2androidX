@@ -272,3 +272,7 @@ Three more complete profile directories from seedds/nxnative 3ea0dd137bea5cbd24a
 - 010040701B948000: STAR WARS™: Battlefront Classic Collection (v262144 1.0.4)
 - 010050F00BC1A000: Resident Evil (v0 1.0.0)
 - 0100A0902789A000: SpongeBob SquarePants: Titans of the Tide (v0 1.4.0)
+
+### M4c — legacy LZ5 local Android decoder routing
+
+Resume from 817bcf5. Runs 46235657044 and 46235893114 completed successfully (retention and profile FPS). The native host already has LZ5_decompress_safe export lookup and late SDK startup serving; the Android preflight rejected all ue_legacy sources. Classify only readable legacy packs with external methods exclusively LZ5 and a defined main export, reuse single-worker local streaming decoder, isolate scratch saves/temp and explicitly mount extracted RomFS. Keep unsupported/mixed codecs, unregistered builds, and remote ADB paths refused. No new codec or guest initialization bypass. Synthetic routing and method tests added; no local full checkout/red-green cycle; CI and DQ XI S actual recompile remain necessary.

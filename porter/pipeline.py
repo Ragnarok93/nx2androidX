@@ -1053,6 +1053,13 @@ class Port:
         self.ue_why = src['ue_decode'][1] if src['ue_decode'][0] else ''
         inline = src.get('ue_inline', (False, ''))
         self.ue_inline_why = inline[1] if inline[0] else ''
+        # The native host already implements LZ5 after SDK startup. Admit only
+        # proven LZ5 legacy packs, not arbitrary legacy or unreadable archives.
+        self.ue_lz5 = bool(src.get('ue_lz5', (False, ''))[0] and src['ue_legacy'][0])
+        if self.ue_lz5:
+            self.ue_inline_why = '; '.join(x for x in (self.ue_inline_why, src['ue_lz5'][1]) if x)
+            if self.oodle_why or self.ue_why or inline[0]:
+                raise BuildError(f'{self.app_name}: mixed LZ5 and other decoder workloads are not supported by the single-decoder host')
         if self.ue_inline_why and not on_android():
             raise BuildError(f"{self.app_name}: inline Unreal shader decoding currently requires the on-device Android porter; a remote ADB streaming decoder is not supported")
         # Upstream #480: a matching on-disk Unreal shader decode stamp makes
@@ -1085,7 +1092,7 @@ class Port:
             # The split needs the game's own decoder only for the Oodle entries of GFPAK / Trinity packs. A pure Unreal game's shader code archives are decoded by device_ue (its own
             # rounds), so the split gets no decoder: it would boot the game for a job of zero entries (and crash on a dump whose build the profile does not register).
             self.oodle_run = self.device_oodle if self.oodle_why else None
-        for k in ('glslc_capture', 'ue_legacy') + (() if self.ue_why else ('ue_decode',)) + (() if self.oodle_why else ('oodle_packs',)):
+        for k in ('glslc_capture',) + (() if self.ue_lz5 else ('ue_legacy',)) + (() if self.ue_why else ('ue_decode',)) + (() if self.oodle_why else ('oodle_packs',)):
             if src[k][0]: raise BuildError(f'{self.app_name} needs a step that boots the game in the Mac host ({src[k][1]}), which the Android port cannot run yet')
 
     # ---- the game's own Oodle decoder, for the shader split (Pokémon Legends: Arceus's GFPAKs, Pokémon Legends: Z-A's Trinity packs) ----
@@ -1120,6 +1127,13 @@ class Port:
         if not dmhost:
             dmhost = self.oodle_host(); self.oodle_host_path = dmhost
         os.chmod(dmhost, 0o755)
+        if getattr(self, 'ue_lz5', False):
+            # Late SDK startup may mount game storage. Never touch a player's save.
+            scratch = self.work / 'tmp/lz5-host'
+            nsp.rmtree(scratch)
+            for folder in ('save', 'temp'): (scratch / folder).mkdir(parents=True, exist_ok=True)
+            env.update(DM_ROMFS=str(self.game / 'RomFS'), DM_SAVE=str(scratch / 'save'),
+                       DM_TEMP=str(scratch / 'temp'))
         return dict(env, DM_OODLE_HOST=str(dmhost), DM_OODLE_MODULES=str(self.patched),
                     DM_OODLE_ANDROID='1', J='1')
 
