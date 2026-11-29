@@ -306,18 +306,31 @@ HLE_FORCE("_ZN2nn5audio13ListAudioOutsEPNS0_12AudioOutInfoEi", "audio output dev
 }
 static Result au_open_at(void *g, void *ev, const char *name, const uint8_t *param, void *lr) {
     static _Atomic int nopen;
+    static unsigned pending;  // reservations not yet published; protected by g_aos_lock
     int ch = *(const uint16_t *)(param + 4); int rate = *(const int32_t *)param;
     if (!ch) ch = 2;
     if (rate && rate != RATE) die("AudioOut sample rate %d not supported (48 kHz only)", rate);
+    pthread_mutex_lock(&g_aos_lock);
+    unsigned used = pending;
+    for (int i = 0; i < AOMAX; i++) used += g_aos[i] != NULL;
+    if (used >= AOMAX) {
+        pthread_mutex_unlock(&g_aos_lock);
+        return RES_FAIL;
+    }
+    pending++;
+    pthread_mutex_unlock(&g_aos_lock);
     aout *a = calloc(1, sizeof *a);
-    pthread_mutex_init(&a->m, NULL); a->event = ev; a->ch = ch;
+    if (!a) goto cancel;
+    if (pthread_mutex_init(&a->m, NULL)) goto free_output;
+    a->event = ev; a->ch = ch;
     atomic_init(&a->state, STATE_STOPPED); atomic_init(&a->vol, 0x3f800000u);
     atomic_init(&a->q_head, 0); atomic_init(&a->q_tail, 0);
     atomic_init(&a->rel_head, 0); atomic_init(&a->rel_tail, 0);
     atomic_init(&a->null_run, 0); atomic_init(&a->notify_run, 1);
     atomic_init(&a->notify_pending, 0); atomic_init(&a->notify_armed, 0);
     a->notify_sem = dispatch_semaphore_create(0); a->id = atomic_fetch_add(&nopen, 1);
-    pthread_create(&a->notify_th, NULL, event_notify, a);
+    if (!a->notify_sem) goto destroy_mutex;
+    if (pthread_create(&a->notify_th, NULL, event_notify, a)) goto release_sem;
     if (ev) hle_bind_system_event(ev, 1);   // Buffer release event: bind a kernel event on the guest thread (auto-clear), afterwards signaled by the audio thread
     objmap_put(g, a);
     // the SDK's AudioOut starts with a word that is non-zero while it is open (its session), and games read it: Xenoblade Chronicles 3 stops and closes an
@@ -326,13 +339,25 @@ static Result au_open_at(void *g, void *ev, const char *name, const uint8_t *par
     dm_guest_write_prepare(g, 4); *(volatile uint32_t *)g = 1;
     pthread_mutex_lock(&g_aos_lock);
     int slot = -1; for (int i = 0; i < AOMAX; i++) if (!g_aos[i]) { slot = i; break; }
-    if (slot < 0) die("more than %d AudioOuts open at once", AOMAX);
+    if (slot < 0) die("AudioOut reservation invariant broken");
     g_aos[slot] = a;
+    pending--;
     pthread_mutex_unlock(&g_aos_lock);
     char sb[64];
     LOG("audio #%d OpenAudioOut %s channels %d %s%s (call site %s)", a->id, name ? name : "(default)", ch, real_audio() ? "real output" : "silent sink", ev ? "" : ", no release event (the game polls)", site(lr, sb, sizeof sb));
     if (real_audio()) { static pthread_once_t wd = PTHREAD_ONCE_INIT; au_open(a); pthread_once(&wd, au_watchdog_start); }
     return RES_OK;
+release_sem:
+    dispatch_release(a->notify_sem);
+destroy_mutex:
+    pthread_mutex_destroy(&a->m);
+free_output:
+    free(a);
+cancel:
+    pthread_mutex_lock(&g_aos_lock);
+    pending--;
+    pthread_mutex_unlock(&g_aos_lock);
+    return RES_FAIL;
 }
 HLE_FORCE("_ZN2nn5audio12OpenAudioOutEPNS0_8AudioOutEPNS_2os11SystemEventEPKcRKNS0_17AudioOutParameterE", "connect to the audout service; host AudioUnit / silent sink",
           Result, h_au_Open, void *g, void *ev, const char *name, const uint8_t *param) { return au_open_at(g, ev, name, param, __builtin_return_address(0)); }
