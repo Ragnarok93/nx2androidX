@@ -182,8 +182,17 @@ HLE_FORCE("_ZN2nn5audio6server16UpsamplerManager8AllocateEv", "upsampler for a D
     return mgr ? orig(mgr) : NULL;
 }
 enum { RS_T = 16 };
-static uint32_t up_3_2(const int32_t *in, uint32_t n, int32_t *out) {
-    static float h[3][RS_T]; static int32_t buf[2 * (RS_T - 1 + FRAME_MAX)]; static uint32_t pos;   // pos: the next output's position in thirds of an input sample, from the frame start
+typedef struct {
+    float h[3][RS_T];
+    int32_t buf[2 * (RS_T - 1 + FRAME_MAX)];
+    uint32_t pos;
+} resampler_state;
+// The current single renderer owns this state; future renderer slots each own one.
+static resampler_state g_resampler;
+static uint32_t up_3_2(resampler_state *state, const int32_t *in, uint32_t n, int32_t *out) {
+    float (*h)[RS_T] = state->h;
+    int32_t *buf = state->buf;
+    uint32_t pos = state->pos;   // next output's position in thirds of an input sample
     if (!h[0][RS_T / 2 - 1]) {
         for (int p = 0; p < 3; p++) {
             double sum = 0, w[RS_T];
@@ -202,7 +211,7 @@ static uint32_t up_3_2(const int32_t *in, uint32_t n, int32_t *out) {
         for (int k = 0; k < RS_T; k++) { l += c[k] * (float)x[2 * k]; r += c[k] * (float)x[2 * k + 1]; }
         out[2 * m] = (int32_t)lrintf(l); out[2 * m + 1] = (int32_t)lrintf(r);
     }
-    pos -= 3 * n;
+    state->pos = pos - 3 * n;
     memmove(buf, buf + 2 * n, (RS_T - 1) * 8);
     return m;
 }
@@ -268,7 +277,7 @@ static int capture(const uint8_t *cl, size_t len, int16_t *dst) {
                 else { l = ch[0][s]; r = k > 1 ? ch[1][s] : l; }
                 st[2 * s] = l; st[2 * s + 1] = r;
             }
-            uint32_t nout = rate == 48000 ? samples : up_3_2(st, samples, st);
+            uint32_t nout = rate == 48000 ? samples : up_3_2(&g_resampler, st, samples, st);
             uint64_t loud = 0;
             for (uint32_t s = 0; s < 2 * nout; s++) {
                 int32_t v = st[s]; v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
