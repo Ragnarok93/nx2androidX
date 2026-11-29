@@ -31,16 +31,16 @@ Branch `fix/ffr-performance-audit-20261128`; start `9948642c1fe0651ef44f86188b84
 | M6.2 | IN PROGRESS | gfx_vk_flow_budget.h/spatial.h and temporal owners | M3.2/M6.1 | Complete mandatory residual and conservative uncertainty; no arbitrary cap removal |
 | M6.3 | OPEN | gfx_vk_quality_recovery.h, FG and temporal owners | M5.2/M6.2 | Fair owner-aware pending/admission/cancel/timeout/backoff; safety reductions immediate |
 | M6.4 | OPEN | Temporal history and fallback contracts | M6.1/M7.4 design | Unique real frames, accurate motion/depth/exposure, no FG/RCAS feedback |
-| M7.1 | OPEN | gfx_vk_spatial.h, reconstruction.h, spatial_upscaler.h, present/exec.c, RCAS shaders | M0.1 | Independent RCAS ownership with all 5 backends, FSR1 EASU alone, intrinsic filter/license preserved |
-| M7.2 | OPEN | Graphics settings parsing/persistence and strength mapping | M7.1 | Independent toggle, saved 0–100%, Off/zero no pass; legacy migration |
-| M7.3 | OPEN | Android overlay, builder/export settings (locate paths) | M7.2 | One UI/Material3, visible inactive slider, live changes, restart/driver/upgrade persistence |
+| M7.1 | IN PROGRESS | gfx_vk_spatial.h, reconstruction.h, spatial_upscaler.h, present/exec.c, RCAS shaders | M0.1 | Independent RCAS ownership with all 5 backends, FSR1 EASU alone, intrinsic filter/license preserved |
+| M7.2 | IN PROGRESS | Graphics settings parsing/persistence and strength mapping | M7.1 | Independent toggle, saved 0–100%, Off/zero no pass; legacy migration |
+| M7.3 | IN PROGRESS | Android overlay, builder/export settings (locate paths) | M7.2 | One UI/Material3, visible inactive slider, live changes, restart/driver/upgrade persistence |
 | M7.4 | OPEN | Reconstruction→RCAS→LSFG→present; replay/composition exceptions | M7.1/M6.4 design | Correct color/encoding; no history/host UI/recursive redraw sharpening |
 | M7.5 | OPEN | Direct-source RCAS, staging and fusion | M7.4 | Software Vulkan reference equivalence, no identity blit, cached allocations/pipelines |
 | M7.6 | OPEN | Output target grid, resolution and orientation | M7.5 | Native/Auto/720/1080/1440/2160, super/downsampling, pressure and no 1080 cap |
 | M7.7 | OPEN | Scene-source discovery and pre-enlargement reconstruction | M7.1/M7.4 | Lower-res docked scene fixture; guest composition retained; native sharpening not upscaling |
 | M7.8 | OPEN | Internal scaling and adaptive source clock | M7.6/M7.7 | Pre-LSFG FPS only, viewport/scissor/dispatch/depth/UI correct; RCAS independent |
 | M7.9 | OPEN | Capture producers and trace analyzer | M7.4/M7.5 | Requested/effective RCAS/backend, strength, dimensions/formats/encoding, execution/direct/staged/fused/time/bytes/reason/count/ticket/epoch/LSFG; no double charge |
-| M7.10 | OPEN | Host and software Vulkan RCAS reference tests | M7.1–M7.9 | All 5 backends, Off/On, 0/25/50/75/100, toggle/switch/fallback, low memory, lifetime, migration, reference quality |
+| M7.10 | IN PROGRESS | Host and software Vulkan RCAS reference tests | M7.1–M7.9 | All 5 backends, Off/On, 0/25/50/75/100, toggle/switch/fallback, low memory, lifetime, migration, reference quality |
 | M8.1 | OPEN | perf_android.c, gfx_vk_adpf_source.h, worker accounting | M3/M5/M6/M7 | Active CPU vs wall/wait, participant/source generation, no overlapping double charge |
 | M8.2 | OPEN | Sustained thermal/memory cost | M2–M7 | Reduce workload not safeguards; report RCAS failures without preference change |
 | M8.3 | OPEN | Diagnostic Off/Performance/Detailed | M0.2/M8.1 | Bounded records, crash-tail durability, matched overhead measurements |
@@ -64,3 +64,5 @@ M3.1 checkpoint 22 adds source-ticketed acquire rejection and pacing estimate/re
 M3.2 checkpoint 23 replaces the unconditional output GPU allowance with bounded matching output samples. Replay and asynchronous dependency allowances still need measured attribution. M3.2 remains IN PROGRESS.
 
 M2.5 checkpoint 24 removes movable pool slot pointers from CPU shader address translation. GPU replay pointer and descriptor ownership still require verification.
+
+M7.1–M7.3 checkpoint 25 adds the independent RCAS preference and initial native/GSR1 paths. Guest-integrated placement, direct native reads, independent GPU/byte diagnostics and reference comparisons are outstanding.

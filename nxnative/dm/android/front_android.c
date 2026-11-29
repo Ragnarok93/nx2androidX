@@ -90,7 +90,8 @@ static _Atomic int g_set_dyn, g_set_dyn_min = 70;             // requested true 
 static _Atomic int g_set_rate;                                // selected actual source-frame target (30/40/60), -1 unlocked, 0 follows profile
 static _Atomic int g_set_vivid;
 static _Atomic int g_set_output_height; // 0 matches the drawable
-static _Atomic int g_set_upscaler = SP_NATIVE, g_set_fsr_sharp = 50;            // spatial backend and sharpness 0..100
+static _Atomic int g_set_upscaler = SP_NATIVE, g_set_fsr_sharp = 50;
+static _Atomic int g_set_rcas = -1;   // absent in legacy settings
 void dm_fg_set(int on, int multiplier, int target_rate, int flow_pct);
 static _Atomic int g_set_opacity = 60;   // the gamepad's opacity, percent (OV_OPACITY_MIN..MAX: the menu's Opacity slider)
 static _Atomic int g_set_grid;   // the layout editor's Snap to grid
@@ -143,14 +144,18 @@ static void settings_load(void) {
     if ((fg_env = getenv("DM_FSR_SHARPNESS"))) {
         int v = atoi(fg_env); atomic_store(&g_set_fsr_sharp, v < 0 ? 0 : v > 100 ? 100 : v);
     }
+    if ((fg_env = getenv("DM_RCAS"))) atomic_store(&g_set_rcas, atoi(fg_env) != 0);
     char path[600], line[128];
     FILE *f = g_settings_file[0] ? fopen(g_settings_file, "r") : NULL;
     if (!f) {
         snprintf(path, sizeof path, "%s/settings.txt", g_root);
         f = fopen(path, "r");
     }
-    if (!f) return;
     int saved_upscaler = -1;
+    if (!f) {
+        atomic_store(&g_set_rcas, dm_rcas_restore(atomic_load(&g_set_rcas), dm_spatial_mode()));
+        return;
+    }
     while (fgets(line, sizeof line, f)) { int v; if (sscanf(line, "overlay=%d", &v) == 1) atomic_store(&g_set_overlay, v != 0); else if (sscanf(line, "rumble=%d", &v) == 1) atomic_store(&g_set_rumble, v != 0);
         else if (sscanf(line, "fps=%d", &v) == 1) atomic_store(&g_set_fps, v != 0);
         else if (sscanf(line, "docked=%d", &v) == 1) setenv("DM_OPMODE", v ? "1" : "0", 1);   // over env.txt's: the host reads it once, at its first query
@@ -171,6 +176,7 @@ static void settings_load(void) {
             int height = dm_recon_parse_height(line + sizeof("upscale_output_height=")-1);
             if (height >= 0) atomic_store(&g_set_output_height, height);
         }
+        else if (sscanf(line, "rcas=%d", &v) == 1 && (v == 0 || v == 1)) atomic_store(&g_set_rcas, v);
         else if (sscanf(line, "fsr_sharp=%d", &v) == 1) atomic_store(&g_set_fsr_sharp, v < 0 ? 0 : v > 100 ? 100 : v);
         else if (sscanf(line, "fps_mode=%d", &v) == 1 && (v == -1 || v == 30 || v == 40 || v == 60)) atomic_store(&g_set_rate, v);
         else if (sscanf(line, "rs_live=%d", &v) == 1 && v>0 &&
@@ -189,6 +195,7 @@ static void settings_load(void) {
     }
     fg_remember_selected();
     if (saved_upscaler >= 0) atomic_store(&g_set_upscaler, saved_upscaler);
+    atomic_store(&g_set_rcas, dm_rcas_restore(atomic_load(&g_set_rcas), dm_spatial_mode()));
     fclose(f);
 }
 static void settings_save(void) {
@@ -198,7 +205,7 @@ static void settings_save(void) {
     snprintf(tmp, sizeof tmp, "%s.new", p);
     FILE *f = fopen(tmp, "w"); if (!f) { LOG("[RED] cannot write %s", tmp); return; }
     int upscaler = dm_spatial_mode();
-    fprintf(f, "upscale_output_height=%d\n", dm_recon_output_height());
+    fprintf(f, "upscale_output_height=%d\nrcas=%d\n", dm_recon_output_height(), dm_rcas_enabled());
     fprintf(f, "overlay=%d\nrumble=%d\ndocked=%d\nfps=%d\nopacity=%d\ngrid=%d\nfg=%d\nfg_mult=%d\nfg_flow=%d\nfsr=%d\nupscaler=%d\nfsr_sharp=%d\nfps_mode=%d\ndyn_scale=%d\ndyn_min=%d\n", atomic_load(&g_set_overlay), atomic_load(&g_set_rumble), dm_opmode() != 0, atomic_load(&g_set_fps),
             atomic_load(&g_set_opacity), atomic_load(&g_set_grid), atomic_load(&g_set_fg), atomic_load(&g_set_fg_mult), atomic_load(&g_set_fg_flow),
             upscaler == SP_FSR1, upscaler, atomic_load(&g_set_fsr_sharp), atomic_load(&g_set_rate),
@@ -779,7 +786,9 @@ int dm_menu_state(void) {
 }
 int dm_vivid_enabled(void) { return atomic_load(&g_set_vivid); }
 int dm_spatial_mode(void) { return atomic_load(&g_set_upscaler); }
-int dm_fsr_sharpness(void) { return atomic_load(&g_set_fsr_sharp); }
+int dm_rcas_enabled(void) { return atomic_load(&g_set_rcas) > 0; }
+int dm_rcas_saved_strength(void) { return atomic_load(&g_set_fsr_sharp); }
+int dm_fsr_sharpness(void) { return dm_rcas_enabled() ? dm_rcas_saved_strength() : 0; }
 int dm_recon_output_height(void) { return atomic_load(&g_set_output_height); }
 static void menu_output_step(int direction, int custom) {
     int current = dm_recon_output_height();
@@ -858,6 +867,7 @@ static void menu_drs_min(int pct) {
     menu_rs_change(nx_rs_live_min(nx_rs_live_unpack(dm_rs_live_config()),5u*((unsigned)(pct+2)/5)));
 }
 static void menu_fsr_sharp(int v) {
+    if (!dm_rcas_enabled()) return;
     v = v < 0 ? 0 : v > 100 ? 100 : v;
     if (atomic_exchange(&g_set_fsr_sharp, v) != v) { atomic_fetch_add(&g_menu_cfg_ver, 1); dm_haptics_android_tap(); dm_overlay_redraw(); }
 }
@@ -1061,6 +1071,11 @@ static void menu_do(int item) {
         atomic_fetch_add(&g_menu_cfg_ver, 1);
         settings_save();
     }
+    else if (item == OVM_RCAS) {
+        atomic_store(&g_set_rcas, !dm_rcas_enabled());
+        atomic_fetch_add(&g_menu_cfg_ver, 1);
+        settings_save();
+    }
     else if (item == OVM_OUTPUT_HEIGHT) {
         atomic_store(&g_diag_flags_page, 3); atomic_store(&g_menu_hi, -1);
     }
@@ -1070,7 +1085,7 @@ static void menu_do(int item) {
             atomic_store(&g_set_output_height,preset);
             atomic_fetch_add(&g_menu_cfg_ver,1);settings_save();
         }
-        atomic_store(&g_diag_flags_page,0);atomic_store(&g_menu_hi,4);
+        atomic_store(&g_diag_flags_page,0);atomic_store(&g_menu_hi,5);
     }
     else if (item == OVM_OUTPUT_CUSTOM) menu_output_step(1,1);
     else if (item == OVM_VIVID) { atomic_store(&g_set_vivid, !atomic_load(&g_set_vivid)); atomic_fetch_add(&g_menu_cfg_ver, 1); settings_save(); }
@@ -1164,7 +1179,7 @@ static void menu_touch(const dm_java_event *e,float W,float H) {
             float kx=e->ptr[k].x,ky=e->ptr[k].y,dy=ky-g_menu_down_y,dx=kx-g_menu_down_x;
             int down=g_menu_row,down_item=down>=0?ov_menu_item(page,down):-1;
             int in_body=g_menu_down_y>=v[1]&&g_menu_down_y<v[1]+v[3]&&g_menu_down_x>=v[0]&&g_menu_down_x<v[0]+v[2];
-            int slider=ov_settings_slider(down_item)&&g_menu_down_x>=v[0]+v[2]*OV_SETTINGS_SLIDER_HIT;
+            int slider=ov_settings_slider(down_item) && (down_item != OVM_FSR_SHARP || dm_rcas_enabled()) && g_menu_down_x>=v[0]+v[2]*OV_SETTINGS_SLIDER_HIT;
             if(in_body)g_menu_gesture=ov_settings_gesture(slider,g_menu_gesture,dx,dy,v[3]/OV_SETTINGS_VIEW_ROWS);
             if(g_menu_gesture==OV_SETTINGS_SCROLL){
                 if(atomic_exchange(&g_menu_hi,-1)!=-1)dm_overlay_redraw();
@@ -1182,7 +1197,12 @@ static void menu_touch(const dm_java_event *e,float W,float H) {
             else if(gesture==OV_SETTINGS_PENDING&&row==down){
                 // Large horizontal motions are not taps; vertical drags may end on the same row.
                 if(fmaxf(fabsf(x-g_menu_down_x),fabsf(y-g_menu_down_y))<v[3]/OV_SETTINGS_VIEW_ROWS*0.14f){
-                    if(ov_settings_slider(item)){if(x>=v[0]+v[2]*OV_SETTINGS_SLIDER_HIT){menu_slider_set(item,x,p);settings_save();}}
+                    if (ov_settings_slider(item)) {
+                        if ((item != OVM_FSR_SHARP || dm_rcas_enabled()) && x >= v[0] + v[2]*OV_SETTINGS_SLIDER_HIT) {
+                            menu_slider_set(item, x, p);
+                            settings_save();
+                        }
+                    }
                     else if(item==OVM_FG_FLOW){int mode=ov_settings_flow_hit(p,x);if(mode>=0){fg_flow_select_mode(mode);dm_haptics_android_tap();}else menu_do(item);}
                     else if(item==OVM_OUTPUT_CUSTOM){menu_output_step(x<p[0]+p[2]*0.5f?-1:1,1);dm_haptics_android_tap();}
                     else if(item>=0&&item!=OVM_TAB)menu_do(item);
@@ -1209,7 +1229,7 @@ static void menu_key(uint64_t bit) {   // a controller key pressed while the men
     else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) &&
              (item == OVM_OUTPUT_HEIGHT || item == OVM_OUTPUT_CUSTOM))
         menu_output_step(bit == DM_BTN_LEFT ? -1 : 1, item == OVM_OUTPUT_CUSTOM);
-    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_FSR_SHARP) { menu_fsr_sharp(atomic_load(&g_set_fsr_sharp) + (bit == DM_BTN_LEFT ? -5 : 5)); settings_save(); }
+    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_FSR_SHARP && dm_rcas_enabled()) { menu_fsr_sharp(atomic_load(&g_set_fsr_sharp) + (bit == DM_BTN_LEFT ? -5 : 5)); settings_save(); }
     else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_DRS_MIN) { menu_drs_min(dm_menu_drs_min() + (bit == DM_BTN_LEFT ? -5 : 5)); settings_save(); }
     else if ((bit==DM_BTN_LEFT || bit==DM_BTN_RIGHT) && item==OVM_RS_MAX) {menu_rs_max(dm_menu_rs_max()+(bit==DM_BTN_LEFT?-5:5));settings_save();}
     else if ((bit==DM_BTN_LEFT || bit==DM_BTN_RIGHT) && item==OVM_DRS && dm_menu_rs_live()) menu_rs_mode_step(bit==DM_BTN_LEFT?-1:1);

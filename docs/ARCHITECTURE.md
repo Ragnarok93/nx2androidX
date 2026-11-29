@@ -331,9 +331,9 @@ The FSR 1 and GSR 1 variants use the same replay admission. They also check
 the guest uniform's full-source bounds and the interpolated output grid
 before using neighborhood taps. An unsupported mapping follows the guest's
 smoothstep sample. FSR 1 uses EASU and evaluates the RCAS neighborhood in the
-same draw when sharpening is enabled. GSR 1 shares its filter with the
-presentation path. Sharpness is a draw constant, so slider changes reuse
-the same pipeline. These variants preserve the guest attachment extent and
+same draw when RCAS is enabled. GSR 1 shares its intrinsic edge filter with
+the presentation path at the historical default gain. RCAS strength is a
+draw constant, so slider changes reuse the same pipeline. These variants preserve the guest attachment extent and
 its downstream composition.
 
 GSR 2 can run its image-driven passes outside the guest render pass,
@@ -387,8 +387,12 @@ Missing observations expire after a bounded eight-source window. Session
 thread, lifecycle, and target changes invalidate queued reports. Wall
 time remains diagnostic evidence and does not trigger a CPU load increase.
 
-A 1:1 picture uses the original image at zero sharpness. Sharpening at
-native size uses RCAS on the existing pixel grid. A direct replay
+The Graphics RCAS toggle and saved 0–100% strength are independent of the
+upscaler. The runtime persists `rcas` and retains the legacy `fsr_sharp`
+strength. A legacy setting with a selected upscaler migrates with RCAS on.
+Legacy native mode migrates off. Off and zero strength bypass the RCAS pass.
+Native-size sharpening uses the source pixel grid and preserves ordinary
+aspect fitting at presentation. A direct replay
 submission carrying a sharpened draw suppresses repeated sharpening for
 that source frame. After replay GSR 2, further enlargement stays spatial
 so that the composited image stays outside temporal history. Replay

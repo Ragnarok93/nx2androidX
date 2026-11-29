@@ -16,9 +16,9 @@ int dm_menu_fg_flow(void){return 0;}
 int main(void){
     assert(OVM_ROWS<=15);
     assert(!strcmp(OVM_TAB_NAMES[2],"Graphics"));
-    const int expected[]={OVM_VIVID,OVM_FSR,OVM_FSR_SHARP,OVM_OUTPUT_HEIGHT,OVM_DRS,OVM_DRS_MIN,OVM_RS_MAX};
-    for(int i=0;i<7;i++)assert(ov_menu_item(2,i+1)==expected[i]);
-    for(int i=8;i<OVM_ROWS-1;i++)assert(ov_menu_item(2,i)==-1);
+    const int expected[]={OVM_VIVID,OVM_FSR,OVM_RCAS,OVM_FSR_SHARP,OVM_OUTPUT_HEIGHT,OVM_DRS,OVM_DRS_MIN,OVM_RS_MAX};
+    for(int i=0;i<8;i++)assert(ov_menu_item(2,i+1)==expected[i]);
+    for(int i=9;i<OVM_ROWS-1;i++)assert(ov_menu_item(2,i)==-1);
     unsigned target=0,custom=0,driver=0;
     for(int tab=0;tab<OVM_PAGES;tab++){
         assert(ov_menu_item(tab,0)==OVM_TAB);
@@ -75,11 +75,11 @@ int main(void){
     select_item(OVM_OUTPUT_HEIGHT);
     assert(g_diag_flags_page==3&&g_menu_hi==-1&&saves==0);
     select_item(OVM_OUTPUT_2160);
-    assert(g_diag_flags_page==0&&g_menu_hi==4&&g_set_output_height==2160&&saves==1&&g_menu_cfg_ver==1);
+    assert(g_diag_flags_page==0&&g_menu_hi==5&&g_set_output_height==2160&&saves==1&&g_menu_cfg_ver==1);
     select_item(OVM_OUTPUT_HEIGHT);select_item(OVM_OUTPUT_CUSTOM);
     assert(g_diag_flags_page==3&&g_set_output_height==2280&&saves==2);
     select_item(OVM_OUTPUT_BACK);
-    assert(g_diag_flags_page==0&&g_menu_hi==4&&g_set_output_height==2280&&saves==2);
+    assert(g_diag_flags_page==0&&g_menu_hi==5&&g_set_output_height==2280&&saves==2);
     select_item(OVM_OUTPUT_HEIGHT);select_item(OVM_OUTPUT_AUTO);
     assert(g_set_output_height==0&&g_diag_flags_page==0&&saves==3);
 }

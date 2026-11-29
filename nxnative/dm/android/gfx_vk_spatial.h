@@ -690,7 +690,7 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
     int requested = dm_spatial_mode();
     int sharpness_pct = dm_fsr_sharpness();
     float sharpness = dm_recon_sharpness(sharpness_pct);
-    g_spatial.report_sharpness_requested = (int)(sharpness * 100.0f + 0.5f);
+    g_spatial.report_sharpness_requested = dm_rcas_saved_strength();
     g_spatial.report_sharpness_applied = (int)spatial_replay_sharpness(g_spatial.replay_flags);
     // A frame that submitted replay GSR 2 already has pre-composition
     // history. Any additional output resize stays spatial.
@@ -708,15 +708,21 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
     }
 #endif
     if (mode == SP_NATIVE) {
-        spatial_report(requested, SP_NATIVE, NULL, ticket);
-        return NULL;
+        if (!sharpness) {
+            spatial_report(requested, SP_NATIVE, NULL, ticket);
+            return NULL;
+        }
+        // Sharpen at the original picture size. The final presentation blit
+        // keeps the same aspect fitting and display scaling as native mode.
+        w = crop[2] > 0 ? (unsigned)crop[2] : 0;
+        h = crop[3] > 0 ? (unsigned)crop[3] : 0;
     }
     VkImage image = src->img;
     VkFormat format = src->fmt;
     VkImageLayout layout = src->layout;
     uint32_t sw = src->w, sh = src->h;
     int valid[4];
-    if (physical && physical->backing && physical->ticket == ticket && physical->layout == VK_IMAGE_LAYOUT_GENERAL &&
+    if (requested != SP_NATIVE && physical && physical->backing && physical->ticket == ticket && physical->layout == VK_IMAGE_LAYOUT_GENERAL &&
         physical->logical.width == sw && physical->logical.height == sh &&
         physical->format == format) {
         image = physical->backing->image;
@@ -829,7 +835,7 @@ select_spatial_bilinear:;
 #if SP_TEMPORAL
 select_backend:;
 #endif
-    int rcas = mode == SP_FSR1 && sharpness > 0.001f;
+    int rcas = !flow && (mode == SP_FSR1 || mode == SP_SGSR1) && sharpness > 0.001f;
     int first_pass = mode == SP_FSR1 ? SP_EASU : SP_GSR1;
     if (!flow && mode != SP_BILINEAR &&
         (iw < 16 || ih < 16 || (raster_features & sampling) != sampling ||
@@ -838,10 +844,10 @@ select_backend:;
         mode = SP_BILINEAR;
         reason = "spatial shader unavailable";
     }
-    if (mode == SP_FSR1 && rcas &&
+    if (rcas &&
         (ticket < g_spatial.rcas_retry_after || !spatial_pipeline_ready(SP_RCAS))) {
         rcas = 0;
-        reason = "FSR 1 sharpening unavailable";
+        if (!reason) reason = "output sharpening unavailable";
     }
     if (!(src_features & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
         (dst_features & (VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT)) !=
@@ -958,7 +964,7 @@ select_backend:;
                                     VK_IMAGE_USAGE_SAMPLED_BIT, sample_fmt)) {
         rcas = 0;
         g_spatial.rcas_retry_after = ticket + 120;
-        reason = "FSR 1 sharpening unavailable";
+        if (!reason) reason = "output sharpening unavailable";
     }
 
     if (direct) {
@@ -1006,13 +1012,15 @@ select_backend:;
     } else
 #endif
     if (raster) {
-        spatial_constants params = {{(float)iw, (float)ih, (float)w, (float)h}, {0, 0}, sharpness, 0};
+        spatial_constants params = {{(float)iw, (float)ih, (float)w, (float)h}, {0, 0},
+            first_pass == SP_GSR1 ? 0.5f : 0.0f, 0};
         spatial_image *first = rcas ? intermediate : output;
         barrier(cb, first->texture.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         spatial_draw(cb, first_pass, direct ? *source_set : g_spatial.set[SP_SOURCE], first->view, 0, 0, w, h, params);
         if (rcas) {
             barrier(cb, first->texture.img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             barrier(cb, output->texture.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            params.sharpness = sharpness;
             spatial_draw(cb, SP_RCAS, g_spatial.set[SP_INTERMEDIATE], output->view, 0, 0, w, h, params);
         }
         barrier(cb, output->texture.img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
@@ -1087,9 +1095,10 @@ select_backend:;
     output->last_use = fence;
     g_spatial.resolve_ticket = resolve ? ticket : 0;
     if (resolve) resolve->last_use = fence;
-    // Effective processing is part of LSFG's source contract, including GSR1's
-    // built-in sharpening. A changed slider resets LSFG once on the next real frame.
-    unsigned output_sharpness = (rcas || post || mode == SP_SGSR1) ?
+    // Effective sharpening is part of LSFG's source contract. A strength
+    // change resets history once on the next real frame.
+    if (native_grid) mode = SP_NATIVE;
+    unsigned output_sharpness = (rcas || post) ?
         (unsigned)(sharpness * 100.0f + 0.5f) : 0;
     if (!(g_spatial.replay_flags & SP_REPLAY_SHARPENED))
         g_spatial.report_sharpness_applied = (int)output_sharpness;

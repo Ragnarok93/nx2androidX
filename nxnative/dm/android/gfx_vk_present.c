@@ -633,7 +633,7 @@ static const char *const OVM_LABELS[OVM_N] = {
     [OVM_OUTPUT_AUTO]="Auto (display)", [OVM_OUTPUT_720]="720p", [OVM_OUTPUT_1080]="1080p",
     [OVM_OUTPUT_1440]="1440p", [OVM_OUTPUT_1800]="1800p", [OVM_OUTPUT_2160]="2160p (4K)",
     [OVM_OUTPUT_2880]="2880p (5K)", [OVM_OUTPUT_4320]="4320p (8K)", [OVM_OUTPUT_BACK]="Back",
-    [OVM_VIVID]="HDR", [OVM_FSR]="Upscaler", [OVM_FSR_SHARP]="Sharpness", [OVM_RATE]="Frame rate",
+    [OVM_VIVID]="HDR", [OVM_FSR]="Upscaler", [OVM_RCAS]="RCAS sharpening", [OVM_FSR_SHARP]="Sharpness", [OVM_RATE]="Frame rate",
     [OVM_DRS]="Dynamic resolution", [OVM_DRS_MIN]="Minimum Scale",
     [OVM_DRS_NOW]="Actual scale", [OVM_DRS_HOOK]="Internal scaling", [OVM_RS_MAX]="Maximum Scale",
     [OVM_DIAG_OPEN]="Diagnostics", [OVM_DIAG_CAPTURE]="Start capture",
@@ -669,7 +669,9 @@ __attribute__((weak)) int dm_menu_rs_max(void) {return 100;}
 __attribute__((weak)) unsigned dm_menu_rs_recorded(void) {return 0;}
 __attribute__((weak)) int dm_vivid_enabled(void) { return 0; }
 __attribute__((weak)) int dm_spatial_mode(void) { return SP_NATIVE; }
-__attribute__((weak)) int dm_fsr_sharpness(void) { return 50; }
+__attribute__((weak)) int dm_rcas_enabled(void) { return dm_spatial_mode() != SP_NATIVE; }
+__attribute__((weak)) int dm_rcas_saved_strength(void) { return 50; }
+__attribute__((weak)) int dm_fsr_sharpness(void) { return dm_rcas_enabled() ? dm_rcas_saved_strength() : 0; }
 __attribute__((weak)) int dm_recon_output_height(void) { return 0; }
 int dm_menu_fg_has_dll(void);
 const char *dm_vk_driver_status(void);   // a controller's face buttons (front_android.c pad_labels)
@@ -757,14 +759,15 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
             cv_rrect(cv,left+cur*w,cy-hh/2,left+(cur+1)*w,cy+hh/2,hh/2,M3_SECONDARY);
             for(int k=0;k<3;k++)m3_text(cv,left+k*w+(w-m3_text_w(seg[k],ss))/2,cy,seg[k],ss,k==cur?M3_ON_SECONDARY:C_DIM);
         } else if (it == OVM_OPACITY || it == OVM_FSR_SHARP || it == OVM_DRS_MIN || it==OVM_RS_MAX || it==OVM_FG_FIXED) {   // touch/controller slider: opacity, FSR sharpness, or minimum true render scale
-            int value = it == OVM_OPACITY ? op : it == OVM_DRS_MIN ? dm_menu_drs_min() : it==OVM_RS_MAX?dm_menu_rs_max():it==OVM_FG_FIXED?dm_menu_fg_flow():dm_fsr_sharpness();
+            int value = it == OVM_OPACITY ? op : it == OVM_DRS_MIN ? dm_menu_drs_min() : it==OVM_RS_MAX?dm_menu_rs_max():it==OVM_FG_FIXED?dm_menu_fg_flow():dm_rcas_saved_strength();
+            int slider_disabled = it == OVM_FSR_SHARP && !dm_rcas_enabled();
             float t[3]; ov_settings_track(r,t); float f = it == OVM_OPACITY ? (float)(value - OV_OPACITY_MIN) / (OV_OPACITY_MAX - OV_OPACITY_MIN) : (it == OVM_DRS_MIN || it==OVM_RS_MAX) ? (float)(value - 50) / (dm_menu_rs_live()?50.0f:45.0f) : it==OVM_FG_FIXED?(float)(value-25)/75.0f:(float)value / 100.0f, th = fmaxf(1, rh * 0.09f), kr = fminf(rh * 0.13f,rw*0.035f);
             f = f < 0 ? 0 : f > 1 ? 1 : f;
-            cv_rrect(cv, t[0], t[1] - th / 2, t[0] + t[2], t[1] + th / 2, th / 2, M3_SECONDARY);
-            if (f * t[2] >= th) cv_rrect(cv, t[0], t[1] - th / 2, t[0] + f * t[2], t[1] + th / 2, th / 2, M3_PRIMARY);
-            cv_disc(cv, t[0] + f * t[2], t[1], kr, M3_PRIMARY);
+            cv_rrect(cv, t[0], t[1] - th / 2, t[0] + t[2], t[1] + th / 2, th / 2, slider_disabled ? C_OFF : M3_SECONDARY);
+            if (!slider_disabled && f * t[2] >= th) cv_rrect(cv, t[0], t[1] - th / 2, t[0] + f * t[2], t[1] + th / 2, th / 2, M3_PRIMARY);
+            cv_disc(cv, t[0] + f * t[2], t[1], kr, slider_disabled ? C_DIM : M3_PRIMARY);
             char v[8]; snprintf(v,sizeof v,"%d%%",value);
-            m3_bounded_text(cv,x1,cy,v,small_scale,x1-t[0]-t[2]-kr-rw*0.025f,1,M3_ON_SURFACE);
+            m3_bounded_text(cv,x1,cy,v,small_scale,x1-t[0]-t[2]-kr-rw*0.025f,1,slider_disabled ? C_DIM : M3_ON_SURFACE);
         } else if (it == OVM_EXPORT && (st >> 20 & 15) != OVX_IDLE) {   // the export's outcome in place of its button: its name, or why there is none
             char nm[64], v[80]; int x = dm_save_note(nm, sizeof nm);
             snprintf(v, sizeof v, "%s", x == OVX_BUSY ? "Exporting..." : x == OVX_DONE ? nm : x == OVX_NOSAVE ? "No save yet" : "Failed");
@@ -830,7 +833,7 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
             cv_rrect(cv, x0 + cur * segw, cy - hh / 2, x0 + (cur + 1) * segw, cy + hh / 2, hh / 2, M3_SECONDARY);
             for (int k = 0; k < 2; k++) m3_text(cv,x0+k*segw+(segw-m3_text_w(seg[k],ss))/2,cy,seg[k],ss,k==cur?M3_ON_SECONDARY:C_DIM);
         } else {   // a switch
-            int on = it == OVM_VIVID ? dm_vivid_enabled() : it == OVM_DRS ? dm_menu_drs_enabled() : (st >> (it == OVM_OVERLAY ? 0 : it == OVM_RUMBLE ? 1 : it == OVM_FG ? 19 : 3) & 1);
+            int on = it == OVM_RCAS ? dm_rcas_enabled() : it == OVM_VIVID ? dm_vivid_enabled() : it == OVM_DRS ? dm_menu_drs_enabled() : (st >> (it == OVM_OVERLAY ? 0 : it == OVM_RUMBLE ? 1 : it == OVM_FG ? 19 : 3) & 1);
             float sx0 = x1 - sw;
             float edge=fmaxf(1,sh*0.07f);
             cv_rrect(cv,sx0,cy-sh/2,x1,cy+sh/2,sh/2,on?M3_PRIMARY:M3_OUTLINE);

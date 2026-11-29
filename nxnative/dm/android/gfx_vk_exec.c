@@ -4023,8 +4023,11 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
     }
     if (k.guest_filter > SP_BILINEAR) {
         float sharpness = dm_recon_sharpness(dm_fsr_sharpness());
-        g_guest_sharpness_bound = k.guest_filter!=SP_GUEST_GRID_BILINEAR ? (int)(sharpness * 100.0f + 0.5f) : 0;
-        float constants[] = {(float)P_att[0].w, (float)P_att[0].h, sharpness};
+        int guest_rcas = k.guest_filter == SP_FSR1 || k.guest_filter == SP_SGSR2;
+        g_guest_sharpness_bound = guest_rcas ? (int)(sharpness * 100.0f + 0.5f) : 0;
+        // Keep GSR1's intrinsic edge filter at its historical default.
+        float constants[] = {(float)P_att[0].w, (float)P_att[0].h,
+            k.guest_filter == SP_SGSR1 ? 0.5f : sharpness};
         vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof constants, constants);
     }
     if (g_input_capture && g_pd_state == 1 && indexed &&

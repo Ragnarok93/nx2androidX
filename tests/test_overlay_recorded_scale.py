@@ -23,7 +23,7 @@ int main(void){
             }
         }
         assert(count==1);
-        assert(ov_menu_item(2,2)==OVM_FSR && ov_menu_item(2,3)==OVM_FSR_SHARP);
+        assert(ov_menu_item(2,2)==OVM_FSR && ov_menu_item(2,3)==OVM_RCAS && ov_menu_item(2,4)==OVM_FSR_SHARP);
     }
     return 0;
 }'''

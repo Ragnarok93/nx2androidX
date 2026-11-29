@@ -62,5 +62,13 @@ static inline unsigned spatial_replay_bits(unsigned flags) {
 }
 
 
+// Legacy settings only requested sharpening through a reconstruction backend.
+// Freeze that choice at load time so switching upscalers preserves the toggle.
+static inline int dm_rcas_restore(int saved, int legacy_mode) {
+    return saved >= 0 ? saved != 0 : spatial_mode_valid(legacy_mode) && legacy_mode != SP_NATIVE;
+}
+
 int dm_spatial_mode(void);
-int dm_fsr_sharpness(void);
+int dm_rcas_enabled(void);
+int dm_rcas_saved_strength(void);
+int dm_fsr_sharpness(void);  // effective RCAS strength for rendering

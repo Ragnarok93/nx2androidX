@@ -29,7 +29,7 @@ int main(void){
     assert(ov_menu_item(OVM_DIAG_TAB,3)==OVM_DIAG_CAPTURE);
     assert(ov_menu_item(OVM_DIAG_TAB,5)==OVM_DIAG_STOP);
     assert(ov_menu_item(OVM_DIAG_TAB,6)==OVM_DIAG_EXPORT);
-    assert(ov_settings_max(0)==0 && ov_settings_max(2)==OV_SETTINGS_UNIT);
+    assert(ov_settings_max(0)==0 && ov_settings_max(2)==2*OV_SETTINGS_UNIT);
     const float screens[][2]={{1536,720},{720,1536},{640,360},{360,640},{2560,1440}};
     for(unsigned k=0;k<sizeof screens/sizeof screens[0];k++){
         float W=screens[k][0],H=screens[k][1],a[4],b[4],v[4];
@@ -57,7 +57,7 @@ int main(void){
             assert(ov_settings_hit(p,2,offset,p[0]+p[2]/2,a[1]+a[3]/2)==0);
             assert(ov_settings_hit(p,2,offset,p[0]+p[2]/2,b[1]+b[3]/2)==OVM_ROWS-1);
         }
-        assert(ov_settings_reveal(2,0,7)==max);
+        assert(ov_settings_reveal(2,0,8)==max);
         assert(ov_settings_reveal(2,max,1)==0);
         assert(ov_settings_reveal(2,max,OVM_ROWS-1)==max);
         assert(ov_settings_clamp(2,-100)==0&&ov_settings_clamp(2,100000)==max);
@@ -75,7 +75,7 @@ int main(void){
         assert(ov_settings_flow_hit(p,a-1)==-1 && ov_settings_flow_hit(p,b)==-1);
     }
     live=0;assert(ov_settings_count(2)==6);
-    ov_menu_rect(1536,720,p);assert(!ov_settings_row(p,2,7,0,r));
+    ov_menu_rect(1536,720,p);assert(!ov_settings_row(p,2,8,0,r));
     assert(ov_settings_gesture(1,0,0,3,60)==OV_SETTINGS_PENDING);
     assert(ov_settings_gesture(1,0,30,0,60)==OV_SETTINGS_SLIDER);
     assert(ov_settings_gesture(1,0,0,-30,60)==OV_SETTINGS_SCROLL);
