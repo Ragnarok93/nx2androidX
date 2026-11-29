@@ -316,3 +316,12 @@ Import the pinned seedds/nxnative compact control/code reconstruction for Arkham
 ### M4e — shared UE3 shader buffers
 
 Adapt seedds/nxnative's UniShaderBuffer and UNIS v1 independent control/code offset records. The sidecar owns sibling GlobalShaderCache/RefShaderCache jobs once and preserves the sibling labels. Map both sidecar and sibling bodies; use disk-backed package decode and immediate payload spill. Validate export bounds, arrays, offsets, lengths and stage. Add source survey of sidecars plus synthetic offset/dedup/malformed/scan routing tests. This does not implement XCOM multi-program boot or establish game support. Full CI and real-cache verification pending.
+
+### M6a — donor profile batch 8
+
+Four more complete profile directories from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified against source. No existing files replaced or Android status promoted. 102 donor-only source directories remain at the pinned revision. LZ5 and pool CI runs 46237205319/46237354846 passed; later Maxwell/UE3 CI is pending.
+
+- 010036F01AE9E000: Pentiment (v131072 1.3.2)
+- 010049901D704000: Shin chan: Shiro and the Coal Town (v131072 1.0.2)
+- 010065301A2E0000: Star Ocean: The Second Story R (v196608 1.1.0)
+- 01006CB010840000: Oceanhorn 2: Knights of the Lost Realm (v65536 1.1)
