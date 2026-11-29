@@ -12,3 +12,7 @@ Reference: seedds/nxnative f5f6d4b547d3a796b99cb54f3c0e61751a77db32 (MIT).
 - [ ] Verify gameplay, allocator initialization, timing, RVT and rendering on Samsung Vulkan and RADV.
 
 No renderer, reconstruction, frame-generation or game runtime C source is changed by this backport. ADB-remote inline decoding is explicitly unsupported in this checkpoint. No game files or production encryption material are included. Local repository cloning was unavailable during this integration; test fixtures and code require CI and device verification.
+
+## CI follow-up
+
+Run 46226875201 failed Python imports because a text splice expanded the regex end anchor in mount_order, duplicating the remainder of the old reader. Restore the exact upstream mount-order/TOC discovery block and remove the duplicate tail. Re-run the suite; do not infer device success from this repair.

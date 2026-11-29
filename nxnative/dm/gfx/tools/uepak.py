@@ -570,7 +570,25 @@ def mount_order(path):
     """A container's place in the mount stack: the game's container first, then the numbered patch chunks in order. A chunk ID that two containers both have resolves to the later container, as in
     the engine: the update's Glow-Switch_0_P.utoc (LEGO Horizon Adventures) carries the shader libraries' full tables with the base container's Glow-Switch.utoc, and lists the groups it did not
     change with that container's chunk IDs"""
-    m = re.search(r'(?:_(\d+))?_P\.utocdef archive_names(romfs):
+    m = re.search(r'(?:_(\d+))?_P\.utoc$', os.path.basename(path), re.IGNORECASE)
+    return (1, int(m.group(1) or 0), path) if m else (0, 0, path)
+
+def io_tocs(romfs):
+    """Every IoStore container under the RomFS, in mount order (mount_order): the base game's, then its patch chunks. A shader library's groups may live in any of them. TOC metadata needs no
+    key; Toc.read refuses encrypted data when a selected library or group would have to be read"""
+    out = []
+    for dp, _, fs in os.walk(romfs):
+        for f in fs:
+            if not f.endswith('.utoc'): continue
+            try: out.append(Toc(os.path.join(dp, f)))
+            except (OSError, ValueError, struct.error): pass
+    return sorted(out, key=lambda t: mount_order(t.path))
+
+def io_shader_tocs(romfs):
+    """The IoStore containers under the RomFS that hold Unreal Engine 5 shader libraries"""
+    return [t.path for t in io_tocs(romfs) if t.of_type(IO_SHADER_LIBRARY)]
+
+def archive_names(romfs):
     """The shader code archive names ("ShaderArchive-<library>-<format>") the RomFS's manifests list (Unreal's Manifest_UFSFiles_<platform>.txt)"""
     import re
     names = set()
@@ -735,150 +753,6 @@ def shader_map_entries(d, proved=None):
             rows.append((p + 4, n, raw, f)); p = q + 5
         if len(rows) == count and (proved is None or proved(rows[0])): out += rows; end = p
     return out
-
-if __name__ == '__main__':
-    cmd = sys.argv[1] if len(sys.argv) > 1 else ''
-    if cmd == 'list':
-        img, lo, hi = nso_image(sys.argv[3])
-        with open(sys.argv[2], 'rb') as f: enc = footer(f)[0]
-        p = Pak(sys.argv[2], find_key(img, lo, hi, sys.argv[2]) if enc else None)
-        with open(sys.argv[4], 'w') as f:
-            f.write('path\traw\tstored\tmethod\tencrypted\tblocks\n')
-            for path in sorted(p.files):
-                e = p.entry(path); f.write(f"{path}\t{e['raw']}\t{e['size']}\t{e['method'] or 'none'}\t{e['encrypted']}\t{len(e['blocks'])}\n")
-        used = sorted({p.entry(x)['method'] for x in p.files} - {''})
-        print(f'pak version {p.version}, mount {p.mount}, {len(p.files)} files, compression {used}')
-    elif cmd == 'job':
-        dec = OodleHost(*sys.argv[5:7]) if len(sys.argv) > 6 else None
-        try: listing, n = job(*sys.argv[2:5], decode=dec)
-        finally:
-            if dec: dec.close()
-        for x in listing: print(f"{x['name']}: {x['shaders']} shaders, {x['compressed']} compressed")
-        print(f'{n} records in {os.path.join(sys.argv[4], "oodle.job")}')
-    elif cmd == 'finish':
-        print('decoded:', ', '.join(finish(*sys.argv[2:4])))
-    else: sys.exit(__doc__ or 'usage: uepak.py list | job | finish (see the header)')
-, os.path.basename(path), re.IGNORECASE)
-    return (1, int(m.group(1) or 0), path) if m else (0, 0, path)
-
-def io_tocs(romfs):
-    """Every IoStore container under the RomFS, in mount order (mount_order): the base game's, then its patch chunks. A shader library's groups may live in any of them. TOC metadata needs no
-    key; Toc.read refuses encrypted data when a selected library or group would have to be read"""
-    out = []
-    for dp, _, fs in os.walk(romfs):
-        for f in fs:
-            if not f.endswith('.utoc'): continue
-            try: out.append(Toc(os.path.join(dp, f)))
-            except (OSError, ValueError, struct.error): pass
-    return sorted(out, key=lambda t: mount_order(t.path))
-
-def io_shader_tocs(romfs):
-    """The IoStore containers under the RomFS that hold Unreal Engine 5 shader libraries"""
-    return [t.path for t in io_tocs(romfs) if t.of_type(IO_SHADER_LIBRARY)]
-
-def archive_names(romfs):
-    """The shader code archive names ("ShaderArchive-<library>-<format>") the RomFS's manifests list (Unreal's Manifest_UFSFiles_<platform>.txt)"""
-    import re
-    names = set()
-    for f in os.listdir(romfs):
-        if f.startswith('Manifest_') and f.endswith('.txt'):
-            names |= set(re.findall(r'(ShaderArchive-[\w-]+?)\.ushaderbytecode', open(os.path.join(romfs, f), encoding='utf-8', errors='replace').read()))
-    return sorted(names)
-
-def paks(romfs):
-    """Every pak under the RomFS"""
-    return sorted(os.path.join(dp, f) for dp, _, fs in os.walk(romfs) for f in fs if f.endswith('.pak'))
-
-def unreal_paks(romfs, legacy=None):
-    """The paks under the RomFS that Unreal wrote (its magic in the footer; legacy None = any version, True = the legacy versions, False = the others): with version 11 the NSP script decodes
-    the shader code archives (decode_ue_shaders); legacy paks keep the shaders inline in the cooked packages, which shader_split.py reads through the game's decoder (ue_legacy_jobs)"""
-    out = []
-    for p in paks(romfs):
-        try:
-            with open(p, 'rb') as f: ver = pak_version(f)
-        except (OSError, ValueError, struct.error): continue   # shorter than a footer, or no Unreal pak
-        if legacy is None or (ver in LEGACY) == legacy: out.append(p)
-    return out
-
-def legacy_decoder_paks(romfs):
-    """The legacy paks under the RomFS whose files need the game's own decoder: a compression method other than zlib or gzip (DRAGON QUEST XI S's LZ5), or an encrypted index, which
-    is not read here. OCTOPATH TRAVELER's are all zlib: Pak.read decodes them and the shader split needs no game"""
-    out = []
-    for p in unreal_paks(romfs, legacy=True):
-        try: pk = Pak(p)
-        except ValueError: out.append(p); continue
-        if any(e['method'] and e['method'] not in ZLIB for e in pk.files.values()): out.append(p)
-        pk.f.close()
-    return out
-
-def job(romfs, main_nso, work, decode=None):
-    """The shader code archives of every pak under the RomFS into <work>/archives, and one Oodle job (<work>/oodle.job) of every compressed shader in them; <work>/job.json lists them.
-    The shader libraries of IoStore containers (Unreal Engine 5.6, FINAL FANTASY RESONANCE: no archive in the pak) go there already decoded: their container blocks and shader groups are
-    Oodle-compressed, two layers, so they need decode (OodleHost: the game's decoder over a pipe) rather than the job"""
-    os.makedirs(os.path.join(work, 'archives'), exist_ok=True)
-    # Unencrypted IoStore archives do not use the executable image: avoid
-    # expanding a large NSO into RAM unless a pak actually needs its AES key.
-    img = lo = hi = None; key = None; listing, recs = [], []
-    tocs = io_shader_tocs(romfs)
-    if tocs and not decode: raise ValueError(f'{tocs[0]}: IoStore shader libraries need the game\'s decoder (decode)')
-    names = archive_names(romfs)
-    for tp in tocs:
-        t = Toc(tp)
-        for i in t.of_type(IO_SHADER_LIBRARY):
-            name = io_library_name(t, i, names) + '.ushaderbytecode'
-            count = io_archive_file(t, i, decode, os.path.join(work, 'archives', name))
-            listing.append(dict(name=name, pak=os.path.relpath(tp, romfs), path=f'chunk {t.ids[i].hex()}', shaders=count, compressed=0, compression='IoStore, decoded'))
-    for pak in unreal_paks(romfs, legacy=False):
-        with open(pak, 'rb') as f: enc = footer(f)[0]
-        if enc and key is None:
-            if img is None: img, lo, hi = nso_image(main_nso)
-            key = find_key(img, lo, hi, pak)
-            if key is None: raise ValueError(f'{pak}: the index is encrypted and no window of main decrypts it')
-        p = Pak(pak, key)
-        for path in sorted(x for x in p.files if x.endswith('.ushaderbytecode')):
-            b = p.read(path); a = archive(b); name = os.path.basename(path)
-            comp = [i for i, (_, size, raw, _) in enumerate(a['shaders']) if size != raw]
-            raws = lz4_shaders(b, a)
-            if comp and raws: b = decoded_archive(b, raws); comp, how = [], 'LZ4'   # decoded here: the Oodle job gets none of them
-            else: how = 'Oodle' if comp else ''
-            open(os.path.join(work, 'archives', name), 'wb').write(b)
-            for i in comp:
-                off, size, raw, _ = a['shaders'][i]; recs.append((name, i, b[a['code'] + off:a['code'] + off + size], raw))
-            listing.append(dict(name=name, pak=os.path.relpath(pak, romfs), path=path, shaders=len(a['shaders']), compressed=len(comp), compression=how))
-    with open(os.path.join(work, 'oodle.job'), 'wb') as f:
-        f.write(struct.pack('<II', JOB_MAGIC, len(recs)))
-        for _, _, c, raw in recs: f.write(struct.pack('<II', len(c), raw)); f.write(c)
-    json.dump(dict(archives=listing, records=[(n, i) for n, i, _, _ in recs]), open(os.path.join(work, 'job.json'), 'w'), indent=1)
-    return listing, len(recs)
-
-def finish(work, out):
-    """The decoded archives into out, from <work>/oodle.job.out (the host's results, in job order)"""
-    meta = json.load(open(os.path.join(work, 'job.json')))
-    b = open(os.path.join(work, 'oodle.job.out'), 'rb').read() if meta['records'] else struct.pack('<II', OUT_MAGIC, 0)   # no Oodle shader: no host run
-    magic, n = struct.unpack_from('<II', b)
-    if magic != OUT_MAGIC or n != len(meta['records']): raise ValueError('the job output does not match the job')
-    o, dec = 8, {}
-    for name, i in meta['records']:
-        l = struct.unpack_from('<I', b, o)[0]; o += 4
-        if not l: raise ValueError(f'{name}: shader {i} was not decoded')
-        dec[(name, i)] = b[o:o + l]; o += l
-    os.makedirs(out, exist_ok=True)
-    for x in meta['archives']:
-        src = open(os.path.join(work, 'archives', x['name']), 'rb').read(); a = archive(src)
-        raws = [dec.get((x['name'], i)) or src[a['code'] + off:a['code'] + off + size] for i, (off, size, _, _) in enumerate(a['shaders'])]
-        tmp = os.path.join(out, x['name'] + '.partial'); open(tmp, 'wb').write(decoded_archive(src, raws)); os.replace(tmp, os.path.join(out, x['name']))
-    return [x['name'] for x in meta['archives']]
-
-def lslg(s):
-    """A decoded Switch shader (LSLG): 'LSLG', a stage tag (SV vertex, SP pixel, SC compute, ...), a header with the shader's source name, then u32 code length, the code area,
-    u32 control length and the control section (0x880 bytes), and a short tail (24 or 29 bytes). → (tag, control section, code area), or None if the layout differs"""
-    if s[:4] != b'LSLG': return None
-    k = s.find(b'\x34\x12\x76\x98')
-    if k < 8: return None
-    nctl, ncode = struct.unpack_from('<I', s, k - 4)[0], struct.unpack_from('<I', s, k + 0x704)[0]
-    c = k - 4 - ncode
-    if c < 4 or struct.unpack_from('<I', s, c - 4)[0] != ncode or k + nctl > len(s): return None
-    return s[4:6].decode('latin1'), s[k:k + nctl], s[c:c + ncode]
 
 if __name__ == '__main__':
     cmd = sys.argv[1] if len(sys.argv) > 1 else ''
