@@ -138,6 +138,36 @@ static class IntegrityFixture {
         byte[] got = new byte[payload.Length]; ncas[0].BaseStorage.Read(0xc00, got).ThrowIfFailure();
         return got.AsSpan().SequenceEqual(payload) ? 0 : 93;
     }
+    // Synthetic CNMT bytes, not a mock extractor log. Exercise the actual
+    // production identity reader with nonzero content/meta counts.
+    static int PatchIdentityCase(string mode) {
+        const ulong app = 0x010099801C4FA000UL, patch = app | 0x800UL;
+        byte[] prefix = new byte[0x38];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(prefix, patch);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(prefix.AsSpan(8), 131072);
+        prefix[0xC] = 0x81;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(prefix.AsSpan(0xE), 0x18);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(prefix.AsSpan(0x10), 2);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(prefix.AsSpan(0x12), 1);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(prefix.AsSpan(0x20), app);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(prefix.AsSpan(0x2C), 16);
+        long size = 0x20 + 0x18 + 2 * 0x38 + 0x10 + 16 + 0x20;
+        ulong ncaTitle = patch;
+        switch (mode) {
+            case "patch-id-short": Array.Resize(ref prefix, 0x28); break;
+            case "patch-id-type": prefix[0xC] = 0x80; break;
+            case "patch-id-extended": prefix[0xE] = 8; break;
+            case "patch-id-tables": size--; break;
+            case "patch-id-data": System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(prefix.AsSpan(0x2C), uint.MaxValue); break;
+            case "patch-id-header-title": ncaTitle += 0x1000; break;
+            case "patch-id-parent": System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(prefix.AsSpan(0x20), app + 0x1000); break;
+            case "patch-id-index": System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(prefix.AsSpan(0x20), app + 1); break;
+            case "patch-id-zero": System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(prefix.AsSpan(0x20), 0); break;
+        }
+        var result = ((ulong Title, uint Version, ulong Application))Call("ReadPatchIdentity", prefix, size, ncaTitle);
+        Console.WriteLine($"patch {result.Title:X16} {result.Version} {result.Application:X16}");
+        return 0;
+    }
     static int Main(string[] args) {
         try {
             var mode = args[0];
@@ -145,6 +175,7 @@ static class IntegrityFixture {
             return Boundary(() => {
                 if (mode.StartsWith("copy")) return CopyCase(mode, args[1]);
                 if (mode.StartsWith("nca")) return NcaCase(mode, args[1]);
+                if (mode.StartsWith("patch-id")) return PatchIdentityCase(mode);
                 // Exercise the production error boundary with no copyrighted data or real key material.
                 if (mode == "keys-required") {
                     Call("RequireKeys", new (int Rev, string Key, string File)?[] {

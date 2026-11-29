@@ -125,6 +125,21 @@ class ExtractIntegrity(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertIn('usage: nx_extract', r.stderr)
 
+    def test_patch_cnmt_reads_application_from_extended_header(self):
+        r, _ = self.run_case('patch-id-valid')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), 'patch 010099801C4FA800 131072 010099801C4FA000')
+
+    def test_patch_cnmt_rejects_invalid_identity_and_bounds(self):
+        for mode in ('short', 'type', 'extended', 'tables', 'data', 'header-title',
+                     'parent', 'index', 'zero'):
+            with self.subTest(mode=mode):
+                r, out = self.run_case('patch-id-' + mode)
+                self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+                self.assertIn('[RED]', r.stderr)
+                self.assertNotIn('patch 0100', r.stdout)
+                self.assertFalse(out.exists())
+
     def test_card_prefix_and_nsp_header_detection(self):
         for mode in ('card', 'card-prefix', 'card-nsp', 'card-small-nsp'):
             with self.subTest(mode=mode):
