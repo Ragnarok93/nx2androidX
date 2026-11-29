@@ -13,6 +13,7 @@
 #include "nvn_hmap.h"
 #include "nvn_dirty.h"
 #include "gfx_vk_pool_pressure.h"
+#include "gfx_vk_pool_observation.h"
 #include "gfx_vk_pool_restore.h"
 #include "gfx_vk_retire_queue.h"
 #include "gfx_vk_frame_timing.h"
@@ -508,6 +509,7 @@ enum { ZCF_N = 128 };
 #define ZCF_BYTES (384ull << 20)
 static zcfree_t g_zcf[ZCF_N]; static int g_nzcf; static uint64_t g_zcf_bytes; static pthread_mutex_t g_zcf_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_zcf_hit, g_zcf_miss, g_zcf_kept;   // under g_zcf_mu (the pool line)
+static vk_pool_reuse_observation g_zcf_observation;
 static _Atomic uint64_t g_zcf_budget = ZCF_BYTES;   // reduced by the pressure monitor, never during a GPU submit
 uint64_t mtl_last_fence(void);
 static int zcf_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_POOL_REUSE"); v = !(e && !atoi(e)); } return v; }
@@ -516,8 +518,12 @@ static int zcf_take(uint64_t size, zcfree_t *out) {
     if (!zcf_on()) return 0;
     uint64_t done = vk_fence_done(); int r = 0;
     pthread_mutex_lock(&g_zcf_mu);
-    for (int i = 0; i < g_nzcf; i++) if (g_zcf[i].size == size && g_zcf[i].fence <= done) {
+    int entries = g_nzcf, same_size = 0;
+    for (int i = 0; i < g_nzcf; i++) if (g_zcf[i].size == size) {
+        same_size = 1;
+        if (g_zcf[i].fence > done) continue;
         *out = g_zcf[i]; memmove(g_zcf + i, g_zcf + i + 1, (size_t)(g_nzcf - i - 1) * sizeof *g_zcf); g_nzcf--; g_zcf_bytes -= size; r = 1; break; }
+    vk_pool_observe_take(&g_zcf_observation,r,entries,same_size);
     if (r) g_zcf_hit++; else g_zcf_miss++;
     pthread_mutex_unlock(&g_zcf_mu);
     return r;
@@ -529,6 +535,7 @@ static int zcf_put(AHardwareBuffer *ahb, VkBuffer buf, VkDeviceMemory mem, uint6
     pthread_mutex_lock(&g_zcf_mu);
     uint64_t budget = atomic_load_explicit(&g_zcf_budget, memory_order_relaxed);
     if (!budget || size > budget / 4) {
+        vk_pool_observe_put(&g_zcf_observation,budget,size,0,0);
         pthread_mutex_unlock(&g_zcf_mu);
         return 0;
     }
@@ -552,6 +559,7 @@ static int zcf_put(AHardwareBuffer *ahb, VkBuffer buf, VkDeviceMemory mem, uint6
         g_zcf_bytes += size;
         ++g_zcf_kept;
     }
+    vk_pool_observe_put(&g_zcf_observation,budget,size,kept,victim.buf!=VK_NULL_HANDLE);
     pthread_mutex_unlock(&g_zcf_mu);
     if (victim.buf) zcf_free_now(&victim);
     return kept;
@@ -1075,15 +1083,22 @@ void mtl_pool_add(const void *mem, uint64_t size) {
 static uint64_t pool_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static pthread_mutex_t g_pn_mu = PTHREAD_MUTEX_INITIALIZER; static uint64_t g_pn_t0, g_pn_n[3], g_pn_b[3], g_pn_ns[3], g_pn_hit0, g_pn_slab0;
 static uint64_t g_pn_finalize_lock_ns, g_pn_finalize_map_ns;
+static uint64_t g_pn_classes[3][VK_POOL_OBS_CLASSES];
 static void pool_note(int kind, uint64_t bytes, uint64_t ns, uint64_t lock_ns, uint64_t map_ns) {   // kind 0: made, 1: dropped, 2: a lazy pool given its buffer (lock order: g_pn_mu, then g_zcf_mu or g_slab_mu)
-    uint64_t now = pool_ns(); char b[640] = "";
+    uint64_t now = pool_ns(); char b[640] = "", detail[768] = "";
     pthread_mutex_lock(&g_pn_mu);
     if (!g_pn_t0) g_pn_t0 = now;
     g_pn_n[kind]++; g_pn_b[kind] += bytes; g_pn_ns[kind] += ns;
+    ++g_pn_classes[kind][vk_pool_observe_class(bytes)];
     g_pn_finalize_lock_ns += lock_ns;
     g_pn_finalize_map_ns += map_ns;
     if (now - g_pn_t0 >= 1000000000ull) {
-        pthread_mutex_lock(&g_zcf_mu); uint64_t hit = g_zcf_hit, kn = (uint64_t)g_nzcf, kb = g_zcf_bytes; pthread_mutex_unlock(&g_zcf_mu);
+        pthread_mutex_lock(&g_zcf_mu);
+        uint64_t hit = g_zcf_hit, kn = (uint64_t)g_nzcf, kb = g_zcf_bytes;
+        uint64_t budget = atomic_load_explicit(&g_zcf_budget,memory_order_relaxed);
+        vk_pool_reuse_observation obs = g_zcf_observation;
+        memset(&g_zcf_observation,0,sizeof g_zcf_observation);
+        pthread_mutex_unlock(&g_zcf_mu);
         pthread_mutex_lock(&g_slab_mu); uint64_t su = g_slab_used, sbytes = g_slab_bytes; pthread_mutex_unlock(&g_slab_mu);
         if (g_pn_ns[0] + g_pn_ns[1] + g_pn_ns[2] >= 20000000ull) {
             int k = snprintf(b, sizeof b, "memory pools in the last %.1f s: %llu made (%.1f MB, %.1f ms; %llu in slab slots, %llu from kept buffers), %llu dropped (%.1f MB, %.1f ms); slabs %.1f MB, %llu buffers kept (%.1f MB)",
@@ -1091,6 +1106,20 @@ static void pool_note(int kind, uint64_t bytes, uint64_t ns, uint64_t lock_ns, u
                      (unsigned long long)g_pn_n[1], g_pn_b[1] / 1048576.0, g_pn_ns[1] / 1e6, sbytes / 1048576.0, (unsigned long long)kn, kb / 1048576.0);
             if (g_pn_n[2] && k > 0 && (size_t)k < sizeof b)
                 snprintf(b + k, sizeof b - (size_t)k, "; %llu given their buffer at first use (%.1f MB, %.1f ms)", (unsigned long long)g_pn_n[2], g_pn_b[2] / 1048576.0, g_pn_ns[2] / 1e6);
+            // Report logical chunk classes and actual cache decision reasons
+            // only with the existing busy-window log; never log per allocation.
+            int n = snprintf(detail,sizeof detail,
+                "POOL_REUSE_WINDOW budget_bytes=%llu hit=%llu empty=%llu size_miss=%llu fence_blocked=%llu admitted=%llu budget_zero=%llu entry_limit=%llu capacity=%llu evicted=%llu",
+                (unsigned long long)budget,(unsigned long long)obs.hit,(unsigned long long)obs.empty,
+                (unsigned long long)obs.size_miss,(unsigned long long)obs.fence_blocked,
+                (unsigned long long)obs.admitted,(unsigned long long)obs.budget_zero,
+                (unsigned long long)obs.entry_limit,(unsigned long long)obs.capacity,(unsigned long long)obs.evicted);
+            for (unsigned i=0;i<3 && n>0 && (size_t)n<sizeof detail;i++)
+                n += snprintf(detail+n,sizeof detail-(size_t)n," %s=%llu,%llu,%llu,%llu,%llu",
+                    i==0?"created":i==1?"destroyed":"lazy_backed",
+                    (unsigned long long)g_pn_classes[i][0],(unsigned long long)g_pn_classes[i][1],
+                    (unsigned long long)g_pn_classes[i][2],(unsigned long long)g_pn_classes[i][3],
+                    (unsigned long long)g_pn_classes[i][4]);
             if (g_pn_finalize_lock_ns || g_pn_finalize_map_ns) {
                 size_t offset = strlen(b);
                 snprintf(b + offset, sizeof b - offset, "; finalize table+lock %.1f ms, guest mapping %.1f ms",
@@ -1098,10 +1127,12 @@ static void pool_note(int kind, uint64_t bytes, uint64_t ns, uint64_t lock_ns, u
             }
         }
         g_pn_finalize_lock_ns = g_pn_finalize_map_ns = 0;
+        memset(g_pn_classes,0,sizeof g_pn_classes);
         g_pn_t0 = now; g_pn_hit0 = hit; g_pn_slab0 = su; memset(g_pn_n, 0, sizeof g_pn_n); memset(g_pn_b, 0, sizeof g_pn_b); memset(g_pn_ns, 0, sizeof g_pn_ns);
     }
     pthread_mutex_unlock(&g_pn_mu);
     if (*b) VKLOG("%s", b);
+    if (*detail) VKLOG("%s", detail);
 }
 // The pool's buffer is made before the write lock is taken, and the entry only put in under it: the hardware buffer (a binder call to the allocator service), the copy
 // into it and the driver's import take milliseconds each, and every lookup waits on the lock (vk_pool_of: each buffer binding of each draw on the replay thread, and the

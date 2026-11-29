@@ -9,7 +9,7 @@ Branch `fix/ffr-performance-audit-20261128`; start `9948642c1fe0651ef44f86188b84
 | M1.1 | IN PROGRESS | hle_nvn.c job_push/present_complete/acquire/window finalize | M0.1 | Extend present ticket test: concurrent producer, delayed completion, replacement, cancellation; no stale objects |
 | M1.2 | OPEN | hle_nvn.c QueueWaitSync/SyncWait/QueueFenceSync; gfx_vk_dq.c | M1.1 contract audit | Unresolved sync and concurrent replay tests; distinct CPU/GPU/WSI/display, no device idle |
 | M1.3 | BLOCKED | Matching guest main and crash producers | M0.1; executable unavailable | Exact PC/LR instruction, register, caller/object; source audit independent |
-| M2.1 | OPEN | gfx_vk_core.c zcf/slab/pool_back/pool_copy_back/pool_find/mtl_pool_del; hle_nvn finalize | M0.2 for capture | Per-pool sizes, mapping/lock/retirement/pressure attribution |
+| M2.1 | IN PROGRESS | gfx_vk_core.c zcf/slab/pool_back/pool_copy_back/pool_find/mtl_pool_del; hle_nvn finalize | M0.2 for capture | Per-pool sizes, mapping/lock/retirement/pressure attribution |
 | M2.2 | OPEN | zcf_take/put, slab, class budgets | M2.1/M1 | Compatible retired reuse only, exact extents, alignment/import restrictions, pressure and eviction tests |
 | M2.3 | OPEN | pool_back/copy_back, g_lazy_mu, nested pool index | M2.1/M1 | Nested aliases, visibility, logical finalization, transactional mapping tests |
 | M2.4 | OPEN | Physical retirement worker and pressure trim | M1/M2.1 | Exact fences and bounded active/reusable/retired bytes; no critical-path driver destruction |

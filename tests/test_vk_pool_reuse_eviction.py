@@ -10,20 +10,23 @@ ROOT = Path(__file__).resolve().parents[1]
 class PoolReuseEviction(unittest.TestCase):
     def test_single_compatible_eviction_and_pressure(self):
         src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text()
-        start = src.index('static int zcf_put(')
-        end = src.index('\n}', start) + 2
+        start = src.index('static int zcf_take(')
+        end = src.index('\n}', src.index('static int zcf_put(')) + 2
         harness = r'''
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
+#include "gfx_vk_pool_observation.h"
+#define VK_NULL_HANDLE 0
 typedef int AHardwareBuffer, VkBuffer, VkDeviceMemory;
 typedef struct {AHardwareBuffer *ahb; VkBuffer buf; VkDeviceMemory mem; uint64_t size,fence;} zcfree_t;
 enum {ZCF_N=4};
 static zcfree_t g_zcf[ZCF_N];
 static int g_nzcf;
-static uint64_t g_zcf_bytes,g_zcf_kept;
+static uint64_t g_zcf_bytes,g_zcf_kept,g_zcf_hit,g_zcf_miss;
+static vk_pool_reuse_observation g_zcf_observation;
 static pthread_mutex_t g_zcf_mu=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_zcf_budget=100;
 static uint64_t done=20;
@@ -47,6 +50,23 @@ int main(void){
     assert(g_zcf[2].buf==3&&g_zcf[3].buf==6&&g_zcf[3].fence==22);
     atomic_store(&g_zcf_budget,0);
     assert(!zcf_put(0,7,0,8)&&freed==1&&g_zcf_bytes==100);
+    assert(g_zcf_observation.capacity==1 && g_zcf_observation.admitted==1 &&
+        g_zcf_observation.evicted==1 && g_zcf_observation.budget_zero==1);
+    atomic_store(&g_zcf_budget,100);
+    assert(!zcf_put(0,8,0,26) && g_zcf_observation.entry_limit==1);
+    zcfree_t out;
+    assert(!zcf_take(60,&out));
+    assert(!zcf_take(61,&out));
+    assert(zcf_take(8,&out));
+    assert(g_zcf_observation.hit==1 && g_zcf_observation.fence_blocked==1 &&
+        g_zcf_observation.size_miss==1);
+    g_nzcf=0;g_zcf_bytes=0;
+    assert(!zcf_take(8,&out) && g_zcf_observation.empty==1);
+    assert(vk_pool_observe_class(256ull<<10)==0 && vk_pool_observe_class((256ull<<10)+1)==1);
+    assert(vk_pool_observe_class(1ull<<20)==1 && vk_pool_observe_class((1ull<<20)+1)==2);
+    assert(vk_pool_observe_class(4ull<<20)==2 && vk_pool_observe_class((4ull<<20)+1)==3);
+    assert(vk_pool_observe_class(16ull<<20)==3 && vk_pool_observe_class((16ull<<20)+1)==4);
+    assert(vk_pool_observe_class(UINT64_MAX)==4);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
@@ -54,6 +74,6 @@ int main(void){
             case.write_text(harness)
             executable = case.with_suffix('')
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread',
-                            str(case), '-o', str(executable)], check=True)
+                            '-I', str(ROOT / 'nxnative/dm/android'), str(case), '-o', str(executable)], check=True)
             result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
