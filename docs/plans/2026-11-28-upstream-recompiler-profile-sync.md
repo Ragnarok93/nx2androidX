@@ -1,0 +1,140 @@
+# Upstream recompiler and profile synchronization — integration branch
+
+Starting point: a3b8802984151d49f2a2115b8caf6733d2cdf1c2 (performance branch, CI repair).
+Direct upstream: zFitness/nx2androidX 7e1ea3efa76508c88753325e7e05065c81f8578b.
+Engine references: seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1; shirai91/nx2android f451c146b3688ee389aed5e9e0f7d5e87e69366d; igawa6/peanuts-native c10d5fea0463334ce4016501c7cb69366ce526cc.
+
+## Constraints
+Keep the Android Vulkan runtime, reconstruction, LSFG, diagnostics and local profile overrides intact. Do not advertise imported profiles as verified on this fork. Preserve upstream authorship, profile notes and exact Git trees. Integrate on a dedicated candidate branch until tests pass; no release or merge into the performance branch without a passing gate.
+
+## Checklist
+- [x] Repair the malformed reader splice; commit on the performance branch (a3b8802).
+- [ ] M0: Verify the repaired CI baseline; repair any remaining import, test or build failures before merge.
+- [ ] M1: Reconcile CNMT program selection, DLC extraction, content version handling, and archive-specific diagnostics; exercise synthetic base/update/DLC tests.
+- [ ] M2: Integrate automatic Unreal allocator, VA region and fixed-rate contracts with Android host fixups; preserve build-ID patches until equivalence is proven.
+- [ ] M3: Bounded UnityFS node processing and shader translation parity; preserve existing DMSV bounded writer and compare exact output keys and SPIR-V.
+- [ ] M4: Add source readers, LZ5 and other decoder dependencies with malformed-input tests; do not treat unsupported captures as successful.
+- [x] M5a: Stage all 107 missing direct-upstream game directories, including 25 with Android registrations, plus 4 registrations for existing matching builds. No existing profile file replaced.
+- [ ] M5b: Reconcile existing profile revisions, validate schema, runtime environment keys, build IDs, patches, shader tables and dependency support. Mark candidate-only ports experimental on our fork before promotion.
+- [ ] M6: Select compatible Peanuts Native and nxnative profiles after matching engine dependencies; do not enable Apple-only or Switch 2 targets by default.
+- [ ] M7: Run Python suite, native link checks, shader tests, and signed builder workflow; record SHA and results.
+- [ ] M8: Device validation on Xclipse 940 and Adreno 650; require recompilation and gameplay evidence before changing port status.
+
+## Source import manifest
+The source tree objects are imported verbatim from the pinned direct upstream. Its `status` and `tested` fields describe upstream only; they are not our device results. This is a staging branch, not a supported release.
+
+- 01000A001171A000 — 9b7e8e9297c631341256a51092306ce05834dbc4
+- 010012101468C000 — e7749245ae1a1347eefca85297abfb8f832d13be
+- 010014C011146000 — 77ab2e4f8254e0e799719ea59679b8c6250c04e6
+- 010016100A186000 — b7180f2ebdb7e46f6d8b4cdeb478d6b23b1a6026
+- 0100199023B2E000 — 650dfd30b194f652de1b61814d375e13c3b14e96
+- 010019A01E2F2000 — 1db72309346d1882e8c413407ecc1730aa72e740
+- 01001B300B9BE000 — e3c1555e879c805c154aeab94c10966a8e3a2655
+- 01001DC025BC4000 — 8ffdc10d91225d41da458cf649d10fc583ef7c34
+- 010020D01B890000 — f02966e1f11c8dd75d641d58eea48a200297f25c
+- 0100217023F6C000 — 97e847312f9e39f9017cadbbcf3731722df7141c
+- 010021C000B6A000 — 5548002f7af696f4e332f62d7309cec2f16caa35
+- 010027400CDC6000 — 34ce786914ea9e95c1a4871c6ebe5cfff302b0a4
+- 0100276009872000 — fab6b364df78ca2b2cfc4b4454873ec6fa0329f7
+- 010029B0118E8000 — 27b1e10e8864d535b907d0733146a01778a2d977
+- 010029D00E740000 — aac6403f70a57f1fb70e8bff2c5a04ce4f8ca23c
+- 01002D4007AE0000 — c0d66c1f8559c9e70a9f00fa1a2dfba5466549c6
+- 01002DA013484000 — 836279ca7a2c680210e09cb93ff9655efcce15e3
+- 01002E7016C46000 — 5da593433b1e5a4f8635d433cb9fdeaab71451a9
+- 01002F7013224000 — 759f3d24036d29d3686d686c26706cb7f99b5992
+- 0100317013770000 — 4742a0521b92e0d886ffab1a06d00bcfa49186d0
+- 010031F019294000 — bcdc7a75e3399b32f708878944bec57d54c01d59
+- 010032E00E6E2000 — 1d34dea5894b2452b63f6c34e01a439798e1cc14
+- 010038600B27E000 — 4f742d4b47ffa0b0b1381788abb3f8b6b78f6647
+- 01003AF0200B0000 — a44eb299fbf7f7e5273dcd24e9eecfead15971ac
+- 01003E601E324000 — 6558ed2a8a19d4e74593e017c08a86cdcf6ae444
+- 01003FD01F22E000 — 9c5b29e28ff5fe1c8a2102f9a05ccba412e2fd54
+- 010042000A986000 — 8855ea283bf6241f60d2d007b5b070f4b6bb809d
+- 0100429011144000 — 7990b7a2e696c9442752e9bb7f82a7d646c6b246
+- 010044500C182000 — c6d429b629129c19ceb2fdc92b9455c5fb30b325
+- 0100453019AA8000 — 31ce33e9fa2c785a0b1a4267527323417aa44330
+- 010045C014650000 — 3e029e7018a416cc5e438a42f3babeea44bb7c5d
+- 010049900F546000 — 09809d61476a491391a51aea730ab377bbfc880d
+- 010049900F546001 — e842c25b39359c1fff8ab1f0251994e4d305975c
+- 010049900F546002 — b7e77c46de3ba7e89e8aa7f90cc6e96657e1499d
+- 0100505021440000 — 04cd9e73f835afeb181d6a32efcbbe90451a895f
+- 010056B015FE8000 — 23ca759b26d47db58830edb7f53e45019f54b384
+- 01005CA01580E000 — c4249283f7bfb5b6e5efd10ccc863416ff8f4b8e
+- 01005FF002E2A000 — 5d557d6f813b4c47da1b9b8f258de37cffe9787f
+- 01006000040C2000 — 346b9aeed3524288cb531cd9619bf92dd79e59d9
+- 010061D00DB74000 — 97430e659d821a584b5b8928fd4f28e64e7dbfc7
+- 010062B01525C000 — 380657ab579504fec1729e80d78fdc2d7020fd46
+- 010062E01FE0C000 — dae0e6ddfc867124188dd7cd2b3b31ade894b6cc
+- 0100633007D48000 — 156ad2858e25dc12551eb2b6c56b4b74ec9b4cd7
+- 010063301BD50000 — cde1f7a2590e7ca431f10abacac3d900bed8d314
+- 0100646009FBE000 — 8a3a538f93b24447c2c6432f473a9ea666738e4b
+- 010067300059A000 — bf4f95baa2b264ea656788d6fcde80f181c7f26b
+- 010069C01AB82000 — 8e5e1ad6577bf3e891d24923082a74c888eccf62
+- 01006D0017F7A000 — 4fb3bb05e6898f71d2ca86f24723ec55362df770
+- 01006FE013472000 — a6cf5f18e6c5dd6580265c262abfaddc46191704
+- 0100726014352000 — 66106b1298fb2ae19e9a88685fa2d7f70eb718a5
+- 01007300020FA000 — cae3f3404908d225f37325d5b6833bd0a129559d
+- 010076F0049A2000 — 7ee36ba6b087fac1c65038d7c928df79b2df9618
+- 01007820196A6000 — c1a4c5fd5ca6e21724792c1154c3e49714c47024
+- 01007960049A0000 — ace6d30f87ae99aa4b460d4b0bc96cba9559fc19
+- 01007A2027548000 — b7a180f275b20537ddc133a2c3133f1eb5f8942f
+- 01007A3009184000 — acad34040b6fd1ef1b4de01d4f4aec8519cbcf64
+- 01007AB012872000 — b0f71b8deab0a964343e3f403b2e7dfa1b6c68c6
+- 01007BB017812000 — b4912d62a5871cb60a7e7248c022a6733dd7df1e
+- 01007E3006DDA000 — 6091d373c1c4ae555e56072303418e079dc216e3
+- 010089C01E9CA000 — 75a67ac529fdd99bdc1989a5c9e1661eaed2fd0a
+- 01008D9022462000 — 9287619e95653fe25b5560421a82bf92ac87d109
+- 01008DD013200000 — fa991e7824e53392633a025e96d8f008647aef66
+- 01008F6008C5E000 — ec96ab4b0582e68535ef0f93190ba0709729fb46
+- 01008F701C074000 — 144173344a1afda09be7668f13c4ddbb6bcd9b38
+- 010092B0091D0000 — b70d73c35cc5a9353c18145c79eb3aff5be83a84
+- 01009320084A4000 — a8d7b406df87a03ce552733ad36122891bf030f6
+- 0100965017338000 — 263c11525841686c44e15288a743057f7c2e709d
+- 010097F018538000 — f1b08925b265c16353715718152e74c71afcbacf
+- 01009BC00C38A000 — 7b472986f9282578393c4233c5f04c39217c1a01
+- 0100A3501946E000 — c118e4b7dc294b9270768a0928c97fa09f12846b
+- 0100A7C01B792000 — 30b4de93b77332ec91acba552a371327e72af131
+- 0100AA001415E000 — 5c6e9a0696f77dfeadc11905d49a84dea66bccb9
+- 0100AA201415C000 — 0468b30431b86a4c080e30f4734e62fe43b063b6
+- 0100ABD01785C000 — b1f93bdd3004b32fe5015058fb55a5c155b30290
+- 0100ACD0163D0000 — dceacf21e1e30c0dc2c960c42ee29539f27b868c
+- 0100AE00096EA000 — 097dba847b70c5a1545fba70b699fb956092f845
+- 0100B7C00933A000 — b37406850642c7457d76c60221aac56ca0dbef28
+- 0100B8E016F76000 — e1729bff784396a0d884e179e0154dfa6b3e122d
+- 0100BB8017F24000 — 089e58c0be14636dfdc51b6ea94c064007aae607
+- 0100BC0018138000 — 5ebac4b517baf51018fcd622141e93250ad03aaa
+- 0100BC300CB48000 — 0140fc9d224bf5f36e32501e5e08ed1fb28f8b37
+- 0100BC4010896000 — cfbc5a78b38088a2901a0953aa9490d9796af42e
+- 0100C1F0051B6000 — e996360a789b3f59644f353c6a192f33e5677952
+- 0100C3601518C000 — ebe3cc45616cf33e821187cbb2b70d8a06dc7d49
+- 0100C49025D3E000 — cf98b46e753b5e78dd6f7e075f4e431e0716e142
+- 0100C510166F0000 — b8f85ea186b1b50bf33a754ba2b9c3d018332ab0
+- 0100C9C00E25C000 — 412fc000417f9643b526b9c08301da518c65aaf4
+- 0100CA9002322000 — eb7036014f9725e4380b63b96e63ce4be7155292
+- 0100CAA026246000 — 639180453498db2595d6093219a026983a096d62
+- 0100CC80140F8000 — 54ce237f0562d535eb017088ed2a2bebe4a7f9aa
+- 0100CD4012DCA000 — 919e30b6eee65900616a2cc6a202349177603fb2
+- 0100D4900E82C000 — d9f269225d1a372d0a6bedab69bff83b72dddf79
+- 0100D5B026844000 — 9995ce36dae672ff1f3ce7555fe7036c2965cefa
+- 0100D7C01F254000 — 227d701cd8b910bea48c951a83b78c5bceba2e0c
+- 0100D7F00FAAA000 — 40a13fc1c6d0c7829c4159b38b69ff892febd671
+- 0100DA801624E000 — 2d03b85e8c5cdbba1104f2a95566d87269825e58
+- 0100DBF01000A000 — 12533e192b7b41b15afde132527dcbed0d3cdacf
+- 0100E000191B4000 — 3da2f5132f52feffefa87602fb2b4fc49688c780
+- 0100E8B028B54000 — 955eb5183bd511b46a13cbb8969070f6b2db3f11
+- 0100E95004038000 — b7954cbbaa03febf12af31e21def3768afdebfad
+- 0100EB100AB42000 — 27e5dedd1fbe5562e55546862b2cb568b303bc06
+- 0100EBF00E702000 — 9274abbb39ec2fecf47e7f90dce27efc90ac0456
+- 0100EC9010258000 — 647873fccfb60a7ebd6b44f4eb4ef8b2c7dc42e0
+- 0100ECB0129BE000 — cbb1eca14e2e8a11d9584bb5cbf74518726dbdb9
+- 0100ED7012DB2000 — af2d0b9566fc73136fb211a77514f3992e64a6e5
+- 0100F28011892000 — 7e8bc1f1247469bfcc6a8fc3c3aa13958e80def8
+- 0100FDB00AA80000 — ec0e799c80211bc48fc5ab7e652705036fcff13f
+
+Existing profile Android registration additions:
+- nxnative/dm/games/010055D009F78000/android.tsv — 993eaa0bc22e9c903398adfd67ba5acb6a112dfe
+- nxnative/dm/games/01006BB00C6F0000/android.tsv — 370666d921d04f95c78ac950e7a2ac31beb57afc
+- nxnative/dm/games/01006C300E9F0000/android.tsv — ba7695eaf388656a326c6a412e639cf667a59e94
+- nxnative/dm/games/0100DCA0064A6000/android.tsv — 76240002aa6a74a3c44b0706d49e5ca59fec2e61
+
+Validation command: `python -m unittest discover tests`; APK workflow `.github/workflows/android-apk.yml` via workflow dispatch. Local checkout is unavailable (DNS restriction), so CI is the executable validation gate. No red-green cycle claimed.
