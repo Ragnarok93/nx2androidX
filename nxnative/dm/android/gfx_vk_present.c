@@ -160,11 +160,17 @@ static void rot_drop_image(void) {
     if (g_rot.mem) vkFreeMemory(V.dev, g_rot.mem, NULL);
     g_rot.view = VK_NULL_HANDLE; g_rot.img = VK_NULL_HANDLE; g_rot.mem = VK_NULL_HANDLE;
 }
-static void present_wait_idle(void) {
+static int present_wait_idle(void) {
     extern pthread_mutex_t g_vk_queue_mu;
     pthread_mutex_lock(&g_vk_queue_mu);
-    vkDeviceWaitIdle(V.dev);
+    VkResult idle=vkDeviceWaitIdle(V.dev);
     pthread_mutex_unlock(&g_vk_queue_mu);
+    if (idle!=VK_SUCCESS) {
+        g_present_failed=1;
+        VKLOG("[RED] presentation device idle failed (%d); retaining resources",idle);
+        return 0;
+    }
+    return 1;
 }
 // Source-level GPU presentation estimate, including generated outputs. The
 // existing fence owns each query pair; no query or fence is waited here.
@@ -224,6 +230,7 @@ static void adpf_publish_recent(uint64_t current) {
     }
 }
 static void swap_destroy(void) {
+    if (g_swap && !present_wait_idle()) return;
     vk_quality_recovery_fg_cancel();
     vk_quality_recovery_temporal_cancel();
     pace_reset();
@@ -236,7 +243,7 @@ static void swap_destroy(void) {
     present_time_reset();
     present_cost_reset(); // old swapchain batches cannot describe new geometry
     if (g_swap) {
-        present_wait_idle(); present_native_collect(); ov_fb_drop();
+        present_native_collect(); ov_fb_drop();
         for (uint32_t i = 0; i < g_nsimg; i++) {
             if (g_sview[i]) vkDestroyImageView(V.dev, g_sview[i], NULL);
             if (g_done_sem[i]) vkDestroySemaphore(V.dev, g_done_sem[i], NULL);
@@ -308,11 +315,13 @@ static int rot_setup(void) {
     return 1;
 }
 static int swap_make(void) {
+    if (g_present_failed) return 0;
     ANativeWindow *w = dm_front_window();
-    if (w != g_win) { swap_destroy(); g_win = w; }
+    if (w != g_win) { swap_destroy(); if (g_present_failed) return 0; g_win = w; }
     if (!w) return 0;
     int ww = ANativeWindow_getWidth(w), wh = ANativeWindow_getHeight(w);
     if (g_swap && ww > 0 && wh > 0 && ((uint32_t)ww != g_sext.width || (uint32_t)wh != g_sext.height)) swap_destroy();
+    if (g_present_failed) return 0;
     if (g_swap) return 1;
     VkAndroidSurfaceCreateInfoKHR si = {VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, NULL, 0, w};
     VkSurfaceKHR surface;
@@ -1214,8 +1223,8 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: thi
     }
     ov_theme_upload(cb, k, lay);
     if (g_ov.w != w || g_ov.h != h || g_ov.lay != lay || (g_tt[lay].ready != 1 && g_ov.cver != dm_overlay_custom_ver())) {   // (re)rasterize for this window size and layout
+        if (!present_wait_idle()) return 0;
         g_ov.cver = dm_overlay_custom_ver();   // (and, without a theme, the player's own layout: the outlines are in the static layer)
-        present_wait_idle();
         if (g_ov.view) { vkDestroyImageView(V.dev, g_ov.view, NULL); vkDestroyImage(V.dev, g_ov.img, NULL); vkFreeMemory(V.dev, g_ov.mem, NULL); vkDestroyBuffer(V.dev, g_ov.up, NULL); vkFreeMemory(V.dev, g_ov.upm, NULL); }
         g_ov.lay = lay; uint32_t sh = ov_layout_sprites(w, h); float mr[4]; ov_menu_rect((float)g_sext.width, (float)g_sext.height, mr);
         g_ov.pw = (uint32_t)(mr[2] / 2) + 1; g_ov.ph = (uint32_t)(mr[3] / 2) + 1; if (g_ov.pw > w) g_ov.pw = w;
@@ -1574,6 +1583,9 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     int external = dm_external_active();
     int ovm = external ? 0 : dm_overlay_visible(), menu = external ? -1 : dm_menu_state(), fps = dm_overlay_fps();
     int overlay = (ovm || menu >= 0 || fps) && overlay_ready(cb, k, menu) && (V.has_dynrender || ov_fb(idx));
+    // A failed overlay retirement has latched presentation failure. Do not
+    // submit a partially recorded command buffer or reuse its acquire slot.
+    if (g_present_failed) return 0;
     if (overlay) {
         barrier(cb, tgt, lay, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL); lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, tview, lay, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE};
@@ -1819,8 +1831,10 @@ static void present_drop_last(void);
 void vk_window_lost(void) {
     pthread_mutex_lock(&g_present_mu);
     swap_destroy();
-    spatial_drop_images();
-    present_native_collect();
+    if (!g_swap) {
+        spatial_drop_images();
+        present_native_collect();
+    }
     present_drop_last();
     g_win = NULL;
     pthread_mutex_unlock(&g_present_mu);
@@ -1893,8 +1907,8 @@ static int reconstruction_pressure(dm_flow_cadence cadence, uint64_t ticket) {
 static void present_window(vkimg_t *im, const int *crop, double period, uint64_t ticket, int redraw,
                            uint64_t source_ns, int docked, int flip_y, unsigned replay_flags, uint64_t lifecycle_epoch,
                            const vk_reconstruction_input *physical) {
-    if (g_spatial.live_sources) spatial_collect_sources();
     if (g_present_failed) return;
+    if (g_spatial.live_sources) spatial_collect_sources();
     if (!redraw) {
         VkFormat want = present_window_format(im->fmt);
         if (want != g_want) {

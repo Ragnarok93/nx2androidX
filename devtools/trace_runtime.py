@@ -444,6 +444,49 @@ def present_schedule_report(lines):
     }
 
 
+def native_rcas_report(lines):
+    event = re.compile(r'\bNATIVE_RCAS source=([1-9][0-9]{0,19}) path=(direct|staged) '
+                       r'w=([0-9]{1,10}) h=([0-9]{1,10}) strength=([0-9]{1,3}) '
+                       r'source_stage=([01]) alloc_attempts=([0-9]{1,10}) '
+                       r'allocations=([0-9]{1,10}) spatial_bytes=([0-9]{1,20})$')
+    records, invalid = 0, 0
+    by_ticket = defaultdict(list)
+    for line in lines:
+        if ' NATIVE_RCAS ' not in line:
+            continue
+        records += 1
+        match = event.search(line)
+        if not match:
+            invalid += 1
+            continue
+        ticket, path, *numbers = match.groups()
+        w, h, strength, stage, attempts, allocations, resident = map(int, numbers)
+        valid = (0 < w <= 0xffffffff and 0 < h <= 0xffffffff and
+                 0 < strength <= 100 and allocations <= attempts and
+                 (path != 'direct' or not stage))
+        by_ticket[int(ticket)].append((path, w, h, strength, stage, attempts, allocations, resident) if valid else None)
+        invalid += not valid
+    rows = [samples[0] for samples in by_ticket.values() if len(samples) == 1 and samples[0] is not None]
+    direct = [row for row in rows if row[0] == 'direct']
+    staged = [row for row in rows if row[0] == 'staged']
+    return {
+        'records': records, 'invalid_records': invalid,
+        'duplicate_tickets': sum(len(samples) > 1 for samples in by_ticket.values()),
+        'valid_tickets': len(rows), 'direct_tickets': len(direct), 'staged_tickets': len(staged),
+        'direct_fraction': len(direct) / len(rows) if rows else None,
+        'identity_blits_avoided': len(direct) if rows else None,
+        'logical_blit_payload_bytes_avoided': sum(4*r[1]*r[2] for r in direct) if rows else None,
+        'staged_crop_isolation_tickets': sum(r[4] for r in staged),
+        'allocation_attempts': sum(r[5] for r in rows), 'allocations': sum(r[6] for r in rows),
+        'direct_spatial_bytes': distribution([r[7] for r in direct]),
+        'staged_spatial_bytes': distribution([r[7] for r in staged]),
+        'limitations': ['Only retained successful native-size presentation RCAS submissions; not all real frames.',
+                        'Duplicate tickets excluded; clipped or missing capture records are not evidence of bypass.',
+                        'Logical identity-blit payload is not measured GPU traffic or saved physical memory.',
+                        'Spatial bytes are allocated image memory including cached images, excluding private temporal/FG allocations.'],
+    }
+
+
 def log_report(blob, head_clipped):
     tail_partial = not blob.endswith(b'\n')
     lines = blob.decode('utf-8', errors='replace').split('\n')[:-1]
@@ -543,6 +586,7 @@ def log_report(blob, head_clipped):
         'replay_sources': distribution([elapsed for elapsed, _ in replay_samples]),
         'display_counter': counter, 'display': summarize_display(outputs, replay),
         'present_schedule': present_schedule_report(lines),
+        'native_rcas': native_rcas_report(lines),
         'logged_long_frames': {
             'whole_ms': distribution([row[0] for row in long_frames]),
             'submit_present_ms': distribution([row[1] for row in long_frames]),

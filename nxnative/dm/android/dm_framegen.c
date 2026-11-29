@@ -27,6 +27,10 @@
 #endif
 
 static _Atomic int g_on = -1, g_mult = 2, g_target, g_flow = 75, g_state, g_reprobe;   // g_state: 0 off, 1 generating, 2 on and not generating, -1 unavailable
+#ifdef NX_LSFG
+// A failed retirement proof cannot be reset by a shader import or flow change.
+static _Atomic int g_retirement_failed;
+#endif
 static char g_reason[256] = "off";
 static _Thread_local dm_fg_decision fg_decision;
 dm_fg_decision dm_fg_last_decision(void) { return fg_decision; }
@@ -62,7 +66,7 @@ void dm_fg_set(int on, int multiplier, int target_rate, int flow_pct) {
 int dm_fg_wants_input(void) {
 #ifdef NX_LSFG
     settings_init();
-    return atomic_load(&g_on) > 0 &&
+    return !atomic_load(&g_retirement_failed) && atomic_load(&g_on) > 0 &&
            (atomic_load(&g_state) >= 0 || atomic_load(&g_reprobe));
 #else
     return 0;
@@ -165,7 +169,7 @@ static struct {
 // Present-owner query only. Idle cold retry waits do not own a running
 // build; restoration/reduction remains a safety operation, not a probe.
 int dm_fg_quality_busy(void) {
-    return F.upward_measure.running||F.graph.phase!=LSFG_GRAPH_EMPTY||
+    return atomic_load(&g_retirement_failed)||F.upward_measure.running||F.graph.phase!=LSFG_GRAPH_EMPTY||
         F.cold.phase==FG_COLD_DRAIN||F.cold.phase==FG_COLD_BUILD;
 }
 static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
@@ -243,7 +247,7 @@ void dm_fg_prepare_workload(uint64_t key,uint64_t ns,int blocked) {
     // This source clock is required for fixed and manual modes too. Never
     // sample the time the worker happens to reach the generation stage.
     F.source_ns=ns;
-    if(!fg_live_enabled()) {
+    if(atomic_load(&g_retirement_failed)||!fg_live_enabled()) {
         vk_quality_recovery_fg_cancel();
         return;
     }
@@ -411,6 +415,10 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     int live=fg_live_enabled();
     dm_fg_governor_report *report=&fg_decision.governor;
     *report=(dm_fg_governor_report){.status="fixed Auto",.workload=workload,.live=live};
+    if (atomic_load(&g_retirement_failed)) {
+        report->status="GPU retirement unproven; restart required";report->live=0;
+        return;
+    }
     // Capture automatically runs the non-mutating shadow policy, not live
     // transitions. No second debug switch or verbose log mode is needed.
     if (!live && (!enabled || !atoi(enabled)) && !vk_pass_dump_user_active()) return;
@@ -549,17 +557,27 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     }
 }
 
-static void teardown(void) {
+static int teardown(void) {
+    if (atomic_load(&g_retirement_failed)) return 0;
     fg_timing_invalidate();
     lsfg_graph_measure_drain(&F.upward_measure);
     lsfg_graph_job_drain(&F.cold_job);
+    if (F.chain || F.out[0]) {
+        pthread_mutex_lock(V.qmu); VkResult idle=vk.vkQueueWaitIdle(V.q); pthread_mutex_unlock(V.qmu);
+        if (idle!=VK_SUCCESS) {
+            // Do not turn an unsuccessful wait into proof of retirement.
+            // Preserve every allocation and suppress further FG GPU work.
+            atomic_store(&g_retirement_failed,1);
+            unavailable("%s", "GPU retirement unproven; restart required");
+            VRED("frame generation: queue idle failed (%d); retaining graph",idle);
+            return 0;
+        }
+        for (unsigned i=0;i<NFG;i++) if (F.fr[i].pending) vk_fg_fence_retired(F.fr[i].fence);
+    }
     F.active_published_ns=0;
     memset(&F.cold,0,sizeof F.cold);
     F.cold_init=0;
-    if (!F.chain && !F.out[0]) return;
-    pthread_mutex_lock(V.qmu); VkResult idle=vk.vkQueueWaitIdle(V.q); pthread_mutex_unlock(V.qmu);
-    if (idle==VK_SUCCESS)
-        for (unsigned i=0;i<NFG;i++) if (F.fr[i].pending) vk_fg_fence_retired(F.fr[i].fence);
+    if (!F.chain && !F.out[0]) return 1;
     lsfg_graph_owner_clear_idle(&F.graph); // private GPU users and shared outputs retired
     lsfg_chain_free(F.chain); F.chain = NULL;
     F.auto_applied=0;
@@ -572,6 +590,7 @@ static void teardown(void) {
         F.out_mem[i] = VK_NULL_HANDLE;
     }
     lsfg_pacer_reset(&F.pacer); F.count = 0; F.warm_streak = 0; F.out_period = 0; F.longer_since = 0;
+    return 1;
 }
 
 // A generated frame's own image (the present blits it into the swapchain as it blits the game's)
@@ -598,7 +617,7 @@ static int out_new(VkExtent2D e, int i, VkImageView *view) {
 }
 
 static int rebuild(VkExtent2D e, int flow) {
-    teardown();
+    if (!teardown()) return 0;
     VkImage imgs[LSFG_MAX_GENERATIONS];
     for (int i = 0; i < LSFG_MAX_GENERATIONS; i++) { if (!out_new(e, i, &F.out_view[i])) { teardown(); return 0; } imgs[i] = F.out[i]; }
     double t0 = mono_s();
@@ -798,6 +817,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     fg_decision=(dm_fg_decision){.period_ms=period*1000.0};
     int on = atomic_load(&g_on) > 0, mult = atomic_load(&g_mult), target = atomic_load(&g_target), flow = atomic_load(&g_flow);
     fg_decision.requested_flow=flow;
+    if (atomic_load(&g_retirement_failed)) return fg_skip("GPU retirement unproven; restart required");
     uint64_t graph_ticket=++F.graph_ticket;
     if (source_reset & DM_RECON_SOURCE_PAUSE) {
         // Do this even if a cold transition or allocation retry defers work.
@@ -807,20 +827,24 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     }
     fg_collect_retired();
     if(F.requested_flow!=flow){
-        if (F.cold.phase) teardown();
+        if (F.cold.phase && !teardown()) return fg_skip("GPU retirement unproven; restart required");
         fg_timing_invalidate();F.auto_applied=0;F.requested_flow=flow;
     }
     if (flow>0 || !fg_live_enabled()) { F.auto_applied=0; fg_cancel_request(); }
     if (!on) {
         F.rebuild_retry_at = F.command_retry_at = 0;
-        if (F.chain || F.cold.phase || F.out[0]) { teardown(); VLOG("frame generation off"); }
+        if (F.chain || F.cold.phase || F.out[0]) {
+            if (!teardown()) return fg_skip("GPU retirement unproven; restart required");
+            VLOG("frame generation off");
+        }
         if (F.state >= 0) { atomic_store(&g_state, 0); reason("%s", "off"); }
         return fg_skip("disabled");
     }
     // Unlocked source has no fixed cadence; do not invent an LSFG hold or
     // let generated images impose a hidden rate limit. Resume on fixed mode.
     if (period == 0 && dm_perf_rate_fps() == 0) {
-        if (F.chain || F.cold.phase || F.out[0]) teardown();
+        if ((F.chain || F.cold.phase || F.out[0]) && !teardown())
+            return fg_skip("GPU retirement unproven; restart required");
         atomic_store(&g_state, 2);
         reason("%s", "uncapped source rate; select a fixed FPS mode for frame generation");
         return fg_skip("uncapped source");
@@ -867,7 +891,10 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     VkExtent2D e = {(uint32_t)cw, (uint32_t)ch};
     flow=dm_fg_effective_flow(flow,e.width,e.height);
     if (F.cold.phase && (!fg_live_enabled() || F.ext.width!=e.width || F.ext.height!=e.height)) {
-        teardown();
+        if (!teardown()) {
+            *out_period=0;
+            return fg_skip("GPU retirement unproven; restart required");
+        }
         *out_period=want;
     }
     if(F.cold.phase&&(source_reset||encoding!=F.encoding||F.timing_period!=period||
@@ -895,6 +922,10 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         if (tnow < F.rebuild_retry_at && e.width == F.failed_extent.width &&
             e.height == F.failed_extent.height && flow == F.failed_flow) return fg_skip("allocation retry cooldown");
         if (!rebuild(e, flow)) {
+            if (atomic_load(&g_retirement_failed)) {
+                *out_period=0;
+                return fg_skip("GPU retirement unproven; restart required");
+            }
             F.failed_extent = e; F.failed_flow = flow;
             F.rebuild_retry_at = tnow + 2.0;
             atomic_store(&g_state, 2);

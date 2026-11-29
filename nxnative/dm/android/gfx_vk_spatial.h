@@ -1201,8 +1201,14 @@ select_backend:;
         }
 #endif
     }
-    if (native_direct && ticket % 120 == 0 && vk_pass_dump_user_active())
-        VKLOG("[upscale] native RCAS direct source=%llu %ux%u", (unsigned long long)ticket, w, h);
+    if (native_grid && post && !flow && vk_pass_dump_user_active()) {
+        uint64_t bytes = 0;
+        for (unsigned i=0;i<SP_IMAGE_COUNT;++i) bytes += g_spatial.image[i].bytes;
+        VKLOG("[perf] NATIVE_RCAS source=%llu path=%s w=%u h=%u strength=%u source_stage=%d alloc_attempts=%u allocations=%u spatial_bytes=%llu",
+              (unsigned long long)ticket, native_direct ? "direct" : "staged", w, h,
+              (unsigned)(sharpness * 100.0f + 0.5f), stage_needed,
+              g_spatial.report_alloc_attempts, g_spatial.report_allocations, (unsigned long long)bytes);
+    }
     if (stage_needed) stage->last_use = fence;
     if (rcas || (post && !direct_post)) intermediate->last_use = fence;
     output->last_use = fence;
