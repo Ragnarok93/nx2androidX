@@ -558,6 +558,22 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     res = context.BitwiseNot(res);
                 }
             }
+            else if (fpType == Instruction.FP32 && (cond & FComp.Nan) != 0 && (cond & ~FComp.Nan) != FComp.Eq)
+            {
+                // Unordered comparisons other than EQU are the negation of an ordered
+                // comparison, including when either operand is NaN. Keep FP64 unchanged
+                // until its separate hardware and soft-double regressions are available.
+                Instruction negatedOrdered = (cond & ~FComp.Nan) switch
+                {
+                    FComp.Lt => Instruction.CompareGreaterOrEqual,
+                    FComp.Le => Instruction.CompareGreater,
+                    FComp.Gt => Instruction.CompareLessOrEqual,
+                    FComp.Ne => Instruction.CompareEqual,
+                    FComp.Ge => Instruction.CompareLess,
+                    _ => throw new ArgumentException($"Unexpected condition \"{cond}\"."),
+                };
+                res = context.BitwiseNot(context.Add(negatedOrdered | fpType, Local(), srcA, srcB));
+            }
             else
             {
                 Instruction inst = (cond & ~FComp.Nan) switch

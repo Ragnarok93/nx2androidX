@@ -120,6 +120,19 @@ class MaxwellComparison(unittest.TestCase):
                         self.assertEqual(resources['notes'], [])
                         subprocess.run([validator, '--target-env', 'vulkan1.3', path],
                                        check=True, timeout=30)
+                        # The negated ordered comparisons require no OpIsNan.
+                        # EQU is deliberately excluded: it still needs NaN checks.
+                        if cond in (9, 11, 12, 13, 14):
+                            raw = path.read_bytes()
+                            words = struct.unpack(f'<{len(raw) // 4}I', raw)
+                            cursor, opcodes = 5, []
+                            while cursor < len(words):
+                                count, opcode = words[cursor] >> 16, words[cursor] & 0xffff
+                                self.assertGreater(count, 0)
+                                opcodes.append(opcode)
+                                cursor += count
+                            self.assertEqual(cursor, len(words))
+                            self.assertNotIn(156, opcodes)  # OpIsNan
                         result = subprocess.run([exe, path], input=stdin, capture_output=True,
                                                 check=True, timeout=60)
                         self.assertNotIn(b'Validation Error', result.stderr + result.stdout)
