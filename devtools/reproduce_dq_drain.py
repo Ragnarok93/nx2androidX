@@ -26,12 +26,22 @@ PREFIX = r'''
 typedef void *VkCommandBuffer;
 enum { OP_WRAP, FIRST, SECOND };
 #define die(msg) do { fprintf(stderr, "%s\n", msg); abort(); } while (0)
-#define VKLOG(...) fprintf(stderr, __VA_ARGS__), fputc('\n', stderr)
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static int entered[3], released[3], waiting[3], timeouts[3];
 static _Atomic int done[3];
 static _Thread_local int waiter, producer;
+static int timeout_logged[3];
+static void observed_log(const char *format) {
+    if (!strstr(format, "two-stage replay drain timeout:")) return;
+    assert(waiter > 0 && waiter < 3);
+    pthread_mutex_lock(&gate);
+    timeout_logged[waiter]++;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&gate);
+}
+#define FIRST_ARG(first, ...) first
+#define VKLOG(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); observed_log(FIRST_ARG(__VA_ARGS__, 0)); } while (0)
 static int producer_yielded, producer_reserved, producer_release;
 static _Atomic int producer_done;
 static int observed_yield(void) {
@@ -183,7 +193,11 @@ int main(int argc, char **argv) {
     assert(pthread_create(&a, NULL, drain_thread, (void *)(intptr_t)1) == 0);
     until(&waiting[1], 1);
     if (timeout) {
-        until(&timeouts[1], 1);
+        // The condvar wrapper observes ETIMEDOUT *before* the production
+        // waiter samples g_rd. Keep the recorder blocked until that actual
+        // diagnostic has been emitted, or it can legally report "already retired".
+        until(&timeout_logged[1], 1);
+        assert(timeouts[1] == 1);
         assert(atomic_load(&g_rd) < atomic_load(&g_pub));
         release_record(FIRST);
         assert(pthread_join(a, NULL) == 0);
