@@ -708,6 +708,8 @@ class Port:
             # Include managed assemblies and dependencies, not only apphost.
             extractor = nsp.fingerprint(('files', sorted(p for p in nx.parent.rglob('*') if p.is_file())))
             key = programs.cache_identity(selection, digests[base], digests.get(update), extractor, merged=merged)
+            if product:
+                self.collection_source_key = collection.source_set_key(self.app, version, digests[base], digests.get(update), extractor, merged=merged)
         except (OSError, ValueError) as e:
             raise BuildError(f'cannot establish program extraction identity: {e}') from e
         self.program_selection, self.program_key = selection, key
@@ -2152,7 +2154,9 @@ class Port:
                              pack_base=str(dst) if self.o.app else '.',   # all standalone packs are relocatable: native env_file resolves relative paths against the chosen data root
                              progress=lambda what: PROG.set(step=f'linking {what}'), require_links=self.o.self_contained,
                              program_identity=(dict(application_id=f'{self.app:016X}', program_id=self.g.id,
-                                                    source=self.program_selection.source, extraction_key=self.program_key)
+                                                    source=self.program_selection.source, extraction_key=self.program_key,
+                                                    **({'source_set_key': self.collection_source_key}
+                                                       if getattr(self.o, 'collection_product', False) else {}))
                                                if getattr(self, 'program_selection', None) else None))
         self.data_path = dst; self.result['data'] = str(dst)
         if retry_split:

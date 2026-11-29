@@ -19,10 +19,10 @@ def snapshot():
 
 def product(pid, source):
     return dict(title_id=f'{pid:016X}', version=f'v{VERSION}',
-                player_api_revision=6, host='host/libdmplay.so',
+                player_api_revision=6, host='host/libdmplay.so', package=f'org.nx2a.t{APP:016x}',
                 profile_h='a' * 64, program_identity=dict(
                     application_id=f'{APP:016X}', program_id=f'{pid:016X}',
-                    source=source, extraction_key=f'{pid:064x}'))
+                    source=source, extraction_key=f'{pid:064x}', source_set_key='b' * 64))
 
 
 class CollectionContract(unittest.TestCase):
@@ -66,6 +66,40 @@ class CollectionContract(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 wrong = dict(child, program_identity=dict(child['program_identity'], **{field: bad}))
                 collection.manifest(plan, {APP: parent, PID: wrong}, 6)
+
+
+    def test_collection_cannot_mix_same_version_products_from_different_sources(self):
+        plan = collection.plan(snapshot(), APP, VERSION, [f'1={PID:016X}'])
+        parent, child = product(APP, 'patched'), product(PID, 'base-only')
+        mixed = dict(child, program_identity=dict(child['program_identity'], source_set_key='c' * 64))
+        with self.assertRaisesRegex(ValueError, 'source set'):
+            collection.manifest(plan, {APP: parent, PID: mixed}, 6)
+        missing = dict(child, program_identity=dict(child['program_identity']))
+        missing['program_identity'].pop('source_set_key')
+        with self.assertRaisesRegex(ValueError, 'source set'):
+            collection.manifest(plan, {APP: parent, PID: missing}, 6)
+        with self.assertRaises(ValueError):
+            collection.manifest(plan, {APP: parent, PID: dict(child, package=f'org.nx2a.t{PID:016x}')}, 6)
+        self.assertEqual(collection.manifest(plan, {APP: parent, PID: child}, 6)['source_set_key'], 'b' * 64)
+
+
+    def test_source_set_key_binds_exact_roles_bytes_and_version(self):
+        base, update, extractor = 'a' * 64, 'b' * 64, 'c' * 64
+        key = collection.source_set_key(APP, VERSION, base, update, extractor)
+        self.assertEqual(len(key), 64)
+        self.assertEqual(key, collection.source_set_key(APP, VERSION, base.upper(), update, extractor))
+        variants = [collection.source_set_key(APP, VERSION, update, base, extractor),
+                    collection.source_set_key(APP, VERSION, base, 'd' * 64, extractor),
+                    collection.source_set_key(APP, VERSION, base, update, 'd' * 64),
+                    collection.source_set_key(APP, 65536, base, update, extractor),
+                    collection.source_set_key(APP, VERSION, base, None, extractor, merged=True)]
+        self.assertEqual(len(set([key] + variants)), 6)
+        for args, merged in (((APP, VERSION, base, None, extractor), False),
+                             ((APP, VERSION, base, update, extractor), True),
+                             ((APP, 0, base, update, extractor), False),
+                             ((APP, VERSION, 'bad', update, extractor), False)):
+            with self.subTest(args=args, merged=merged), self.assertRaises(ValueError):
+                collection.source_set_key(*args, merged=merged)
 
 
 if __name__ == '__main__':

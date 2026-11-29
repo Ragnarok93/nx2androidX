@@ -4,6 +4,8 @@ Inputs must come from verified CNMT discovery and completed program builds.
 A manifest validates metadata identity, not the bytes of the staged products.
 """
 from dataclasses import dataclass
+import hashlib
+import json
 import re
 
 
@@ -54,6 +56,24 @@ def plan(inventory, application, version, declarations):
     return Plan(application, version, tuple(programs))
 
 
+def source_set_key(application, version, base_digest, update_digest, extractor_digest, *, merged=False):
+    """Common base/update provenance, independent of the selected program."""
+    if not 0 < application <= 0xffffffffffffffff or application & 0xfff:
+        raise ValueError('invalid collection application ID')
+    if not 0 <= version <= 0xffffffff:
+        raise ValueError('invalid collection version')
+    if (merged or version == 0) != (update_digest is None):
+        raise ValueError('invalid collection source roles')
+    def checked(digest):
+        if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-fA-F]{64}', digest):
+            raise ValueError('invalid collection source digest')
+        return digest.lower()
+    fields = ['collection-source-v1', application, version, 'merged' if merged else 'separate',
+              checked(base_digest), checked(update_digest) if update_digest is not None else None,
+              checked(extractor_digest)]
+    return hashlib.sha256(json.dumps(fields, separators=(',', ':')).encode('ascii')).hexdigest()
+
+
 def manifest(plan, products, player_api_revision):
     """Require one completed player-ABI data manifest for every planned program.
 
@@ -67,17 +87,24 @@ def manifest(plan, products, player_api_revision):
     application = f'{plan.application:016X}'
     version = f'v{plan.version}'
     entries, keys = [], set()
+    common_source = None
     for p in plan.programs:
         pid = f'{p.program:016X}'
         product = products[p.program]
         identity = product.get('program_identity') if isinstance(product, dict) else None
         if (not isinstance(identity, dict) or product.get('title_id') != pid or
                 product.get('version') != version or product.get('romfs_at') or
+                product.get('package') != f'org.nx2a.t{plan.application:016x}' or
                 product.get('host') != 'host/libdmplay.so' or
                 product.get('player_api_revision') != player_api_revision or
                 identity.get('application_id') != application or identity.get('program_id') != pid or
                 identity.get('source') != p.source):
             raise ValueError(f'{pid}: incompatible collection product identity or runtime')
+        source = identity.get('source_set_key')
+        if (not isinstance(source, str) or not re.fullmatch(r'[0-9a-f]{64}', source) or
+                (common_source is not None and source != common_source)):
+            raise ValueError(f'{pid}: missing or mismatched collection source set')
+        common_source = source
         key, profile = identity.get('extraction_key'), product.get('profile_h')
         if any(not isinstance(d, str) or not re.fullmatch(r'[0-9a-f]{64}', d) for d in (key, profile)) or key in keys:
             raise ValueError(f'{pid}: missing or duplicate collection product fingerprint')
@@ -86,4 +113,4 @@ def manifest(plan, products, player_api_revision):
                             host=p.root + '/host/libdmplay.so', data_manifest=p.root + '/nx2a-data.json',
                             extraction_key=key, profile_h=profile))
     return dict(schema=1, application_id=application, version=version, entry_program=0,
-                player_api_revision=player_api_revision, save_root='save', programs=entries)
+                player_api_revision=player_api_revision, save_root='save', source_set_key=common_source, programs=entries)
