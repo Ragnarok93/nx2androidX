@@ -1,6 +1,9 @@
 // Bootstrap: after loading the modules, initialize the SDK runtime in the real order of nn::init::Start (sdk+0x2b0470) in the SDK, then enter nnMain.
 #include "dm.h"
 #include "front.h"
+#ifdef DM_ANDROID
+#include "gfx_vk_runtime_identity.h"
+#endif
 #include <stdatomic.h>
 #include <sys/resource.h>
 #include <sys/sysctl.h>
@@ -95,7 +98,17 @@ static void host_preload(int argc, char **argv) {
     { const char *e = getenv("DM_GAME_ARGS_ADD");   // (env.txt on Android) more arguments after the profile's, split at spaces: an engine's settings tried without a new port
       if (e && *e) { char *s = strdup(e); for (char *t = strtok(s, " "); t && g_argc < 63; t = strtok(NULL, " ")) g_argv[g_argc++] = t; LOG("game arguments added by DM_GAME_ARGS_ADD: %s", e); } }
     if (!n) { static const char *def[] = DM_GAME_MODULES; for (int k = 0; k < DM_GAME_NMOD && n < MAX_MOD; k++) names[n++] = def[k]; }   // default module list from the game profile's modules (Mario: main sdk)
+#ifdef DM_ANDROID
+    char runtime_id[DM_RUNTIME_ID_CAP];
+    dm_runtime_build_id(runtime_id);
+    LOG("[identity] runtime_git_commit=%s runtime_elf_build_id=%s",
+        DM_RUNTIME_SOURCE_COMMIT, runtime_id);
+#endif
     load_modules(argv[1], names, n);
+#ifdef DM_ANDROID
+    const char *guest_id = dm_main_build();
+    LOG("[identity] guest_main_build_id=%s", *guest_id ? guest_id : "unavailable");
+#endif
     dm_sdk_major();   // logs the SDK version, which SDK-dependent behaviour follows (loader.c)
     uint64_t ta = now_ns();
     probe_install();   // DM_PROBE probes (for diagnostics)

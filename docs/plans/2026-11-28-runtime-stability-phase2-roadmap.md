@@ -64,9 +64,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Logs-only, mixed archives, clipped and incomplete lines, colliding tickets and old TSV fixtures.
 - Acceptance: Archive analyzed without fabricated source cadence, exact build attribution or cross-session joins.
 - Risk: Rotation and retained startup can masquerade as independent launches.
-- Implementation SHA: commit introducing the M0.1 analyzer (see journal). Validation: focused host 7/7 and primary ZIP replay passed. Native CI pending for integration. No device execution needed for the analyzer.
+- Implementation SHA: `fb3edbd2556d81532b7050e4f6bcb316302cbd02`. Validation: focused host 7/7 and primary ZIP replay passed. Native CI pending for integration. No device execution needed for the analyzer.
 
-### [~] M0.2 — Identify loaded runtime, guest, driver and shader compatibility
+### [?] M0.2 — Identify loaded runtime, guest, driver and shader compatibility
 
 - Source: gfx_vk_capture_session.inc, gfx_vk_runtime_identity.c, front_android.c, loader.c, DiagnosticArchive.java.
 - Dependencies: M0.1.
@@ -74,9 +74,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Identity helper and archive tests, older packs and unknown fields.
 - Acceptance: Startup and every archive contain field-level identity or explicit unknown; compare loaded ELF ID to signed artifact.
 - Risk: A builder revision and game runtime revision can differ.
-- Phase II implementation SHA pending. Validation: host, native CI and hardware pending. Existing ELF note and TSV identity helpers identified.
+- Phase II implementation SHA: commit introducing the startup identity records (see journal). Validation: focused ELF 2/2, DMSV 20/20, trace 7/7, TSV 1/1. Native CI and device/archive identity comparison pending.
 
-### [ ] M0.3 — Retain crash-adjacent evidence when normal export never runs
+### [~] M0.3 — Retain crash-adjacent evidence when normal export never runs
 
 - Source: gfx_vk_capture_session.inc:capture_scale_replay, gfx_vk_dq.c, gfx_vk_present.c, hle_nvn.c.
 - Dependencies: M0.2.

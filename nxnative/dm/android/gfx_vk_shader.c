@@ -51,7 +51,7 @@ void vk_shaders_open(const char *path) {
         raw += e->spv_size ? e->spv_size : e->spv_len; stored += e->spv_len; nz += e->spv_size != 0; }
     if (bad) { VKLOG("[RED] %s: invalid shader index (%u bad records, %u shaders, %llu bytes): nothing will be drawn", path, bad, n, (unsigned long long)sz); munmap((void *)b, (size_t)sz); return; }
     g_bundle = b; g_nent = n; g_ent = t;
-    VKLOG("shader bundle %s: version %u, %u shaders (%u zstd-compressed), %.1f MB; SPIR-V %.1f MB stored, %.1f MB decompressed", path, ver, n, nz, sz / 1048576.0, stored / 1048576.0, raw / 1048576.0);
+    VKLOG("shader bundle %s: version %u, %u shaders (%u zstd-compressed), %.1f MB; SPIR-V %.1f MB stored, %.1f MB decompressed; shader_compatibility_version=dmsv-%u", path, ver, n, nz, sz / 1048576.0, stored / 1048576.0, raw / 1048576.0, ver);
 }
 static void bundle_open_once(void) {
     const char *p = getenv("DM_VK_SHADERS"); char buf[1024];

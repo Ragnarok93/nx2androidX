@@ -2,9 +2,6 @@
 #include "gfx_vk_capture_scale.h"
 #include "spatial_upscaler.h"
 
-#ifndef DM_RUNTIME_SOURCE_COMMIT
-#define DM_RUNTIME_SOURCE_COMMIT "unavailable"
-#endif
 #ifndef VK_CAPTURE_DRIVER_ID
 #define VK_CAPTURE_DRIVER_ID (-1)
 #define VK_CAPTURE_DRIVER_VERSION 0u

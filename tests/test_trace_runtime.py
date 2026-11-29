@@ -56,6 +56,10 @@ class RuntimeTrace(unittest.TestCase):
                 "[dm] CRASH sig=11 addr=0x9c pc=main+0x142a0e0 lr=main+0x14864b4 sp=0x99 thread 0x4dd3 'game'\n"
             ))
             archive.writestr('logs/log.prev.txt.startup.txt',
+                             '[dm] [identity] runtime_git_commit=' + 'a' * 40 +
+                             ' runtime_elf_build_id=1122334455667788\n'
+                             '[dm] [identity] guest_main_build_id=aa113355bb224466\n'
+                             '[dm] [vk] shader_compatibility_version=dmsv-2\n'
                              '[dm] [vk] [driver] selected Vulkan device: sample driver\n'
                              '[dm] [vk] [perf] REPLAY_CPU source=44 elapsed_ns=50000')
             archive.writestr('logs/log.txt',
@@ -65,6 +69,13 @@ class RuntimeTrace(unittest.TestCase):
         self.assertTrue(crash['head_clipped'])
         self.assertTrue(startup['tail_partial_line'])
         self.assertEqual(startup['replay_sources']['count'], 0)
+        self.assertEqual(crash['same_run_startup_member'], startup['member'])
+        self.assertEqual(crash['startup_identity']['runtime Git SHA'], 'a' * 40)
+        self.assertEqual(crash['startup_identity']['runtime ELF build ID'], '1122334455667788')
+        self.assertEqual(crash['startup_identity']['guest executable identity'], 'aa113355bb224466')
+        self.assertEqual(crash['startup_identity']['shader compatibility version'], 'dmsv-2')
+        self.assertEqual(crash['startup_identity']['Vulkan driver'], 'sample driver')
+        self.assertNotIn('startup_identity', active)
         self.assertEqual(crash['last_logged_replay_source'], 44)
         self.assertEqual(crash['crash']['host_tid'], '0x4dd3')
         self.assertEqual(crash['display_counter']['resyncs'], 18)

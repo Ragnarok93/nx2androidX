@@ -277,14 +277,24 @@ def archive_report(archive):
         result.append({'member': member.filename, **report(archive.read(member))})
 
     names = {member.filename for member in logs}
+    log_entries = {}
     for member in logs:
         if member.file_size > TRACE_LIMIT:
             raise ValueError('oversized diagnostic log')
         startup = member.filename + '.startup.txt'
         head_clipped = startup in names or (
             not member.filename.endswith('.startup.txt') and member.file_size == LOG_TAIL_BYTES)
-        result.append({'member': member.filename, 'kind': 'log',
-                       **log_report(archive.read(member), head_clipped, bool(tables))})
+        entry = {'member': member.filename, 'kind': 'log',
+                 **log_report(archive.read(member), head_clipped, bool(tables))}
+        log_entries[member.filename] = entry
+        result.append(entry)
+    for name, entry in log_entries.items():
+        startup = log_entries.get(name + '.startup.txt')
+        if startup:
+            # DiagnosticArchive exports these from the same open file. Use
+            # startup evidence without merging ticketed event streams.
+            entry['same_run_startup_member'] = startup['member']
+            entry['startup_identity'] = startup['identity']
     if not result:
         raise ValueError('no scaling_frames.tsv or recognized runtime logs')
     return result

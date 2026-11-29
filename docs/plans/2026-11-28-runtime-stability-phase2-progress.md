@@ -101,3 +101,59 @@
   `front_android.c:host_start_common`, `gfx_vk_core.c`, `loader.c`, and
   `gfx_vk_capture_session.inc`, then run `test_vk_runtime_identity.py`
   and `test_standalone_diagnostics.py` through unittest discovery.
+
+## 2026-11-28 18:10 CST — M0.2 identity boundaries
+
+- M0.1 pushed as `fb3edbd2556d81532b7050e4f6bcb316302cbd02` and
+  tracked origin was clean. Actions 46204926562 is in progress for that
+  exact commit. The 73db68d baseline Actions run 46200684292 succeeded.
+- Host retry `ASAN_OPTIONS=detect_leaks=0 ../phase2-venv/bin/python -m unittest discover tests`:
+  933 run, 20 skipped, 4 errors, all `FileNotFoundError: 'javac'`.
+  Python dependencies are now installed locally. Native CI and leak checks
+  remain separate gates.
+- `build.py:compile_one` passes the runtime source SHA only to
+  `gfx_vk_exec.c`. `capture_scale_write` writes the SHA and mapped ELF
+  build ID only after a successful frame-table export. `host_preload`
+  owns module loading, with the guest's NSO build-ID prefix available
+  immediately after `load_modules`. Shader compatibility evidence belongs
+  at `vk_shaders_open` after index validation. The selected Vulkan driver's
+  ID, version, UUID and properties log already belongs to `vk_init`.
+- Next: emit identity at these existing startup/load boundaries. Keep the
+  DMSV version separate from translator identity and legacy-pack
+  compatibility. Preserve normal capture headers and use the existing log
+  retention path so crash exports can recover startup data independently
+  of a completed frame table.
+
+## 2026-11-28 18:12 CST — M0.2 startup identity implementation
+
+- Parent `fb3edbd2556d81532b7050e4f6bcb316302cbd02`. Resulting SHA is
+  this entry's Git commit. `build.py:compile_one` stamps Android host
+  bootstrap with the existing source identity. `host_preload` logs
+  the runtime Git/ELF before module loading and the loaded main module's
+  NSO ID prefix afterward. `vk_shaders_open` reports the accepted DMSV
+  version after the existing index validation. Driver physical-device
+  provenance remains in the existing `vk_init` log. The logic does not
+  change bundle layout, runtime update rules, or recreation of pipelines.
+- `trace_runtime.py:archive_report` now records the matching startup
+  member's identity as a separate field for clipped runs. The archive
+  producer creates that startup prefix from the same open log file.
+  Older rotated sessions still cannot contribute any identity to the
+  crash, and the actual regression ZIP still lacks exact runtime SHA/ELF.
+  The DMSV version measures container compatibility. It does not identify
+  a translator revision or prove shader semantics.
+- Focused `python3 -m unittest discover -s tests -p test_vk_runtime_identity.py -v`
+  passed 2/2. In scratch venv, `python -m unittest discover -s tests -p test_dmsv.py -v`
+  passed 20/20. `python3 -m unittest discover -s tests -p test_trace_runtime.py -v`
+  passed 7/7, capture-column unittest passed 1/1, supplied archive replay
+  exited zero, `python3 -m py_compile nxnative/dm/android/build.py` and
+  `git diff --check` passed. Standalone diagnostics discovery ran one
+  passing case and skipped Java archive validation because javac is
+  absent. `apt-get download openjdk-21-jdk-headless` exited 100 with
+  `Unable to locate package`.
+- M0.2 remains implemented with validation pending. Native signed APK,
+  live archive identity, runtime artifact comparison and pre-initialization
+  failures remain open. A launch that fails before a component is selected
+  cannot supply its identity. Next M0.3: begin with `gfx_vk_dq.c` drain
+  targets, `gfx_vk_present.c` source and output states, and `DiagnosticArchive.java`
+  rotation policy. Design bounded asynchronous crash snapshots and test
+  torn records before adding a publication path.

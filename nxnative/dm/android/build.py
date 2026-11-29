@@ -109,7 +109,7 @@ for sh in backend_shaders:
 def srcs(*globs): return [p for g in globs for p in sorted(DM.glob(g))]
 HOST = [p for p in srcs('host/*.c') if p.name not in ('hle_movie_avc.c',)]   # VideoToolbox: dm/android/movie_avc.c instead
 GFX = srcs('gfx/*.c', 'gfx/nvn/*.c', 'gfx/tex/*.c')
-PORT = [p for p in srcs('android/compat/*.c', 'android/*.c') if not (p.name == 'gfx_null.c' and a.gfx != 'null') and not (p.name.startswith('gfx_vk') and a.gfx != 'vk') and p.name not in ('jni_android.c', 'dm_framegen.c', 'vka_shim.c', 'front_android.c', 'front_player.c')]   # common Android code; the standalone APK and in-app player have different front ends
+PORT = [p for p in srcs('android/compat/*.c', 'android/*.c') if not (p.name == 'gfx_null.c' and a.gfx != 'null') and not (p.name.startswith('gfx_vk') and p.name != 'gfx_vk_runtime_identity.c' and a.gfx != 'vk') and p.name not in ('jni_android.c', 'dm_framegen.c', 'vka_shim.c', 'front_android.c', 'front_player.c')]   # common Android code; the standalone APK and in-app player have different front ends
 ASM = srcs('host/entry.S', 'gfx/nvn/nvn_entry.S', 'gfx/nvn/nvn_thunks.S')
 VPX = srcs('third_party/libvpx/**/*.c')
 ZSTD = srcs('third_party/zstd/zstddeclib.c')   # zstd's decompressor: the shader bundle's SPIR-V (gfx_vk_shader.c bundle_spv)
@@ -168,7 +168,7 @@ def compile_one(s):
         src = gen / (s.stem + '.elf.S')
         refresh_generated(src, [sys.executable, str(DM / 'android/tools/darwin2elf.py'), str(s)])
     flags = VPX_FLAGS if 'third_party/libvpx' in str(rel).replace(os.sep, '/') else ZSTD_FLAGS if 'third_party/zstd' in str(rel).replace(os.sep, '/') else [TARGET] + DBG if s.suffix == '.S' else CFLAGS + INC
-    if s == DM / 'android' / 'gfx_vk_exec.c':
+    if rel in (Path('android/gfx_vk_exec.c'), Path('host/main.c')):
         flags = flags + [RUNTIME_ID_FLAG]
     identity = (CC, compiler_key, CC_EXTRA, flags)
     try:

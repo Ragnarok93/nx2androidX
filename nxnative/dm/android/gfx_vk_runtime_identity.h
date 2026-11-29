@@ -8,6 +8,9 @@
  * of this exact module (not the Android app, driver, or main executable).
  * The identifier is a binary fingerprint, not an asserted Git commit. */
 enum { DM_RUNTIME_ID_CAP = 129 };
+#ifndef DM_RUNTIME_SOURCE_COMMIT
+#define DM_RUNTIME_SOURCE_COMMIT "unavailable"
+#endif
 /* Android build.py defines _GNU_SOURCE. On non-ELF hosts or strict POSIX
  * host-test translation units the GNU loader enumeration API is unavailable. */
 #if defined(__ANDROID__) && !defined(DM_RUNTIME_ID_IMPLEMENTATION)
