@@ -73,6 +73,7 @@ static int dm_fg_wants_input(void){return fg_on;}
 static int dm_fg_quality_busy(void){return 0;}
 static void vk_quality_recovery_fg_busy(int busy){assert(!busy);}
 static uint64_t dm_fg_budget_signature(void){return (uint64_t)fg_on;}
+static uint64_t vk_refresh_cycle_ns(void){return 16666667;}
 static double vk_replay_source_ms(uint64_t ticket){(void)ticket;return -1.;}
 static unsigned dm_menu_rs_recorded(void){return 0;}
 static void dm_fg_prepare_workload(uint64_t key,uint64_t ns,int blocked){(void)key;(void)ns;(void)blocked;}
@@ -212,15 +213,15 @@ int main(void){
     assert(observed[1].meta&&observed[1].ticket==22&&observed[1].period>.0399&&observed[1].period<.0401);
     assert(!cap.generated_accepted&&cap.present_accepted&&!strcmp(cap.fg_present_reason,"generated acquire deadline"));
     dm_recon_cost_row *cost=&g_recon_headroom.rows[22%DM_RECON_COST_SLOTS];
-    assert(cost->ticket==22&&cost->serial==123&&cost->generated==3&&!cost->known);
+    assert(cost->ticket==22&&cost->serial==123&&cost->generated==3&&!cost->known&&!cost->prospective_full);
     // A seed-only submit has no optional present but retains its query identity.
     reject_generated=0;gen_count=0;real(23,1);
     cost=&g_recon_headroom.rows[23%DM_RECON_COST_SLOTS];
-    assert(cost->ticket==23&&cost->serial==123&&!cost->generated&&!cost->known);
+    assert(cost->ticket==23&&cost->serial==123&&!cost->generated&&!cost->known&&!cost->prospective_full);
     // Fully suppressed FG is known zero even though the graph remains enabled.
     suppress_fg=1;real(24,1);
     cost=&g_recon_headroom.rows[24%DM_RECON_COST_SLOTS];
-    assert(cost->ticket==24&&!cost->serial&&!cost->generated&&cost->known&&!cost->fg_ms);
+    assert(cost->ticket==24&&!cost->serial&&!cost->generated&&cost->known&&!cost->fg_ms&&!cost->prospective_full);
     dm_recon_menu_status empty={0};
     dm_recon_menu_label(&empty,0,status,sizeof status);assert(!strcmp(status,"Last: waiting"));
     assert(dm_recon_menu_publish(&empty,1,SP_NATIVE,0,0,1920,1080));

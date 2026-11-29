@@ -1864,7 +1864,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
                 ((uint64_t)replay_flags<<32)|(unsigned)dm_fsr_sharpness(),
                 ((uint64_t)(unsigned)dm_menu_rs_recorded()<<32)|((unsigned)docked<<1)|(unsigned)!!flip_y,
                 ((uint64_t)(unsigned)headroom_scale<<32)|(unsigned)headroom_fg,
-                lifecycle_epoch}};
+                lifecycle_epoch,vk_refresh_cycle_ns()}};
             if(headroom_valid) {
                 dm_recon_limit limit=dm_recon_headroom_limit(&g_recon_headroom,ticket,&headroom_key,
                     cadence.period_us/1000.0,cadence.budget_ms,vk_replay_source_ms);
@@ -2016,11 +2016,12 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     // Keep the prospective workload restricted to a stable matching graph.
     int fg_submitted=fg_fence!=VK_NULL_HANDLE;
     if(headroom_valid&&accepted_real&&headroom_key.words[0]==dm_fg_budget_signature()&&
-       headroom_fg==dm_fg_wants_input()&&
+       headroom_fg==dm_fg_wants_input()&&headroom_key.words[12]==vk_refresh_cycle_ns()&&
        (!headroom_fg?(!fg_submitted&&!ng):
         (!cost_decision.graph_phase&&cost_decision.active_flow==headroom_scale))) {
         dm_recon_headroom_begin(&g_recon_headroom,ticket,&headroom_key,fg_submitted,
-            cost_decision.submission_serial,(unsigned)headroom_scale,(unsigned)rect[2],(unsigned)rect[3],(unsigned)ng);
+            cost_decision.submission_serial,(unsigned)headroom_scale,(unsigned)rect[2],(unsigned)rect[3],(unsigned)ng,
+            headroom_fg,cost_decision.planned,(unsigned)accepted_generated);
     }
     uint64_t guest_fg_completed=0;
     if(execution.valid)guest_fg_completed=dm_source_budget_fg_complete(&g_source_budget,

@@ -27,8 +27,8 @@ Branch `fix/ffr-performance-audit-20261128`; start `9948642c1fe0651ef44f86188b84
 | M5.3 | OPEN | Adaptive flow graph profitability and recovery | M5.2 | 50→25→50, rollback, exact heap reservations, cold replacement |
 | M5.4 | OPEN | Per-heap eligibility, thermal/memory restriction | M2/M5.3 | No aliased heap summation or safeguard bypass |
 | M5.5 | OPEN | LSFG RCAS placement, history, budget | M7.1–M7.5 | Real/generated consistency; no double pass or needless graph rebuild |
-| M6.1 | IMPLEMENTED | gfx_vk_recon_headroom.h, gfx_vk_source_budget.h, present_window | M0.1 source audit | Exact executed seed/no-submit vs unknown, ticket/serial/geometry/epoch match; headroom and output fixtures |
-| M6.2 | OPEN | gfx_vk_flow_budget.h/spatial.h and temporal owners | M3.2/M6.1 | Complete mandatory residual and conservative uncertainty; no arbitrary cap removal |
+| M6.1 | HOST VERIFIED | gfx_vk_recon_headroom.h, gfx_vk_source_budget.h, present_window | M0.1 source audit | Exact executed seed/no-submit vs unknown, ticket/serial/geometry/epoch match; headroom and output fixtures |
+| M6.2 | IN PROGRESS | gfx_vk_flow_budget.h/spatial.h and temporal owners | M3.2/M6.1 | Complete mandatory residual and conservative uncertainty; no arbitrary cap removal |
 | M6.3 | OPEN | gfx_vk_quality_recovery.h, FG and temporal owners | M5.2/M6.2 | Fair owner-aware pending/admission/cancel/timeout/backoff; safety reductions immediate |
 | M6.4 | OPEN | Temporal history and fallback contracts | M6.1/M7.4 design | Unique real frames, accurate motion/depth/exposure, no FG/RCAS feedback |
 | M7.1 | OPEN | gfx_vk_spatial.h, reconstruction.h, spatial_upscaler.h, present/exec.c, RCAS shaders | M0.1 | Independent RCAS ownership with all 5 backends, FSR1 EASU alone, intrinsic filter/license preserved |
