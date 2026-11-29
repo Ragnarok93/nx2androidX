@@ -1049,6 +1049,10 @@ class Port:
         self.oodle_why = src['oodle_packs'][1] if src['oodle_packs'][0] and ('GFPAK' in src['oodle_packs'][1] or 'Trinity' in src['oodle_packs'][1]) else ''
         # Unreal paks (version 11) and IoStore containers: their shader code archives are decoded with the game's own Oodle too (device_ue)
         self.ue_why = src['ue_decode'][1] if src['ue_decode'][0] else ''
+        inline = src.get('ue_inline', (False, ''))
+        self.ue_inline_why = inline[1] if inline[0] else ''
+        if self.ue_inline_why and not on_android():
+            raise BuildError(f"{self.app_name}: inline Unreal shader decoding currently requires the on-device Android porter; a remote ADB streaming decoder is not supported")
         # Upstream #480: a matching on-disk Unreal shader decode stamp makes
         # repeated FFRS exports independent of another Oodle decoder launch.
         # Preflight also runs in minimal/survey contexts without extracted versions yet.
@@ -1058,7 +1062,7 @@ class Port:
         why = self.oodle_why or ('' if ue_cached else self.ue_why)
         # The game's own decoder runs the game's own code (it boots the game's modules): the patches the profile registers for the tested build are needed there, and the rewriter applies
         # them by build ID only. A dump of another build runs without them and the decoder crashes in the game's initialization, so the port stops here, before it starts.
-        if (self.oodle_why or self.ue_why) and self.lost:
+        if (self.oodle_why or self.ue_why or self.ue_inline_why) and self.lost:
             vers = ', '.join(b.get('display', v) for v, b in self.g.builds().items() if 'main' in b)
             raise BuildError(f"{self.app_name}: this dump is not the build the game profile registers, and the game's own decoder (its shaders are Oodle-compressed) needs the patches of "
                              f"the tested build: {'; '.join(self.lost)}. Port the version the profile registers ({vers}), or register the patches for this build "
@@ -1107,6 +1111,16 @@ class Port:
         PROG.set(step=f"the game's Oodle decoder {where}: {len(recs):,} entries, {job.stat().st_size / 2**30:.1f} GB")
         self.oodle_job(job, tmp / 'job.out', bnsh=True)
         return {'DM_GFPAK_DECODED': str(oodle_result(tmp, recs, self.oodle_why, where))}
+    def device_ue_inline(self):
+        """Use one local decoder for inline UE package and shader streams, bounded to one split worker."""
+        env = self.device_oodle() if getattr(self, 'oodle_why', '') else {}
+        dmhost = getattr(self, 'oodle_host_path', None)
+        if not dmhost:
+            dmhost = self.oodle_host(); self.oodle_host_path = dmhost
+        os.chmod(dmhost, 0o755)
+        return dict(env, DM_OODLE_HOST=str(dmhost), DM_OODLE_MODULES=str(self.patched),
+                    DM_OODLE_ANDROID='1', J='1')
+
     def oodle_job(self, job, out, bnsh=False):
         """One Oodle job file (hle_oodle.c: "DMOJ" records) decoded into out ("DMOR"); the job file is removed. On the device the host runs as an executable and the rewritten
         modules go there once a port (device_oodle_end removes them); here it runs on this machine (the phone app's porter IS the device).
@@ -1367,7 +1381,7 @@ class Port:
         try:
             if getattr(self, "ue_why", ""): self.device_ue()   # Unreal's shader code archives, decoded with the game's own Oodle (on the device, or here on the phone app) into <version dir>/ue_shaders before the split reads them
             nsp.split_shaders(PY, NXNATIVE, [self.dirs[v] / 'RomFS' for v in sv], [self.dirs[v] / 'ExeFS/main' for v in sv], pkg, self.env, self.logs, self.g, bool(self.derived or self.provisional or local_tables),
-                               oodle=getattr(self, 'oodle_run', None),   # Oodle-compressed archives: the game's own decoder (on the device, or here on the phone app)
+                               oodle=self.device_ue_inline if getattr(self, 'ue_inline_why', '') else getattr(self, 'oodle_run', None),   # inline UE uses one local streaming decoder
                                aoc=self.aoc)   # DLC with shaders of its own (Xenoblade Chronicles 3's archives)
         finally: self.device_oodle_end()
         self.dmsv = self.aw / 'shaders.dmsv'; kf = self.aw / 'shaders.dmsv.key'; cap = self.aw / 'captured_shaders'
