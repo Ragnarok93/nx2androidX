@@ -365,3 +365,11 @@ Run 46239129441 passed host/SPIR-V and real Vulkan raster jobs, but APK unit sui
 ### M3 — FP32 compare flush-to-zero
 
 Resume 81a1cdf. Its corrected PIXLD CI passed both Vulkan resolution jobs, APK pending at start. Backport donor FCMP/FSET/FSETP .FTZ flag propagation, preserving our existing comparison lowering and FP64 paths. Implement bit-level signed-zero classification to avoid reliance on host denormal mode; skip redundant classification when the other operand is a proven normal nonzero constant/infinity. Add live FSET and FCMP flagged/unflagged synthetic translation cases, check emitted classifier and SPIR-V validation. No global float controls, normal unflagged arithmetic, or directed rounding changes. Local dotnet/spirv-val absent and repository DNS still blocked; test red/green not observed. Full CI pending. Directed FADD/FMUL/FFMA error-correction remains separate because the donor algorithm documents denormal limitations and Apple-specific precision assumptions.
+
+### M6a — donor profile batch 12
+
+Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified. No existing files overwritten or Android status promoted. Remaining inventory updated in the same commit: 110 unique IDs. 
+
+- 01004B800AF5A000: Bloodstained: Curse of the Moon (v131072 1.1.1)
+- 01008CB0156BC000: The Legend of Heroes: Trails into Reverie (v262144 1.0.4)
+- 0100EA300DE6E000: Réussir : Code de la route (v65536 1.0.1)
