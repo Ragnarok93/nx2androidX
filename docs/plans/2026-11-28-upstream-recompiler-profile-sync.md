@@ -308,3 +308,7 @@ Import all three program profiles from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb
 ### M3 follow-up — Maxwell variable-rate register
 
 Resume 0d3ffa7. Port seedds/nxnative 3ea0dd1's SR_VARIABLE_RATE register number 132 and packed 1x1 fragment-size value 0x00010100. The old S2R default returned zero, causing invalid area arithmetic in the upstream documented Switch Sports sea shader. Preserve the existing subgroup and special-register handling. Extend the real Vulkan translator fixture with a live shared-memory store and assert that its SPIR-V contains the expected constant. No GPU numerical/visual validation, and no locally observed red-green run (dotnet unavailable, GitHub DNS blocked). PIXLD sample-index and directed-rounding changes need further backend dependency analysis; Ampere is out of scope for Switch 1 profiles.
+
+### M4d — compact UE3 shader records
+
+Import the pinned seedds/nxnative compact control/code reconstruction for Arkham Asylum, with the existing control-section checks and shader identity rules. Integrate only as fallback for caches without stored control magic, using find() for bytes and memory maps. Spill each reconstructed payload immediately and flush via the existing classic cache reader. Import donor fixtures for single/two-module records, aligned constants, short metadata and malformed lookalikes. No shared UNIS buffer support in this checkpoint. No actual game data or full local red-green verification (dotnet/DNS limitations); CI and device validation outstanding.
