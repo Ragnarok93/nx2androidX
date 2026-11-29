@@ -19,6 +19,8 @@
 // Fixed addresses: each row runs only on the main build it was found in (AGENTS.md)
 #include "hle.h"
 #include "ue_malloc_policy.h"
+#include "ue_retire.h"
+#include <pthread.h>
 #include <malloc/malloc.h>
 #include <stdatomic.h>
 
@@ -62,13 +64,51 @@ static void *alloc(size_t n, uint32_t a) {
     if (p) used((int64_t)malloc_size(p));
     return p;
 }
-static void release(void *p) { if (p) { used(-(int64_t)malloc_size(p)); malloc_zone_free(g_zone, p); } }
+// Vengeance 1.0.3 relies on Binned3 retaining recently freed map nodes
+// until reuse. Keep the compatibility behavior local to that known main.
+// Each thread retains at most 512 KiB; all threads share an 8 MiB hard cap.
+enum { UE_RETIRE_BUDGET = 8 * 1024 * 1024 };
+static bool g_retain_small;
+static _Atomic size_t g_retained;
+static pthread_once_t g_retire_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_retire_key;
+static bool g_retire_ready;
+static void retire_dispose(void *p) { malloc_zone_free(g_zone, p); }
+static void retire_destroy(void *arg) {
+    ue_retire_drain(arg, &g_retained, retire_dispose);
+    free(arg);
+}
+static void retire_init(void) { g_retire_ready = pthread_key_create(&g_retire_key, retire_destroy) == 0; }
+static ue_retire_ring *retire_get(bool create) {
+    if (!g_retain_small) return NULL;
+    pthread_once(&g_retire_once, retire_init);
+    if (!g_retire_ready) return NULL;
+    ue_retire_ring *r = pthread_getspecific(g_retire_key);
+    if (!r && create) {
+        r = calloc(1, sizeof *r);
+        if (r && pthread_setspecific(g_retire_key, r)) { free(r); r = NULL; }
+    }
+    return r;
+}
+static void retire_drain_current(void) {
+    ue_retire_drain(retire_get(false), &g_retained, retire_dispose);
+}
+static void release(void *p) {
+    if (!p) return;
+    ue_retire_ring *r = retire_get(false);
+    if (ue_retire_contains(r, p)) die("Unreal heap: duplicate release in thread-local freed ring");
+    size_t n = malloc_size(p);
+    used(-(int64_t)n);
+    if (n <= UE_RETIRE_MAX && ue_retire_offer(r ? r : retire_get(true), &g_retained,
+                                             UE_RETIRE_BUDGET, p, n, retire_dispose)) return;
+    retire_dispose(p);
+}
 static void *realloc_aligned(void *p, size_t n, uint32_t a) {
     if (!p) return alloc(n, a);
     if (!n) { release(p); return NULL; }
     size_t old = malloc_size(p), alignment = ue_malloc_alignment(n, a);
     if (!alignment) return NULL;
-    if (alignment == 16) { void *q = malloc_zone_realloc(g_zone, p, n); if (q) used((int64_t)malloc_size(q) - (int64_t)old); return q; }
+    if (alignment == 16 && !(g_retain_small && old <= UE_RETIRE_MAX)) { void *q = malloc_zone_realloc(g_zone, p, n); if (q) used((int64_t)malloc_size(q) - (int64_t)old); return q; }
     int fits = !((uintptr_t)p & (alignment - 1)) && old >= n;
     if (fits && (n > old / 2 || malloc_good_size(n) >= old)) return p;
     // Allocate before releasing the original. Failure never loses the caller's block.
@@ -95,7 +135,16 @@ static void *m_Malloc32(void *self, uint32_t n, uint32_t a) { return m_Malloc(se
 static void *m_Realloc32(void *self, void *p, uint32_t n, uint32_t a) { return m_Realloc(self, p, n, a); }
 static uint32_t m_QuantizeSize32(void *self, uint32_t n, uint32_t a) { size_t q = m_QuantizeSize(self, n, a); return q > UINT32_MAX ? n : (uint32_t)q; }
 static bool m_GetAllocationSize32(void *self, void *p, uint32_t *out) { (void)self; if (!p || !out) return false; size_t n = malloc_size(p); if (n > UINT32_MAX) return false; *out = (uint32_t)n; return true; }
-static void m_Nothing(void *self) { (void)self; }   // Trim (its bool argument is ignored), the thread-local cache setup and teardown, DumpAllocatorStats
+static void m_Trim(void *self) { (void)self; retire_drain_current(); }
+static void m_Nothing(void *self) { (void)self; }
+static void *noop_for_layout(int L, int slot) {
+    // These are the Trim and ClearAndDisableTLSCaches slots from upstream.
+    static const int drain[][2] = {
+        [UE3] = {13, 22}, [UE4_24] = {8, 10}, [UE4_27] = {10, 12},
+        [UE5] = {13, 15}, [UE5_6] = {15, 19},
+    };
+    return (slot == drain[L][0] || slot == drain[L][1]) ? (void *)m_Trim : (void *)m_Nothing;
+}   // Trim (its bool argument is ignored), the thread-local cache setup and teardown, DumpAllocatorStats
 static void *g_legacy_vt[NSLOT + 2];
 #define g_vt (g_legacy_vt + 2)
 static const char *g_what;
@@ -134,10 +183,12 @@ static void install_auto(module_t *m) {
     if (k_lay[L].try_realloc) v[k_lay[L].try_realloc] = (void *)m_TryRealloc;
     v[k_lay[L].free_] = (void *)m_Free; v[k_lay[L].quantize] = (void *)m_QuantizeSize;
     v[k_lay[L].get_size] = (void *)m_GetAllocationSize;
-    for (int n = 0; n < 6 && k_lay[L].nothing[n]; n++) v[k_lay[L].nothing[n]] = (void *)m_Nothing;
+    for (int n = 0; n < 6 && k_lay[L].nothing[n]; n++) v[k_lay[L].nothing[n]] = noop_for_layout(L, k_lay[L].nothing[n]);
     g_zone = malloc_create_zone(0, 0);
     if (!g_zone) die("Unreal automatic allocator: cannot create zone");
     malloc_set_zone_name(g_zone, "guest Unreal heap");
+    g_retain_small = !strcmp(m->build_id, "0a4f14a5c12f470a4d3168a8f2ae6005");
+    if (g_retain_small) LOG("Unreal heap: bounded small-block retention enabled (512 KiB/thread, 8 MiB total)");
     gate_obs_set(OBS_UE_MALLOC_AUTO, auto_obj_made);
     LOG("Unreal automatic allocator: installed layout %llu at main+%#llx",
         (unsigned long long)m->ue_malloc_slot, (unsigned long long)vt);
@@ -173,7 +224,7 @@ void dm_ue_malloc_install(void) {
             g_vt[k_lay[L].free_] = (void *)m_Free;
             g_vt[k_lay[L].quantize] = L == UE3 ? (void *)m_QuantizeSize32 : (void *)m_QuantizeSize;
             g_vt[k_lay[L].get_size] = L == UE3 ? (void *)m_GetAllocationSize32 : (void *)m_GetAllocationSize;
-            for (int s = 0; s < 6 && k_lay[L].nothing[s]; s++) g_vt[k_lay[L].nothing[s]] = (void *)m_Nothing;
+            for (int s = 0; s < 6 && k_lay[L].nothing[s]; s++) g_vt[k_lay[L].nothing[s]] = noop_for_layout(L, k_lay[L].nothing[s]);
             g_zone = malloc_create_zone(0, 0); if (!g_zone) die("Unreal: cannot create allocator zone"); malloc_set_zone_name(g_zone, "guest Unreal heap"); g_what = k_ue[k].what;
             if (!k_ue[k].obj) { gate_obs_set(OBS_UE_MALLOC, obj_made); continue; }
             *(void **)(b + k_ue[k].obj) = g_vt;

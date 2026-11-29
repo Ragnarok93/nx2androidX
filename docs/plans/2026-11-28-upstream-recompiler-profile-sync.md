@@ -250,3 +250,9 @@ Three additional complete profile directories from seedds/nxnative 3ea0dd137bea5
 - 01007D7001D0E000
 - 01007CB025C58000
 - 010026300BA4A000
+
+### M2f — bounded Unreal small-block retention
+
+Resume from 5e4b8b0. Port the upstream Vengeance 1.0.3 Binned3 recently-freed-node behavior only for main 0a4f14a5c12f470a4d3168a8f2ae6005; no change in retention policy for FFR or other builds. Per-thread 16-entry/32 KiB-block ring, 8 MiB aggregate atomic budget, exact retained bytes released upon actual disposal. Drain on Trim/TLS teardown/thread exit. Small reallocations preserve the original contents until the new allocation succeeds. Invalid same-thread duplicate release is diagnosed. Cross-thread double free remains invalid; this is compatibility retention, not a general use-after-free fix. The budget may decline retention when full, so gameplay under pressure remains unverified.
+
+Local isolated C policy test with immediate-release baseline stub failed the first retention assertion (exit 134); production header passed the same focused test (exit 0, cc -std=c11 -Wall -Wextra -Werror). This is a policy-level check, not full native TDD or a guest execution test. Header SHA256 b0ac4d6602049c5a6752360e9b4b7a3890a40f367be4d20eb3883e340185ec1a. Added the fixture to Python CI. Prior UE3 reader/spill and key mask runs 46234655473/46234736566/46234547486 passed; PRMT build 46235005013 was pending when resumed. Full CI pending.
