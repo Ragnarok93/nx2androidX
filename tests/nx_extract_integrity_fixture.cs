@@ -168,6 +168,59 @@ static class IntegrityFixture {
         Console.WriteLine($"patch {result.Title:X16} {result.Version} {result.Application:X16}");
         return 0;
     }
+    static int ProgramInventoryCase(string mode) {
+        const ulong app = 0x010099801C4FA000UL;
+        var names = new System.Collections.Generic.Dictionary<Nca, string>();
+        var records = new System.Collections.Generic.List<(ulong Title, byte[] Bytes)>();
+        byte[] Meta(bool patch, uint version, params (int Index, byte Kind, byte Id)[] entries) {
+            int extended = patch ? 0x18 : 0x10;
+            byte[] bytes = new byte[0x20 + extended + 0x38 * entries.Length + 0x20];
+            ulong tid = patch ? app | 0x800UL : app;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(bytes, tid);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(8), version);
+            bytes[0xC] = patch ? (byte)0x81 : (byte)0x80;
+            bytes[0xE] = (byte)extended;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(0x10), (ushort)entries.Length);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(0x20), patch ? app : app | 0x800UL);
+            for (int i = 0; i < entries.Length; i++) {
+                int at = 0x20 + extended + i * 0x38;
+                bytes[at + 0x20] = entries[i].Id;
+                bytes[at + 0x36] = entries[i].Kind;
+                bytes[at + 0x37] = (byte)entries[i].Index;
+            }
+            return bytes;
+        }
+        byte prog = (byte)LibHac.Ncm.ContentType.Program, ctrl = (byte)LibHac.Ncm.ContentType.Control;
+        void Add(byte id, int index, NcaContentType kind, string ext = ".nca") {
+            byte[] header = new byte[0xc00];
+            System.Text.Encoding.ASCII.GetBytes("NCA3").CopyTo(header, 0x200);
+            header[0x205] = (byte)kind;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(0x210), app + (ulong)index);
+            byte[] contentId = new byte[16]; contentId[0] = id;
+            names.Add(new Nca(new KeySet(), new MemoryStorage(header)), Convert.ToHexString(contentId) + ext);
+        }
+        Add(1, 0, NcaContentType.Program);
+        Add(2, 1, NcaContentType.Program);
+        Add(3, 0, NcaContentType.Control);
+        Add(4, 0, NcaContentType.Program, ".ncz");
+        if (mode != "program-meta-missing")
+            Add(5, mode == "program-meta-wrong-title" ? 3 : 2, NcaContentType.Program);
+        Add(6, 2, mode == "program-meta-wrong-type" ? NcaContentType.Program : NcaContentType.Control);
+        if (mode == "program-meta-ambiguous") Add(4, 0, NcaContentType.Program);
+        byte[] baseBytes = mode == "program-meta-no-launcher"
+            ? Meta(false, 0, (1, prog, 2))
+            : Meta(false, 0, (0, prog, 1), (1, prog, 2), (0, ctrl, 3));
+        records.Add((app, baseBytes));
+        if (mode != "program-meta-base") {
+            byte[] patch = mode == "program-meta-duplicate-slot"
+                ? Meta(true, 131072, (0, prog, 4), (0, prog, 1))
+                : Meta(true, 131072, (0, prog, 4), (2, prog, 5), (2, ctrl, 6));
+            if (mode == "program-meta-truncated") Array.Resize(ref patch, patch.Length - 1);
+            records.Add((app | 0x800UL, patch));
+            if (mode == "program-meta-duplicate-version") records.Add((app | 0x800UL, patch));
+        }
+        return (int)Call("PrintProgramInventory", records, names);
+    }
     static int Main(string[] args) {
         try {
             var mode = args[0];
@@ -176,6 +229,7 @@ static class IntegrityFixture {
                 if (mode.StartsWith("copy")) return CopyCase(mode, args[1]);
                 if (mode.StartsWith("nca")) return NcaCase(mode, args[1]);
                 if (mode.StartsWith("patch-id")) return PatchIdentityCase(mode);
+                if (mode.StartsWith("program-meta")) return ProgramInventoryCase(mode);
                 // Exercise the production error boundary with no copyrighted data or real key material.
                 if (mode == "keys-required") {
                     Call("RequireKeys", new (int Rev, string Key, string File)?[] {

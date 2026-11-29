@@ -140,6 +140,35 @@ class ExtractIntegrity(unittest.TestCase):
                 self.assertNotIn('patch 0100', r.stdout)
                 self.assertFalse(out.exists())
 
+    def test_program_metadata_reports_complete_version_snapshots(self):
+        from porter.programs import parse_inventory, select_program
+        app = 0x010099801C4FA000
+        for mode in ('valid', 'base'):
+            with self.subTest(mode=mode):
+                r, out = self.run_case('program-meta-' + mode)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                inventory = parse_inventory(r.stdout, app)
+                self.assertEqual([p.source for p in inventory[0].values()], ['base', 'base'])
+                if mode == 'valid':
+                    self.assertEqual([p.source for p in inventory[131072].values()],
+                                     ['patched', 'base-only', 'update-only'])
+                    self.assertEqual(select_program(inventory, 131072, app + 1).index, 1)
+                    with self.assertRaisesRegex(ValueError, 'self-contained'):
+                        select_program(inventory, 131072, app + 2)
+                else:
+                    self.assertEqual(set(inventory), {0})
+                self.assertFalse(out.exists())
+
+    def test_program_metadata_never_publishes_ambiguous_or_invalid_snapshots(self):
+        for mode in ('missing', 'wrong-title', 'wrong-type', 'ambiguous',
+                     'no-launcher', 'duplicate-slot', 'truncated', 'duplicate-version'):
+            with self.subTest(mode=mode):
+                r, out = self.run_case('program-meta-' + mode)
+                self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+                self.assertIn('[RED]', r.stderr)
+                self.assertNotIn('program 0100', r.stdout)
+                self.assertFalse(out.exists())
+
     def test_card_prefix_and_nsp_header_detection(self):
         for mode in ('card', 'card-prefix', 'card-nsp', 'card-small-nsp'):
             with self.subTest(mode=mode):
