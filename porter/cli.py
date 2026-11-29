@@ -15,6 +15,7 @@ def _parser():
     po.add_argument('-k', '--keys', help='prod.keys (default: the configured one)')
     po.add_argument('-o', '--out', help='output folder for the APK or legacy data pack (default: the game folder)')
     po.add_argument('-p', '--version', default='', help='version to pack, v<N> (default: the newest in the folder)')
+    po.add_argument('--program', default='', help='experimental standalone secondary program title ID; requires --self-contained-apk and explicit -p v<N> (not a collection APK)')
     po.add_argument('-l', '--language', default='', help='game language, a code or a name (default: English)')
     po.add_argument('--language-preferred', default='',
                     help="the language the device is set to (zh-CN, ko, ...): the pack follows it when the game has it. A wish, not a demand: "
@@ -230,7 +231,7 @@ def cmd_port(a):
                                 language_preferred=a.language_preferred,
                                 app_name=a.app_name, app=a.app and not a.self_contained, self_contained=a.self_contained, install=a.install, device=a.device, replace_signer=a.replace_signer, debug=a.debug, experimental=a.experimental, package=a.package, fps60=a.fps60, allow_damaged_media=a.allow_damaged_media, touch=a.touch, mt_replay=a.mt_replay, vulkan_driver=a.vulkan_driver,
                                 vulkan_driver_dir=a.vulkan_driver_dir, shared_font=a.shared_font,
-                                vercode_offset=offset, alias_headroom=a.alias_headroom, romfs_at=a.romfs_at, romfs_push=a.romfs_push, external_display=a.external_display, native_keyboard=a.native_keyboard, jobs=a.jobs, no_lsfg=a.no_lsfg)
+                                vercode_offset=offset, alias_headroom=a.alias_headroom, romfs_at=a.romfs_at, romfs_push=a.romfs_push, external_display=a.external_display, native_keyboard=a.native_keyboard, jobs=a.jobs, no_lsfg=a.no_lsfg, program=a.program)
     return _with_progress(a.progress, lambda: pipeline.emit_result(pipeline.Port(opts).run()))
 
 

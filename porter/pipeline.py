@@ -7,7 +7,7 @@ import errno, hashlib, importlib.util, json, mmap, os, re, shutil, socket, struc
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from porter import config, datapack, direct_romfs, dumps, fpslocker, install, paths, product_cache, profiles, resources, romfs_pack, signing, toolchain
+from porter import config, datapack, direct_romfs, dumps, fpslocker, install, paths, product_cache, profiles, programs, resources, romfs_pack, signing, toolchain
 from porter.revision import PLAYER_API_REVISION
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
@@ -100,6 +100,7 @@ class Options:
     romfs_push: bool = False           # with romfs_at: push the pack's RomFS into that folder first
     jobs: int = field(default_factory=resources.safe_jobs)
     no_lsfg: bool = False              # build the host without the frame generation (the lsfg/ code, dm/android/build.py --no-lsfg): the host is then smaller and the frame generation reports "not in this build"
+    program: str = ''                 # opt-in standalone secondary program, not collection switching
 
 
 # The Vulkan driver loader and its four hooks: the host loads a driver through libadrenotools (dm/android/gfx_vk_core.c,
@@ -555,9 +556,13 @@ class Port:
         self.work = root / f'{tid}_build'
         if o.game_update:
             self.select_game_update(tid)
-        if self.work.is_dir():
+        if self.work.is_dir() and not getattr(o, 'program', ''):
             say(f'checking cached build products in {self.work}')
-        g, ap = profiles.by_title(self.app)
+        if getattr(o, 'program', ''):
+            g, ap = self.prepare_explicit_program()
+            tid = g.id
+        else:
+            g, ap = profiles.by_title(self.app)
         self.provisional = False
         if o.self_contained:
             # Earlier APK attempts staged multi-gigabyte temporary files in the private work folder.
@@ -615,14 +620,149 @@ class Port:
             if safe_out != o.out:
                 say(f'game APK and data must be exported to public storage: {safe_out}')
                 o.out = safe_out
-        self.previous_companion = self.find_previous_companion()
-        self.prepare_direct_romfs()
+        self.previous_companion = None if getattr(self, 'program_selection', None) else self.find_previous_companion()
+        if not getattr(self, 'program_selection', None):
+            self.prepare_direct_romfs()
         self.check_space()
         self.aw = self.work / 'android'; self.logs = self.work / 'logs'
         for d in (self.aw, self.logs, self.work / 'tmp'): d.mkdir(parents=True, exist_ok=True)
         # DM_GAME picks the profile for every tool; WORK keeps their temporary folders inside the build folder (the shader translator writes thousands of files)
         self.env.update(DM_GAME=g.id, DM_ROOT=str(self.work), WORK=str(self.work / 'tmp'))
 
+
+    def prepare_explicit_program(self):
+        """Resolve a standalone secondary program before any profile or data reuse.
+
+        Deliberately limited to an existing exact one-version profile. Do not
+        survey/derive the launcher, upgrade a collection APK, or invent launch
+        parameters. A collection runtime handoff is a different milestone.
+        """
+        o = self.o
+        if (not o.self_contained or o.app or o.game_update or o.package or
+                o.allow_damaged_media or not re.fullmatch(r'v[0-9]{1,10}', o.version or '')):
+            raise BuildError('--program requires --self-contained-apk, an explicit -p v<N>, strict extraction and no package/update override')
+        if not re.fullmatch(r'[0-9a-fA-F]{16}', o.program):
+            raise BuildError('--program requires a 16-digit secondary program title ID')
+        pid, version = int(o.program, 16), nsp.vnum(o.version)
+        if not 0 < pid - self.app <= 255 or version > 0xffffffff:
+            raise BuildError('secondary program must belong to the selected application and version must fit uint32')
+        tid = f'{pid:016X}'
+        g, ap = profiles.by_title(pid)
+        if (not g or g.id != tid or g.get('program_id', '').upper() != tid or
+                g.get('program_of', '').upper() != f'{self.app:016X}'):
+            raise BuildError(f'no matching secondary-program profile for {tid} in application {self.app:016X}')
+        if o.version not in g.builds() or set(nsp.profile_shader_versions(g, o.version)) != {o.version}:
+            raise BuildError('explicit program port requires a registered build and shader inputs for exactly the requested content version')
+        if not ap and not o.experimental:
+            raise BuildError(f'{tid} has no Android registration; use --experimental to test the existing profile')
+        probe = self.work_root / 'programs' / f'{self.app:016X}' / tid / 'probe'
+        logs = probe / 'logs'
+        nx = nsp.build_nx_extract(NXNATIVE, probe, logs, self.env)
+        base, merged = self.fam['base'], bool(self.fam.get('merged'))
+        # For merged content select only the verified embedded version; for
+        # separate content verify each candidate's actual CNMT, not its name.
+        candidates = [None] if merged or version == 0 else list(dict.fromkeys(p for _, p in self.fam['updates']))
+        matches = []
+        for index, update in enumerate(candidates):
+            original = {p: self.program_source_stat(p) for p in (base, update) if p is not None}
+            output = logs / f'inventory_{index}.log'
+            nsp.run(programs.inventory_args(nx, o.keys, base, update, merged=merged), output, env=self.env)
+            try:
+                inventory = programs.parse_inventory(output.read_text(encoding='utf-8'), self.app)
+            except (OSError, ValueError) as e:
+                raise BuildError(f'invalid program inventory: {e}') from e
+            if version in inventory:
+                try:
+                    selection = programs.select_program(inventory, version, pid)
+                except ValueError as e:
+                    raise BuildError(str(e)) from e
+                matches.append((selection, update, original))
+        if len(matches) != 1:
+            raise BuildError('requested program version does not resolve to exactly one source; choose unambiguous base/update dumps')
+        selection, update, original = matches[0]
+        try:
+            digests = {p: programs.source_digest(p) for p in original}
+            if any(self.program_source_stat(p) != sig for p, sig in original.items()):
+                raise ValueError('program source changed during discovery')
+            # Include managed assemblies and dependencies, not only apphost.
+            extractor = nsp.fingerprint(('files', sorted(p for p in nx.parent.rglob('*') if p.is_file())))
+            key = programs.cache_identity(selection, digests[base], digests.get(update), extractor, merged=merged)
+        except (OSError, ValueError) as e:
+            raise BuildError(f'cannot establish program extraction identity: {e}') from e
+        self.program_selection, self.program_key = selection, key
+        self.program_originals = original
+        self.work = programs.cache_dir(self.work_root, selection) / key
+        self.work.mkdir(parents=True, exist_ok=True)
+        tools = self.work / 'tools' / 'nx_extract'
+        shutil.copytree(nx.parent, tools, dirs_exist_ok=True)
+        self.update_extractor = tools / nx.name
+        if merged:
+            self.fam['merged_versions'] = [version] if version == 0 else [0, version]
+            self.fam['updates'] = []
+        else:
+            self.fam['updates'] = [(version, update)] if update is not None else []
+        # The application remains the DLC family. APK identity and all build
+        # products belong to this program, never to the launcher.
+        o.package = f'org.nx2a.t{tid.lower()}'
+        o.out = public_split_export_dir(o.out) / f'program-{tid}'
+        o.out.mkdir(parents=True, exist_ok=True)
+        say(f'isolated secondary program {tid} of {self.app:016X}, {o.version} ({selection.source}); not a collection APK')
+        return g, ap
+
+    @staticmethod
+    def program_source_stat(path):
+        s = Path(path).stat()
+        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+    def check_program_sources(self):
+        if any(self.program_source_stat(p) != sig for p, sig in self.program_originals.items()):
+            raise BuildError('program source changed after inventory; restart the port')
+
+    def program_extraction_matches(self, dst, version):
+        try:
+            if (dst / '.program-selection').read_text(encoding='utf-8').strip() != self.program_key:
+                return False
+            marker = self.g.get('romfs_marker')
+            return ((dst / 'ExeFS/main').is_file() and (dst / 'RomFS' / marker).exists() and
+                    not (dst / 'romfs_integrity_warnings.txt').exists() and
+                    not nsp.build_mismatch(dst, version, self.g))
+        except (OSError, ValueError):
+            return False
+
+    def extract_selected_program(self, nx, ex, version, base, update):
+        dst = ex / version
+        self.check_program_sources()
+        if self.program_extraction_matches(dst, version):
+            PROG.stage(f'extract {version}'); PROG.end('reused (exact program identity)')
+            return dst
+        tmp = ex / (version + '.partial')
+        nsp.rmtree(tmp)
+        log = self.logs / f'extract_{version}.log'
+        merged = update == base
+        PROG.stage(f'extract {version} program {self.program_selection.program:016X}')
+        try:
+            args = programs.extraction_args(nx, self.o.keys, base, None if merged else update,
+                                            tmp, self.program_selection, merged=merged)
+            nsp.run(args, log, env=self.env)
+            programs.verify_receipt(log.read_text(encoding='utf-8'), self.program_selection)
+            if (not (tmp / 'ExeFS/main').is_file() or
+                    not (tmp / 'RomFS' / self.g.get('romfs_marker')).exists() or
+                    (tmp / 'romfs_integrity_warnings.txt').exists()):
+                raise BuildError('selected program extraction lacks verified executable or RomFS marker')
+            nsp.require_64bit(tmp / 'ExeFS', self.g.id)
+            if bad := nsp.build_mismatch(tmp, version, self.g):
+                raise BuildError(f'selected program executable inputs do not match registered builds: {"; ".join(bad)}')
+            self.check_program_sources()
+            (tmp / '.program-selection').write_text(self.program_key + '\n', encoding='utf-8')
+            nsp.swap_in(tmp, dst)
+        except (OSError, ValueError) as e:
+            nsp.rmtree(tmp)
+            raise BuildError(f'cannot verify selected program extraction: {e}') from e
+        except BaseException:
+            nsp.rmtree(tmp)
+            raise
+        PROG.end('verified program receipt and builds')
+        return dst
 
     def inspect_merged_versions(self):
         logs = self.work / 'logs'
@@ -919,7 +1059,11 @@ class Port:
         ex = self.work / 'extract'; ex.mkdir(parents=True, exist_ok=True)
         # NSZ / XCZ: only what a missing version will read is decompressed.
         # A previous successful extraction takes no new full-game allocation.
-        fresh = lambda v: (ex / v / 'ExeFS/main').exists() and (ex / v / 'RomFS' / g.get('romfs_marker')).exists() and (o.allow_damaged_media or not (ex / v / 'romfs_integrity_warnings.txt').exists()) and nsp.merged_selection_matches(ex / v, v, *picks[v])   # nsp.extract's reuse test
+        if getattr(self, 'program_selection', None):
+            self.check_program_sources()
+            fresh = lambda v: self.program_extraction_matches(ex / v, v)
+        else:
+            fresh = lambda v: (ex / v / 'ExeFS/main').exists() and (ex / v / 'RomFS' / g.get('romfs_marker')).exists() and (o.allow_damaged_media or not (ex / v / 'romfs_integrity_warnings.txt').exists()) and nsp.merged_selection_matches(ex / v, v, *picks[v])   # nsp.extract's reuse test
         missing = [v for v in self.versions if not fresh(v)]
         # A prior companion needs only its ExeFS and a streaming full-byte
         # comparison of RomFS, not a second physical extraction of that tree.
@@ -959,7 +1103,10 @@ class Port:
             options = dict(allow_damaged_media=o.allow_damaged_media)
             if direct is not None:
                 options['romfs_output'] = direct / 'RomFS'
-            extracted = nsp.extract(nx, o.keys, ex, ver, *picks[ver], None, self.logs, g, **options)
+            if getattr(self, 'program_selection', None):
+                extracted = self.extract_selected_program(nx, ex, ver, *picks[ver])
+            else:
+                extracted = nsp.extract(nx, o.keys, ex, ver, *picks[ver], None, self.logs, g, **options)
             if direct is not None:
                 if (not (extracted / 'RomFS' / g.get('romfs_marker')).is_file() or
                         not (extracted / 'RomFS').samefile(direct / 'RomFS')):
@@ -969,6 +1116,8 @@ class Port:
             self.dirs[ver] = extracted
         for d in self.dirs.values(): nsp.require_64bit(d / 'ExeFS', f'{g.get("name", g.id)} ({g.id})')
         bad = [] if self.derived else [f'{v}: {x}' for v in self.versions for x in nsp.build_mismatch(self.dirs[v], v, g)]
+        if bad and getattr(self, 'program_selection', None):
+            raise BuildError(f'program build mismatch: {"; ".join(bad)}')
         if bad and self.o.game_update:
             raise BuildError(f'Game update executable inputs do not match the registered builds: {"; ".join(bad)}')
         if bad and self.provisional: raise BuildError(f'not the builds the provisional profile registers: {"; ".join(bad)}')
@@ -1006,6 +1155,9 @@ class Port:
         self.base = next((self.dirs[v] for v in self.versions if picks[v][1] is None or v == 'v0'), self.dirs[self.versions[0]])
         self.app_name = o.app_name or nacp.name(self.base / 'control.nacp') or self.g.get('name', self.g.id)
         self.display = nacp.version(self.game / 'control.nacp') or nacp.version(self.base / 'control.nacp') or '1.0'
+        if getattr(self, 'program_selection', None):
+            self.app_name = o.app_name or self.g.get('name', self.g.id)
+            self.display = self.g.builds()[self.pkg_ver]['display']
         lang_in = o.language or self.cfg.get('language')
         # The language the phone is set to is a wish, not a demand: the pack follows it when the game has it, and the
         # port never fails for it (a Chinese phone and a Chinese game: without this the pack fell back to the game's
@@ -1616,7 +1768,7 @@ class Port:
         stem = app_stem(self.g, self.app_name)
         self.apk_path = self.o.out / f'{stem}.apk'; self.o.out.mkdir(parents=True, exist_ok=True)
         key = (self.o.game_update.key if self.o.game_update else
-               signing.export_key(f'{self.app:016X}', package=self.package, previous_apk=self.apk_path))
+               signing.export_key(self.g.id if getattr(self, 'program_selection', None) else f'{self.app:016X}', package=self.package, previous_apk=self.apk_path))
         icon = self.icon()
         code = version_code(self.pkg_ver, self.o.vercode_offset)
         if self.o.vercode_offset: say(f'versionCode {code} ({self.pkg_ver} + 1 + offset {self.o.vercode_offset})')
@@ -1956,7 +2108,10 @@ class Port:
                              + ([f'DM_VK_DRIVER={driver_lib_name(self.o.vulkan_driver)}'] if self.o.vulkan_driver else []), settings=TOUCH_SETTINGS if self.o.touch else None,
                              files=files, text=self.lists(), host=host, icon=icon, drivers=drivers, profile_h=getattr(self, 'profile_h', None),
                              pack_base=str(dst) if self.o.app else '.',   # all standalone packs are relocatable: native env_file resolves relative paths against the chosen data root
-                             progress=lambda what: PROG.set(step=f'linking {what}'), require_links=self.o.self_contained)
+                             progress=lambda what: PROG.set(step=f'linking {what}'), require_links=self.o.self_contained,
+                             program_identity=(dict(application_id=f'{self.app:016X}', program_id=self.g.id,
+                                                    source=self.program_selection.source, extraction_key=self.program_key)
+                                               if getattr(self, 'program_selection', None) else None))
         self.data_path = dst; self.result['data'] = str(dst)
         if retry_split:
             PROG.set(step='companion game data ready')

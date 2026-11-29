@@ -454,6 +454,108 @@ class DataPack(unittest.TestCase):
             shutil.rmtree(t, ignore_errors=True)
 
 
+class ExplicitProgramPort(unittest.TestCase):
+    APP = 0x010099801C4FA000
+    PID = APP + 1
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.base = self.root / 'base.nsp'
+        self.update = self.root / 'update.nsp'
+        self.base.write_bytes(b'base')
+        self.update.write_bytes(b'update')
+        self.tid = f'{self.PID:016X}'
+        profile = self.root / self.tid
+        profile.mkdir()
+        (profile / 'game.tsv').write_text(
+            f'title_id\t{self.tid}\nprogram_id\t{self.tid}\nprogram_of\t{self.APP:016X}\n'
+            'name\tSecondary\nipa\tSecondary.ipa\nmodules\tmain\n'
+            'build\tv131072\t1.3.0\tmain=11111111111111111111111111111111\n'
+            'package\tv131072\nshader_versions\tv131072\nromfs_marker\tmarker\n')
+        self.g = game.Game(profile)
+        self.port = pipeline.Port(pipeline.Options(folder=self.root, out=self.root / 'export',
+            keys=self.root / 'prod.keys', self_contained=True, version='v131072',
+            program=self.tid, experimental=True))
+        self.port.app, self.port.work_root, self.port.env = self.APP, self.root, {}
+        self.port.fam = {'base': self.base, 'updates': [(999, self.update)], 'dlc': []}
+        self.inventory = (
+            f'program {self.APP:016X} 0 {self.APP:016X} base\n'
+            f'program {self.APP:016X} 0 {self.PID:016X} base\n'
+            f'program {self.APP:016X} 131072 {self.APP:016X} patched\n'
+            f'program {self.APP:016X} 131072 {self.PID:016X} base-only\n')
+
+    def prepare(self):
+        def build(_repo, work, logs, _env):
+            logs.mkdir(parents=True, exist_ok=True)
+            nx = work / 'tools' / 'nx_extract' / 'nx_extract'
+            nx.parent.mkdir(parents=True, exist_ok=True)
+            nx.write_bytes(b'fixture extractor')
+            (nx.parent / 'nx_extract.dll').write_bytes(b'fixture managed assembly')
+            return nx
+        def run(args, log, **kw):
+            self.assertEqual(args[2:], ['--program-meta', self.base, self.update])
+            log.write_text(self.inventory)
+        with mock.patch.object(profiles, 'by_title', return_value=(self.g, None)) as lookup, \
+             mock.patch.object(pipeline.nsp, 'build_nx_extract', side_effect=build), \
+             mock.patch.object(pipeline.nsp, 'run', side_effect=run):
+            g, ap = self.port.prepare_explicit_program()
+        lookup.assert_called_once_with(self.PID)
+        self.assertEqual(g.id, self.tid)
+        self.assertIsNone(ap)
+        self.port.g = g
+        self.port.logs = self.port.work / 'logs'
+        self.port.logs.mkdir(parents=True, exist_ok=True)
+
+    def test_program_preflight_uses_verified_version_and_isolated_identity(self):
+        self.prepare()
+        self.assertEqual(self.port.fam['updates'], [(131072, self.update)])
+        self.assertEqual(self.port.program_selection.source, 'base-only')
+        self.assertEqual(self.port.o.package, f'org.nx2a.t{self.tid.lower()}')
+        self.assertEqual(self.port.work.parent.name, 'v131072')
+        self.assertEqual(self.port.work.parent.parent.name, self.tid)
+        self.assertEqual(self.port.o.out.name, f'program-{self.tid}')
+        self.assertFalse((self.root / f'{self.APP:016X}_build').exists())
+        self.update.write_bytes(b'changed')
+        with self.assertRaisesRegex(pipeline.BuildError, 'changed after inventory'):
+            self.port.check_program_sources()
+
+    def test_program_extraction_requires_receipt_and_build_before_cache_publication(self):
+        self.prepare()
+        p = self.port
+        ex = p.work / 'extract'
+        def extract(args, log, **kw):
+            self.assertEqual(args[2:5], ['--program-extract', self.base, self.update])
+            self.assertEqual(args[-4:], ['--version', '131072', '--program', self.tid])
+            tmp = args[5]
+            (tmp / 'ExeFS').mkdir(parents=True)
+            (tmp / 'RomFS').mkdir()
+            nso = bytearray(0x80)
+            nso[:4] = b'NSO0'
+            nso[0x40:0x50] = bytes.fromhex('11' * 16)
+            (tmp / 'ExeFS/main').write_bytes(nso)
+            (tmp / 'RomFS/marker').write_bytes(b'asset')
+            log.write_text(f'selected program {self.tid} content version v131072\n'
+                           f'title {self.PID:016x}\n')
+        with mock.patch.object(pipeline.nsp, 'require_64bit'), \
+             mock.patch.object(pipeline.nsp, 'run', side_effect=extract) as run:
+            dst = p.extract_selected_program(p.update_extractor, ex, 'v131072', self.base, self.update)
+            self.assertTrue(p.program_extraction_matches(dst, 'v131072'))
+            self.assertEqual(p.extract_selected_program(None, ex, 'v131072', self.base, self.update), dst)
+            self.assertEqual(run.call_count, 1)
+            (dst / '.program-selection').write_text('stale')
+            def wrong(args, log, **kw):
+                extract(args, log, **kw)
+                log.write_text(f'selected program {self.APP:016X} content version v131072\n'
+                               f'title {self.APP:016x}\n')
+            run.side_effect = wrong
+            with self.assertRaisesRegex(pipeline.BuildError, 'mismatched'):
+                p.extract_selected_program(p.update_extractor, ex, 'v131072', self.base, self.update)
+            self.assertEqual((dst / '.program-selection').read_text(), 'stale')
+            self.assertFalse((ex / 'v131072.partial').exists())
+
+
 class Experimental(unittest.TestCase):
     def test_ios_profile_copied_with_experimental_android_tsv(self):   # an iOS-only profile is copied out of the repository, never edited in place
         ios_only = '010099C022B96000'   # Super Mario Galaxy: an iOS profile without android.tsv or patches.py (it renders with Vulkan itself, which the Android host does not take)
