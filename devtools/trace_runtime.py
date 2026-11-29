@@ -352,7 +352,38 @@ def pool_reuse_report(lines):
     }
 
 
-def log_report(blob, head_clipped, have_frame_table):
+def present_schedule_report(lines):
+    acquire = re.compile(r'\bPRESENT_ACQUIRE_REJECT source=([1-9][0-9]{0,19}) kind=(real|generated) '
+                         r'attempts=([12]) elapsed_ns=([0-9]{1,20}) result=(-?[0-9]{1,10})$')
+    rebase = re.compile(r'\bPACE_REBASE source=([1-9][0-9]{0,19}) id=([0-9]{1,20}) kind=(real|generated) '
+                        r'reason=(deadline|horizon) grid_ns=([0-9]{1,20}) earliest_ns=([0-9]{1,20}) '
+                        r'desired_ns=([0-9]{1,20}) dependency_ns=([0-9]{1,20}) refresh_ns=([0-9]{1,20}) wsi_result=(-?[0-9]{1,10})$')
+    rejects = defaultdict(list)
+    reasons = defaultdict(list)
+    for line in lines:
+        if match := acquire.search(line):
+            _, kind, attempts, ns, result = match.groups()
+            rejects[kind, int(result), int(attempts)].append(int(ns) / 1e6)
+        elif match := rebase.search(line):
+            _, _, kind, reason, grid, earliest, _, dependency, _, result = match.groups()
+            reasons[kind, reason, int(result)].append((int(earliest) - int(grid), int(dependency)))
+    return {
+        'acquire_rejections': [
+            {'kind': kind, 'result': result, 'attempts': attempts, 'elapsed_ms': distribution(times)}
+            for (kind, result, attempts), times in sorted(rejects.items())
+        ],
+        'pacing_rebases': [
+            {'kind': kind, 'reason': reason, 'wsi_result': result,
+             'earliest_minus_grid_ms': distribution([difference / 1e6 for difference, _ in times]),
+             'estimated_dependency_ms': distribution([dependency / 1e6 for _, dependency in times])}
+            for (kind, reason, result), times in sorted(reasons.items())
+        ],
+        'limitations': ['Retained event records only. Generated rejections and rebase records require capture.',
+                        'Earliest candidate and dependency are estimates. Queue-present results do not prove display.'],
+    }
+
+
+def log_report(blob, head_clipped):
     tail_partial = not blob.endswith(b'\n')
     lines = blob.decode('utf-8', errors='replace').split('\n')[:-1]
     if head_clipped:
@@ -363,11 +394,14 @@ def log_report(blob, head_clipped, have_frame_table):
     long_frames, pool_windows, temporal, flow, adpf_unknown = [], [], [], [], []
     adpf_active, adpf_partial, adpf_unmeasured = [], 0, 0
     replay_windows, graphics_demand, prewarm_windows = [], [], []
-    crash = driver = counter = last_replay_source = None
+    crash = counter = last_replay_source = None
+    drivers = set()
 
     for line in lines:
         if DRIVER in line:
             driver = line.split(DRIVER, 1)[1].split('; loader ', 1)[0]
+            if driver:
+                drivers.add(driver)
         if 'runtime_' in line or 'guest_main_build_id=' in line or 'shader_compatibility_version=' in line:
             for field, (key, pattern) in IDENTITY.items():
                 match = re.search(rf'\b{key}=({pattern})(?=\s|$)', line)
@@ -435,12 +469,11 @@ def log_report(blob, head_clipped, have_frame_table):
     for field in IDENTITY:
         values = identity_values[field]
         identity[field] = next(iter(values)) if len(values) == 1 else None
-    identity['Vulkan driver'] = driver
+    identity['Vulkan driver'] = next(iter(drivers)) if len(drivers) == 1 else None
     missing = [field for field, observed in identity.items() if observed is None]
     missing.extend(['source cadence and queue residency for this log segment',
                     'GPU submission and retirement correlation'])
-    if not have_frame_table:
-        missing.append('scaling_frames.tsv')
+    missing.append('source frame table correlated with this log segment')
     replay_samples = [sample for sample in replay.values() if sample is not None]
     return {
         'head_clipped': head_clipped, 'tail_partial_line': tail_partial,
@@ -448,6 +481,7 @@ def log_report(blob, head_clipped, have_frame_table):
         'last_logged_replay_source': last_replay_source,
         'replay_sources': distribution([elapsed for elapsed, _ in replay_samples]),
         'display_counter': counter, 'display': summarize_display(outputs, replay),
+        'present_schedule': present_schedule_report(lines),
         'logged_long_frames': {
             'whole_ms': distribution([row[0] for row in long_frames]),
             'submit_present_ms': distribution([row[1] for row in long_frames]),
@@ -542,7 +576,7 @@ def archive_report(archive):
         head_clipped = startup in names or (
             not member.filename.endswith('.startup.txt') and member.file_size == LOG_TAIL_BYTES)
         entry = {'member': member.filename, 'kind': 'log',
-                 **log_report(archive.read(member), head_clipped, bool(tables))}
+                 **log_report(archive.read(member), head_clipped)}
         log_entries[member.filename] = entry
         result.append(entry)
     for name, entry in log_entries.items():

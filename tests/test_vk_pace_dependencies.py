@@ -32,8 +32,9 @@ static uint64_t now=1000000000;
 static uint64_t mono_ns(void){return now;}
 static uint64_t pace_snap(uint64_t t){return vk_pace_snap(t,g_refresh_ns,g_pace_anchor);}
 ''' + body + r'''
+static vk_pace_decision decision;
 static uint64_t step(double period,int ready){
-    return pace_desired(period,ready?0:12000000);
+    return pace_desired(period,ready?0:12000000,&decision);
 }
 int main(void){
     uint64_t refresh = g_refresh_ns;
@@ -53,7 +54,8 @@ int main(void){
     assert(pending-ready>=g_refresh_ns);
     g_pace_target=g_pace_ideal=now+500000000;
     assert(step(1./120.,1)==0&&!g_pace_target&&!g_pace_ideal);
-    assert(g_pace_horizon==1);
+    assert(g_pace_horizon==1 && decision.action==VK_PACE_HORIZON_REBASE);
+    assert(decision.grid_ns > decision.earliest_ns);
     assert(step(1./120.,1)>now);
     // Normal 120 Hz cadence with steady CPU clock and completed dependencies.
     uint64_t prev=g_pace_target;
@@ -66,7 +68,8 @@ int main(void){
     // A missed refresh rebases; a disabled/unlocked schedule clears its phase.
     now+=200000000;
     assert(step(1./120.,1)>now&&g_pace_resync==1);
-    assert(!step(0,1)&&!g_pace_target&&!g_pace_ideal);
+    assert(decision.action==VK_PACE_DEADLINE_REBASE && decision.grid_ns < decision.earliest_ns);
+    assert(!step(0,1)&&!g_pace_target&&!g_pace_ideal&&decision.action==VK_PACE_UNTIMED);
     // Preserve fractional 40 fps scheduling on 60 Hz when the source arrives on time.
     g_refresh_ns=16666667;g_pace_anchor=now;g_pace_target=g_pace_ideal=0;
     uint64_t initial=step(1./40.,1);assert(initial>now);

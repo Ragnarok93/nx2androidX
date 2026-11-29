@@ -98,7 +98,7 @@ class RuntimeTrace(unittest.TestCase):
         self.assertEqual(crash['display']['real']['replay_joined'], 1)
         self.assertEqual(crash['display']['real']['matched_replay_cpu_ms']['p50'], 7)
         self.assertIn('runtime Git SHA', crash['missing_evidence'])
-        self.assertIn('scaling_frames.tsv', active['missing_evidence'])
+        self.assertIn('source frame table correlated with this log segment', active['missing_evidence'])
         self.assertIsNone(active['crash'])
         self.assertEqual(active['display']['real']['replay_joined'], 0)
 
@@ -116,6 +116,28 @@ class RuntimeTrace(unittest.TestCase):
         self.assertEqual(table['metadata']['runtime_git_commit'], 'recorded')
         self.assertIsNone(log['identity']['runtime Git SHA'])
         self.assertIn('source cadence and queue residency for this log segment', log['missing_evidence'])
+        self.assertIn('source frame table correlated with this log segment', log['missing_evidence'])
+
+    def test_wsi_acquire_and_pace_records_remain_distinct(self):
+        blob = (
+            '[dm] [vk] [perf] PRESENT_ACQUIRE_REJECT source=3 kind=real attempts=2 elapsed_ns=60000000 result=2\n'
+            '[dm] [vk] [perf] PACE_REBASE source=4 id=10 kind=real reason=deadline grid_ns=20000000 '
+            'earliest_ns=24000000 desired_ns=32000000 dependency_ns=3000000 refresh_ns=8000000 wsi_result=0\n'
+            '[dm] [vk] [perf] PACE_REBASE source=5 id=11 kind=generated reason=horizon grid_ns=88000000 '
+            'earliest_ns=24000000 desired_ns=0 dependency_ns=0 refresh_ns=8000000 wsi_result=-1000000000\n'
+            '[dm] [vk] [driver] selected Vulkan device: one\n'
+            '[dm] [vk] [driver] selected Vulkan device: two\n'
+        ).encode()
+        report = tr.log_report(blob, True)
+        self.assertIsNone(report['identity']['Vulkan driver'])
+        schedule = report['present_schedule']
+        self.assertEqual(schedule['acquire_rejections'][0]['elapsed_ms']['p50'], 60)
+        self.assertEqual(schedule['acquire_rejections'][0]['attempts'], 2)
+        generated, real = schedule['pacing_rebases']
+        self.assertEqual(generated['wsi_result'], -1000000000)
+        self.assertEqual(generated['earliest_minus_grid_ms']['p50'], -64)
+        self.assertEqual(real['estimated_dependency_ms']['p50'], 3)
+        self.assertEqual(report['display']['real']['records'], 0)
 
     def test_actual_serial_pattern_and_unknowns(self):
         rows = [
@@ -156,7 +178,7 @@ class RuntimeTrace(unittest.TestCase):
                  base.replace('hit=1', 'hit=18446744073709551616')]
         # The partial final line cannot become a measured zero or malformed record.
         blob = ('\n'.join(lines) + '\n' + new).encode()
-        report = tr.log_report(blob, True, False)['pool_reuse_observations']
+        report = tr.log_report(blob, True)['pool_reuse_observations']
         self.assertEqual(report['windows'], 2)
         self.assertEqual(report['malformed_windows'], 5)
         self.assertEqual(report['reason_totals']['fence_blocked'], 8)
@@ -177,8 +199,8 @@ class RuntimeTrace(unittest.TestCase):
         self.assertEqual(observations['slab_allocation_bytes']['count'], 1)
         self.assertEqual(observations['slab_allocation_bytes']['p50'], 200)
         self.assertEqual(observations['ordinary_retirement_allocation_bytes']['p50'], 32)
-        historical = tr.log_report((base + '\n').encode(), True, False)['pool_reuse_observations']
+        historical = tr.log_report((base + '\n').encode(), True)['pool_reuse_observations']
         self.assertIsNone(historical['pending_bytes']['p50'])
-        absent = tr.log_report(b'[dm] old runtime\n', True, False)['pool_reuse_observations']
+        absent = tr.log_report(b'[dm] old runtime\n', True)['pool_reuse_observations']
         self.assertIsNone(absent['reason_totals'])
         self.assertEqual(absent['budget_bytes']['count'], 0)

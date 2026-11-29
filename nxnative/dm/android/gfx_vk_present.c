@@ -1352,7 +1352,8 @@ static void pace_poll(void) {
         }
 }
 // Compute the deadline after queue submission, using the polled display grid.
-static uint64_t pace_desired(double period, uint64_t remaining_ns) {
+static uint64_t pace_desired(double period, uint64_t remaining_ns, vk_pace_decision *decision) {
+    *decision = (vk_pace_decision){0};
     if (!V.has_dtiming || !g_swap) return 0;
     g_pace_n++;
     if (g_pace_n % 600 == 0) VKLOG("[perf] display timing: %llu frames, %llu resyncs, %llu shown a vsync or more after their time (cumulative)%s",
@@ -1372,10 +1373,19 @@ static uint64_t pace_desired(double period, uint64_t remaining_ns) {
         g_pace_ideal += (uint64_t)(period * 1e9);
         t = vk_pace_next_grid(g_pace_ideal,g_pace_target,g_refresh_ns,g_pace_anchor);
     }
-    if (t < now + gpu + g_refresh_ns) { if (g_pace_target) g_pace_resync++; t = pace_snap(now + gpu + g_refresh_ns * 3 / 2); g_pace_ideal = t; }
+    decision->grid_ns = t;
+    decision->earliest_ns = now + gpu + g_refresh_ns;
+    decision->action = VK_PACE_GRID;
+    if (t < decision->earliest_ns) {
+        decision->action = g_pace_target ? VK_PACE_DEADLINE_REBASE : VK_PACE_INITIAL;
+        if (g_pace_target) g_pace_resync++;
+        t = pace_snap(now + gpu + g_refresh_ns * 3 / 2);
+        g_pace_ideal = t;
+    }
     // Do not add another far-future explicit deadline to a backed-up FIFO.
     // Zero asks WSI for its earliest legal presentation, not a dropped frame.
     if (t > now + gpu + 3*g_refresh_ns + (uint64_t)(period*1e9)) {
+        decision->action = VK_PACE_HORIZON_REBASE;
         g_pace_horizon++;
         g_pace_target = g_pace_ideal = 0;
         return 0;
@@ -1430,6 +1440,13 @@ static uint64_t pace_dependencies_remaining(uint64_t ticket, VkFence source_chai
         dependency.pending, dependency.submits, dependency.recent_ns,
         chain_ready, source_chain && !chain_ready, previous_pending);
 }
+static void present_acquire_rejected(uint64_t source, int real, uint64_t start,
+                                     unsigned attempts, VkResult result) {
+    if (!source || (!real && !vk_pass_dump_user_active())) return;
+    VKLOG("[perf] PRESENT_ACQUIRE_REJECT source=%llu kind=%s attempts=%u elapsed_ns=%llu result=%d",
+        (unsigned long long)source, real ? "real" : "generated", attempts,
+        (unsigned long long)(mono_ns() - start), result);
+}
 static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D picture,
                         int flip_y, double period, uint64_t ticket, int with_meta,
                         uint64_t source_ticket,uint64_t optional_deadline_ns, const char **optional_reason, VkFence source_dependency) {
@@ -1470,11 +1487,23 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     uint64_t acquire_wait = optional ? dm_present_optional_wait(stall_fence, optional_deadline_ns, period) :
         dm_present_required_wait(vk_refresh_cycle_ns());
     if (optional && !acquire_wait) { *optional_reason = "generated deadline"; return 0; }
+    unsigned acquire_attempts = 1;
+    uint64_t acquire_start = mono_ns();
     uint32_t idx; VkResult r = vkAcquireNextImageKHR(V.dev, g_swap, acquire_wait, g_acq[k], VK_NULL_HANDLE, &idx);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-        if (optional) { *optional_reason = "generated swapchain out of date"; return 0; }
-        swap_destroy(); if (!swap_make()) return 0;
+    if (r == VK_ERROR_OUT_OF_DATE_KHR && !optional) {
+        swap_destroy();
+        if (!swap_make()) {
+            if (period >= 0) present_acquire_rejected(source_ticket, with_meta, acquire_start, acquire_attempts, r);
+            return 0;
+        }
+        ++acquire_attempts;
         r = vkAcquireNextImageKHR(V.dev, g_swap, acquire_wait, g_acq[k], VK_NULL_HANDLE, &idx);
+    }
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR && period >= 0)
+        present_acquire_rejected(source_ticket, with_meta, acquire_start, acquire_attempts, r);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR && optional) {
+        *optional_reason = "generated swapchain out of date";
+        return 0;
     }
     if (r == VK_ERROR_SURFACE_LOST_KHR) {
         if (optional) { *optional_reason = "generated surface lost"; return 0; }
@@ -1482,7 +1511,6 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     }
     if (r == VK_TIMEOUT || r == VK_NOT_READY) {
         if (optional) *optional_reason = "generated acquire deadline";
-        else VKLOG("[perf] real present acquire unavailable ticket=%llu result=%d", (unsigned long long)ticket, r);
         return 0;
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { VKRED_ONCE(90, "vkAcquireNextImageKHR: %d", r); return 0; }
@@ -1586,9 +1614,11 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     if (src == g_spatial.image[SP_RESOLVE].texture.img)
         g_spatial.image[SP_RESOLVE].last_use = g_pfence[k];
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &g_done_sem[idx], 1, &g_swap, &idx, NULL};
-    VkPresentTimeGOOGLE ptm = {++g_pace_id, period >= 0 ? pace_desired(period, remaining_ns) : 0};
+    vk_pace_decision decision = {0};
+    VkPresentTimeGOOGLE ptm = {++g_pace_id, period >= 0 ? pace_desired(period, remaining_ns, &decision) : 0};
     VkPresentTimesInfoGOOGLE pti = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, NULL, 1, &ptm};
     if (V.has_dtiming) pi.pNext = &pti;
+    uint64_t refresh_ns = g_refresh_ns;
     uint64_t stall_pace = mono_ns();
 #ifdef __ANDROID__
     int trace_output = source_ticket && period >= 0 && vk_pass_dump_user_active();
@@ -1603,6 +1633,14 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     uint64_t stall_present = mono_ns();
     if (V.has_dtiming && r >= 0) present_time_map(ptm.presentID,ticket,source_ticket,stall_present,ptm.desiredPresentTime);
     pthread_mutex_unlock(&g_vk_queue_mu);
+    if (source_ticket && period >= 0 && decision.action >= VK_PACE_DEADLINE_REBASE &&
+        vk_pass_dump_user_active())
+        VKLOG("[perf] PACE_REBASE source=%llu id=%u kind=%s reason=%s grid_ns=%llu earliest_ns=%llu desired_ns=%llu dependency_ns=%llu refresh_ns=%llu wsi_result=%d",
+            (unsigned long long)source_ticket, ptm.presentID, with_meta ? "real" : "generated",
+            decision.action == VK_PACE_DEADLINE_REBASE ? "deadline" : "horizon",
+            (unsigned long long)decision.grid_ns, (unsigned long long)decision.earliest_ns,
+            (unsigned long long)ptm.desiredPresentTime, (unsigned long long)remaining_ns,
+            (unsigned long long)refresh_ns, r);
 #ifdef __ANDROID__
     if (trace_output)
         dm_crash_trace_record(DM_TRACE_WSI_RESULT, stall_present, source_ticket,

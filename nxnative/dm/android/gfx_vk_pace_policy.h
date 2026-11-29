@@ -35,3 +35,16 @@ static inline uint64_t vk_pace_dependency_ns(uint64_t refresh, uint64_t done,
     if (previous_pending) work += refresh / 4;
     return work;
 }
+
+typedef enum {
+    VK_PACE_UNTIMED,
+    VK_PACE_INITIAL,
+    VK_PACE_GRID,
+    VK_PACE_DEADLINE_REBASE,
+    VK_PACE_HORIZON_REBASE
+} vk_pace_action;
+
+typedef struct {
+    vk_pace_action action;
+    uint64_t grid_ns, earliest_ns;
+} vk_pace_decision;

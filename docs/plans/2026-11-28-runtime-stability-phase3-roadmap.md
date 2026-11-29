@@ -14,7 +14,7 @@ Branch `fix/ffr-performance-audit-20261128`; start `9948642c1fe0651ef44f86188b84
 | M2.3 | IN PROGRESS | pool_back/copy_back, g_lazy_mu, nested pool index | M2.1/M1 | Nested aliases, visibility, logical finalization, transactional mapping tests |
 | M2.4 | IN PROGRESS | Physical retirement worker and pressure trim | M1/M2.1 | Exact fences and bounded active/reusable/retired bytes; no critical-path driver destruction |
 | M2.5 | IN PROGRESS | g_pool_gen, descriptor memoization in core/exec | M2.2/M2.3 | Generation-safe dependency invalidation, recycled slot/alias tests |
-| M3.1 | OPEN | gfx_vk_present.c pace_desired/dependencies_remaining/poll/present_one/window/enqueue | M0.2 for capture | Source-correlated cause classification including RCAS/WSI/lock/display/pacing |
+| M3.1 | IN PROGRESS | gfx_vk_present.c pace_desired/dependencies_remaining/poll/present_one/window/enqueue | M0.2 for capture | Source-correlated cause classification including RCAS/WSI/lock/display/pacing |
 | M3.2 | OPEN | gfx_vk_pace_policy.h, gfx_vk_replay_work.h, present admission | M3.1 | Measured remaining costs, uncertainty, no double charging or ownership changes |
 | M3.3 | OPEN | Present clock, bounded phase recovery | M3.2 | 60→40→60, 30/40/60 at 60/90/120 Hz; real first, bounded latency |
 | M3.4 | OPEN | Menu/redraw, epoch, queue, ADPF and graph reset | M3.1/M3.3 | Deterministic menu-equivalent recovery, autonomous recovery |
@@ -58,3 +58,5 @@ Checkpoint 18 `d6fcafd2a2b5908f571bed29fa506dcba41b33fe` passed Actions run 4621
 M2.2/M2.4 checkpoint 20 adds ordinary pending and slab allocation-size telemetry. Both milestones remain IN PROGRESS. Active-pool accounting, slab growth/pressure policy and exact per-resource last use remain open.
 
 M1.2 checkpoint 21 starts with the Android replay wait clock and finite deadline invariant. Queue dependency registration and command-buffer waits remain open.
+
+M3.1 checkpoint 22 adds source-ticketed acquire rejection and pacing estimate/rebase observations. M0.2 also reports source-table correlation separately for each log. Acceptance remains IN PROGRESS until correlating replay, presentation and reconstructed/FG stage timing and running the original analyzer replay.

@@ -41,7 +41,8 @@ static unsigned g_pi;
 static VkExtent2D g_sext={1920,1080};
 static uint64_t now=1000000000, fence_timeout, acquire_timeout;
 static unsigned acquire_calls, fence_calls, recreates;
-static int wait_result, acquire_result;
+static int wait_result, acquire_result, last_rejection;
+static unsigned rejected_attempts;
 static uint64_t mono_ns(void){return now;}
 static uint64_t vk_refresh_cycle_ns(void){return 8333333;}
 static VkExtent2D picture_extent(int w,int h){return (VkExtent2D){(unsigned)w,(unsigned)h};}
@@ -52,6 +53,13 @@ static int vkWaitForFences(int d,int n,int *f,int all,uint64_t timeout){
 }
 static void spatial_forget_fence(int f){(void)f;}
 static void present_cost_retire(unsigned slot){assert(slot<8);}
+static void present_acquire_rejected(uint64_t source, int real, uint64_t start,
+                                     unsigned attempts, VkResult result) {
+    (void)real;
+    assert(source == 42 && start == now);
+    last_rejection = result;
+    rejected_attempts = attempts;
+}
 static int vkAcquireNextImageKHR(int d,int sw,uint64_t timeout,int s,int f,uint32_t *idx){
     (void)d;(void)sw;(void)s;(void)f;acquire_calls++;acquire_timeout=timeout;
     if(acquire_result==VK_SUCCESS||acquire_result==VK_SUBOPTIMAL_KHR)*idx=0;
@@ -77,6 +85,7 @@ int main(void){
     acquire_result=VK_TIMEOUT;
     if(attempt(1,deadline,&why)){fprintf(stderr,"acquire timeout reached recording\n");return 1;}
     assert(fence_timeout==0 && acquire_timeout<=5000000 && acquire_timeout>0);
+    assert(last_rejection==VK_TIMEOUT && rejected_attempts==1);
     unsigned called=acquire_calls, fences=fence_calls;
     assert(!attempt(1,now,&why)&&acquire_calls==called&&fence_calls==fences);
     wait_result=VK_TIMEOUT;
@@ -85,6 +94,9 @@ int main(void){
     assert(!attempt(1,deadline,&why));
     acquire_result=VK_ERROR_OUT_OF_DATE_KHR;
     assert(!attempt(1,deadline,&why)&&recreates==0);
+    assert(last_rejection==VK_ERROR_OUT_OF_DATE_KHR && rejected_attempts==1);
+    assert(!attempt(0,0,NULL)&&recreates==1);
+    assert(last_rejection==VK_ERROR_OUT_OF_DATE_KHR && rejected_attempts==2);
     acquire_result=VK_SUCCESS;
     assert(attempt(1,deadline,&why));
     acquire_result=VK_SUBOPTIMAL_KHR;
