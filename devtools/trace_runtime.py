@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize retained source-frame diagnostics; never infer hardware acceptance.
+"""Summarize retained source-frame diagnostics and runtime logs; never infer hardware acceptance.
 
 Queue retirement is CPU-side, accepted output is not actual display, and legacy
 recent GPU timings are not source-matched. Missing fields stay unknown.
@@ -8,6 +8,7 @@ import argparse
 import csv
 import json
 import math
+import re
 import statistics
 import zipfile
 from collections import defaultdict
@@ -27,6 +28,7 @@ def distribution(values):
     n = len(values)
     return {'count': n, 'p50': statistics.median(values) if n else None,
             'p95': values[math.ceil(.95*n)-1] if n else None,
+            'p99': values[math.ceil(.99*n)-1] if n else None,
             'max': values[-1] if n else None}
 
 
@@ -111,19 +113,192 @@ def report(blob):
             'limitations': ['Retained source rows only; not a full session.', 'Cadence excludes ticket gaps and explicit discontinuities, not ordinary long intervals.', 'Accepted presents and reported active upscalers are not proof of actual display or graphical correctness.', 'Queue CPU retirement is not GPU completion. Missing data is unknown.']}
 
 
+LOG_MEMBER = re.compile(r'log(?:\.prev(?:\.[23])?)?\.txt(?:\.startup\.txt)?')
+LOG_TAIL_BYTES = 8 << 20
+TRACE_LIMIT = 32 << 20
+NUMBER = r'(\d+(?:\.\d+)?)'
+DISPLAY_COUNTER = re.compile(
+    r'display timing: (\d+) frames, (\d+) resyncs, (\d+) shown a vsync or more')
+CRASH = re.compile(
+    r'CRASH sig=(?P<signal>\d+) addr=(?P<address>\S+) pc=(?P<pc>\S+) '
+    r'lr=(?P<lr>\S+) sp=(?P<sp>\S+) thread (?P<host_tid>0x[0-9a-fA-F]+)')
+REPLAY = re.compile(
+    r'REPLAY_CPU source=(\d+) elapsed_ns=(\d+) active_ns=(\d+) active_known=([01])$')
+DISPLAY = re.compile(
+    r'DISPLAY_FEEDBACK source=(\d+) id=(\d+) kind=(real|generated|redraw) '
+    r'accepted_ns=(\d+) requested_ns=(\d+) desired_ns=(\d+) actual_ns=(\d+) '
+    r'earliest_ns=\d+ margin_ns=\d+$')
+LONG_FRAME = re.compile(
+    rf'whole frame {NUMBER} ms, submit\+present {NUMBER} ms, GPU {NUMBER} ms; '
+    r'new pipelines (\d+) \+ shader libraries (\d+)')
+POOL = re.compile(
+    rf'memory pools in the last {NUMBER} s: (\d+) made '
+    rf'\({NUMBER} MB, {NUMBER} ms; (\d+) in slab slots, (\d+) from kept buffers\), '
+    rf'(\d+) dropped \({NUMBER} MB, {NUMBER} ms\)')
+FIRST_BACKING = re.compile(rf'(\d+) given their buffer at first use \({NUMBER} MB, {NUMBER} ms\)')
+TEMPORAL = re.compile(
+    rf'real frame (\d+), requested GSR 2, active ([^,]+), ([^,]+), GPU {NUMBER} ms '
+    r'\(GSR 2 frame (\d+)\)')
+FLOW = re.compile(r'LSFG_FLOW_GRAPH (?:cold |warm )?activated (\d+)%')
+ADPF = re.compile(r'ADPF_SOURCE source=(\d+) cpu_est_ns=(\d+) wall_ns=(\d+) '
+                  r'gpu_span_ns=\d+ gpu_known=([01]) structured=([01])$')
+DRIVER = '[driver] selected Vulkan device: '
+IDENTITY = {
+    'runtime Git SHA': ('runtime_git_commit', r'[0-9a-fA-F]{40,64}'),
+    'runtime ELF build ID': ('runtime_elf_build_id', r'[0-9a-fA-F]{8,128}'),
+    'guest executable identity': ('guest_main_build_id', r'[0-9a-fA-F]{8,128}'),
+    'shader compatibility version': ('shader_compatibility_version', r'[^\s,;]+'),
+}
+
+
+def summarize_display(outputs, replay):
+    result = {}
+    for kind in ('real', 'generated', 'redraw'):
+        rows = outputs[kind]
+        latency = [(actual - accepted) / 1e6 for _, accepted, _, actual in rows
+                   if 0 < accepted <= actual]
+        lateness = [(actual - requested) / 1e6 for _, _, requested, actual in rows
+                    if requested and actual]
+        joined = [replay[ticket] for ticket, *_ in rows
+                  if ticket and replay.get(ticket) is not None]
+        result[kind] = {
+            'records': len(rows),
+            'accepted_to_display_ms': distribution(latency),
+            'actual_minus_requested_ms': distribution(lateness),
+            'replay_joined': len(joined),
+            'matched_replay_cpu_ms': distribution([cpu for _, cpu in joined if cpu is not None]),
+        }
+    return result
+
+
+def log_report(blob, head_clipped, have_frame_table):
+    tail_partial = not blob.endswith(b'\n')
+    lines = blob.decode('utf-8', errors='replace').split('\n')[:-1]
+    if head_clipped:
+        # The export begins at a byte offset. Only recognize framed log records.
+        lines = [line for line in lines if line.startswith('[dm] ')]
+    identity_values = defaultdict(set)
+    replay, outputs = {}, defaultdict(list)
+    long_frames, pool_windows, temporal, flow, adpf_unknown = [], [], [], [], []
+    crash = driver = counter = last_replay_source = None
+
+    for line in lines:
+        if DRIVER in line:
+            driver = line.split(DRIVER, 1)[1].split('; loader ', 1)[0]
+        if 'runtime_' in line or 'guest_main_build_id=' in line or 'shader_compatibility_version=' in line:
+            for field, (key, pattern) in IDENTITY.items():
+                match = re.search(rf'\b{key}=({pattern})(?=\s|$)', line)
+                if match:
+                    identity_values[field].add(match[1])
+        if match := CRASH.search(line):
+            crash = match.groupdict()
+        if match := DISPLAY_COUNTER.search(line):
+            frames, resyncs, late = map(int, match.groups())
+            counter = {'frames': frames, 'resyncs': resyncs, 'late_vsyncs': late,
+                       'resync_fraction': resyncs / frames if frames else None}
+        if match := REPLAY.search(line):
+            ticket, elapsed, active, known = map(int, match.groups())
+            if ticket:
+                last_replay_source = ticket
+                sample = (elapsed / 1e6, active / 1e6 if known else None)
+                replay[ticket] = None if ticket in replay else sample
+        if match := DISPLAY.search(line):
+            ticket, _, kind, accepted, requested, _, actual = match.groups()
+            outputs[kind].append(tuple(map(int, (ticket, accepted, requested, actual))))
+        if match := LONG_FRAME.search(line):
+            whole, submit, gpu = map(float, match.groups()[:3])
+            long_frames.append((whole, submit, gpu, match[4] == match[5] == '0'))
+        if match := POOL.search(line):
+            backing = FIRST_BACKING.search(line)
+            pool_windows.append({
+                'seconds': float(match[1]), 'created': int(match[2]), 'created_mb': float(match[3]),
+                'create_ms': float(match[4]), 'slab_reused': int(match[5]), 'retained_reused': int(match[6]),
+                'destroyed': int(match[7]), 'destroyed_mb': float(match[8]), 'destroy_ms': float(match[9]),
+                'first_backing_ms': float(backing[3]) if backing else None,
+            })
+        if match := TEMPORAL.search(line):
+            temporal.append({'source': int(match[1]), 'effective': match[2], 'reason': match[3],
+                             'gpu_ms': float(match[4]), 'measured_source': int(match[5])})
+        if match := FLOW.search(line):
+            flow.append(int(match[1]))
+        if (match := ADPF.search(line)) and match[4] == '0' and int(match[3]) > 0:
+            adpf_unknown.append(int(match[2]) / int(match[3]))
+
+    identity = {}
+    for field in IDENTITY:
+        values = identity_values[field]
+        identity[field] = next(iter(values)) if len(values) == 1 else None
+    identity['Vulkan driver'] = driver
+    missing = [field for field, observed in identity.items() if observed is None]
+    missing.extend(['source cadence and queue residency for this log segment',
+                    'GPU submission and retirement correlation'])
+    if not have_frame_table:
+        missing.append('scaling_frames.tsv')
+    replay_samples = [sample for sample in replay.values() if sample is not None]
+    return {
+        'head_clipped': head_clipped, 'tail_partial_line': tail_partial,
+        'identity': identity, 'missing_evidence': missing, 'crash': crash,
+        'last_logged_replay_source': last_replay_source,
+        'replay_sources': distribution([elapsed for elapsed, _ in replay_samples]),
+        'display_counter': counter, 'display': summarize_display(outputs, replay),
+        'logged_long_frames': {
+            'whole_ms': distribution([row[0] for row in long_frames]),
+            'submit_present_ms': distribution([row[1] for row in long_frames]),
+            'gpu_ms': distribution([row[2] for row in long_frames]),
+            'no_new_pipeline_or_library_ge_1000ms': sum(row[0] >= 1000 and row[3] for row in long_frames),
+            'max_submit_present_without_new_pipeline_or_library_ms':
+                max((row[1] for row in long_frames if row[3]), default=None),
+        },
+        'memory_pool_windows': len(pool_windows),
+        'longest_pool_destruction': max(pool_windows, key=lambda row: row['destroy_ms'], default=None),
+        'gsr2_timing_records': len(temporal),
+        'slowest_gsr2_timing': max(temporal, key=lambda row: row['gpu_ms'], default=None),
+        'flow_graph_activations_percent': flow,
+        'adpf_cpu_estimate_wall_ratio_gpu_unknown': distribution(adpf_unknown),
+        'limitations': ['Each rotated log and startup prefix is analyzed independently.',
+                        'Logged long frames and temporal timings are selected observations.',
+                        'Display feedback counts outputs, not source cadence.',
+                        'A nearby guest thread dump does not identify the faulting guest thread.'],
+    }
+
+
+def archive_report(archive):
+    tables, logs = [], []
+    for member in archive.infolist():
+        name = PurePosixPath(member.filename).name
+        if name == 'scaling_frames.tsv':
+            tables.append(member)
+        elif LOG_MEMBER.fullmatch(name):
+            logs.append(member)
+    result = []
+    for member in tables:
+        if member.file_size > TRACE_LIMIT:
+            raise ValueError('oversized scaling frame table')
+        result.append({'member': member.filename, **report(archive.read(member))})
+
+    names = {member.filename for member in logs}
+    for member in logs:
+        if member.file_size > TRACE_LIMIT:
+            raise ValueError('oversized diagnostic log')
+        startup = member.filename + '.startup.txt'
+        head_clipped = startup in names or (
+            not member.filename.endswith('.startup.txt') and member.file_size == LOG_TAIL_BYTES)
+        result.append({'member': member.filename, 'kind': 'log',
+                       **log_report(archive.read(member), head_clipped, bool(tables))})
+    if not result:
+        raise ValueError('no scaling_frames.tsv or recognized runtime logs')
+    return result
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('archive', help='render diagnostics ZIP')
     a = p.parse_args()
-    with zipfile.ZipFile(a.archive) as z:
-        files = [i for i in z.infolist() if PurePosixPath(i.filename).name == 'scaling_frames.tsv']
-        if not files:
-            p.error('no scaling_frames.tsv')
-        result = []
-        for i in files:
-            if i.file_size > 32*1024*1024:
-                p.error('oversized scaling frame table')
-            result.append({'member': i.filename, **report(z.read(i))})
+    try:
+        with zipfile.ZipFile(a.archive) as archive:
+            result = archive_report(archive)
+    except (OSError, ValueError, zipfile.BadZipFile) as error:
+        p.error(str(error))
     print(json.dumps(result, indent=2, allow_nan=False))
 
 

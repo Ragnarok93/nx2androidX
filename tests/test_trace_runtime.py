@@ -41,3 +41,52 @@ class RuntimeTrace(unittest.TestCase):
         self.assertEqual(r['metadata']['runtime_git_commit'],'abc')
         self.assertEqual(len(r['workloads']),2)
         with self.assertRaises(ValueError):tr.report(b'ticket\tdocked_at_enqueue\n1\n')
+
+    def test_logs_only_archive_keeps_crash_and_other_sessions_separate(self):
+        import io
+        import zipfile
+
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as archive:
+            archive.writestr('logs/log.prev.txt', (
+                'clipped partial line\n'
+                '[dm] [vk] [perf] REPLAY_CPU source=44 elapsed_ns=9000000 active_ns=7000000 active_known=1\n'
+                '[dm] [vk] [perf] DISPLAY_FEEDBACK source=44 id=61 kind=real accepted_ns=10000000 requested_ns=18000000 desired_ns=18000000 actual_ns=20000000 earliest_ns=20000000 margin_ns=500\n'
+                '[dm] [vk] [perf] display timing: 600 frames, 18 resyncs, 4 shown a vsync or more after their time (cumulative)\n'
+                "[dm] CRASH sig=11 addr=0x9c pc=main+0x142a0e0 lr=main+0x14864b4 sp=0x99 thread 0x4dd3 'game'\n"
+            ))
+            archive.writestr('logs/log.prev.txt.startup.txt',
+                             '[dm] [vk] [driver] selected Vulkan device: sample driver\n'
+                             '[dm] [vk] [perf] REPLAY_CPU source=44 elapsed_ns=50000')
+            archive.writestr('logs/log.txt',
+                             '[dm] [vk] [perf] REPLAY_CPU source=44 elapsed_ns=3000000 active_ns=1000000 active_known=1\n')
+        with zipfile.ZipFile(data) as archive:
+            crash, startup, active = tr.archive_report(archive)
+        self.assertTrue(crash['head_clipped'])
+        self.assertTrue(startup['tail_partial_line'])
+        self.assertEqual(startup['replay_sources']['count'], 0)
+        self.assertEqual(crash['last_logged_replay_source'], 44)
+        self.assertEqual(crash['crash']['host_tid'], '0x4dd3')
+        self.assertEqual(crash['display_counter']['resyncs'], 18)
+        self.assertEqual(crash['display']['real']['accepted_to_display_ms']['p50'], 10)
+        self.assertEqual(crash['display']['real']['replay_joined'], 1)
+        self.assertEqual(crash['display']['real']['matched_replay_cpu_ms']['p50'], 7)
+        self.assertIn('runtime Git SHA', crash['missing_evidence'])
+        self.assertIn('scaling_frames.tsv', active['missing_evidence'])
+        self.assertIsNone(active['crash'])
+        self.assertEqual(active['display']['real']['replay_joined'], 0)
+
+    def test_mixed_archive_does_not_infer_log_identity_from_frame_table(self):
+        import io
+        import zipfile
+
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as archive:
+            archive.writestr('captures/a/scaling_frames.tsv',
+                             '# runtime_git_commit=recorded\nticket\n1\n')
+            archive.writestr('logs/log.prev.txt', '[dm] historical session\n')
+        with zipfile.ZipFile(data) as archive:
+            table, log = tr.archive_report(archive)
+        self.assertEqual(table['metadata']['runtime_git_commit'], 'recorded')
+        self.assertIsNone(log['identity']['runtime Git SHA'])
+        self.assertIn('source cadence and queue residency for this log segment', log['missing_evidence'])

@@ -56,7 +56,7 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M0 — Evidence and instrumentation
 
-### [~] M0.1 — Replay logs-only archive and report source availability
+### [x] M0.1 — Replay logs-only archive and report source availability
 
 - Source: devtools/trace_runtime.py:main, report.
 - Dependencies: Verified baseline.
@@ -64,9 +64,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Logs-only, mixed archives, clipped and incomplete lines, colliding tickets and old TSV fixtures.
 - Acceptance: Archive analyzed without fabricated source cadence, exact build attribution or cross-session joins.
 - Risk: Rotation and retained startup can masquerade as independent launches.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Implementation SHA: commit introducing the M0.1 analyzer (see journal). Validation: focused host 7/7 and primary ZIP replay passed. Native CI pending for integration. No device execution needed for the analyzer.
 
-### [ ] M0.2 — Identify loaded runtime, guest, driver and shader compatibility
+### [~] M0.2 — Identify loaded runtime, guest, driver and shader compatibility
 
 - Source: gfx_vk_capture_session.inc, gfx_vk_runtime_identity.c, front_android.c, loader.c, DiagnosticArchive.java.
 - Dependencies: M0.1.
@@ -74,7 +74,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Identity helper and archive tests, older packs and unknown fields.
 - Acceptance: Startup and every archive contain field-level identity or explicit unknown; compare loaded ELF ID to signed artifact.
 - Risk: A builder revision and game runtime revision can differ.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II implementation SHA pending. Validation: host, native CI and hardware pending. Existing ELF note and TSV identity helpers identified.
 
 ### [ ] M0.3 — Retain crash-adjacent evidence when normal export never runs
 
