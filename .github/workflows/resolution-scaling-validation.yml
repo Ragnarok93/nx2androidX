@@ -30,6 +30,9 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
       - name: Install Vulkan software driver and validation layers
         run: |
           sudo apt-get update
@@ -43,3 +46,4 @@ jobs:
           python3 tests/run_vk_resolution_raster.py
           python3 tests/run_vk_spatial_upscaler.py
           python3 tests/run_vk_spatial_upscaler.py --gsr2
+          NX2A_TEST_VULKAN=1 python3 -m unittest discover -s tests -p test_maxwell_rounding.py -v
