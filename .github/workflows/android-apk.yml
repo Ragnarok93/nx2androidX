@@ -156,6 +156,21 @@ jobs:
           test -n "$identity"
           grep -aFq "$GITHUB_SHA" "$so"
           echo "Native smoke runtime: Git $GITHUB_SHA, ELF build ID $identity"
+          python - "$RUNNER_TEMP/nx2a-native-host-smoke" "$GITHUB_SHA" "$readelf" <<'PY'
+          import hashlib, re, subprocess, sys
+          from pathlib import Path
+          from porter.runtime_identity import read_identity
+          root = Path(sys.argv[1])
+          host = root / 'libdmplay.so'
+          actual = read_identity(host)
+          expected = dict(source_commit=sys.argv[2], program_id='0100000000010000',
+              profile_h=hashlib.sha256((root / 'gen/0100000000010000/game_profile.h').read_bytes()).hexdigest(),
+              elf_build_id=re.search(r'Build ID: ([0-9a-f]+)',
+                  subprocess.check_output([sys.argv[3], '--notes', str(host)], text=True)).group(1))
+          if actual != expected:
+              raise SystemExit(f'Collection player runtime identity mismatch: {actual!r} != {expected!r}')
+          print(f'Verified collection player runtime identity: {actual}')
+          PY
           nmtool="$ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
           "$nmtool" -D --undefined-only "$so" | tee "$RUNNER_TEMP/nx2a-native-undef.txt"
           ! grep -E '\b(dm_haptics_android_device|dm_haptics_android_device_player)\b' "$RUNNER_TEMP/nx2a-native-undef.txt"

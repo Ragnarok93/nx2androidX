@@ -13,6 +13,25 @@ from porter import collection, collection_payload
 from test_collection import APP, PID, VERSION, product, snapshot
 
 
+COMMIT = 'c' * 40
+
+
+def host_fixture(pid, *, commit=COMMIT, profile='a' * 64, note=True, marker=True):
+    """Small ELF64/AArch64 image with a mapped GNU note and compiled strings."""
+    data = bytearray(512)
+    data[:7] = b'\x7fELF\x02\x01\x01'
+    struct.pack_into('<HHIQQQIHHHHHH', data, 16, 3, 183, 1, 0, 64, 0, 0, 64, 56, 2, 0, 0, 0)
+    struct.pack_into('<IIQQQQQQ', data, 64, 1, 4, 0, 0, 0, len(data), len(data), 4096)
+    struct.pack_into('<IIQQQQQQ', data, 120, 4, 4, 176, 176, 176, 24, 24, 4)
+    if note:
+        struct.pack_into('<III4s8s', data, 176, 4, 8, 3, b'GNU\0', pid.to_bytes(8, 'big'))
+    if marker:
+        strings = (f'[identity] runtime_git_commit={commit} runtime_elf_build_id=%s\0'
+                   f'[identity] runtime_program_id={pid:016X} runtime_profile_sha256={profile}\0').encode()
+        data[208:208+len(strings)] = strings
+    return data
+
+
 class CollectionPayload(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -24,9 +43,7 @@ class CollectionPayload(unittest.TestCase):
             root = self.root / f'{pid:016X}'
             self.inputs[pid] = root
             meta = dict(product(pid, source), graphics='nvn', dlc=[1], sysdata=[])
-            host = bytearray(64)
-            host[:7] = b'\x7fELF\x02\x01\x01'
-            struct.pack_into('<HH', host, 16, 3, 183)
+            host = host_fixture(pid)
             for name, data in {'nx2a-data.json': json.dumps(meta).encode(),
                                'host/libdmplay.so': host,
                                'mods/main.patched.bin': str(pid).encode(),
@@ -60,6 +77,40 @@ class CollectionPayload(unittest.TestCase):
         self.assertEqual((self.out / f'programs/{PID:016X}/RomFS/Data/file').read_bytes(), b'romfs')
         with self.assertRaises(FileExistsError):
             collection_payload.assemble(self.plan, self.inputs, 6, self.out)
+
+    def test_collection_manifest_reports_actual_native_identity(self):
+        self.seal()
+        result = collection_payload.assemble(self.plan, self.inputs, 6, self.out)
+        self.assertEqual(result.get('runtime_source_commit'), COMMIT)
+        for item in result['programs']:
+            self.assertEqual(item['runtime_identity'], dict(source_commit=COMMIT,
+                elf_build_id=f"{int(item['program_id'], 16):016x}",
+                program_id=item['program_id'], profile_h='a' * 64))
+
+    def test_seal_rejects_wrong_program_profile_or_missing_native_identity(self):
+        root = self.inputs[PID]
+        host = root / 'host/libdmplay.so'
+        for label, image in (('program', host_fixture(APP)),
+                             ('profile', host_fixture(PID, profile='d' * 64)),
+                             ('note', host_fixture(PID, note=False)),
+                             ('marker', host_fixture(PID, marker=False)),
+                             ('unknown source', host_fixture(PID, commit='unavailable'))):
+            with self.subTest(label=label):
+                host.write_bytes(image)
+                with self.assertRaisesRegex(ValueError, 'runtime|build ID'):
+                    collection_payload.seal(root)
+                self.assertFalse((root / collection_payload.RECEIPT).exists())
+
+    def test_mixed_runtime_commits_reject_both_exports(self):
+        (self.inputs[PID] / 'host/libdmplay.so').write_bytes(host_fixture(PID, commit='d' * 40))
+        self.seal()
+        archive = self.root / 'collection.zip'
+        with self.assertRaisesRegex(ValueError, 'runtime source'):
+            collection_payload.assemble(self.plan, self.inputs, 6, self.out)
+        with self.assertRaisesRegex(ValueError, 'runtime source'):
+            collection_payload.write_archive(self.plan, self.inputs, 6, archive, 1 << 20)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(archive.exists())
 
     def test_directory_assembly_rejects_insufficient_storage_before_copy(self):
         self.seal()
@@ -128,7 +179,7 @@ class CollectionPayload(unittest.TestCase):
         (self.inputs[PID] / 'host/libdmplay.so').write_bytes(b'not ELF')
         with self.assertRaisesRegex(ValueError, 'ELF'):
             collection_payload.seal(self.inputs[PID])
-        (self.inputs[PID] / 'host/libdmplay.so').write_bytes((self.inputs[APP] / 'host/libdmplay.so').read_bytes())
+        (self.inputs[PID] / 'host/libdmplay.so').write_bytes(host_fixture(PID))
         self.seal()
         (self.inputs[PID] / 'unexpected').write_bytes(b'extra')
         with self.assertRaisesRegex(ValueError, 'payload'):

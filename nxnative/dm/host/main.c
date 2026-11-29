@@ -101,8 +101,10 @@ static void host_preload(int argc, char **argv) {
 #ifdef DM_ANDROID
     char runtime_id[DM_RUNTIME_ID_CAP];
     dm_runtime_build_id(runtime_id);
-    LOG("[identity] runtime_git_commit=%s runtime_elf_build_id=%s",
-        DM_RUNTIME_SOURCE_COMMIT, runtime_id);
+    LOG("[identity] runtime_git_commit=" DM_RUNTIME_SOURCE_COMMIT " runtime_elf_build_id=%s", runtime_id);
+#if defined(DM_RUNTIME_PROGRAM_ID) && defined(DM_RUNTIME_PROFILE_SHA256)
+    LOG("[identity] runtime_program_id=" DM_RUNTIME_PROGRAM_ID " runtime_profile_sha256=" DM_RUNTIME_PROFILE_SHA256);
+#endif
 #endif
     load_modules(argv[1], names, n);
 #ifdef DM_ANDROID

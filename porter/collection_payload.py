@@ -10,11 +10,10 @@ import os
 from pathlib import Path
 import shutil
 import stat
-import struct
 import tempfile
 import zipfile
 
-from porter import collection
+from porter import collection, runtime_identity
 
 RECEIPT = 'collection-product.json'
 MANIFEST = 'nx2a-collection.json'
@@ -73,13 +72,13 @@ def _validate(root, files):
                 'mods/main.fixups.tsv', 'mods/build_src.sha256'}
     if not required <= files.keys() or any(files[p]['size'] == 0 for p in required):
         raise ValueError('collection product lacks required runtime or rewritten modules')
-    with (root / 'host/libdmplay.so').open('rb') as stream:
-        header = stream.read(64)
-    if len(header) != 64 or header[:7] != b'\x7fELF\x02\x01\x01' or struct.unpack_from('<HH', header, 16) != (3, 183):
-        raise ValueError('collection host is not an AArch64 shared ELF')
+    identity = runtime_identity.read_identity(root / 'host/libdmplay.so')
     meta = json.loads((root / 'nx2a-data.json').read_text(encoding='utf-8'))
     if not isinstance(meta, dict) or meta.get('host') != 'host/libdmplay.so' or meta.get('romfs_at'):
         raise ValueError('collection product is not a relocatable player pack')
+    if identity['program_id'] != meta.get('title_id') or identity['profile_h'] != meta.get('profile_h'):
+        raise ValueError('compiled runtime program/profile identity differs from manifest')
+    meta['runtime_identity'] = identity
     if meta.get('graphics') != 'gl' and not files.get('shaders.dmsv', {}).get('size'):
         raise ValueError('collection product lacks required shader bundle')
     for prefix, key in (('aoc', 'dlc'), ('sysdata', 'sysdata')):
@@ -144,8 +143,13 @@ def _inspect(plan, inputs, player_api_revision, destination):
                 system[name] = value
         members[p.program] = (paths, expected, _json_bytes(receipt))
     manifest = collection.manifest(plan, products, player_api_revision)
+    commits = {p['runtime_identity']['source_commit'] for p in products.values()}
+    if len(commits) != 1:
+        raise ValueError('collection programs use different runtime source commits')
+    manifest['runtime_source_commit'] = next(iter(commits))
     for entry in manifest['programs']:
         entry['payload_key'] = hashlib.sha256(members[int(entry['program_id'], 16)][2]).hexdigest()
+        entry['runtime_identity'] = products[int(entry['program_id'], 16)]['runtime_identity']
     destination.parent.mkdir(parents=True, exist_ok=True)
     return manifest, members
 

@@ -120,6 +120,8 @@ CFLAGS = [TARGET, f'-O{a.O}'] + DBG + ['-fPIC', '-fno-omit-frame-pointer', '-ffi
           '-Wno-format', '-Wno-deprecated-declarations', '-Wno-gnu-folding-constant', '-Werror=implicit-function-declaration', '-Werror=return-type',
           '-Werror=incompatible-pointer-types', '-Werror=int-conversion', '-D_GNU_SOURCE', '-DDM_ANDROID=1', '-fno-strict-aliasing', '-fvisibility=hidden'] + (['-DDM_RELEASE=1'] if a.release else []) + ([] if a.no_lsfg else ['-DNX_LSFG=1'])
 RUNTIME_ID_FLAG = f'-DDM_RUNTIME_SOURCE_COMMIT="{runtime_source_commit()}"'
+RUNTIME_PROFILE_FLAGS = [f'-DDM_RUNTIME_PROGRAM_ID="{a.game.upper()}"',
+                         f'-DDM_RUNTIME_PROFILE_SHA256="{hashlib.sha256((gen / a.game / "game_profile.h").read_bytes()).hexdigest()}"']
 VPX_FLAGS = [TARGET, '-O2'] + DBG + ['-fPIC', f'-I{DM / "third_party/libvpx"}', f'-I{DM / "third_party/libvpx/config"}', '-w']
 ZSTD_FLAGS = [TARGET, '-O2'] + DBG + ['-fPIC', '-fvisibility=hidden', '-DZSTDLIB_VISIBLE=', '-DZSTDERRORLIB_VISIBLE=', '-w']   # its API stays inside libdmhost.so
 
@@ -170,6 +172,8 @@ def compile_one(s):
     flags = VPX_FLAGS if 'third_party/libvpx' in str(rel).replace(os.sep, '/') else ZSTD_FLAGS if 'third_party/zstd' in str(rel).replace(os.sep, '/') else [TARGET] + DBG if s.suffix == '.S' else CFLAGS + INC
     if rel in (Path('android/gfx_vk_exec.c'), Path('host/main.c')):
         flags = flags + [RUNTIME_ID_FLAG]
+    if rel == Path('host/main.c'):
+        flags = flags + RUNTIME_PROFILE_FLAGS
     identity = (CC, compiler_key, CC_EXTRA, flags)
     try:
         if o.is_file() and o.stat().st_size and receipt.read_text() == dependency_key(d, src, identity):
