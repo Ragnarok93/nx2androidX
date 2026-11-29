@@ -77,12 +77,7 @@ class NativeHostHapticsAbiTests(unittest.TestCase):
                 self.assertEqual(state.so.name, library)
                 self.assertTrue(state.so.is_file())
                 self.assertEqual(state.so.parent.name, 'host-collection' if product else 'host')
-                self.assertRegex(state.profile_h, r'^[0-9a-f]{64}
-
-
-if __name__ == "__main__":
-    unittest.main()
-)
+                self.assertRegex(state.profile_h, r'^[0-9a-f]{64}$')
 
 
 if __name__ == "__main__":
