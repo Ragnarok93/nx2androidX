@@ -1,0 +1,8 @@
+# Unreal Engine's allocator on a host malloc zone (nxnative/dm/host/hle_uemalloc.c; dm/games/game.py puts these rows in the profile header as DM_GAME_UE_MALLOC).
+# Each row runs only on its main build. layout: UE5, UE4_27, UE5_6 (the vtable slots, hle_uemalloc.c k_lay); obj: the FMallocBinned object (main + obj, 0 = made by
+# GCreateMalloc, given at the gate); vtable: main + vtable; cut: the cut constructor call (a nop after the rewrite, its patches.py).
+#	build	what	layout	obj	vtable	cut
+# DRAGON BALL: Sparking! ZERO 1.0.0 (Unreal Engine 4.27, FMallocBinned3): GCreateMalloc mallocs 0x1c38 bytes (main+0x1db9b04 / +0x1dba01c) and constructs the
+# allocator (main+0x1e169cc, 37 GB of pools); the constructor calls are cut (patches.py) and the gate right after each (x19 = the new object) puts the host vtable in.
+# The 21-slot vtable at main+0x8624128 (Malloc slot 3 main+0x1e1ac10, GetDescriptiveName slot 19 main+0x1e18630 "Binned3"); GMalloc is main+0x92076a0.
+764daf48e0d3500e369c1baffa5159d6	DRAGON BALL: Sparking! ZERO 1.0.0	UE4_27	0	0x8624128	0x1db9b10

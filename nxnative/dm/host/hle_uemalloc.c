@@ -35,6 +35,8 @@ static const struct { const char *build, *what; int layout; uint64_t obj, vtable
     { "e3e401c28d9fd3b1f9e033bb7bb31d42", "Octopath Traveler 0 1.0.5 (Chinese)", UE5, 0x68052c8, 0x5b09f38, 0x12e40 },
     // DRAGON QUEST VII Reimagined 1.2.0: no fixed object (0: made by GCreateMalloc, given at the gate), its vtable (main+0x5e4c0e8, 21 slots), the cut constructor call (main+0x32758dc)
     { "f7ec03e4cb9de3bd8319d4e899d2e9cc", "DRAGON QUEST VII Reimagined 1.2.0", UE4_27, 0, 0x5e4c0e8, 0x32758dc },
+    // Sparking! ZERO base 1.0.0: build-specific allocator evidence from the imported ue_malloc.tsv.
+    { "764daf48e0d3500e369c1baffa5159d6", "DRAGON BALL: Sparking! ZERO 1.0.0", UE4_27, 0, 0x8624128, 0x1db9b10 },
     // FINAL FANTASY RESONANCE 1.0.1: the FMallocBinned3 object (main+0x77c6210, bss), its vtable (main+0x67df800, 32 slots), the cut constructor call (main+0x137f0)
     { "84e182f72ee1da4f477804bd05b54c15", "FINAL FANTASY RESONANCE 1.0.1", UE5_6, 0x77c6210, 0x67df800, 0x137f0 },
     // FINAL FANTASY RESONANCE 1.0.1 (Asian release): the same engine and the same addresses as the row above, in its own main build: the FMallocBinned3 object (main+0x77c6210, bss), its vtable (main+0x67df800, 32 slots), the cut constructor call (main+0x137f0)

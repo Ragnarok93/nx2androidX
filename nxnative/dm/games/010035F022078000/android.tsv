@@ -1,0 +1,13 @@
+# DRAGON BALL: Sparking! ZERO on Android: imported from N+ Recomp 3.7.5
+# (sinxzinho97; profile originates in Peanuts Native 719d4f7b6ffd).
+# Donor: 2.0.73 custom battle and terrain on Galaxy S25 FE, Exynos 2400,
+# Xclipse 940, Samsung stock Vulkan; 1.0.0, 2.0.7 and 2.0.73 on S25 Ultra.
+# This fork has not yet completed a device test. Do not promote to playable.
+status	experimental
+package	org.nx2a.t010035f022078000
+orientation	landscape
+graphics	nvn
+# Donor DM_VK_LIN_COPY_BACK=1 fixed stale 1x1 EyeAdaptation readback.
+# Our renderer uses DM_VK_LIN_BACK (default on) for linear render targets;
+# equivalence for the donor's copy path is not yet established.
+env	DM_VK_LIN_BACK=1

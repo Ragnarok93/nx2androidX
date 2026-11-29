@@ -6,7 +6,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 
 "Profile here": `nxnative/dm/games/<title ID>/` has the game's profile from nxnative. "Upstream profile": only seedds/nxnative has one, to read as a reference or starter, not to pull. "60 fps with X" is upstream's note: they run that update at 60 fps (30 on the Switch).
 
-**59 / 113 ported**
+**59 / 114 ported**
 
 **Credit.** A ported game names the person who brought it up (`ported by @handle`), taken from the commit that added its profile. The ports from before this was written down are credited to the author of the commit that introduced them.
 
@@ -39,6 +39,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 - [x] Disco Elysium - The Final Cut · `01006C5015E84000`
 - [x] Donkey Kong Country Returns HD · `01009D901BC56000` · ported by @shirai91
 - [ ] Donkey Kong Country: Tropical Freeze · `0100C1F0051B6000` · upstream profile
+- [ ] DRAGON BALL: Sparking! ZERO · `010035F022078000` · experimental profile imported from N+ Recomp 3.7.5; 1.0.0 / 2.0.73; local validation pending
 - [ ] DRAGON QUEST VII Reimagined · `0100A9D01C446000` · profile here
 - [ ] DRAGON QUEST XI S: Echoes of an Elusive Age – Definitive Edition · `01006C300E9F0000` · profile here · 60 fps with 1.0.4
 - [x] FINAL FANTASY RESONANCE · `0100606026F12000`

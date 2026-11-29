@@ -1331,6 +1331,28 @@ class Port:
 
     # ---- shaders: upstream's split, then SPIR-V for the Vulkan backend ----
     def shaders(self):
+        # A registered alternate can have different shaders without changing the
+        # shared native profile. Generate its tables in the build directory only.
+        registered_variant = not self.derived and not self.provisional and any(
+            row and row[0] == self.pkg_ver for row in self.g.values('version_shaders'))
+        if not registered_variant:
+            return self.build_shaders()
+        original, original_env = self.g, self.env
+        parent = self.work / 'shader-profiles' / self.pkg_ver
+        folder = parent / original.id
+        nsp.rmtree(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        for source in original.dir.iterdir():
+            if source.is_file() and (source.name == 'game.tsv' or source.name not in nsp.DERIVED_SKIP):
+                shutil.copyfile(source, folder / source.name)
+        try:
+            self.g = game.Game(folder)
+            self.env = dict(original_env, DM_GAMES_DIR=str(parent), DM_GAMES_FIRST='1')
+            return self.build_shaders(local_tables=True)
+        finally:
+            self.g, self.env = original, original_env
+
+    def build_shaders(self, local_tables=False):
         self.temporal_shaders = None
         if getattr(self, 'gl', False):   # an OpenGL ES game: the driver compiles its shaders on the device
             self.dmsv = None
@@ -1344,7 +1366,7 @@ class Port:
         pkg = self.work / 'shader' / 'pkg'
         try:
             if getattr(self, "ue_why", ""): self.device_ue()   # Unreal's shader code archives, decoded with the game's own Oodle (on the device, or here on the phone app) into <version dir>/ue_shaders before the split reads them
-            nsp.split_shaders(PY, NXNATIVE, [self.dirs[v] / 'RomFS' for v in sv], [self.dirs[v] / 'ExeFS/main' for v in sv], pkg, self.env, self.logs, self.g, bool(self.derived or self.provisional),
+            nsp.split_shaders(PY, NXNATIVE, [self.dirs[v] / 'RomFS' for v in sv], [self.dirs[v] / 'ExeFS/main' for v in sv], pkg, self.env, self.logs, self.g, bool(self.derived or self.provisional or local_tables),
                                oodle=getattr(self, 'oodle_run', None),   # Oodle-compressed archives: the game's own decoder (on the device, or here on the phone app)
                                aoc=self.aoc)   # DLC with shaders of its own (Xenoblade Chronicles 3's archives)
         finally: self.device_oodle_end()
