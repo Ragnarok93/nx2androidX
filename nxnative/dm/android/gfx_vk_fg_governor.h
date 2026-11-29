@@ -46,6 +46,16 @@ static inline void dm_fg_governor_ack(dm_fg_governor *g,int success,uint64_t epo
     g->pending=g->pending_reason=0;
     dm_fg_governor_gap(g);
 }
+// A competing owner refused admission before any graph work began. Keep
+// the earned dwell, but require another quarter second of uninterrupted
+// eligible real-source observations before requesting again. Any gap or
+// loss of eligibility discards the credit through the normal observe path.
+static inline void dm_fg_governor_defer(dm_fg_governor *g) {
+    if (!g->pending || g->pending_reason!=FG_FLOW_UP) return;
+    g->pending=g->pending_reason=0;
+    dm_fg_governor_gap(g);
+    g->up=3.75;
+}
 static inline double dm_fg_predicted_ms(const dm_fg_timing *s,unsigned pct) {
     double ratio=(double)pct/s->scale;
     return s->copy_ms+s->output_ms+(s->mip_ms+s->shared_ms+s->refine_ms)*ratio*ratio;

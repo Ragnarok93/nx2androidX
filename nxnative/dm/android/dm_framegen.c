@@ -491,7 +491,13 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
                 // Measure off the render thread, even when the scalar
                 // overlapping-graph cap is too small to hold a full graph.
                 if (!recover || !old_bytes) report->status="upward heap or coordination veto";
-                else if (!vk_quality_recovery_fg_begin()) report->status="upward recovery owner busy";
+                else if (!vk_quality_recovery_fg_begin()) {
+                    report->status="upward recovery owner busy";
+                    if (req.reason==FG_FLOW_UP) {
+                        dm_fg_governor_defer(&F.shadow);
+                        return;
+                    }
+                }
                 else {
                     if (lsfg_graph_measure_start(&F.upward_measure,F.ext,req.pct,F.timing_epoch,lsfg_chain_measure)) {
                         F.upward_seed=seed;F.upward_deadline=mono_s()+10.0;
