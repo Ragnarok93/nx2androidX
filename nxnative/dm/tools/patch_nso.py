@@ -17,7 +17,7 @@ import lz4.block
 from capstone import *
 from capstone.arm64 import ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG
 import nso_asm
-import ue_malloc, loader_census, ue_fixed_rate, fps_target
+import ue_malloc, loader_census, ue_fixed_rate, fps_target, ue_region, nso_syms
 from nso_asm import *   # the instruction encoders (B, ADRP, LDRX, ...), shared with the per-build patch files
 
 src, outdir, NAME = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -107,6 +107,14 @@ if NAME == 'main':
         BUILD_ID, cuts, registered_obs)
     cuts.extend(auto_cuts)
     if UE_CALLS or ue_why.startswith('[RED]'): print(f'{NAME}: {ue_why}')
+UE_REGION_OFF, UE_REGION_ARG = None, None
+# Existing, tested memory layouts remain authoritative. The new Android gate
+# only acts on requests that cannot fit the entire alias region.
+if NAME == 'main' and os.environ.get('DM_TARGET', 'apple') == 'android' and BUILD_ID not in ue_malloc.LEGACY_BUILDS:
+    UE_REGION_OFF, UE_REGION_ARG, region_cuts, region_why = ue_region.patch_plan(
+        IMG, TEXT_END, RO_OFF, DATA_OFF, cuts, registered_obs + auto_obs)
+    cuts.extend(region_cuts)
+    if UE_REGION_OFF is not None or region_why.startswith('[RED]'): print(f'{NAME}: {region_why}')
 for off, ob, nb, why in cuts:
     ob, nb = bytes.fromhex(ob), bytes.fromhex(nb)
     assert len(ob) == len(nb) and IMG[off:off + len(ob)] == ob, f'cut original bytes mismatch {off:#x}: {bytes(IMG[off:off + len(ob)]).hex()}'
@@ -332,7 +340,7 @@ def site_gate(ins, kind, arg):
     gates.append((ret, kind, arg, ins.address))
     return start
 
-def site_obs(off, oid, word):
+def site_obs(off, oid, word, kind='obs'):
     """Observation gate: original entry instruction → enter the host gate (arg = observation number) → restore x29/x30 → execute the original instruction → jump back to off+4.
         The first half of the gate block is word-for-word isomorphic with site_gate; the host only reads registers and does not modify them (the x0–x8 written back by dm_gate are the original values)."""
     ins = dis(word, off)
@@ -346,7 +354,7 @@ def site_obs(off, oid, word):
     emit(LDP_POST(29, 30, 31, 16))
     emit(word)
     emit(B(here(), off + 4))
-    gates.append((ret, 'obs', oid, off))
+    gates.append((ret, kind, oid, off))
     return start
 
 # ---- Exclusive windows ----
@@ -926,6 +934,14 @@ for off, oid, ow, why in obs:
     assert off < TEXT_END and off not in kinds and not any(lo <= off < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'observation gate conflicts with a rewrite site {off:#x}'
     put_branch(off, site_obs(off, oid, w)); stat('obs')
 
+if UE_REGION_OFF is not None:
+    off = UE_REGION_OFF
+    assert off not in kinds and not any(wseg[0].address <= off < wseg[-1].address + 4 for wseg in windows), f'Unreal region gate conflicts with rewrite {off:#x}'
+    w = struct.unpack_from('<I', IMG, off)[0]
+    # The existing gate frame restores x0..x28, SIMD and NZCV; the region
+    # dispatcher mutates only the specifically matched size register(s).
+    put_branch(off, site_obs(off, UE_REGION_ARG, w, kind='ue_region')); stat('ue_region')
+
 # ---- Frame step in whole vsyncs (the mains whose patch file has FRAME_STEP: The Legend of Zelda: Tears of the Kingdom 1.4.3, Breath of the Wild 1.9.0, Hyrule Warriors: Age of Calamity 1.3.0
 # and Paper Mario: The Thousand-Year Door 1.0.1; host only) ----
 # The games step their game time by a whole number of vsyncs (1/60 s) per frame that their own interval logic picks. With the stubs the host picks it (hle_nvn.c fstep_tick,
@@ -1181,7 +1197,7 @@ else:
     open(P('patched.bin'), 'wb').write(IMG + bytearray(PATCH_OFF - len(IMG)) + patch)
 import hashlib
 with open(os.path.join(outdir, 'build_src.sha256'), 'w') as f:   # the same for every module: the rewriter and every patch file, by path from dm/tools
-    for src_ in (os.path.abspath(__file__), nso_code.__file__, nso_asm.__file__, ue_malloc.__file__, loader_census.__file__, ue_fixed_rate.__file__, fps_target.__file__, *PATCH_FILES): f.write(hashlib.sha256(open(src_, 'rb').read()).hexdigest() + f'  {os.path.relpath(os.path.abspath(src_), os.path.dirname(os.path.abspath(__file__)))}\n')
+    for src_ in (os.path.abspath(__file__), nso_code.__file__, nso_asm.__file__, ue_malloc.__file__, loader_census.__file__, ue_fixed_rate.__file__, fps_target.__file__, ue_region.__file__, nso_syms.__file__, *PATCH_FILES): f.write(hashlib.sha256(open(src_, 'rb').read()).hexdigest() + f'  {os.path.relpath(os.path.abspath(src_), os.path.dirname(os.path.abspath(__file__)))}\n')
 with open(P('fixups.tsv'), 'w') as f:
     f.write(f'# PATCH_OFF\t{PATCH_OFF:#x}\n# KEY_PAGE_OFF\t{KEY_PAGE_OFF:#x}\n# KEY_PAGE_SIZE\t0x4000\n# TEXT_END\t{TEXT_END:#x}\n# RO_OFF\t{RO_OFF:#x}\n# DATA_OFF\t{DATA_OFF:#x}\n')
     if FAR: f.write(f'# IMAGE_SIZE\t{IMAGE_SIZE:#x}\n# FILE_IMAGE_LEN\t{FILE_IMAGE_LEN:#x}\n')   # patch area before the base (negative PATCH_OFF): whole image size, length of the image part of the file

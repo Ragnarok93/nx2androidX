@@ -59,6 +59,24 @@ def find(img):
 
 
 class FindTest(unittest.TestCase):
+    def test_patch_plan_mutates_only_proven_size_registers(self):
+        for words, expected_arg in ((csel(), 1), (flag(), 8 | 32)):
+            img = image(words)
+            original = bytes(img)
+            off, arg, cuts, why = ue_region.patch_plan(img, TEXT, RO, DATA, [], [])
+            self.assertIsNotNone(off, why)
+            self.assertEqual((arg, cuts), (expected_arg, []))
+            self.assertEqual(bytes(img), original)
+        words = flag()
+        words[6:8] = [words[7], words[6]]
+        img = image(words)
+        off, arg, cuts, why = ue_region.patch_plan(img, TEXT, RO, DATA, [], [])
+        self.assertEqual((off, arg), (ENGINE+24, 8), why)
+        self.assertEqual(len(cuts), 1)
+        self.assertEqual(cuts[0][:3], (ENGINE+28, bytes(img[ENGINE+28:ENGINE+32]).hex(),
+                                       struct.pack('<I', 0xaa0803e1).hex()))
+        self.assertIsNone(ue_region.patch_plan(img, TEXT, RO, DATA, cuts, [])[0])
+
     def test_csel_form(self):
         off, reg, why = find(image(csel()))
         self.assertEqual((off, reg), (ENGINE + 36, 1), why)

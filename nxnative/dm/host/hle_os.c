@@ -2,6 +2,7 @@
 // (The former 136 HLE entries for nn::os/mem/lmem/C++ ABI have been deleted: the SDK brings its own nn::os, and at load time not one of these entries was resolved and used.)
 #include <pthread.h>
 #include "hle.h"
+#include "ue_region_policy.h"
 #include <mach/mach_time.h>
 #include <stdatomic.h>
 
@@ -187,6 +188,29 @@ static void ar_init(void) {
     if (!g_ar_alloc || !g_ar_free) die("nn::os::AllocateAddressRegion / FreeAddressRegion not found in the SDK");
 }
 void svc_alias_range(uint8_t **base, size_t *size, uint64_t *mapped);   // hle_svc.c
+// Mutable startup gate: clamp the engine's own size store and allocation
+// argument together, using the same registry as AllocateAddressRegion.
+void dm_ue_region_gate(uint64_t *regs, int arg) {
+    int reg = arg & 31;
+    if (arg < 0 || arg >= 64 || reg < 1 || reg > 28 || reg == 18 || (reg == 1 && (arg & 32)))
+        die("invalid Unreal region gate");
+    uint64_t request = regs[reg];
+    // A preassigned x1 must still match; the later-MOV form needs no x1 write here.
+    if ((arg & 32) && regs[1] != request) { LOG("[RED] Unreal region: size registers disagree"); return; }
+    uint8_t *al; size_t ac; uint64_t mapped;
+    svc_alias_range(&al, &ac, &mapped);
+    pthread_mutex_lock(&g_ar_mu); uint64_t top = g_ar_top; pthread_mutex_unlock(&g_ar_mu);
+    uint64_t svc_alias_high_water(void);
+    uint64_t cap = ue_region_cap(request, (uint64_t)(uintptr_t)al, ac, top, svc_alias_high_water());
+    if (cap == request) {
+        if (request > ac) LOG("[RED] Unreal region: no safe cap for oversized request %#llx", (unsigned long long)request);
+        return;
+    }
+    regs[reg] = cap;
+    if (arg & 32) regs[1] = cap;
+    LOG("[mem] Unreal engine region: %.2f GiB requested, %.2f GiB reserved-size argument (alias %.2f GiB; mapped %.2f GiB)",
+        request / 1073741824.0, cap / 1073741824.0, ac / 1073741824.0, mapped / 1073741824.0);
+}
 static void ar_log(const char *what, size_t size, Result r) {   // caller holds g_ar_mu
     uint8_t *al; size_t ac; uint64_t mapped; svc_alias_range(&al, &ac, &mapped);
     LOG("%s[mem] %s +%#zx%s: %d address regions live, %.2f GB reserved, region ends up to +%.2f GB of the alias region (%.2f GB), %.2f GB mapped", r ? "[RED] " : "", what, size,

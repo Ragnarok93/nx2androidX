@@ -130,6 +130,34 @@ def find(img, text_end, ro_off, data_off):
     call, start, off, s, x1_mov = found[0]
     return off, s, x1_mov, f'Unreal\'s engine region: reserved at {call:#x} in nninitStartup\'s {start:#x}, its size stored from x{s} at {off:#x}' + (f', x1 set from it at {x1_mov:#x}' if x1_mov is not None else '')
 
+def patch_plan(img, text_end, ro_off, data_off, cuts, obs):
+    """Prepare a separate mutable gate and optional x1 move; reject unsafe or overlapping sites."""
+    def skip(why):
+        return None, None, [], why
+    off, reg, mov, why = find(img, text_end, ro_off, data_off)
+    if off is None:
+        return skip(why)
+    if off < 0 or off % 4 or off + 4 > text_end or not 1 <= reg <= 28 or reg == 18:
+        return skip('[RED] unsafe Unreal region gate register/site')
+    w = struct.unpack_from('<I', img, off)[0]
+    base = (w >> 5) & 31
+    # The gate changes the stored size, never the store's base or host SP.
+    if w & 0xffc0001f != (0xf9000000 | reg) or base in (1, 18, 31, reg):
+        return skip('[RED] unsafe Unreal region size store')
+    if mov is not None and (mov <= off or mov % 4 or mov + 4 > text_end or reg == 1):
+        return skip('[RED] invalid later x1 assignment')
+    sites = [off] + ([] if mov is None else [mov])
+    if any(q < at + len(bytes.fromhex(old)) and at < q + 4
+           for q in sites for at, old, _, _ in cuts) or any(q == row[0] for q in sites for row in obs):
+        return skip('[RED] Unreal region gate overlaps registered rewrite')
+    # Bit 5 means x1 already holds the size and must be updated too.
+    # If x1 is assigned later, replace that proven constant with MOV x1,xS.
+    arg = reg | (32 if mov is None and reg != 1 else 0)
+    extra = [] if mov is None else [
+        (mov, bytes(img[mov:mov+4]).hex(), struct.pack('<I', 0xaa0003e1 | reg << 16).hex(),
+         'Unreal engine region: x1 takes capped size from original size register')]
+    return off, arg, extra, why
+
 if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import nso

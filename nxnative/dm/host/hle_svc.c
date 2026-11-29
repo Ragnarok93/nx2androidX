@@ -120,6 +120,8 @@ static int64_t alias_unmapped(uint64_t off, uint64_t n) {
     }
     return c;
 }
+static _Atomic uint64_t g_alias_high_water;
+uint64_t svc_alias_high_water(void) { return atomic_load(&g_alias_high_water); }
 static _Atomic int64_t g_alias_mapped;   // bytes mapped in the alias region (page bitmap)
 static pthread_mutex_t g_phys_mu = PTHREAD_MUTEX_INITIALIZER;   // mem_map_limit: the pool check and the map it allows are one step
 // The alias region and the bytes mapped in it (hle_os.c's address region counts)
@@ -279,8 +281,8 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
             die("SVC %#x mprotect %p+%#zx errno=%d (%d mappings)", num, a, size, err, nm); }
         if (g_flag.svc) LOG("%sPhysicalMemory %p+%#zx", num == 0x2C ? "Map" : "Unmap", a, size);
         // how deep the alias region is used (one line per 256 MB crossed): for sizing the reservation and alias region (iOS caps a single reservation at 6 GB)
-        if (num == 0x2C) { static _Atomic uint64_t hw; uint64_t end = (uint64_t)(a + size - g_alias), old = atomic_load(&hw);
-            while (end > old && !atomic_compare_exchange_weak(&hw, &old, end)) {}
+        if (num == 0x2C) { uint64_t end = (uint64_t)(a + size - g_alias), old = atomic_load(&g_alias_high_water);
+            while (end > old && !atomic_compare_exchange_weak(&g_alias_high_water, &old, end)) {}
             if (end > old && end >> 28 != old >> 28) LOG("[mem] alias region mapped up to +%.2f GB (alias region %.2f GB)", end / 1073741824.0, g_alias_cap / 1073741824.0); }
         // Total actually mapped in the alias region (one line per 256 MB crossed, up or down): how much physical memory the game uses and whether it keeps growing. Counted with a page bitmap, only pages whose state really changed --
         // the SDK maps pages that are already mapped and unmaps ranges larger than what it mapped (Engage unmaps 0x1000000 and then 0x103f000 at the same address), so counting requested sizes went negative
