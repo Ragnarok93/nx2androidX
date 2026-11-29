@@ -38,6 +38,17 @@ def shader(op, scale=0, ftz=False, modes=(1, 2, 3)):
     return code(*instructions, EXIT)
 
 
+def ldc_offsets():
+    def offset(reg, base, displacement):
+        return (ldc(reg, displacement & 0xffff) & ~(255 << 8)) | base << 8
+
+    mov_base = 0x0100 << 48 | 0x100 << 20 | 7 << 16 | 15 << 12 | 7
+    return code(ldc(8, 0x310, wide=True), mov_base,
+                ldc(4, 0x8448), stg(4, 0),
+                offset(4, 7, -0x40), stg(4, 4),
+                offset(4, 7, -0x104), stg(4, 8), EXIT)
+
+
 def operations(blob):
     words = struct.unpack(f'<{len(blob) // 4}I', blob)
     i = 5
@@ -118,6 +129,9 @@ class MaxwellDirectedRounding(unittest.TestCase):
             path = cls.work / f'{op}_rn.bin'
             path.write_bytes(shader(op, modes=(0,)))
             jobs.append(dict(jobs[0], key=f'{op}_rn', code=str(path)))
+        path = cls.work / 'ldc.bin'
+        path.write_bytes(ldc_offsets())
+        jobs.append(dict(jobs[0], key='ldc', code=str(path)))
         manifest = cls.work / 'jobs.json'
         manifest.write_text(json.dumps(jobs))
         result = subprocess.run(['dotnet', str(build / 'dmsh_xlate.dll'), str(manifest), str(cls.work)],
@@ -135,11 +149,11 @@ class MaxwellDirectedRounding(unittest.TestCase):
                 self.assertEqual(resource['sbufs'], [dict(binding=2, slot=0, cb_slot=0, cb_offset=196, flags=1)])
                 ops = list(operations(path.read_bytes()))
                 self.assertEqual(any(op == 12 and words[3] == 75 for op, words in ops),
-                                 not path.stem.endswith('_rn'))  # GLSL.std.450 FindUMsb
+                                 path.stem in VARIANTS)  # GLSL.std.450 FindUMsb
                 self.assertFalse(any(op == 17 and words == (11,) for op, words in ops))  # Int64
                 if validator:
                     subprocess.run([validator, '--target-env', 'vulkan1.3', path], check=True)
-        self.assertEqual(len(list(self.work.glob('*.spv'))), len(VARIANTS) + 3)
+        self.assertEqual(len(list(self.work.glob('*.spv'))), len(VARIANTS) + 4)
 
     @unittest.skipUnless(os.environ.get('NX2A_TEST_VULKAN'), 'set NX2A_TEST_VULKAN for the real Vulkan numerical test')
     def test_numerical_gpu_readback(self):
@@ -178,6 +192,11 @@ class MaxwellDirectedRounding(unittest.TestCase):
             for row, got in zip(rows, values, strict=True):
                 with self.subTest(shader=name, inputs=tuple(map(hex, row))):
                     self.assertEqual(got, tuple(model(op, row, mode, scale, ftz) for mode in (1, 2, 3)))
+        a, b = 0x11223344, 0x55667788
+        result = subprocess.run([exe, self.work / 'ldc.spv'], input=struct.pack('<3I', a, b, 0),
+                                capture_output=True, timeout=60, check=True)
+        self.assertNotIn(b'Validation Error', result.stderr + result.stdout)
+        self.assertEqual(result.stdout, struct.pack('<3I', a, b, 0))
 
 
 if __name__ == '__main__':

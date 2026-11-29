@@ -162,9 +162,9 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                         {
                             int vecIndex = operation.GetSource(2).Value;
                             int elemIndex = operation.GetSource(3).Value;
-                            int cbufOffset = vecIndex * 4 + elemIndex;
-
-                            operation.TurnIntoCopy(Cbuf(cbufSlot, cbufOffset));
+                            long cbufOffset = (long)(uint)vecIndex * 4 + (uint)elemIndex;
+                            operation.TurnIntoCopy(cbufOffset < Constants.ConstantBufferSize / 4
+                                ? Cbuf(cbufSlot, (int)cbufOffset) : Const(0));
                         }
                     }
 

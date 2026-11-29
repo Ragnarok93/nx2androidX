@@ -49,7 +49,8 @@ int main(int argc, char **argv) {
 
     VkPhysicalDeviceProperties properties;
     vkGetPhysicalDeviceProperties(gpu, &properties);
-    VkDeviceSize stride = 4096;
+    const VkDeviceSize cbuf_size = 65536;
+    VkDeviceSize stride = cbuf_size;
     if (properties.limits.minUniformBufferOffsetAlignment > stride) stride = properties.limits.minUniformBufferOffsetAlignment;
     if (properties.limits.minStorageBufferOffsetAlignment > stride) stride = properties.limits.minStorageBufferOffsetAlignment;
     VkBufferCreateInfo buffer_info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 3 * stride,
@@ -94,7 +95,7 @@ int main(int argc, char **argv) {
     VkDescriptorBufferInfo infos[3];
     VkWriteDescriptorSet writes[3];
     for (unsigned i = 0; i < 3; ++i) {
-        infos[i] = (VkDescriptorBufferInfo){buffer, i * stride, 4096};
+        infos[i] = (VkDescriptorBufferInfo){buffer, i * stride, i == 1 ? cbuf_size : 4096};
         writes[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set,
             .dstBinding = i, .descriptorCount = 1, .descriptorType = bindings[i].descriptorType, .pBufferInfo = &infos[i]};
     }
@@ -130,11 +131,14 @@ int main(int argc, char **argv) {
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
     CHECK(vkEndCommandBuffer(command));
     VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &command};
-    uint32_t *operands = (uint32_t *)((char *)mapping + stride + 0x400);
+    uint32_t *cbuf = (uint32_t *)((char *)mapping + stride);
+    uint32_t *operands = cbuf + 0x400 / 4;
     uint32_t *results = (uint32_t *)((char *)mapping + 2 * stride);
     uint32_t values[3];
     while (fread(values, sizeof(values), 1, stdin) == 1) {
         memcpy(operands, values, sizeof(values));
+        cbuf[0x8448 / 4] = values[0];
+        cbuf[0xc0 / 4] = values[1];
         memset(results, 0xff, 3 * sizeof(uint32_t));
         CHECK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
         CHECK(vkQueueWaitIdle(queue));

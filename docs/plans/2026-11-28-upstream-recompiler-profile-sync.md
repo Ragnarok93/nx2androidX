@@ -486,3 +486,10 @@ Enumerated both pinned donor trees with `git ls-tree -r` and subtracted local `n
 - `0100DCD01525A000` Persona 3 Portable, v131072 (1.0.2).
 
 89 unique IDs remain in the baseline census. Recompute by filtering rows with `source_import=pending`; imported rows remain as receipts. No Android registrations, recompilations or device claims from this batch. Next, stage the uniquely sourced Switch 1 profiles in batches, then resolve duplicate donors, large assets and existing Android overrides individually.
+
+### M3 — Maxwell fixed and register-relative LDC
+
+Backported the Maxwell and bounds portions of pinned donor ancestor `2da2c1456d09f728b3accbe09c9300b96ca8c2e4`. LDC with RZ reads the full unsigned immediate byte address. A real base register retains the signed displacement. Constant folding now checks the entire unsigned computed index against the constant-buffer bank before forming a packed operand. Operand packing also rejects an out-of-field offset or slot. The prior translator's live fixture produced a spurious c7 binding from the c0 access. The corrected translation retains only the intended c0 binding.
+
+- `NX2A_TEST_VULKAN=1 python -m unittest discover -s tests -p test_maxwell_rounding.py -v` passed both tests. Validated all 12 emitted modules with `spirv-val --target-env vulkan1.3`. Lavapipe readback returned the loaded words for 0x8448 and 0x100 - 0x40, then zero for the out-of-bank load. The directed arithmetic suite still passed all 3,072 comparisons. Native Android regressions remain open.
+- Baseline profile import checkpoint `aab6530084ed4a5708c33348aeb47525d06c5717`; provisional selection checkpoint `4193e828d21f402524cc557e7028fe34b35149da` ([Actions](https://github.com/Ragnarok93/nx2androidX/actions/runs/46245017403)). The pinned translator still requires audit of Maxwell-relevant 64-bit conversion, comparison lowering and any Android-specific dependencies before marking M3 complete.
