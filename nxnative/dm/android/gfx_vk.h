@@ -167,6 +167,7 @@ struct vkimg {
     uint64_t pool; int64_t off, size; int flags;   // its storage (pool, offset, layout size) and NVN texture flags: images over the same memory find each other
     struct vkimg *ovl[8]; int novl;   // the other images over some of the same memory (a texture of another description over it: on the Switch it sees these texels)
     struct vk_rs_variant *rs_backing; // only populated by explicit backing exchange; logical dimensions/key stay unchanged
+    struct vk_rs_variant *present_backing; // lazily adopted native allocation, not a resolution variant
     uint64_t rs_guest_addr; // captured direct guest address; zero means not proven
     uint8_t rs_presented; // asynchronous presentation may retain this owner
     uint64_t guest_clear_frame, guest_clear_write, guest_clear_submit; // last complete stored color clear
@@ -177,6 +178,7 @@ typedef struct vk_rs_variant {
     VkImage image;
     VkImageView view;
     VkDeviceMemory memory;
+    void *suballocation; // adopted native image: return slot rather than free shared memory
     VkDeviceSize bytes, native_bytes;
     uint8_t restore_budget, native_only;
     _Atomic unsigned refs; // cache/replay retirement and pending presentation
@@ -229,6 +231,9 @@ int vk_rs_preflight_view(const tex_t *t,const view_t *v,int supported,nx_rs_draw
 int vk_rs_preflight_sampled_view(const tex_t *t,const view_t *v,int supported,nx_rs_draw_extent *extent);
 int vk_rs_preflight_buffer(uint64_t addr,uint64_t size); // 1 only when disjoint from active owners
 int vk_rs_cache_restore_all(void); // replay thread, closed pass; diagnostic fail-stop on allocation failure
+// Replay/cache owner only. Returns a separate retained native generation,
+// or NULL on invalid handoff/allocation failure; never dereference after drop.
+vk_rs_variant *vk_present_backing_acquire(vkimg_t *im);
 void vk_rs_variant_retire(vk_rs_variant *v);
 void vk_rs_variant_destroy(vk_rs_variant *v); // only after fence or before any recording
 // Opt-in lifetime graph. No graph storage is allocated on the native path.

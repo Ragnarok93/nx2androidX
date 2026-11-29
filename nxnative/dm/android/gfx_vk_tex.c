@@ -449,11 +449,40 @@ vk_rs_variant *vk_rs_storage_variant_create_private(uint32_t lw,uint32_t lh,uint
     };
     return rs_variant_allocate(&logical,w,h,1);
 }
+// Called while replay/cache ownership still excludes eviction and exchange.
+// The cache owns one reference until its existing replay retirement point;
+// each asynchronous consumer must hold a separate reference until its fence.
+// This adopts the allocation, not the mutable vkimg_t or its cached views.
+vk_rs_variant *vk_present_backing_acquire(vkimg_t *im) {
+    if (!im || !im->rs_presented || !im->img || !im->mem || !im->w || !im->h ||
+        im->layout!=VK_IMAGE_LAYOUT_GENERAL) return NULL;
+    vk_rs_variant *v=im->rs_backing ? im->rs_backing : im->present_backing;
+    if (!v) {
+        v=calloc(1,sizeof *v);
+        if (!v) return NULL;
+        atomic_init(&v->refs,1);
+        v->image=im->img; v->memory=im->mem; v->suballocation=im->sub;
+        v->format=im->fmt; v->aspect=im->aspect; v->layout=im->layout;
+        v->logical_w=v->physical_w=im->w;
+        v->logical_h=v->physical_h=im->h;
+        v->native_only=1; v->generation=++g_rs_generation;
+        // No allocation charge: this is already-owned native storage.
+        im->present_backing=v;
+    }
+    if (v->image!=im->img || v->memory!=im->mem || v->suballocation!=im->sub ||
+        v->physical_w!=im->w || v->physical_h!=im->h ||
+        v->logical_w!=im->w || v->logical_h!=im->h ||
+        v->format!=im->fmt || v->aspect!=im->aspect || v->layout!=im->layout) return NULL;
+    atomic_fetch_add(&v->refs,1);
+    return v;
+}
 void vk_rs_variant_destroy(vk_rs_variant *v) {
     if (!v || atomic_fetch_sub(&v->refs, 1) != 1) return;
     if (v->view) vkDestroyImageView(V.dev, v->view, NULL);
     if (v->image) vkDestroyImage(V.dev, v->image, NULL);
-    if (v->memory) vkFreeMemory(V.dev, v->memory, NULL);
+    if (v->suballocation) {
+        void img_sub_free_(void *); img_sub_free_(v->suballocation);
+    } else if (v->memory) vkFreeMemory(V.dev, v->memory, NULL);
     if (v->bytes) {
         if (v->restore_budget) nx_rs_release(&g_rs_restore_budget,v->bytes);
         else nx_rs_release(&g_rs_budget, v->bytes);
@@ -1068,7 +1097,7 @@ extern uint64_t g_tex_frame;   // presents so far, for the packaged textures' la
 enum { EVICT_KEEP = 60 };
 static uint64_t g_img_n, g_img_bytes, g_img_evicted;   // live images and their bytes, images evicted so far (vk_tex_sweep's line)
 static void img_drop(vkimg_t *im) { if (im->rs_backing) rs_active_drop(im); if (vk_rs_tracking()) { ro_drop(im); if (im->bc_draw) ro_drop(im->bc_draw); } if (im->bc_draw) { vkimg_t *d = im->bc_draw; vk_lrz_forget(d); vk_tex_view_drop_all(d); if (d->sub) vk_defer_free_image_sub(d->img, d->sub); else vk_defer_free_image(d->img, d->mem); free(d); }
-    vk_lrz_forget(im); if (im->lin_mem) nvn_dirty_release(im->lin_mem, im->lin_len); if (im->packaged && !im->pkg_released && im->pkg_mem) nvn_dirty_release(im->pkg_mem, im->pkg_len); g_img_n--; g_img_bytes -= im->size > 0 ? (uint64_t)im->size : 0; alias_unlink(im); vk_tex_view_drop_all(im); if (im->rs_backing) vk_rs_variant_retire(im->rs_backing); else if (im->sub) vk_defer_free_image_sub(im->img, im->sub); else vk_defer_free_image(im->img, im->mem); free(im); }
+    vk_lrz_forget(im); if (im->lin_mem) nvn_dirty_release(im->lin_mem, im->lin_len); if (im->packaged && !im->pkg_released && im->pkg_mem) nvn_dirty_release(im->pkg_mem, im->pkg_len); g_img_n--; g_img_bytes -= im->size > 0 ? (uint64_t)im->size : 0; alias_unlink(im); vk_tex_view_drop_all(im); if (im->rs_backing) vk_rs_variant_retire(im->rs_backing); else if (im->present_backing) vk_rs_variant_retire(im->present_backing); else if (im->sub) vk_defer_free_image_sub(im->img, im->sub); else vk_defer_free_image(im->img, im->mem); free(im); }
 // g_img_mu held. Remove only discarded content; never blit it back to
 // logical dimensions. Retire the physical allocation by the normal fence.
 static void rs_evict_dormant_owner(vkimg_t *im) {
