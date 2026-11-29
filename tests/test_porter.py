@@ -488,8 +488,9 @@ class Experimental(unittest.TestCase):
         tid = '010051D00E3A4000'; t = Path(tempfile.mkdtemp(prefix='nx2a_test_32_')); environ = dict(os.environ)
         try:
             d = t / f'{tid}_build/profile/{tid}'; d.mkdir(parents=True); (d / 'game.tsv').write_text(f'title_id\t{tid}\n')
-            self._npdm(t / f'{tid}_survey/extract/ExeFS', 0x00)
             port = pipeline.Port(pipeline.Options(folder=t, experimental=True)); port.env = {}; port.work = t / f'{tid}_build'
+            port.fam = {'merged': False}
+            self._npdm(port.work / f'{tid}_survey/extract/ExeFS', 0x00)
             with self.assertRaisesRegex(BuildError, '32-bit'): port.experimental_profile(None, tid)
         finally:
             os.environ.clear(); os.environ.update(environ); shutil.rmtree(t, ignore_errors=True)
