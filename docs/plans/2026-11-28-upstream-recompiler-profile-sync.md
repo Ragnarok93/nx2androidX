@@ -154,3 +154,7 @@ Port the direct upstream explicit DLC title-ID argument to the shared extractor 
 ## CI follow-up: 46228252528
 
 Performance branch ff5f69e passed APK workflow 46227730737. Integration CI ran 1010 tests (3 failures, 2 errors, 9 skips). Backport missing BL/CBNZW/MOVX encoders and PlatinumGames sized binding-table reader; synchronize architecture validator with accepted metadata. Preserve all failing assertions. Re-run CI before promotion.
+
+## Shader finalization checkpoint
+
+Adapt upstream semaphore-free forkpool approach to local Vulkan exporter. Preserve original validated SPIR-V/reflection and resolution metadata semantics, deterministic ordering, bounded translation retries, and disk-backed output. Workers return only reflection and paths. Add a serial/parallel byte-equivalence regression. Separate new SPIR-V lowering semantics from this performance-only change until independently validated.

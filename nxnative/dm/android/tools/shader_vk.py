@@ -486,7 +486,11 @@ def main(w):
     entries, fails, failed = [], collections.Counter(), []
     expected = [[f'{gs_var[k] if k in gs_var else int(k, 16):016x}', STAGES[stages[k]]] for k in keys]
     if len({k for k, _ in expected}) != len(expected): raise ValueError('shader keys collide with geometry variants')
-    for k in keys:
+    # Each worker reads one module at a time and returns only its small reflection.
+    # Forkpool does not depend on Android's absent /dev/shm. Do not send SPIR-V
+    # bytes over the pipe or keep another aggregate copy of the bundle in RAM.
+    def finalize(k):
+        key16 = gs_var[k] if k in gs_var else int(k, 16)
         try:
             if k in failures: raise ValueError(failures[k])
             product = shader_products.output(w, k, STAGES[stages[k]])
@@ -497,19 +501,32 @@ def main(w):
             spv_path = Path(w) / f'{k}.spv'
             if k in handle_remaps:
                 spv = remap_handles(spv, *handle_remaps[k])
-                spv_path.write_bytes(spv)
+                spv_path = Path(w) / f'{k}.bundle.spv'
+                partial = spv_path.with_suffix('.partial')
+                partial.write_bytes(spv)
+                os.replace(partial, spv_path)
             st = stages[k]
-            cl = [classify(st, b, res) for b in binds]
-            for e in cl: kinds_all[e['kind']] += 1
-            # header words 2-4: a compute shader's local size; a vertex shader's input locations (all, signed int, unsigned int); a pixel shader's output locations
+            cl = [classify(st, binding, res) for binding in binds]
             hdr3 = (local or jobs[k].get('local') or [1, 1, 1]) if st == 'cs' else io[1] if st == 'vs' else io[3] if st == 'ps' else [0, 0, 0]
-            entries.append((gs_var[k] if k in gs_var else int(k, 16), STAGES.get(st, 0), spv_path, refl_bin(cl, c1s[k], hdr3) + encode_resolution_meta(st, cl, res)))
-            del spv
+            refl = refl_bin(cl, c1s[k], hdr3) + encode_resolution_meta(st, cl, res)
+            return key16, STAGES[st], str(spv_path), refl, dict(collections.Counter(e['kind'] for e in cl)), None
         except Exception as e:
-            reason = str(e)
-            failed.append([f'{gs_var[k] if k in gs_var else int(k, 16):016x}', reason])
-            fails[reason] += 1
-            print(f'[RED] {failed[-1][0]}: {reason}', flush=True)
+            return key16, None, None, None, None, str(e)
+    workers = min(a.jobs, len(keys))
+    if workers > 1 and hasattr(os, 'fork'):
+        from forkpool import fork_map
+        results = fork_map(finalize, keys, workers)
+    else:
+        results = map(finalize, keys)
+    for key16, stage, spv_path, refl, kinds, err in results:
+        if err is not None:
+            failed.append([f'{key16:016x}', err])
+            fails[err] += 1
+            print(f'[RED] {failed[-1][0]}: {err}', flush=True)
+            continue
+        kinds_all.update(kinds)
+        entries.append((key16, stage, Path(spv_path), refl))
+    del results, finalize
     # Translator state and package mappings are dead now. SPIR-V stays file-backed until
     # dmsv writes the bundle, avoiding a second copy of the complete shader set in RAM.
     product = spv = res = binds = local = io = cl = hdr3 = st = None

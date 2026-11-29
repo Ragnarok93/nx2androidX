@@ -133,6 +133,16 @@ class ExportChecks(unittest.TestCase):
         with dmsv.Bundle(str(self.out)) as bundle:
             self.assertEqual([entry[0] for entry in bundle.entries], [1, 2])
 
+    def test_parallel_finalization_matches_serial_bundle_and_report(self):
+        self.second_shader = True
+        self.jobs = 1
+        self.run_export()
+        serial, report = self.out.read_bytes(), self.report.read_bytes()
+        self.jobs = 2
+        self.run_export()
+        self.assertEqual(self.out.read_bytes(), serial)
+        self.assertEqual(self.report.read_bytes(), report)
+
     def test_persistent_memory_kill_preserves_previous_bundle(self):
         self.second_shader = True
         self.batch_size = 2
