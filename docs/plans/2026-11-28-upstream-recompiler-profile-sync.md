@@ -242,3 +242,11 @@ M4b follow-up: spill each recognized UE3 shader immediately, flush before dedupl
 ### M3 follow-up — Maxwell PRMT
 
 Import the standalone upstream InstEmitPermute.cs from seedds/nxnative 3ea0dd1; remove only the four local placeholder emitters. Existing decoder fields and instruction-table registrations match donor, so do not replace the rest of the translator or Android-specific subgroup behavior. Covers generic byte selection/sign replication and six specialized modes, register/immediate/constant-buffer forms; reserved modes fail explicitly. Add production Vulkan translator regression jobs for all 28 forms/modes, plus reserved-mode refusal. This checks compilation/diagnostics (and spirv-val when installed), not GPU numeric equivalence; donor's Mac/Orin numerical harness is not imported. CI pending; local DNS blocked, no observed red-green cycle.
+
+### M6a — donor profile batch 3
+
+Three additional complete profile directories from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified against donor tree. No existing files replaced; Android registration withheld pending backend review. 118 donor-only directories remain.
+
+- 01007D7001D0E000
+- 01007CB025C58000
+- 010026300BA4A000
