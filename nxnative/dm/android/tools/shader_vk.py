@@ -14,7 +14,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent.parent / 'gfx/tools'
 sys.path[:0] = [str(TOOLS), str(HERE)]
-import dmsh_facts, dmsh_chain, dmsv, shader_products, spv_half   # noqa: E402  (DM_GAME picks the profile)
+import dmsh_facts, dmsh_chain, dmsv, shader_products, spv_half, spv_precise   # noqa: E402  (DM_GAME picks the profile)
 from resolution_meta import encode_resolution_meta
 from shader_stage import glslc_stage, key_control   # a code area's stage: the package reader's rule (headerless compute code included), in a module of its own
 
@@ -506,7 +506,7 @@ def main(w):
             if product is None: raise ValueError(batch_errors.get(k) or 'no output')
             spv, res = product
             original_spv = spv
-            spv = spv_half.lower(spv)
+            spv = spv_precise.lower(spv_half.lower(spv))
             if k in patches:
                 import spv_post
                 # A required profile patch that cannot be applied is an explicit failed shader.
