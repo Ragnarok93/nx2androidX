@@ -20,3 +20,14 @@ def glslc_stage(ctl, code):
     """A GLSLC output's stage, from its code area's header (graphics: the SPH's stage bits), or compute when the code has no header and the control's thread group (+0x748) is filled"""
     headerless_cs = code[:4] not in (CS_MAGIC, GFX_MAGIC) and len(ctl) >= 0x754 and all(struct.unpack_from('<3I', ctl, 0x748))
     return 'cs' if code[:4] == CS_MAGIC or headerless_cs else sph_stage(code) if code[:4] == GFX_MAGIC and len(code) >= 0x34 else None
+
+
+def key_control(ctl, skip=(0, 0), length=None):
+    """NVN1 key bytes, with an optional validated profile metadata range zeroed."""
+    if length is None:
+        if len(ctl) < 0x24: raise ValueError('short control section')
+        n = int.from_bytes(ctl[0x20:0x24], 'little')
+        length = n if 0x760 <= n < 0x880 else 0x880
+    c = bytes(ctl[:length])
+    off, n = skip
+    return c[:off] + bytes(n) + c[off+n:] if n and off+n <= len(c) else c

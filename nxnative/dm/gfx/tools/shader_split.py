@@ -47,9 +47,10 @@ import base64, collections, concurrent.futures as cf, hashlib, json, mmap, os, p
 from forkpool import fork_map   # the pool without semaphores (no /dev/shm, as on Android)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../games')); import game as _game
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import uepak, eabig
-from shader_stage import CS_MAGIC, GFX_MAGIC, glslc_stage, sph_stage   # the stage rules (the Vulkan translator reads them too, without the split's readers)
+from shader_stage import CS_MAGIC, GFX_MAGIC, glslc_stage, sph_stage, key_control   # the stage rules (the Vulkan translator reads them too, without the split's readers)
 GAME = _game.load()   # the current game profile (DM_GAME, required): source group rules and the table header note
 GROUPS, NOTE = GAME.pairs('shader_groups'), GAME.get('shader_note')
+KEY_SKIP = GAME.shader_key_skip()
 LOOSE_MONO = tuple(GAME.words('shader_loose_monolith', ''))   # extensions of loose Monolith files that carry HCPS shader archives (Xenoblade Chronicles: Definitive Edition: .wishp .wismt .wismda .wiefb .wimdo); empty: none are scanned
 # The sources are what the game files hold, with no profile switch: GLSLC outputs in main (glslc_shaders), the outputs the game compiles at run time when a capture is there (DM_GLSLC_CAPTURE,
 # hle_glslc.c), the shader code archives of Unreal paks once decoded on the Mac (uepak.py, DM_OODLE_JOB, hle_oodle.c); the NSP script decides from the files which of the last two to make
@@ -201,7 +202,7 @@ def ctl_len(ctl):
 
 def skey(ctl, code):
     if isinstance(ctl, Payload): return ctl.key   # a spilled control section: its key was computed before it went to the spill file
-    return hashlib.sha256(ctl[:ctl_len(ctl)] + code).hexdigest()[:16]
+    return hashlib.sha256(key_control(ctl, KEY_SKIP) + code).hexdigest()[:16]
 
 def same_shader(a, b):
     """Two copies of one key hold the same shader: the code areas are equal, and so are the control sections up to their own length (control +0x20). Pokémon Legends: Z-A's UI layout archives
@@ -210,7 +211,7 @@ def same_shader(a, b):
     ca, ka, cb, kb = payload_get(ca), payload_get(ka), payload_get(cb), payload_get(kb)
     n = struct.unpack_from('<I', ca, 0x20)[0] if len(ca) >= 0x24 else len(ca)
     n = n if 0x760 <= n <= min(len(ca), len(cb)) else max(len(ca), len(cb))
-    return ka == kb and ca[:n] == cb[:n]
+    return ka == kb and key_control(ca, KEY_SKIP, n) == key_control(cb, KEY_SKIP, n)
 
 def check(where, st, ctl, code):
     """control section and code area consistent; returns the reason if not"""

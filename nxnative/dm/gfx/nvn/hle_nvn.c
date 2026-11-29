@@ -689,7 +689,19 @@ static int keys_hash(const NVNshaderData *sd, int mapped, uint8_t out[8]) {
     uint32_t nctl = 0x880, own; memcpy(&own, (const uint8_t *)sd->control + 0x20, 4);
     if (own >= 0x760 && own < 0x880) nctl = own;
     uint8_t md[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_CTX hc; CC_SHA256_Init(&hc);
-    CC_SHA256_Update(&hc, sd->control, nctl);
+    // Match shader_split.py and captured shader validation. Only the profile's
+    // verified non-semantic metadata range is zeroed; never mutate guest data.
+#if defined(DM_GAME_SHADER_KEY_SKIP_LEN) && DM_GAME_SHADER_KEY_SKIP_LEN > 0
+    const uint32_t skip = DM_GAME_SHADER_KEY_SKIP_OFF, count = DM_GAME_SHADER_KEY_SKIP_LEN;
+    if (skip + count <= nctl) {
+        static const uint8_t zeros[DM_GAME_SHADER_KEY_SKIP_LEN] = {0};
+        const uint8_t *ctl = sd->control;
+        CC_SHA256_Update(&hc, ctl, skip);
+        CC_SHA256_Update(&hc, zeros, count);
+        CC_SHA256_Update(&hc, ctl + skip + count, nctl - skip - count);
+    } else
+#endif
+        CC_SHA256_Update(&hc, sd->control, nctl);
     if (code) CC_SHA256_Update(&hc, (const void *)(uintptr_t)sd->data, ncode);
     CC_SHA256_Final(md, &hc); memcpy(out, md, 8);
     return 1;
