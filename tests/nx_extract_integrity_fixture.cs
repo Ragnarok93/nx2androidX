@@ -71,6 +71,32 @@ static class IntegrityFixture {
         if (magic == "HFS0") w.Write(new byte[0x28]);
         w.Write(names); w.Write(data); return stream.ToArray();
     }
+    static int PfsCase(string mode, string output) {
+        string input = Path.Combine(Path.GetDirectoryName(output), mode + ".nsp");
+        byte[] nca = new byte[0x1400]; System.Text.Encoding.ASCII.GetBytes("NCA3").CopyTo(nca, 0x200);
+        byte[] payload = System.Text.Encoding.ASCII.GetBytes("unchanged NCA payload");
+        payload.CopyTo(nca, 0xc00);
+        byte[] original = Container("PFS0", "fixture.nca", nca);
+        int end = 40 + BitConverter.ToInt32(original, 8);
+        byte[] bytes = original;
+        if (mode == "pfs-no-nul") {
+            bytes = new byte[original.Length - 1];
+            original.AsSpan(0, end - 1).CopyTo(bytes);
+            original.AsSpan(end).CopyTo(bytes.AsSpan(end - 1));
+            BitConverter.GetBytes(end - 41).CopyTo(bytes, 8);
+        } else if (mode == "pfs-truncated") bytes = original[..^1];
+        else if (mode == "pfs-offset-overflow") BitConverter.GetBytes(ulong.MaxValue).CopyTo(bytes, 16);
+        else if (mode == "pfs-name-range") BitConverter.GetBytes(uint.MaxValue).CopyTo(bytes, 32);
+        else if (mode == "pfs-header-limit") BitConverter.GetBytes(uint.MaxValue).CopyTo(bytes, 4);
+        else if (mode == "pfs-short") bytes = original[..8];
+        File.WriteAllBytes(input, bytes);
+        Set("g_allow", true); // structural corruption must never be excused
+        var ncas = (System.Collections.Generic.List<Nca>)Call("OpenNsp", new KeySet(), input);
+        if (ncas.Count != 1) return 92;
+        GC.Collect(); GC.WaitForPendingFinalizers();
+        byte[] got = new byte[payload.Length]; ncas[0].BaseStorage.Read(0xc00, got).ThrowIfFailure();
+        return got.AsSpan().SequenceEqual(payload) && File.ReadAllBytes(input).AsSpan().SequenceEqual(bytes) ? 0 : 93;
+    }
     static int CardCase(string mode, string output) {
         string input = Path.Combine(Path.GetDirectoryName(output), mode + ".bin");
         byte[] nca = new byte[0x1400]; System.Text.Encoding.ASCII.GetBytes("NCA3").CopyTo(nca, 0x200);
@@ -120,6 +146,7 @@ static class IntegrityFixture {
                 }
                 if (mode == "invalid-data") throw new InvalidDataException("unrelated parser sentinel");
                 if (mode.StartsWith("card")) return CardCase(mode, args[1]);
+                if (mode.StartsWith("pfs-")) return PfsCase(mode, args[1]);
                 if (mode == "io") throw new IOException("file access sentinel");
                 if (mode == "other-result") throw new LibHac.Common.HorizonResultException(new Result(2, 1));
                 if (mode == "other-module") throw new LibHac.Common.HorizonResultException(new Result(3, 4604));

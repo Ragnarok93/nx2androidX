@@ -95,6 +95,10 @@ static class P {
     // File-data failures have their own handling below. A failure opening or traversing the filesystem cannot be recovered there.
     static int Run(Func<int> extract) {
         try { return extract(); }
+        catch (PackageDamaged e) {
+            Console.Error.WriteLine($"[RED] {e.Message}");
+            return 4;
+        }
         catch (NcaOpenException e) {
             Console.Error.WriteLine($"[RED] {e.Message}");
             return 4;
@@ -308,13 +312,47 @@ static class P {
         return 0;
     }
 
+    sealed class PackageDamaged : Exception { public PackageDamaged(string m) : base(m) { } }
+    internal static IStorage PackageStorage(IStorage source) {
+        source.GetSize(out long size).ThrowIfFailure();
+        if (size < 16) throw new InvalidDataException("truncated PFS0 header");
+        byte[] first = new byte[16]; source.Read(0, first).ThrowIfFailure();
+        if (!first.AsSpan(0, 4).SequenceEqual("PFS0"u8)) return source;
+        uint count = BinaryPrimitives.ReadUInt32LittleEndian(first.AsSpan(4));
+        uint strings = BinaryPrimitives.ReadUInt32LittleEndian(first.AsSpan(8));
+        long headerSize = 16 + 24L * count + strings;
+        if (headerSize > size || headerSize > (64L << 20)) throw new InvalidDataException("invalid PFS0 file-name table size");
+        byte[] header = new byte[(int)headerSize + 1];
+        source.Read(0, header.AsSpan(0, (int)headerSize)).ThrowIfFailure();
+        for (int i = 0; i < count; i++) {
+            ulong fileOffset = BinaryPrimitives.ReadUInt64LittleEndian(header.AsSpan(16 + 24 * i));
+            ulong fileSize = BinaryPrimitives.ReadUInt64LittleEndian(header.AsSpan(16 + 24 * i + 8));
+            ulong available = (ulong)(size - headerSize);
+            // Check against the original payload before the optional virtual NUL is inserted.
+            // Subtraction avoids wrapping a damaged 64-bit offset/size into an apparently valid range.
+            if (fileOffset > available || fileSize > available - fileOffset)
+                throw new InvalidDataException($"PFS0 entry {i} lies outside the package payload (offset {fileOffset}, size {fileSize}, available {available})");
+            uint offset = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(16 + 24 * i + 16));
+            if (offset >= strings) throw new InvalidDataException("PFS0 file-name offset outside the string table");
+        }
+        if (strings == 0 || header[(int)headerSize - 1] == 0) return source;
+        // Older NSZ writers omitted the last NUL. Insert it in a virtual header, leaving the source and NCA bytes untouched.
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8), strings + 1);
+        Console.WriteLine("PFS0: reading a missing final file-name terminator through an in-memory header");
+        return new LibHac.Tools.FsSystem.ConcatenationStorage(new IStorage[] {
+            new MemoryStorage(header), new SubStorage(source, headerSize, size - headerSize)
+        }, false);
+    }
+
     // Open an NSP (PFS0) or the secure partition of an XCI, import the common tickets, list all NCAs
     static List<Nca> OpenNsp(KeySet ks, string path) => OpenNamedNsp(ks, path, null);
     static List<Nca> OpenNamedNsp(KeySet ks, string path, Dictionary<Nca, string> names) {
         IFileSystem pfs; var st0 = new LocalStorage(path, FileAccess.Read);
-        byte[] magic = new byte[4]; st0.Read(0, magic).ThrowIfFailure();
         st0.GetSize(out long size).ThrowIfFailure(); long card = -1;
-        if (System.Text.Encoding.ASCII.GetString(magic) != "PFS0") {   // an NSP's payload may contain HEAD too
+        if (size < 4) throw new PackageDamaged($"{Path.GetFileName(path)}: truncated package header");
+        byte[] magic = new byte[4]; st0.Read(0, magic).ThrowIfFailure();
+        bool pfs0 = System.Text.Encoding.ASCII.GetString(magic) == "PFS0";
+        if (!pfs0) {   // an NSP's payload may contain HEAD too
             foreach (long at in new long[] { 0, 0x1000 }) {   // as identification's dump_files: a card dump may retain its key area
                 if (size < at + 0x104) continue;
                 st0.Read(at + 0x100, magic).ThrowIfFailure();
@@ -327,7 +365,12 @@ static class P {
             if (!xci.HasPartition(XciPartitionType.Secure)) throw new Exception($"no secure partition in {path}");
             pfs = xci.OpenPartition(XciPartitionType.Secure);
         } else {
-            var p = new PartitionFileSystem(); p.Initialize(st0).ThrowIfFailure(); pfs = p;
+            IStorage storage = st0;
+            if (pfs0) {
+                try { storage = PackageStorage(st0); }
+                catch (InvalidDataException e) { throw new PackageDamaged($"{Path.GetFileName(path)}: {e.Message}; check that the package is complete"); }
+            }
+            var p = new PartitionFileSystem(); p.Initialize(storage).ThrowIfFailure(); pfs = p;
         }
         var ncas = new List<Nca>();
         foreach (DirectoryEntryEx e in pfs.EnumerateEntries("*", SearchOptions.Default)) {

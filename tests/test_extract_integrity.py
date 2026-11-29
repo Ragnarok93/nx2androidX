@@ -134,6 +134,27 @@ class ExtractIntegrity(unittest.TestCase):
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn('2002-4644', r.stderr)   # an invalid PFS0, never an out-of-range optional card-header read
 
+    def test_pfs0_missing_name_terminator_preserves_source_and_payload(self):
+        for mode in ('pfs-normal', 'pfs-no-nul'):
+            with self.subTest(mode=mode):
+                r, _ = self.run_case(mode)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual('in-memory header' in r.stdout, mode == 'pfs-no-nul')
+
+    def test_pfs0_structural_damage_is_not_repaired(self):
+        for mode, reason in (('pfs-truncated', 'outside the package payload'),
+                             ('pfs-offset-overflow', 'outside the package payload'),
+                             ('pfs-name-range', 'file-name offset'),
+                             ('pfs-header-limit', 'file-name table size'),
+                             ('pfs-short', 'truncated PFS0 header')):
+            with self.subTest(mode=mode):
+                r, out = self.run_case(mode)
+                self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+                self.assertIn('[RED]', r.stderr)
+                self.assertIn(mode + '.nsp', r.stderr)
+                self.assertIn(reason, r.stderr)
+                self.assertFalse(out.exists())
+
     def test_verified_retry_recovers_only_after_successful_hash_check(self):
         r, out = self.run_case('copy-retry')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
