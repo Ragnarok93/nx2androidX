@@ -880,7 +880,7 @@ class Port:
         A game brought up this way gets its profile into dm/games by hand (docs/ARCHITECTURE.md "Adding a game")"""
         pdir = self.work / 'profile'; d = pdir / tid
         if g is None:
-            selected = nsp.merged_survey_version(self.fam, self.o.version) if self.fam.get('merged') else None
+            selected = nsp.merged_survey_version(self.fam, self.o.version or None) if self.fam.get('merged') else None
             if (d / 'game.tsv').is_file():
                 if selected is not None:
                     cached = [line.split('\t', 1)[1].strip() for line in (d / 'game.tsv').read_text().splitlines()

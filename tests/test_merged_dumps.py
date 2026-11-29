@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -113,6 +114,100 @@ class MergedDumps(unittest.TestCase):
         self.assertEqual(nsp.nsp_versions(fam, [])['v65536'], sibling)
         self.assertEqual(nsp.nsp_versions(fam, [], embedded_only=True),
                          {'v0': base, 'v65536': base, 'v196608': base})
+
+    def test_provisional_compressed_survey_and_extract_share_selected_content(self):
+        from porter import pipeline
+
+        tid = f'{self.BASE:016X}'
+        base = self.root / f'Merged [{tid}][v999999].nsz'
+        payload = b'synthetic program bytes' * 192
+        head = bytes(0x4000)
+        ncz = (head + struct.pack('<8sQ', b'NCZSECTN', 1)
+               + struct.pack('<QQQQ16s16s', len(head), len(payload), 1, 0, bytes(16), bytes(16))
+               + dumps.zstd_mod().compress(payload))
+        names = ['fixture.ncz', f'{tid.lower()}0000000000000000.tik']
+        base.write_bytes(dumps._pfs0_header(names, [len(ncz), 16]) + ncz + bytes(16))
+        sibling = self.dump('External [v65536].nsp', [self.BASE + 0x800])
+        keys = self.root / 'fixture.keys'
+        work_root = self.root / 'private'
+        work = work_root / f'{tid}_build'
+        cached = work / 'profile' / tid / 'game.tsv'
+        build_id = bytes(range(16))
+        ver = 'v65536'
+
+        def assert_unpacked(path):
+            self.assertEqual(path.parent, work / 'tmp/dumps')
+            self.assertEqual(path.suffix, '.nsp')
+            [(name, offset, length)] = [entry for entry in dumps.entries(path) if entry[0].endswith('.nca')]
+            self.assertEqual(name, 'fixture.nca')
+            self.assertEqual(path.read_bytes()[offset:offset + length], head + payload)
+
+        def run_extractor(args, log, **_):
+            log.parent.mkdir(parents=True, exist_ok=True)
+            if args[2] == '--merged-meta':
+                self.assertEqual(args[3:], [base])
+                self.assertFalse((work / 'tmp/dumps').exists())
+                log.write_text(f'content meta {tid.lower()} type Application version 0\nmerged {tid} 0\nmerged {tid} 65536\n')
+                return
+            self.assertEqual(args[2], '--merged')
+            self.assertEqual(args[5:], ['--version', ver[1:]])
+            assert_unpacked(args[3])
+            destination = args[4]
+            (destination / 'ExeFS').mkdir(parents=True)
+            (destination / 'ExeFS/main').write_bytes(b'NSO0' + bytes(0x3c) + build_id)
+            (destination / 'RomFS').mkdir()
+            (destination / 'RomFS/marker').touch()
+            log.write_text('')
+
+        def survey(_, app, fam, *args, work_root):
+            self.assertEqual(app, self.BASE)
+            self.assertEqual(work_root, work)
+            self.assertEqual(fam['survey_version'], ver)
+            self.assertEqual(fam['updates'], [])
+            assert_unpacked(fam['base'])
+            return {}
+
+        def write_profile(destination, app, _):
+            self.assertEqual(app, self.BASE)
+            destination.mkdir(parents=True, exist_ok=True)
+            (destination / 'game.tsv').write_text(f'title_id\t{tid}\nprogram_id\t{tid}\nname\tFixture\n'
+                f'build\t{ver}\t1.0.1\tmain={build_id.hex()}\npackage\t{ver}\nshader_versions\t{ver}\nromfs_marker\tmarker\n')
+
+        def port(version, updates):
+            result = pipeline.Port(pipeline.Options(folder=self.root, keys=keys, experimental=True, app=True, version=version))
+            result.o.game = base
+            result.env = {}
+            return result, dict(base=base, merged=True, updates=updates, dlc=[])
+
+        with patch.dict(os.environ, {'NX2A_WORK': str(work_root)}), \
+                patch.object(nsp, 'build_nx_extract', return_value='nx'), patch.object(nsp, 'run', side_effect=run_extractor), \
+                patch.object(nsp, 'free_gb', return_value=4), patch.object(nsp, 'survey', side_effect=survey) as survey_call, \
+                patch.object(nsp, 'write_profile', side_effect=write_profile), \
+                patch.object(pipeline.Port, 'check_space'), patch.object(pipeline.Port, 'prepare_direct_romfs'):
+            cached.parent.mkdir(parents=True)
+            cached.write_text('package\tv0\n# local edits\n')
+            stale, fam = port(ver, [(65536, sibling)])
+            with patch.object(nsp, 'scan_nsps', return_value=(self.BASE, fam)):
+                with self.assertRaisesRegex(nsp.BuildError, 'cached provisional profile does not match embedded v65536'):
+                    stale.inputs()
+            self.assertEqual(cached.read_text(), 'package\tv0\n# local edits\n')
+            survey_call.assert_not_called()
+
+            for version, updates in (('', []), (ver, [(65536, sibling)])):
+                with self.subTest(version=version, updates=updates):
+                    cached.unlink(missing_ok=True)
+                    candidate, fam = port(version, updates)
+                    with patch.object(nsp, 'scan_nsps', return_value=(self.BASE, fam)):
+                        candidate.inputs()
+                    self.assertTrue(candidate.provisional)
+                    self.assertEqual(candidate.g.id, tid)
+                    self.assertEqual(candidate.have[ver], base)
+                    self.assertEqual(candidate.pkg_ver, ver)
+                    candidate.extract()
+                    self.assertEqual((candidate.game / '.merged-selection').read_text(), ver + '\n')
+                    self.assertFalse((work / 'tmp/dumps').exists())
+                    nsp.rmtree(work / 'extract')
+            self.assertEqual(survey_call.call_count, 2)
 
     def test_scan_discovers_same_game_dlc_from_merged_and_subfolder_bundles(self):
         other = self.BASE + 0x10000
