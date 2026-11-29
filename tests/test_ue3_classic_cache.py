@@ -170,7 +170,9 @@ class SharedCache(unittest.TestCase):
     @staticmethod
     def sections(seed):
         stored = record(seed)
-        return bytes(stored[12:12+0x100]), bytes(stored[12+0x100:])
+        ctl = bytearray(stored[12+0x100:])
+        ctl[0x7d0] = seed
+        return bytes(stored[12:12+0x100]), bytes(ctl)
 
     def sidecar(self):
         c1, k1 = self.sections(1)
@@ -207,3 +209,10 @@ class SharedCache(unittest.TestCase):
             self.assertEqual(rel, sidecar.name)
             self.assertEqual(len(keys), 2)
             self.assertTrue(all(x[0].startswith('/' + cache.name + '#UE3@') for x in keys.values()))
+
+    def test_malformed_sidecar_keeps_original_error(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(split, 'SPILL_DIR', ''):
+            p = Path(d) / 'UniShaderBuffer-NX64.upk'
+            p.write_bytes(self.sidecar()[:-1])
+            with self.assertRaisesRegex(SystemExit, 'reflection array'):
+                split.scan_file((str(p), p.name))

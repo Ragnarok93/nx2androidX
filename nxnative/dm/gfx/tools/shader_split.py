@@ -2209,14 +2209,16 @@ def ue3_shared_buffers(d, label):
     export, = field(d, '<I', 8, label)
     if not 12 <= export <= len(d) or d.find(b'\x10\0\0\0UniShaderBuffer\0', 0, export) < 0: red(f'{label}: no UniShaderBuffer export')
     at, arrays = export + 0x30, []
-    data = memoryview(d)
+    # Validate every span before exporting any mmap view, so malformed
+    # input cannot leave a live view in an exception traceback at close().
     for name in ('control', 'code', 'reflection'):
-        size, = field(data, '<I', at, f'{label}: {name} array size')
+        size, = field(d, '<I', at, f'{label}: {name} array size')
         at += 4
-        arrays.append(span(data, at, size, f'{label}: {name} array'))
+        if size > len(d) - at: red(f'{label}: {name} array lies outside the export')
+        arrays.append((at, at + size))
         at += size
     if at != len(d): red(f'{label}: UniShaderBuffer arrays do not fill the export')
-    return arrays[0], arrays[1]
+    return tuple(memoryview(d)[start:end] for start, end in arrays[:2])
 
 
 def ue3_shared_shaders(d, label, controls, codes):
