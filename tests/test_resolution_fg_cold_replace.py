@@ -31,7 +31,7 @@ typedef struct {VkFence fence;int pending;} fg_slot;
 typedef struct {unsigned active_slots;} owner;
 static struct {
     lsfg_graph_job cold_job;
-    struct {unsigned phase,scale,failures,prior_scale,restoring;uint64_t limit,epoch,prior_limit;double retry_at;} cold;
+    struct {unsigned phase,scale,failures,prior_scale,restoring,upward;uint64_t limit,epoch,prior_limit;double retry_at;} cold;
     int cold_init,flow,auto_applied,requested_flow;
     lsfg_chain *chain;lsfg_modules mods;VkExtent2D ext;VkImageView out_view[3];
     owner graph;fg_slot fr[NFG];
@@ -51,6 +51,7 @@ static int wait_fences(int dev,unsigned n,const VkFence *f,int all,uint64_t time
 static struct {int (*vkWaitForFences)(int,unsigned,const VkFence *,int,uint64_t);} vk={wait_fences};
 static void vk_fg_fence_retired(VkFence f){forgotten|=1u<<(f-1);}
 static void lsfg_graph_owner_retire_slot(owner *o,unsigned i){o->active_slots&=~(1u<<i);}
+static void vk_quality_recovery_hold(unsigned ms){assert(ms==12000);}
 static void fg_cancel_request(void){++cancelled;}
 static uint64_t vk_fg_transition_cap(int upward){assert(!upward);return cap;}
 static lsfg_chain *make_chain(uint64_t bytes){

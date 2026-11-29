@@ -30,7 +30,7 @@ typedef struct {int running,cancel;uint64_t epoch;} job;
 typedef struct {unsigned applied,failed_requests;double backoff;} governor;
 static lsfg_chain old={100},next={90},restored={100};
 static struct {
-    struct {unsigned phase,scale,failures,prior_scale,restoring;uint64_t limit,epoch,prior_limit;double retry_at;} cold;
+    struct {unsigned phase,scale,failures,prior_scale,restoring,upward;uint64_t limit,epoch,prior_limit;double retry_at;} cold;
     job cold_job;int mods,ext,out_view[3],flow,auto_applied,cold_init,requested_flow;
     lsfg_chain *chain;graph graph;fg_slot fr[NFG];
     uint64_t timing_epoch,count,active_published_ns;unsigned warm_streak;
@@ -49,6 +49,7 @@ static void vk_fg_fence_retired(VkFence f){(void)f;}
 static void lsfg_graph_owner_retire_slot(graph *g,unsigned i){g->active_slots&=~(1u<<i);}
 static uint64_t vk_fg_transition_cap(int up){assert(!up);return cap;}
 static uint64_t lsfg_chain_bytes(lsfg_chain *c){return c?c->bytes:0;}
+static void vk_quality_recovery_hold(unsigned ms){assert(ms==12000);}
 static void fg_cancel_request(void){cancelled++;}
 static int lsfg_graph_job_start_replace(job *j,int *mods,int ext,float scale,const int *out,uint64_t limit,uint64_t epoch,lsfg_chain *retire){
     (void)mods;(void)ext;(void)out;assert(!j->running);if(retire){assert(live==1);live=0;}else assert(!live);

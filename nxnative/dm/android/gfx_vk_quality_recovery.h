@@ -10,6 +10,17 @@ typedef struct { _Atomic uint64_t until_ns; atomic_uint fg_busy; } dm_quality_re
 static inline void dm_quality_recovery_fg_busy(dm_quality_recovery *p,int busy) {
     atomic_store_explicit(&p->fg_busy,!!busy,memory_order_release);
 }
+// A tentative LSFG transaction excludes peer probes during preflight
+// without consuming a timed lease. The present owner releases it on
+// failure or keeps it busy until admitted graph work has retired.
+static inline int dm_quality_recovery_fg_begin(dm_quality_recovery *p, uint64_t now) {
+    unsigned idle = 0;
+    if (!atomic_compare_exchange_strong_explicit(&p->fg_busy,&idle,1,
+            memory_order_acq_rel,memory_order_relaxed)) return 0;
+    if (atomic_load_explicit(&p->until_ns,memory_order_acquire) <= now) return 1;
+    dm_quality_recovery_fg_busy(p,0);
+    return 0;
+}
 static inline int dm_quality_recovery_claim(dm_quality_recovery *p,uint64_t now,unsigned hold_ms) {
     if(!hold_ms||atomic_load_explicit(&p->fg_busy,memory_order_acquire))return 0;
     uint64_t duration=(uint64_t)hold_ms*UINT64_C(1000000);

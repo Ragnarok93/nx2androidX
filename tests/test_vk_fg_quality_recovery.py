@@ -31,6 +31,17 @@ int main(void){
     assert(dm_quality_recovery_claim(&gate,27000000000ULL,4000));
     assert(dm_quality_recovery_claim(&gate,UINT64_MAX-1,4000));
     assert(!dm_quality_recovery_claim(&gate,UINT64_MAX,4000));
+    dm_quality_recovery startup={0};
+    assert(dm_quality_recovery_fg_begin(&startup,100));
+    assert(!dm_quality_recovery_fg_begin(&startup,101));
+    assert(!dm_quality_recovery_claim(&startup,102,4000));
+    dm_quality_recovery_fg_busy(&startup,0); // worker launch failed
+    assert(dm_quality_recovery_claim(&startup,103,4000));
+    assert(!dm_quality_recovery_fg_begin(&startup,104));
+    assert(dm_quality_recovery_fg_begin(&startup,4000000103ULL));
+    dm_quality_recovery_hold(&startup,4000000103ULL,12000); // committed graph
+    dm_quality_recovery_fg_busy(&startup,0);
+    assert(!dm_quality_recovery_claim(&startup,4000000104ULL,4000));
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:

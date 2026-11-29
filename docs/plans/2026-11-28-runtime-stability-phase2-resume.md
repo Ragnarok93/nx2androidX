@@ -69,10 +69,16 @@ one idle eviction. Captures split logical finalization timing. Verify
 `test_vk_pool_reuse_eviction.py` and native pool/readback/lifetime cases.
 M4.3 remains open pending evidence for compatible reuse classes.
 
-**Active M6.1/M6.2** — inspect `dm_fg_shadow_present/fg_upward_poll` and
-`gfx_vk_quality_recovery.h`. Begin with a deterministic failed preflight
-launch. Release tentative ownership promptly while preserving pressure,
-two-graph limits and rollback. Keep M7 fair temporal probes visible.
+**M6.1/M6.2 implemented in part** — upward flow preflight holds tentative
+transaction ownership. Successful publication starts the quiet timer.
+Focused graph, reservation and restore tests passed. Verify exact CI and
+autonomous 50→25→50% recovery on the target.
+
+**Active M7.1** — `gfx_vk_present.c` and `gfx_vk_recon_headroom.h` still
+gate budget updates on fully accepted FG batches. Use the executed batch
+timing envelope and both owners' measured residual. Start with
+`test_vk_recon_headroom.py` and `test_vk_guest_flow_cost.py`. Preserve
+source history and nominal fallback when timing is incomplete.
 
 **Validation** — reference Actions 46200328626 jobs succeeded. Artifact
 contents and installed runtime identity unverified. Phase II exact-head CI

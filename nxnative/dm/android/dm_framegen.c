@@ -348,14 +348,18 @@ static void fg_upward_poll(double now) {
     if(!eligible)lsfg_graph_measure_cancel(&F.upward_measure);
     lsfg_graph_budget req;
     if(!lsfg_graph_measure_take(&F.upward_measure,F.timing_epoch,&req))return;
-    if(!eligible||!req.used) {fg_cancel_request();return;}
+    if(!eligible||!req.used) {
+        VLOG("LSFG_FLOW_GRAPH upward preflight %s scale=%u deadline=%d",
+             eligible?"failed":"cancelled",scale,now>F.upward_deadline);
+        fg_cancel_request();
+        return;
+    }
     dm_fg_heap_snapshot heaps=vk_fg_heap_snapshot();
     uint64_t ns=(uint64_t)(now*1e9);
     dm_fg_heap_admission warm=dm_fg_heap_admit(&heaps,ns,req.heap_used,NULL,0,1);
     if(F.upward_seed&&warm.reason==DM_FG_HEAP_OK&&
         lsfg_graph_owner_start_reserved(&F.graph,&F.mods,F.ext,scale,F.out_view,F.timing_epoch,&req,fg_build_upward)) {
         F.seed_policy=F.upward_seed;F.graph_deadline=now+10.0;
-        vk_quality_recovery_hold(12000);
         VLOG("LSFG_FLOW_GRAPH upward warm admitted %u%% bytes=%llu",scale,(unsigned long long)req.used);
         return;
     }
@@ -364,7 +368,6 @@ static void fg_upward_poll(double now) {
     if(old.used&&cold.reason==DM_FG_HEAP_OK) {
         F.cold.phase=FG_COLD_DRAIN;F.cold.scale=scale;F.cold.upward=1;
         F.cold.limit=req.used;F.cold.epoch=F.timing_epoch;F.cold.reservation=req;
-        vk_quality_recovery_hold(12000);
         VLOG("LSFG_FLOW_GRAPH upward cold admitted %u%% required=%llu growth=%llu",
             scale,(unsigned long long)req.used,(unsigned long long)cold.growth);
         return;
@@ -397,7 +400,7 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     }
     dm_fg_decision d=fg_decision;
     report->status=d.requested_flow>0?"manual flow":!d.active_flow?"no graph":!d.submission_serial?"no submission":!real?"real present rejected":"awaiting timing";
-    if (d.requested_flow>0 || d.requested_flow!=atomic_load(&g_flow) || !d.active_flow || !d.submission_serial || !real) {
+    if (d.requested_flow>0 || d.requested_flow!=atomic_load(&g_flow) || !d.active_flow) {
         if(live)fg_cancel_request();
         dm_fg_governor_gap(&F.shadow);return;
     }
@@ -408,6 +411,10 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
         dm_fg_governor_preset(&F.shadow,d.requested_flow);
         F.shadow_workload=workload;
         memset(F.shadow_rows,0,sizeof F.shadow_rows);
+    }
+    if (!d.submission_serial) {
+        dm_fg_governor_gap(&F.shadow);
+        return;
     }
     // A submission serial is unique and at most NFG slots old when read.
     // Match the actual acceptance of that batch, not the current present.
@@ -437,7 +444,8 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     uint64_t recovery_cap=recover?report->pressure.up_cap:0;
     report->recovery_allowed=recover;
     int accepted=F.shadow_rows[j].accepted==(int)s.generated && s.generated;
-    report->status=!accepted?"generated batch not accepted":!isfinite(matched_budget)?"budget unavailable":matched_budget<=0?"GPU budget exhausted":"hold";
+    report->status=!accepted?"generated batch not accepted":matched_budget<=0?"GPU budget exhausted":
+        s.total_ms>=.90*matched_budget?"FG cost near residual allowance":"hold";
     dm_fg_flow_request req=dm_fg_governor_observe(&F.shadow,&s,matched_budget,
         F.shadow_rows[j].elapsed,accepted,recover);
     report->requested_pct=req.pct;report->reason=req.reason;
@@ -467,13 +475,17 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
             if(up) {
                 // Measure off the render thread, even when the scalar
                 // overlapping-graph cap is too small to hold a full graph.
-                if(recover&&old_bytes&&vk_quality_recovery_try(12000)&&
-                    lsfg_graph_measure_start(&F.upward_measure,F.ext,req.pct,F.timing_epoch,lsfg_chain_measure)) {
-                    F.upward_seed=seed;F.upward_deadline=mono_s()+10.0;
-                    report->status="upward graph preflight requested";
-                    return;
+                if (!recover || !old_bytes) report->status="upward heap or coordination veto";
+                else if (!vk_quality_recovery_fg_begin()) report->status="upward recovery owner busy";
+                else {
+                    if (lsfg_graph_measure_start(&F.upward_measure,F.ext,req.pct,F.timing_epoch,lsfg_chain_measure)) {
+                        F.upward_seed=seed;F.upward_deadline=mono_s()+10.0;
+                        report->status="upward graph preflight requested";
+                        return;
+                    }
+                    vk_quality_recovery_fg_busy(0);
+                    report->status="upward preflight worker failed to start";
                 }
-                report->status="upward preflight veto";
                 dm_fg_governor_ack(&F.shadow,0,F.timing_epoch);
                 return;
             }
@@ -488,9 +500,9 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
                     req.pct,(unsigned long long)old_bytes,(unsigned long long)cap);
                 return;
             }
-            int admitted=cap && seed && (!up || vk_quality_recovery_try(12000));
+            int admitted=cap && seed;
             if(admitted && lsfg_graph_owner_start(&F.graph,&F.mods,F.ext,req.pct,F.out_view,cap,F.timing_epoch)) {
-                if(!up)vk_quality_recovery_hold(12000);
+                vk_quality_recovery_hold(12000);
                 report->status="build requested";
                 F.seed_policy=seed;F.graph_deadline=mono_s()+10.0;
                 VLOG("LSFG_FLOW_GRAPH request %u%%, cap %llu, warmup %d",req.pct,(unsigned long long)cap,seed);
@@ -683,6 +695,7 @@ static int fg_cold_advance(double now) {
         F.shadow.backoff=(double)(2u<<shift);
         VLOG("LSFG_FLOW_GRAPH restored last valid scale %d%%",F.flow);
     }
+    if (F.cold.upward && !F.cold.restoring) vk_quality_recovery_hold(12000);
     memset(&F.cold,0,sizeof F.cold);
     VLOG("LSFG_FLOW_GRAPH cold activated %d%%, private bytes %llu",F.flow,
         (unsigned long long)lsfg_chain_bytes(F.chain));
@@ -1043,6 +1056,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         // mutates ownership. Shared outputs are NOT retired with old graph.
         int published=lsfg_graph_owner_publish(&F.graph,&F.chain,slot_index,F.timing_epoch,graph_ticket,1);
         if (!published) abort(); // internal ownership invariant
+        if (new_flow>(unsigned)F.flow) vk_quality_recovery_hold(12000);
         F.flow=(int)new_flow;flow=F.flow;F.auto_applied=1;
         F.active_published_ns=(uint64_t)(mono_s()*1e9);
         F.count=record_count+1;

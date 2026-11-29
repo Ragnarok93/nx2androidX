@@ -499,3 +499,38 @@
   that fails to start currently consumes the shared 12-second lease.
   Keep active-graph limits and cold rollback while making admission
   transaction-aware. M7 fair recovery remains independent.
+
+## 2026-11-28 18:39 CST — M6.1/M6.2 transaction-aware flow recovery
+
+- Parent `15292d038a0f9a46d19e2cc6b71369a72cb4eb19`. Its pressure/pool
+  Actions 46207206456 is running. Exact M3 execution ledger Actions
+  46206740718 succeeded. Resulting SHA is this entry's commit.
+- Confirmed `dm_fg_shadow_present` previously spent a 12-second timed
+  lease before launching a preflight worker. A refused/failed launch
+  and an infrastructure veto shared one report status. Missing or
+  rejected present results could also cancel active graph preparation.
+  Positive residual isn't necessarily surplus: the governor intentionally
+  requests a lower scale at 90% utilization of the remaining FG budget,
+  sustained with a worthwhile predicted improvement. Log this separately
+  from exhausted residual and acceptance pressure.
+- The present owner claims a tentative busy transaction before upward
+  preflight. A launch failure releases it promptly. Warm/cold admission
+  keeps the live graph exclusion but starts the timed quiet interval
+  only on upward publication. Safety reductions retain their hold.
+  Config/geometry changes can still cancel an incompatible request.
+  A rejected WSI output or source with no FG submission no longer by
+  itself cancels an in-flight request. The existing exact per-heap
+  reservation and post-retirement cold replacement/restore policy remain.
+- RED `test_vk_fg_quality_recovery.py` failed to compile without the
+  tentative-claim API. First extraction run had three fixtures needing
+  the moved hold or new ownership field. Refreshed the fixtures without
+  removing graph-reservation/rollback assertions. GREEN FG discovery
+  25/25, resolution FG discovery 3/3, whitespace check passed.
+  Autonomous hardware 50→25→50% recovery, all veto reasons and fairness
+  across the two temporal owners remain pending.
+- Next M7.1: use full executed FG cost for reconstruction headroom even
+  if WSI rejects output. Replace the existing 40%-cadence measured
+  ceiling only when fully measured same-workload display/replay/FG
+  evidence supports a larger residual. Keep safety margin and nominal
+  fallback for incomplete observations. Verify both reconstruction
+  owners and recovery behavior using the existing host policies.

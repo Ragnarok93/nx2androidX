@@ -202,7 +202,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Repeated pools with lazy first-use, kept buffers, slab and dedicated origin.
 - Acceptance: Known pool episodes explain reuse eligibility and critical-thread cost; compare 90/91 report under matched load.
 - Risk: Legacy log lines lack per-pool provenance.
-- Phase II SHA is the bounded pool-retention commit (see journal). Focused host passed. Further attribution/retirement and physical comparisons pending.
+- Phase II SHA `15292d038a0f9a46d19e2cc6b71369a72cb4eb19`. Focused host passed. Further attribution/retirement and physical comparisons pending.
 
 ### [?] M4.2 — Defer backing retirement after all consumers
 
@@ -212,7 +212,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Stale handle/address, alias visibility, delayed transfer/compute/present, OOM rollback.
 - Acceptance: No early reuse or blocking bulk deletion in tested critical paths.
 - Risk: Aliased host mappings and dedicated memory.
-- Phase II SHA is the bounded pool-retention commit (see journal). Focused host passed. Further attribution/retirement and physical comparisons pending.
+- Phase II SHA `15292d038a0f9a46d19e2cc6b71369a72cb4eb19`. Focused host passed. Further attribution/retirement and physical comparisons pending.
 
 ### [ ] M4.3 — Reuse compatible backing within memory limits
 
@@ -248,7 +248,7 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M6 — Adaptive Flow Scale
 
-### [~] M6.1 — Explain downshift and recovery vetoes
+### [?] M6.1 — Explain downshift and recovery vetoes
 
 - Source: dm_framegen.c, lsfg/, gfx_vk_quality_recovery.h.
 - Dependencies: M3.3; M4.1.
@@ -256,9 +256,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Controlled cost excess, partial acceptance, stale samples and graph deadline.
 - Acceptance: Every decision has a bounded reason and same-source evidence when known.
 - Risk: New diagnostics can add per-frame overhead.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the tentative preflight ownership commit (see journal). Focused host passed. Complete diagnostics, native CI, fairness and autonomous device recovery pending.
 
-### [~] M6.2 — Use transaction-aware warm/cold recovery
+### [?] M6.2 — Use transaction-aware warm/cold recovery
 
 - Source: dm_framegen.c, lsfg/, gfx_vk_quality_recovery.h.
 - Dependencies: M6.1; M7.1 probe rules.
@@ -266,11 +266,11 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: 50→25→50, pressure, startup allocation failure, delayed timing, competing recovery.
 - Acceptance: Bounded healthy recovery, no third graph or oscillation in stress; no manual/fixed contract regression.
 - Risk: Warm/cold estimates may differ from actual residency.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the tentative preflight ownership commit (see journal). Focused host passed. Complete diagnostics, native CI, fairness and autonomous device recovery pending.
 
 ## M7 — GSR 2 and reconstruction
 
-### [ ] M7.1 — Use measured headroom and fair temporal probes
+### [~] M7.1 — Use measured headroom and fair temporal probes
 
 - Source: gfx_vk_flow_budget.h, gfx_vk_flow_feedback.h, gfx_vk_recon_headroom.h, gfx_vk_quality_recovery.h.
 - Dependencies: M3.3; coordinate M6.2.

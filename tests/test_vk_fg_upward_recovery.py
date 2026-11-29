@@ -38,7 +38,7 @@ static struct {
     double upward_deadline,graph_deadline;
 } F;
 static dm_fg_heap_snapshot heaps;
-static int live=1,stable=1,ready,holds,refused,warm_starts,cold_starts,restore_starts;
+static int live=1,stable=1,ready,refused,warm_starts,cold_starts,restore_starts;
 static uint64_t lsfg_chain_heap_bytes(const lsfg_chain *c,unsigned i){return c&&i==0?c->bytes:0;}
 static uint64_t lsfg_chain_bytes(const lsfg_chain *c){return c?c->bytes:0;}
 static int fg_live_enabled(void){return live;}
@@ -51,7 +51,6 @@ static int lsfg_graph_measure_take(measure *j,uint64_t epoch,lsfg_graph_budget *
 }
 static void fg_cancel_request(void){refused++;F.shadow.pending=0;}
 static dm_fg_heap_snapshot vk_fg_heap_snapshot(void){return heaps;}
-static void vk_quality_recovery_hold(unsigned ms){assert(ms==12000);holds++;}
 static uint64_t vk_fg_transition_cap(int up){assert(!up);return 1;}
 static void fg_build_upward(void){}
 static void fg_build_restore(void){}
@@ -85,7 +84,7 @@ static void setup(void){
 int main(void){
     setup();fg_upward_poll(10.);assert(F.upward_measure.running&&F.chain==&old&&!F.cold.phase&&!warm_starts);
     ready=1;fg_upward_poll(10.);
-    assert(F.cold.phase==FG_COLD_DRAIN&&F.cold.upward&&F.chain==&old&&!warm_starts&&holds==1);
+    assert(F.cold.phase==FG_COLD_DRAIN&&F.cold.upward&&F.chain==&old&&!warm_starts);
     assert(F.cold.reservation.used==80*FG_MIB&&F.cold.limit==80*FG_MIB);
     assert(fg_cold_pressure_ok(10.));heaps.thermal=2;assert(!fg_cold_pressure_ok(10.));heaps.thermal=0;
     assert(!fg_cold_pressure_ok(16.));assert(fg_cold_start_replace()&&cold_starts==1);

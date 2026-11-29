@@ -434,9 +434,10 @@ queue-idle/drain contract.
 The existing background monitor reports OS and Vulkan heap headroom and
 Android thermal status. Unknown or stale memory vetoes new graph
 allocation; upward quality recovery also requires known low thermal
-pressure and sufficient OS headroom. A shared time-bounded recovery
-reservation coordinates LSFG, GSR 2 cooldown recovery and adaptive internal
-resolution increases, while immediate safety reductions remain independent.
+pressure and sufficient OS headroom. A shared recovery reservation coordinates LSFG, GSR 2 cooldown recovery
+and adaptive internal resolution increases. LSFG preflight claims tentative
+ownership, which ends promptly on failure. Successful upward publication
+starts the quiet interval. Immediate safety reductions remain independent.
 The trace records decision evidence in `scaling_frames.tsv` at every debug
 level; shadow evaluation may run during captures without activating live
 transitions. Software Vulkan tests use synthetic modules and are not proof

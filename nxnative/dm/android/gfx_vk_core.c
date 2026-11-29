@@ -586,6 +586,9 @@ static dm_quality_recovery quality_recovery;
 int vk_quality_recovery_try(unsigned hold_ms) {
     return dm_quality_recovery_claim(&quality_recovery,mem_diag_ns(),hold_ms);
 }
+int vk_quality_recovery_fg_begin(void) {
+    return dm_quality_recovery_fg_begin(&quality_recovery,mem_diag_ns());
+}
 void vk_quality_recovery_hold(unsigned hold_ms) {
     dm_quality_recovery_hold(&quality_recovery,mem_diag_ns(),hold_ms);
 }
