@@ -521,6 +521,56 @@ class ExplicitProgramPort(unittest.TestCase):
         with self.assertRaisesRegex(pipeline.BuildError, 'changed after inventory'):
             self.port.check_program_sources()
 
+    def test_collection_product_accepts_launcher_and_uses_player_host(self):
+        p = self.port
+        p.o.collection_product = True
+        p.o.program = f'{self.APP:016X}'
+        parent_dir = self.root / p.o.program
+        parent_dir.mkdir()
+        (parent_dir / 'game.tsv').write_text(
+            (self.g.dir / 'game.tsv').read_text().replace(self.tid, p.o.program)
+            .replace(f'program_of\t{p.o.program}\n', '') +
+            f'programs\t1={self.tid}\n')
+        parent = game.Game(parent_dir)
+
+        def build(_repo, work, logs, _env):
+            logs.mkdir(parents=True, exist_ok=True)
+            nx = work / 'tools' / 'nx_extract' / 'nx_extract'
+            nx.parent.mkdir(parents=True, exist_ok=True)
+            nx.write_bytes(b'fixture extractor')
+            return nx
+
+        def inventory(args, log, **kw):
+            self.assertEqual(args[2:], ['--program-meta', self.base, self.update])
+            log.write_text(self.inventory)
+
+        with mock.patch.object(profiles, 'by_title', return_value=(parent, None)), \
+             mock.patch.object(pipeline.nsp, 'build_nx_extract', side_effect=build), \
+             mock.patch.object(pipeline.nsp, 'run', side_effect=inventory):
+            g, _ = p.prepare_explicit_program()
+        self.assertEqual(g.id, p.o.program)
+        self.assertEqual(p.program_selection.index, 0)
+        self.assertEqual(p.o.package, f'org.nx2a.t{self.APP:016x}')
+        p.g, p.aw, p.logs = g, p.work / 'android', p.work / 'logs'
+        p.tools = {'ndk': self.root / 'ndk'}
+
+        def build_host(args, log, **kw):
+            self.assertIn('--play', args)
+            self.assertNotIn('--lib', args)
+            out = args[args.index('--out') + 1]
+            (out / 'gen' / g.id).mkdir(parents=True)
+            (out / 'gen' / g.id / 'game_profile.h').write_text('fixture profile')
+            (out / 'libdmplay.so').write_bytes(b'fixture player host')
+
+        with mock.patch.object(pipeline.nsp, 'run', side_effect=build_host), \
+             mock.patch.object(pipeline, 'prebuilt_loader', return_value=True):
+            p.host()
+        self.assertEqual(p.so.name, 'libdmplay.so')
+        self.assertEqual(p.data_dir(), p.aw / 'collection-product')
+        p.apk()
+        self.assertEqual(p.result['mode'], 'collection-product')
+        self.assertNotIn('apk', p.result)
+
     def test_program_extraction_requires_receipt_and_build_before_cache_publication(self):
         self.prepare()
         p = self.port

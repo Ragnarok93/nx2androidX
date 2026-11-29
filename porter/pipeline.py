@@ -7,7 +7,7 @@ import errno, hashlib, importlib.util, json, mmap, os, re, shutil, socket, struc
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from porter import config, datapack, direct_romfs, dumps, fpslocker, install, paths, product_cache, profiles, programs, resources, romfs_pack, signing, toolchain
+from porter import collection, config, datapack, direct_romfs, dumps, fpslocker, install, paths, product_cache, profiles, programs, resources, romfs_pack, signing, toolchain
 from porter.revision import PLAYER_API_REVISION
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
@@ -100,7 +100,8 @@ class Options:
     romfs_push: bool = False           # with romfs_at: push the pack's RomFS into that folder first
     jobs: int = field(default_factory=resources.safe_jobs)
     no_lsfg: bool = False              # build the host without the frame generation (the lsfg/ code, dm/android/build.py --no-lsfg): the host is then smaller and the frame generation reports "not in this build"
-    program: str = ''                 # opt-in standalone secondary program, not collection switching
+    program: str = ''                 # opt-in exact program selection
+    collection_product: bool = False   # internal relocatable player-ABI pack; not an installable APK
 
 
 # The Vulkan driver loader and its four hooks: the host loads a driver through libadrenotools (dm/android/gfx_vk_core.c,
@@ -467,6 +468,8 @@ class Port:
 
     def _run(self):
         o = self.o
+        if o.collection_product and (not o.program or not o.self_contained or o.app or o.install or o.game_update):
+            raise BuildError('collection product requires explicit program/version, self-contained staging and no install/update')
         expected = os.environ.get('NX2A_PLAYER_API_REVISION')
         if expected is not None and expected != str(PLAYER_API_REVISION):
             raise BuildError('The porting environment does not match this app. Refresh the environment before porting.')
@@ -519,7 +522,7 @@ class Port:
 
         try:
             self.inputs()
-            PROG.plan(1 + len(self.versions) + bool(self.fam['dlc']) + bool(o.firmware and self.ap.sysdata) + bool(o.fps60) + 6 + bool(o.install))   # nx_extract, the versions, the DLC, the system data, 60 fps, rewrite / split / Vulkan shaders / host / APK / data, install (unpack adds its own)
+            PROG.plan(1 + len(self.versions) + bool(self.fam['dlc']) + bool(o.firmware and self.ap.sysdata) + bool(o.fps60) + 6 - bool(o.collection_product) + bool(o.install))   # nx_extract, the versions, DLC, system data, 60 fps, rewrite / split / shaders / host / optional APK / data, install
             self.extract()
         finally: self.drop_unpacked()   # a failed run leaves no decompressed dumps behind either
         self.check_graphics()
@@ -564,7 +567,7 @@ class Port:
         else:
             g, ap = profiles.by_title(self.app)
         self.provisional = False
-        if o.self_contained:
+        if o.self_contained and not getattr(o, 'collection_product', False):
             # Earlier APK attempts staged multi-gigabyte temporary files in the private work folder.
             # In particular an ENOSPC killed zipfile.write without deleting nx2a-data.zip.
             old = self.work / 'android'
@@ -583,7 +586,7 @@ class Port:
             g, ap = self.experimental_profile(g, tid)
         if getattr(self, 'program_selection', None):
             if (g.id != f'{self.program_selection.program:016X}' or
-                    g.get('program_of', '').upper() != f'{self.app:016X}' or
+                    g.get('program_of', '').upper() != ('' if self.program_selection.index == 0 else f'{self.app:016X}') or
                     g.get('program_id', '').upper() != g.id or
                     o.version not in g.builds() or
                     set(nsp.profile_shader_versions(g, o.version)) != {o.version}):
@@ -638,26 +641,35 @@ class Port:
 
 
     def prepare_explicit_program(self):
-        """Resolve a standalone secondary program before any profile or data reuse.
+        """Resolve an exact program before any profile or data reuse.
 
-        Deliberately limited to an existing exact one-version profile. Do not
-        survey/derive the launcher, upgrade a collection APK, or invent launch
-        parameters. A collection runtime handoff is a different milestone.
+        Collection products include program 0 and require the complete declared
+        collection roster. Standalone exports remain secondary-only. Neither
+        path surveys or derives an unrelated profile.
         """
         o = self.o
+        product = getattr(o, 'collection_product', False)
         if (not o.self_contained or o.app or o.game_update or o.package or
                 o.allow_damaged_media or not re.fullmatch(r'v[0-9]{1,10}', o.version or '')):
             raise BuildError('--program requires --self-contained-apk, an explicit -p v<N>, strict extraction and no package/update override')
         if not re.fullmatch(r'[0-9a-fA-F]{16}', o.program):
             raise BuildError('--program requires a 16-digit secondary program title ID')
         pid, version = int(o.program, 16), nsp.vnum(o.version)
-        if not 0 < pid - self.app <= 255 or version > 0xffffffff:
-            raise BuildError('secondary program must belong to the selected application and version must fit uint32')
+        if not (0 if product else 1) <= pid - self.app <= 255 or version > 0xffffffff:
+            raise BuildError('program must belong to the selected application and version must fit uint32')
         tid = f'{pid:016X}'
         g, ap = profiles.by_title(pid)
+        owner = '' if pid == self.app else f'{self.app:016X}'
         if (not g or g.id != tid or g.get('program_id', '').upper() != tid or
-                g.get('program_of', '').upper() != f'{self.app:016X}'):
-            raise BuildError(f'no matching secondary-program profile for {tid} in application {self.app:016X}')
+                g.get('program_of', '').upper() != owner):
+            raise BuildError(f'no matching program profile for {tid} in application {self.app:016X}')
+        parent = None
+        if product:
+            parent, _ = (g, ap) if pid == self.app else profiles.by_title(self.app)
+            if (not parent or parent.id != f'{self.app:016X}' or
+                    parent.get('program_id', '').upper() != parent.id or parent.get('program_of', '') or
+                    o.version not in parent.builds()):
+                raise BuildError('collection product requires an exact parent profile and registered version')
         if o.version not in g.builds() or set(nsp.profile_shader_versions(g, o.version)) != {o.version}:
             raise BuildError('explicit program port requires a registered build and shader inputs for exactly the requested content version')
         if not ap and not o.experimental:
@@ -681,6 +693,8 @@ class Port:
             if version in inventory:
                 try:
                     selection = programs.select_program(inventory, version, pid)
+                    if product:
+                        collection.plan(inventory, self.app, version, parent.words('programs', ''))
                 except ValueError as e:
                     raise BuildError(str(e)) from e
                 matches.append((selection, update, original))
@@ -713,10 +727,14 @@ class Port:
             self.fam['updates'] = [(version, update)] if update is not None else []
         # The application remains the DLC family. APK identity and all build
         # products belong to this program, never to the launcher.
-        o.package = f'org.nx2a.t{tid.lower()}'
-        o.out = public_split_export_dir(o.out) / f'program-{tid}'
-        o.out.mkdir(parents=True, exist_ok=True)
-        say(f'isolated secondary program {tid} of {self.app:016X}, {o.version} ({selection.source}); not a collection APK')
+        if product:
+            o.package = f'org.nx2a.t{self.app:016x}'
+            say(f'collection product {tid} of {self.app:016X}, {o.version} ({selection.source}); not an APK')
+        else:
+            o.package = f'org.nx2a.t{tid.lower()}'
+            o.out = public_split_export_dir(o.out) / f'program-{tid}'
+            o.out.mkdir(parents=True, exist_ok=True)
+            say(f'isolated secondary program {tid} of {self.app:016X}, {o.version} ({selection.source}); not a collection APK')
         return g, ap
 
     @staticmethod
@@ -1750,16 +1768,21 @@ class Port:
     # ---- host: the Android host built for this profile with the player's NDK ----
     def host(self):
         PROG.stage('host', step=f'NDK {self.tools["ndk"].name}')
-        out = self.aw / ('host-debug' if self.o.debug else 'host')
-        # the app's mode runs the game itself: libdmplay.so (the host with the player's JNI entry) instead of the APK's libdmhost.so
+        product = getattr(self.o, 'collection_product', False)
+        out = self.aw / (('host-collection-debug' if self.o.debug else 'host-collection') if product else
+                         ('host-debug' if self.o.debug else 'host'))
+        play = self.o.app or product
+        # Player and collection products use libdmplay.so, standalone NativeActivity uses libdmhost.so.
         nsp.run([PY, DM / 'android/build.py', '--game', self.g.id, '--ndk', self.tools['ndk'], '--out', out,
-                 '--play' if self.o.app else '--lib', '--jobs', str(self.o.jobs)] + ([] if self.o.debug else ['--release'])
+                 '--play' if play else '--lib', '--jobs', str(self.o.jobs)] + ([] if self.o.debug else ['--release'])
                 + (['--no-lsfg'] if self.o.no_lsfg else [])
                 + (['--adrenotools'] if not prebuilt_loader() else []), self.logs / 'android_host.log', env=self.env)
-        self.so = out / ('libdmplay.so' if self.o.app else 'libdmhost.so')
+        self.so = out / ('libdmplay.so' if play else 'libdmhost.so')
         if not self.so.is_file(): raise BuildError(f'build.py made no {self.so}')
         ph = out / 'gen' / self.g.id / 'game_profile.h'   # the profile the host was built from, for the data pack (porter host compares it with its checkout's)
         self.profile_h = hashlib.sha256(ph.read_bytes()).hexdigest() if ph.is_file() else None
+        if product and not self.profile_h:
+            raise BuildError('collection product host lacks its compiled profile identity')
         PROG.end(f'{self.so.stat().st_size / 2**20:.1f} MB')
 
     # ---- apk: the host as a NativeActivity app, signed with the player's key ----
@@ -1774,6 +1797,9 @@ class Port:
         return self.apk(retry_split=True)
 
     def apk(self, *, retry_split=False):
+        if getattr(self.o, 'collection_product', False):
+            self.result['mode'] = 'collection-product'
+            return
         if self.o.app:   # the app's mode: the pack is the only artifact, the app runs the game itself
             self.result['mode'] = 'app'
             return
@@ -2066,6 +2092,8 @@ class Port:
         The shared storage cannot hard link them (another volume), so a pack there is a copy of the whole game: minutes, and it breaks.
         The app may put the pack on the removable card (NX2A_PACK_DIR): there it is a copy all the same (Android's SELinux never lets an app link),
         and the build's own folder stays on the phone's storage, where the programs that run during the build can live"""
+        if getattr(self.o, 'collection_product', False):
+            return self.aw / 'collection-product'
         stem = f'{app_stem(self.g, self.app_name)}-data'
         if self.o.app: return self.pack_dir_root() / stem
         if self.o.self_contained: return self.aw / 'embed-pack'   # private staging: hardlinks or symlinks, no multi-GB copy
@@ -2102,12 +2130,12 @@ class Port:
             nf, npk, raw, out = romfs_pack.pack_tree(romfs, self.aw / 'romfs_zstd' / self.pkg_ver, self.o.jobs, progress=lambda d, t: PROG.set(step='compressing the RomFS', done=d, total=t, unit='B'))
             say(f'RomFS compressed: {npk:,} of {nf:,} files packed, {raw / 2**30:.1f} GB -> {out / 2**30:.1f} GB on the device')
             romfs, zenv = self.aw / 'romfs_zstd' / self.pkg_ver, ['DM_ROMFS_ZSTD=1']
-        if self.o.app:   # the app runs the game itself: the pack carries what the APK used to (the host with the player's entry, the drivers, the icon, the gamepad's theme)
+        if self.o.app or getattr(self.o, 'collection_product', False):   # player ABI host, drivers, icon and theme
             # the app's mode: the pack points at the build folder's own RomFS instead of copying it (the same game twice on the phone is too much).
             # The pack's env.txt says where the host reads it from, and the manifest says the same, so the app knows the pack needs that folder.
             # A game without a RomFS (an OpenGL ES one) has none to point at: the pack keeps no RomFS, as before.
             # With the RomFS compressed (android.tsv romfs zstd) it points at the packed folder in the build workspace, which is where the packer wrote it.
-            if romfs.is_dir():
+            if self.o.app and romfs.is_dir():
                 romfs_at, romfs = str(romfs), None
             host = 'host/libdmplay.so'
             files[host] = self.so
