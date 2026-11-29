@@ -1,4 +1,6 @@
 using Ryujinx.Graphics.Shader.Decoders;
+using Ryujinx.Graphics.Shader.IntermediateRepresentation;
+using static Ryujinx.Graphics.Shader.Instructions.InstEmitHelper;
 using Ryujinx.Graphics.Shader.Translation;
 
 namespace Ryujinx.Graphics.Shader.Instructions
@@ -196,9 +198,16 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
         public static void Pixld(EmitterContext context)
         {
-            context.GetOp<InstPixld>();
-
-            context.TranslatorContext.GpuAccessor.Log("Shader instruction Pixld is not implemented.");
+            InstPixld op = context.GetOp<InstPixld>();
+            // seedds/nxnative: GLSLC uses PIXLD.MYINDEX RZ,0 for the current sample.
+            // Only this decoded form is supported; coverage/offset modes are not equivalent.
+            if (op.PixMode == PixMode.MyIndex && op.SrcA == RegisterConsts.RegisterZeroIndex && op.Imm8 == 0 &&
+                op.DestPred == RegisterConsts.PredicateTrueIndex && context.TranslatorContext.Definitions.Stage == ShaderStage.Fragment)
+            {
+                context.Copy(GetDest(op.Dest), context.Load(StorageKind.Input, IoVariable.SampleId));
+                return;
+            }
+            context.TranslatorContext.GpuAccessor.Log($"Shader instruction Pixld ({op.PixMode}) is not implemented.");
         }
 
         public static void Plongjmp(EmitterContext context)

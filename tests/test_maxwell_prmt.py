@@ -50,6 +50,15 @@ class MaxwellPrmt(unittest.TestCase):
             rate.write_bytes(code(0xf0c8000000070000 | 132 << 20 | 4,
                                   0xef5c000000070000 | 4 | 255 << 8 | 12 << 20, EXIT))
             jobs.append(dict(key='variable_rate',stage='cs',code=str(rate),tex={},img={},attr={},fout={},local=[32,1,1],debug=True,shared=512))
+            # PIXLD.MYINDEX with RZ, zero offset and PT destination predicate.
+            # Graphics SPH: fragment stage (5), one output component in R0.
+            pix = work / 'sample_index.bin'
+            header = [0] * 20
+            header[0] = 5 << 10
+            header[18] = 1
+            pix.write_bytes(struct.pack('<20I', *header) +
+                            code((int('1110111111101', 2) << 51) | (255 << 8) | (7 << 16) | (5 << 31) | (7 << 45), EXIT))
+            jobs.append(dict(key='sample_index',stage='ps',code=str(pix),tex={},img={},attr={},fout={'0':'uint'},local=[1,1,1],debug=True))
             manifest = work / 'jobs.json'
             manifest.write_text(json.dumps(jobs))
             out = work / 'out'
@@ -77,6 +86,20 @@ class MaxwellPrmt(unittest.TestCase):
                     literals.append(words[i+3])
                 i += count
             self.assertIn(0x00010100, literals)
+            raw = (out / 'sample_index.spv').read_bytes()
+            words = struct.unpack(f'<{len(raw)//4}I', raw)
+            capabilities, builtins = [], []
+            i = 5
+            while i < len(words):
+                count, opcode = words[i] >> 16, words[i] & 0xffff
+                self.assertGreater(count, 0)
+                if opcode == 17 and count == 2: capabilities.append(words[i+1])
+                if opcode == 71 and count == 4 and words[i+2] == 11: builtins.append(words[i+3])
+                i += count
+            self.assertIn(35, capabilities) # SampleRateShading
+            self.assertIn(18, builtins) # BuiltIn SampleId
+            notes = json.loads((out/'sample_index.res.json').read_text())['notes']
+            self.assertFalse(any('Pixld' in note and 'not implemented' in note for note in notes), notes)
             jobs[0]['key'] = 'reserved'
             bad = work/'reserved.bin'
             bad.write_bytes(code(prmt('r',7),EXIT))

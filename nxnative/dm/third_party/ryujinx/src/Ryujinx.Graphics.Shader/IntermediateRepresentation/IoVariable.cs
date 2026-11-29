@@ -45,5 +45,6 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
         VertexIndex,
         ViewportIndex,
         ViewportMask,
+        SampleId,
     }
 }

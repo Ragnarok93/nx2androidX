@@ -310,6 +310,20 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     pthread_mutex_lock(&g_sh_mu);
     if ((s = nvn_hm_get(&g_shaders, &hk))) { pthread_mutex_unlock(&g_sh_mu); free(w); return s == (void *)1 ? NULL : s; }   // another thread made it meanwhile
     if (!w) { nvn_hm_put(&g_shaders, &hk, (void *)1); pthread_mutex_unlock(&g_sh_mu); return NULL; }
+    // A SampleId input requires the enabled Vulkan sampleRateShading feature.
+    // Never submit an invalid module or silently return sample 0 on a device
+    // that does not expose it. Other shaders retain the existing path.
+    if (!V.has_sample_rate) {
+        for (uint32_t i = 5; i < nw;) {
+            uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+            if (!n || n > nw - i) break;
+            if (op == 17 && n == 2 && w[i + 1] == 35) { // OpCapability SampleRateShading
+                VKLOG("[RED] shader %016llx requires sampleRateShading, unavailable on this device", (unsigned long long)key);
+                free(w); nvn_hm_put(&g_shaders, &hk, (void *)1); pthread_mutex_unlock(&g_sh_mu); return NULL;
+            }
+            i += n;
+        }
+    }
     // reflection
     const uint8_t *r = g_bundle + e->refl_off; uint32_t hdr[5]; memcpy(hdr, r, 20);
     // Counts must fit this record, not merely the mapped file; widen before multiplying.
