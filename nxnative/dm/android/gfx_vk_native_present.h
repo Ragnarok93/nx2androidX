@@ -6,7 +6,7 @@
 static inline vkimg_t vk_native_present_snapshot(const vkimg_t *im, vk_rs_variant *v) {
     return (vkimg_t){.img=v->image,.fmt=v->format,.aspect=v->aspect,.layout=v->layout,
         .w=v->logical_w,.h=v->logical_h,.d=im->d,.layers=im->layers,
-        .levels=im->levels,.samples=im->samples,.usage=im->usage,.present_backing=v};
+        .levels=im->levels,.samples=im->samples,.usage=im->usage,.vtype=im->vtype,.present_backing=v};
 }
 static inline void vk_native_present_retain(vk_rs_variant *v) {
     if (v) atomic_fetch_add(&v->refs,1);

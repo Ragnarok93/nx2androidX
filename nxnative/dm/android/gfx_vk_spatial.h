@@ -358,6 +358,44 @@ static void spatial_draw(VkCommandBuffer cb, int pass, VkDescriptorSet set, VkIm
     vkCmdEndRendering(cb);
 }
 
+#ifndef SPATIAL_HOST_PROBE
+// The lease owns this view for as long as the cache or any asynchronous
+// consumer owns the image. Only the serialized presenter creates it lazily.
+// Direct RCAS is equivalent to the staged pass only for a full, unflipped
+// native grid in the same linear 8-bit encoding.
+static VkImageView spatial_native_rcas_view(const vkimg_t *src, VkFormat sample_fmt,
+        VkFormatFeatureFlags features, unsigned slot) {
+    const VkFormatFeatureFlags sampling = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if (!src || !src->present_backing || src->fmt != g_sfmt || src->fmt != sample_fmt ||
+        (src->fmt != VK_FORMAT_R8G8B8A8_UNORM && src->fmt != VK_FORMAT_B8G8R8A8_UNORM) ||
+        (features & sampling) != sampling || !(src->usage & VK_IMAGE_USAGE_SAMPLED_BIT) ||
+        src->aspect != VK_IMAGE_ASPECT_COLOR_BIT || src->vtype != VK_IMAGE_VIEW_TYPE_2D ||
+        src->layout != VK_IMAGE_LAYOUT_GENERAL || src->d != 1 || src->layers != 1 ||
+        src->levels != 1 || src->samples != 1) return VK_NULL_HANDLE;
+    vk_rs_variant *v = src->present_backing;
+    if (!v->image || v->image != src->img || v->format != src->fmt ||
+        v->aspect != src->aspect || v->layout != src->layout ||
+        v->physical_w != src->w || v->physical_h != src->h ||
+        v->logical_w != src->w || v->logical_h != src->h) return VK_NULL_HANDLE;
+    VkDescriptorSet *set = &g_spatial.direct_set[slot];
+    if (!*set) {
+        VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL,
+            g_spatial.pool, 1, &g_spatial.dsl};
+        if (vkAllocateDescriptorSets(V.dev, &ai, set)) return VK_NULL_HANDLE;
+    }
+    if (!v->view) {
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, v->image,
+            VK_IMAGE_VIEW_TYPE_2D, v->format, {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+            VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY}, {v->aspect, 0, 1, 0, 1}};
+        VkImageView view = VK_NULL_HANDLE;
+        if (vkCreateImageView(V.dev, &vi, NULL, &view) != VK_SUCCESS) return VK_NULL_HANDLE;
+        v->view = view;
+    }
+    return v->view;
+}
+#endif
+
 // Only linear 8-bit UNORM has the same interpretation before and after
 // the old float-to-output blit. Keep the staged path for sRGB, packed
 // higher precision, and unavailable per-slot descriptors.
@@ -928,13 +966,22 @@ select_backend:;
     rcas = raster && rcas;
     // Bilinear and temporal reconstruction share the same optional RCAS output
     // pass. Never sharpen the temporal history or feed RCAS back into motion.
+    VkImageView native_view = VK_NULL_HANDLE;
+#ifndef SPATIAL_HOST_PROBE
+    if (!flow && mode == SP_BILINEAR && native_grid && !physical && !isolated && !flip_y &&
+        sharpness > 0.001f && !disable_post && ticket >= g_spatial.rcas_retry_after &&
+        (raster_features & sampling) == sampling &&
+        (raster_features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) && spatial_pipeline_ready(SP_RCAS))
+        native_view = spatial_native_rcas_view(src, sample_fmt, src_features, slot);
+#endif
     int wants_post = (mode == SP_BILINEAR || flow) && sharpness > 0.001f;
     int post = wants_post && !disable_post && ticket >= g_spatial.rcas_retry_after &&
         (raster_features & sampling) == sampling &&
         (raster_features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) &&
         spatial_pipeline_ready(SP_RCAS);
     if (wants_post && !post && !reason) reason = "output sharpening unavailable";
-    int direct_post = post && flow && spatial_flow_rcas_ready(slot);
+    int native_direct = post && native_view;
+    int direct_post = post && (native_direct || (flow && spatial_flow_rcas_ready(slot)));
     int raster_output = raster || post;
     VkImageUsageFlags out_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
         (raster_output ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -1013,8 +1060,8 @@ select_backend:;
         if (!reason) reason = "output sharpening unavailable";
     }
 
-    if (direct) {
-        VkDescriptorImageInfo info = {g_spatial.sampler, physical->sampled, VK_IMAGE_LAYOUT_GENERAL};
+    if (direct || native_direct) {
+        VkDescriptorImageInfo info = {g_spatial.sampler, native_direct ? native_view : physical->sampled, VK_IMAGE_LAYOUT_GENERAL};
         VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, *source_set,
             0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &info};
         vkUpdateDescriptorSets(V.dev, 1, &write, 0, NULL);
@@ -1057,7 +1104,12 @@ select_backend:;
         }
     } else
 #endif
-    if (raster) {
+    if (native_direct) {
+        spatial_constants params = {{(float)w, (float)h, (float)w, (float)h}, {0, 0}, sharpness, 0};
+        barrier(cb, output->texture.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        spatial_draw(cb, SP_RCAS, *source_set, output->view, 0, 0, w, h, params);
+        barrier(cb, output->texture.img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    } else if (raster) {
         spatial_constants params = {{(float)iw, (float)ih, (float)w, (float)h}, {0, 0},
             first_pass == SP_GSR1 ? 0.5f : 0.0f, 0};
         spatial_image *first = rcas ? intermediate : output;
@@ -1149,6 +1201,8 @@ select_backend:;
         }
 #endif
     }
+    if (native_direct && ticket % 120 == 0 && vk_pass_dump_user_active())
+        VKLOG("[upscale] native RCAS direct source=%llu %ux%u", (unsigned long long)ticket, w, h);
     if (stage_needed) stage->last_use = fence;
     if (rcas || (post && !direct_post)) intermediate->last_use = fence;
     output->last_use = fence;

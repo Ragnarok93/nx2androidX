@@ -16,15 +16,15 @@ class NativePresentConsumers(unittest.TestCase):
 #include <stddef.h>
 typedef unsigned VkFence;
 typedef struct vk_rs_variant { unsigned image,memory,format,aspect,layout; uint32_t logical_w,logical_h; _Atomic unsigned refs; } vk_rs_variant;
-typedef struct { unsigned img,fmt,aspect,layout,w,h,d,layers,levels,samples,usage; void *guest; vk_rs_variant *present_backing; } vkimg_t;
+typedef struct { unsigned img,fmt,aspect,layout,w,h,d,layers,levels,samples,usage,vtype; void *guest; vk_rs_variant *present_backing; } vkimg_t;
 static unsigned destroyed;
 static void vk_rs_variant_destroy(vk_rs_variant *v) { if(v && atomic_fetch_sub(&v->refs,1)==1) ++destroyed; }
 #include "gfx_vk_native_present.h"
 int main(void) {
     vk_rs_variant v={.image=10,.memory=20,.format=3,.aspect=1,.layout=1,.logical_w=1920,.logical_h=1080,.refs=2}; // cache + queue
-    vkimg_t owner={.img=10,.fmt=3,.aspect=1,.layout=1,.w=1920,.h=1080,.d=1,.layers=1,.levels=1,.samples=1,.usage=7,.guest=(void*)1};
+    vkimg_t owner={.img=10,.fmt=3,.aspect=1,.layout=1,.w=1920,.h=1080,.d=1,.layers=1,.levels=1,.samples=1,.usage=7,.vtype=1,.guest=(void*)1};
     vkimg_t queued=vk_native_present_snapshot(&owner,&v);
-    assert(queued.img==10&&queued.w==1920&&queued.present_backing==&v&&!queued.guest);
+    assert(queued.img==10&&queued.w==1920&&queued.vtype==1&&queued.present_backing==&v&&!queued.guest);
     owner.img=99;owner.w=640;owner.guest=NULL;
     assert(queued.img==10&&queued.w==1920);
     vkimg_t last=queued;vk_native_present_retain(last.present_backing);
@@ -71,7 +71,7 @@ int main(void) {
 #include <string.h>
 typedef unsigned VkFence;
 typedef struct vk_rs_variant { unsigned image,memory,format,aspect,layout; uint32_t logical_w,logical_h; _Atomic unsigned refs; } vk_rs_variant;
-typedef struct { unsigned img,fmt,aspect,layout,w,h,d,layers,levels,samples,usage; vk_rs_variant *present_backing; } vkimg_t;
+typedef struct { unsigned img,fmt,aspect,layout,w,h,d,layers,levels,samples,usage,vtype; vk_rs_variant *present_backing; } vkimg_t;
 static unsigned destroyed;
 static void vk_rs_variant_destroy(vk_rs_variant *v) { if(v && atomic_fetch_sub(&v->refs,1)==1) ++destroyed; }
 #include "gfx_vk_native_present.h"

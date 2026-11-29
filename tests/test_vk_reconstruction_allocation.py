@@ -14,7 +14,7 @@ class ReconstructionAllocation(unittest.TestCase):
         header=(ROOT/'nxnative/dm/android/gfx_vk_spatial.h').read_text()
         match=header[header.index('static int spatial_image_matches('):header.index('static int spatial_image_ready(')]
         start=header.index('    int wants_post = (mode == SP_BILINEAR || flow)')
-        end=header.index('    if (direct) {',start)
+        end=header.index('    if (direct || native_direct) {',start)
         block=header[start:end]
         failed=header.index("recovery_failed:",end)
         cleanup=header[failed:header.index("\n}",failed)]
@@ -37,7 +37,7 @@ typedef struct { struct { int img; unsigned w,h,fmt; } texture;
 static VkFormat g_sfmt=37;
 static struct { spatial_image image[SP_IMAGE_COUNT]; dm_recon_shared_retry shared_output_retry; VkExtent2D report_allocated;
     uint64_t report_alloc_wait_ns, rcas_retry_after, retry_after; unsigned report_alloc_waits; } g_spatial;
-static unsigned cap, failure_shared, shared_attempts, evictions, deferred, last_mode, sharpened, direct_available;
+static unsigned cap, failure_shared, shared_attempts, evictions, deferred, last_mode, sharpened, direct_available, native_available;
 static unsigned first_mandatory, first_optional, attempts, recovery_cancels;
 static void vk_quality_recovery_temporal_finish(int submitted) { assert(!submitted); ++recovery_cancels; }
 '''+match+r'''
@@ -77,6 +77,7 @@ select_backend:;
     int rcas=mode==SP_FSR1&&sharpness>0.001f&&ticket>=g_spatial.rcas_retry_after;
     int stage_needed=!flow;
     VkImageUsageFlags stage_usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|(raster?VK_IMAGE_USAGE_SAMPLED_BIT:VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    unsigned native_view=native_available;
 '''+block+r'''
     last_mode=mode;sharpened=post||rcas;return output;
 '''+cleanup+r'''
@@ -105,6 +106,10 @@ int main(void) {
     assert(run(SP_SGSR2,1,1,1920,100));
     assert(last_mode==SP_SGSR2&&sharpened&&!deferred&&!first_optional);
     direct_available=0;
+    reset(60);native_available=1;
+    assert(run(SP_BILINEAR,0,1,1920,100));
+    assert(last_mode==SP_BILINEAR&&sharpened&&!first_optional);
+    native_available=0;
     reset(85);
     assert(run(SP_FSR1,0,1,1920,100));
     assert(last_mode==SP_FSR1&&!sharpened);

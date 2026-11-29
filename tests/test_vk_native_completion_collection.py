@@ -29,7 +29,7 @@ class NativeCompletionCollection(unittest.TestCase):
 #define NFG 3
 typedef unsigned VkFence;
 typedef struct vk_rs_variant { unsigned image,memory,format,aspect,layout; uint32_t logical_w,logical_h; _Atomic unsigned refs; } vk_rs_variant;
-typedef struct { unsigned img,fmt,aspect,layout,w,h,d,layers,levels,samples,usage; vk_rs_variant *present_backing; } vkimg_t;
+typedef struct { unsigned img,fmt,aspect,layout,w,h,d,layers,levels,samples,usage,vtype; vk_rs_variant *present_backing; } vkimg_t;
 static _Atomic unsigned destroyed;
 static void vk_rs_variant_destroy(vk_rs_variant *v) { if(v && atomic_fetch_sub(&v->refs,1)==1) atomic_fetch_add(&destroyed,1); }
 #include "gfx_vk_native_present.h"
