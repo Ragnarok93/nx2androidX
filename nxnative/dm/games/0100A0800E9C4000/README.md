@@ -23,7 +23,7 @@ On an iPad Pro 13-inch (M4, 16 GB, iPadOS 27.2) and an iPhone Air (2026-11-12, t
 | `pso_manifest.tsv` | the profile | 1,031 prewarm rows (588 shaders, 434 render pipelines, 9 compute) from two Mac sessions in White Orchard |
 | `modules main sdk`, the memory rows, `shader_groups` | `game.tsv` | the provisional profile's guesses, kept |
 
-This 4.04b profile has no `patches.py`. For region `0100BFE00E9CA000` 3.7 (v327680), copy [the histogram repair](histogram_37.py) to `<build folder>/profile/0100BFE00E9CA000/patches.py` in its provisional profile, then rerun the NSP build. The rewriter applies the repair to main build `4ffb62f1cd9e17f87e4e019731bfb0c4`.
+This 4.04b profile has no `patches.py`. For region `0100BFE00E9CA000` 3.7 (v327680), copy [the histogram repair](../../../../docs/plans/upstream-reference/0100BFE00E9CA000/histogram_37.py) to `<build folder>/profile/0100BFE00E9CA000/patches.py` in its provisional profile, then rerun the NSP build. The rewriter applies the repair to main build `4ffb62f1cd9e17f87e4e019731bfb0c4`.
 
 ## Frame rate
 
