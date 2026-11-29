@@ -63,6 +63,23 @@ class MergedDumps(unittest.TestCase):
                     self.assertIn('not selected as updates or DLC', msg)
                     self.assertIn('separate files', msg)
 
+    def test_merged_content_versions_route_to_explicit_cnmt_selection(self):
+        base = self.dump('Merged [v327680].nsp', [self.BASE, self.BASE + 0x800])
+        fam = {'base': base, 'merged': True, 'updates': [], 'dlc': []}
+        have = nsp.nsp_versions(fam, ['v0', 'v327680'])
+        self.assertEqual(have, {'v0': base, 'v327680': base})
+        for ver in have:
+            b, u = nsp.pick_nsps(fam, have, [ver])[ver]
+            self.assertEqual(nsp.extract_args('nx', 'keys', b, u, 'out', ver),
+                             ['nx', 'keys', '--merged', base, 'out', '--version', ver[1:]])
+        update = self.root / 'update.nsp'
+        self.assertEqual(nsp.extract_args('nx', 'keys', base, update, 'out', 'v327680'),
+                         ['nx', 'keys', base, update, 'out'])
+        self.assertFalse(nsp.merged_selection_matches(self.root, 'v0', base, base))
+        (self.root / '.merged-selection').write_text('v0\n')
+        self.assertTrue(nsp.merged_selection_matches(self.root, 'v0', base, base))
+        self.assertFalse(nsp.merged_selection_matches(self.root, 'v327680', base, base))
+
     def test_duplicate_tickets_are_one_title(self):
         path = self.dump('Duplicate.nsp', [self.BASE, self.BASE])
         with patch.object(nsp, 'say') as say:

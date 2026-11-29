@@ -9,7 +9,7 @@ Keep the Android Vulkan runtime, reconstruction, LSFG, diagnostics and local pro
 
 ## Checklist
 - [x] Repair the malformed reader splice; commit on the performance branch (a3b8802).
-- [ ] M0: Verify the repaired CI baseline; repair any remaining import, test or build failures before merge.
+- [x] M0: Repaired performance branch ff5f69e passed run 46227730737; integration 3429a7c passed run 46229671456.
 - [ ] M1: Reconcile CNMT program selection, DLC extraction, content version handling, and archive-specific diagnostics; exercise synthetic base/update/DLC tests.
 - [ ] M2: Integrate automatic Unreal allocator, VA region and fixed-rate contracts with Android host fixups; preserve build-ID patches until equivalence is proven.
 - [ ] M3: Bounded UnityFS node processing and shader translation parity; preserve existing DMSV bounded writer and compare exact output keys and SPIR-V.
@@ -170,3 +170,7 @@ Imported Crisis Core FFVII Reunion and Sea of Stars profile files byte-for-byte 
 ## CI dependency repair and binary SPIR-V patch checkpoint
 
 Runs 46228687728, 46228805351 and 46229029407 reached Python tests. The first assembler/reader/schema failures are gone; Unreal detector tests and parallel export test pass. Remaining errors: missing spv_post required by imported Trails profile, and stale cache-key assertion excluding forkpool although the exporter now imports it. Import spv_post, spv_builder and spv_module and upstream binary patch tests, expose the helper to the rewriter, apply selected profile binary patches before reflection, fail explicitly on unsupported patches instead of silently publishing invalid output. Cache-key assertion now requires exporter dependencies. Text patches requiring external tools remain unsupported on Android; parity lowerings are a separate change.
+
+## M1 merged content selection
+
+Resume from green integration 3429a7c (46229671456). Adapt direct upstream CNMT selection using the local named-NCA boundary; reject missing/ambiguous program-0 content rather than falling back to unrelated program entries. Share the existing strict extractor, including companion byte verification and direct RomFS output. Route explicit merged versions, including v0, and invalidate old heuristic merged-extraction cache entries. Added routing/cache regression fixture. This does not yet discover every embedded DLC, establish actual CNMT fixtures with LibHac, or prove a device extraction. Local clone/network remains unavailable, so the focused red-green cycle could not be run; await CI evidence.

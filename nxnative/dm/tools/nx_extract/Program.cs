@@ -16,12 +16,15 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using LibHac.Common;
 using LibHac.Common.Keys;
 using LibHac.Fs;
 using LibHac.Fs.Fsa;
 using LibHac.FsSystem;
+using LibHac.Ncm;
+using LibHac.Tools.Ncm;
 using LibHac.Spl;
 using LibHac.Tools.Fs;
 using LibHac.Tools.FsSystem;
@@ -119,6 +122,15 @@ static class P {
         g_allow = Array.IndexOf(a, "--allow-damaged") >= 0; a = Array.FindAll(a, s => s != "--allow-damaged");
         g_allowMedia = Array.IndexOf(a, "--allow-damaged-media") >= 0; a = Array.FindAll(a, s => s != "--allow-damaged-media");
         string verifyRomfs = null;
+        uint? mergedVersion = null;
+        int versionIdx = Array.IndexOf(a, "--version");
+        if (versionIdx >= 0) {
+            if (a.Length < 2 || a[1] != "--merged" || versionIdx + 1 >= a.Length || !uint.TryParse(a[versionIdx + 1], out uint version)) {
+                Console.Error.WriteLine("[RED] --version requires a numeric content version with --merged"); return 2;
+            }
+            mergedVersion = version;
+            var parsed = new List<string>(a); parsed.RemoveAt(versionIdx + 1); parsed.RemoveAt(versionIdx); a = parsed.ToArray();
+        }
         int verifyIdx = Array.IndexOf(a, "--verify-romfs");
         if (verifyIdx >= 0) {
             if (verifyIdx + 1 >= a.Length || a[verifyIdx + 1].StartsWith("--") || manifest) {
@@ -135,6 +147,7 @@ static class P {
         KeySet ks = ExternalKeyReader.ReadKeyFile(a[0]);
         if (a[1] == "--aoc") return Aoc(ks, a[2], a[3], a.Length > 4 ? a[4] : null);
         if (a[1] == "--sysdata") { if (a.Length < 5) { Console.Error.WriteLine("usage: nx_extract <prod.keys> --sysdata <firmware dir> <title id> <out dir>"); return 2; } return SysData(ks, a[2], Convert.ToUInt64(a[3], 16), a[4]); }
+        if (a[1] == "--merged") return Merged(ks, a[2], a[3], a.Length > 4 ? a[4] : null, manifest, verifyRomfs, mergedVersion);
         var basePkg = OpenNsp(ks, a[1]); var updPkg = a[2] == "-" ? null : OpenNsp(ks, a[2]);
         RequireKeys(new[] { MissingKey(ks, basePkg, a[1]), updPkg == null ? null : MissingKey(ks, updPkg, a[2]) });
         // A package can hold the game's update as well (a cartridge dump rebuilt with the update merged in): the game is
@@ -146,8 +159,12 @@ static class P {
         // the control data of the update, when there is one: it holds the version that is packed
         Nca ctrl = updProg != null ? PickControl(updPkg ?? basePkg, baseProg.Header.TitleId, (byte)updProg.Header.DistributionType)
                                    : Pick(basePkg, NcaContentType.Control, baseProg.Header.TitleId);
+        return ExtractTitles(baseProg, updProg, ctrl, a[3], a.Length > 4 ? a[4] : null, manifest, verifyRomfs);
+    }
+
+    // Ordinary and CNMT-selected extraction share identical integrity, recovery and verification behavior.
+    static int ExtractTitles(Nca baseProg, Nca updProg, Nca ctrl, string outDir, string cmpDir, bool manifest, string verifyRomfs) {
         Console.WriteLine($"title {baseProg.Header.TitleId:x16}" + (updProg != null ? $", update {updProg.Header.TitleId:x16}" : ""));
-        string outDir = a[3], cmpDir = a.Length > 4 ? a[4] : null;
         if (ctrl != null) {   // control data (NACP): display version and game name; a raw copy goes to <output dir>/control.nacp for naming the app
             byte[] nacp = Nacp(ctrl);
             Console.WriteLine($"display version {System.Text.Encoding.ASCII.GetString(nacp, 0x3060, 0x10).TrimEnd('\0')}");
@@ -290,7 +307,8 @@ static class P {
     }
 
     // Open an NSP (PFS0) or the secure partition of an XCI, import the common tickets, list all NCAs
-    static List<Nca> OpenNsp(KeySet ks, string path) {
+    static List<Nca> OpenNsp(KeySet ks, string path) => OpenNamedNsp(ks, path, null);
+    static List<Nca> OpenNamedNsp(KeySet ks, string path, Dictionary<Nca, string> names) {
         IFileSystem pfs; var st0 = new LocalStorage(path, FileAccess.Read);
         byte[] magic = new byte[4]; st0.Read(0, magic).ThrowIfFailure();
         st0.GetSize(out long size).ThrowIfFailure(); long card = -1;
@@ -323,6 +341,7 @@ static class P {
                 try { nca = new Nca(ks, st); }
                 catch (InvalidDataException x) { throw new NcaOpenException(path, e.Name, x); }
                 ncas.Add(nca);
+                if (names != null) names.Add(nca, e.Name);
             }
         }
         return ncas;
@@ -368,6 +387,66 @@ static class P {
         if (r != null) return r;
         foreach (Nca n in l) if (n.Header.ContentType == NcaContentType.Control && n.Header.TitleId == id) r = n;
         return r;
+    }
+
+    // Resolve the CNMT's content IDs, not distribution flags or archive order.
+    // A missing program-0 entry must never fall back to a patch or a different program.
+    static Nca ContentOf(Cnmt meta, LibHac.Ncm.ContentType kind, Dictionary<Nca, string> names, ulong programId) {
+        if (meta == null) return null;
+        var expected = kind == LibHac.Ncm.ContentType.Program ? NcaContentType.Program : NcaContentType.Control;
+        var ids = new HashSet<string>(meta.ContentEntries.Where(c => c.Type == kind).Select(c => Convert.ToHexString(c.NcaId)), StringComparer.OrdinalIgnoreCase);
+        var found = names.Where(e => e.Key.Header.ContentType == expected && e.Key.Header.TitleId == programId &&
+            ids.Contains(Path.GetFileNameWithoutExtension(e.Value))).Select(e => e.Key).ToArray();
+        return found.Length == 1 ? found[0] : null;
+    }
+
+    static int Merged(KeySet ks, string path, string outDir, string cmpDir, bool manifest, string verifyRomfs, uint? version) {
+        var names = new Dictionary<Nca, string>();
+        var ncas = OpenNamedNsp(ks, path, names);
+        var metaNcas = ncas.Where(n => n.Header.ContentType == NcaContentType.Meta).ToList();
+        RequireKeys(new[] { MissingKey(ks, metaNcas, path) });
+        var metas = new List<Cnmt>();
+        foreach (var nca in metaNcas) {
+            var fs = nca.OpenFileSystem(NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid);
+            foreach (DirectoryEntryEx de in fs.EnumerateEntries("*", SearchOptions.RecurseSubdirectories)) {
+                if (!de.FullPath.EndsWith(".cnmt", StringComparison.OrdinalIgnoreCase)) continue;
+                using var f = new UniqueRef<IFile>();
+                fs.OpenFile(ref f.Ref, de.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+                f.Get.GetSize(out long n).ThrowIfFailure();
+                if (n < 0x20 || n > (16 << 20)) { Console.Error.WriteLine("[RED] invalid CNMT size"); return 4; }
+                byte[] v = new byte[n]; f.Get.Read(out long read, 0, v, ReadOption.None).ThrowIfFailure();
+                if (read != n) { Console.Error.WriteLine("[RED] incomplete CNMT"); return 4; }
+                var meta = new Cnmt(new MemoryStream(v));
+                if (meta.TitleId != nca.Header.TitleId) { Console.Error.WriteLine("[RED] CNMT title does not match its NCA"); return 4; }
+                metas.Add(meta);
+                Console.WriteLine($"content meta {meta.TitleId:x16} type {meta.Type} version {meta.TitleVersion.Version}");
+            }
+        }
+        var apps = metas.Where(m => m.Type == ContentMetaType.Application).ToArray();
+        if (apps.Length != 1) { Console.Error.WriteLine("[RED] merged dump must hold exactly one application content meta"); return 4; }
+        var app = apps[0];
+        var patches = metas.Where(m => m.Type == ContentMetaType.Patch && m.TitleId == (app.TitleId | 0x800)).OrderByDescending(m => m.TitleVersion.Version).ToArray();
+        var patch = version == 0 ? null : patches.FirstOrDefault(m => version == null || m.TitleVersion.Version == version);
+        if (version.HasValue && version.Value != 0 && patch == null) {
+            Console.Error.WriteLine($"[RED] {Path.GetFileName(path)} does not hold requested update v{version.Value}"); return 4;
+        }
+        Nca baseProg = ContentOf(app, LibHac.Ncm.ContentType.Program, names, app.TitleId);
+        Nca updProg = ContentOf(patch, LibHac.Ncm.ContentType.Program, names, app.TitleId);
+        Nca ctrl = ContentOf(patch ?? app, LibHac.Ncm.ContentType.Control, names, app.TitleId);
+        if (baseProg == null || IsPatch(baseProg) || (patch != null && (updProg == null || updProg == baseProg))) {
+            Console.Error.WriteLine("[RED] selected CNMT does not resolve to a unique base/update program-0 NCA"); return 4;
+        }
+        if (ctrl == null && patch != null && !patch.ContentEntries.Any(c => c.Type == LibHac.Ncm.ContentType.Control))
+            ctrl = ContentOf(app, LibHac.Ncm.ContentType.Control, names, app.TitleId);
+        if ((patch ?? app).ContentEntries.Any(c => c.Type == LibHac.Ncm.ContentType.Control) && ctrl == null) {
+            Console.Error.WriteLine("[RED] selected CNMT does not resolve to its program-0 control NCA"); return 4;
+        }
+        var selected = new List<Nca> { baseProg };
+        if (updProg != null) selected.Add(updProg);
+        if (ctrl != null) selected.Add(ctrl);
+        RequireKeys(new[] { MissingKey(ks, selected, path) });
+        Console.WriteLine($"selected content version v{(patch == null ? 0 : patch.TitleVersion.Version)}");
+        return ExtractTitles(baseProg, updProg, ctrl, outDir, cmpDir, manifest, verifyRomfs);
     }
 
     // Icon: the control data holds one 256x256 JPEG per language (/icon_<language>.dat). Use the English one (American, then British); if neither exists, take the first in NACP language order

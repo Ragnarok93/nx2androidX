@@ -579,13 +579,15 @@ def nsp_versions(fam, builds):
     is taken for the newest update the profile registers (its build IDs are checked once extracted), and is left out when the profile registers none or other updates are there"""
     reg = sorted((b for b in builds if b != 'v0'), key=vnum)
     if fam.get('merged'):
-        # The base dump holds its update inside it: nx_extract merges the two, so the file is one version. Its number is the
-        # [v<N>] tag of the file when the profile registers it, else the newest update the profile registers (checked after the extraction)
+        # Same-path update is an explicit CNMT selection sentinel, including v0.
+        # Do not label the most recent embedded update as the base version.
         tag = version_of(fam['base'])
-        if tag is not None and f'v{tag}' in reg: return {f'v{tag}': None}
-        if reg: return {reg[-1]: None}
-        say('[RED] the game file holds an update inside it, but the profile registers no update: it is taken as v0')
-        return {'v0': None}
+        out = {'v0': fam['base']}
+        if tag is not None and tag > 0: out[f'v{tag}'] = fam['base']
+        elif tag is None and reg: out[reg[-1]] = fam['base']
+        for v, p in fam['updates']:
+            if v is not None: out[f'v{v}'] = p
+        return out
     out = {'v0': None}
     for v, p in fam['updates']:
         if v is not None: out[f'v{v}'] = p
@@ -635,7 +637,9 @@ def survey(nsp_dir, app, fam, keys, repo, py, env, work_root=None):
         except OSError: return None
     PROG.stage('survey: RomFS manifest', poll=listed)
     say(f'extracting the code modules and a RomFS manifest (no game files written) → {ex}')
-    run([nx, keys, fam['base'], upd or '-', tmp, '--manifest'] + (['--allow-damaged'] if ALLOW_DAMAGED else []), logs / 'extract.log')
+    if fam.get('merged') and upd is None: upd = fam['base']
+    version = version_of(fam['base']) if upd == fam['base'] else None
+    run(extract_args(nx, keys, fam['base'], upd, tmp, None if version is None else f'v{version}') + ['--manifest'] + (['--allow-damaged'] if ALLOW_DAMAGED else []), logs / 'extract.log')
     swap_in(tmp, ex)
     require_64bit(ex / 'ExeFS', f'{nacp.name(ex / "control.nacp") or "the game"} ({app:016X})')
     PROG.stage('survey: code modules', step='reading')
@@ -908,9 +912,23 @@ def extracted(log):   # (files, bytes) from the summary lines nx_extract wrote t
     return (sum(int(n) for n, _ in rows), int(sum(float(mb) for _, mb in rows) * 2**20)) if rows else None
 
 
+def extract_args(nx, keys, base, upd, out, version, cmp_dir=None):
+    """Exact content-version selection for merged dumps, including the base-only request."""
+    if upd == base:
+        if version is None: return [nx, keys, '--merged', base, out] + ([cmp_dir] if cmp_dir else [])
+        return [nx, keys, '--merged', base, out] + ([cmp_dir] if cmp_dir else []) + ['--version', str(vnum(version))]
+    return [nx, keys, base, upd or '-', out] + ([cmp_dir] if cmp_dir else [])
+
+
+def merged_selection_matches(dst, version, base, upd):
+    if upd != base: return True
+    try: return (dst / '.merged-selection').read_text().strip() == version
+    except OSError: return False
+
+
 def extract(nx, keys, ex, name, base, upd, cmp_dir, logs, g, allow_damaged_media=False, romfs_output=None):   # the build IDs are checked by the caller (build_mismatch)
     dst, marker, log = ex / name, g.get('romfs_marker'), logs / f'extract_{name}.log'
-    if (dst / 'ExeFS' / 'main').exists() and (dst / 'RomFS' / marker).exists() and (allow_damaged_media or not (dst / 'romfs_integrity_warnings.txt').exists()):
+    if (dst / 'ExeFS' / 'main').exists() and (dst / 'RomFS' / marker).exists() and (allow_damaged_media or not (dst / 'romfs_integrity_warnings.txt').exists()) and merged_selection_matches(dst, name, base, upd):
         PROG.stage(f'extract {name}')
         say(f'reusing the extracted {name}: {dst}')
         PROG.end('reused')
@@ -932,8 +950,9 @@ def extract(nx, keys, ex, name, base, upd, cmp_dir, logs, g, allow_damaged_media
             rn, rb = tree_size(romfs_output)
             n += rn; b += rb
         return {'done': b, 'note': f'{n:,} files'}
-    PROG.stage(f'extract {name}', poll=poll, unit='B', total=last[1] if last else base.stat().st_size + (upd.stat().st_size if upd else 0), est=not last)
-    run([nx, keys, base, upd or '-', tmp] + ([cmp_dir] if cmp_dir else []) + (['--allow-damaged'] if ALLOW_DAMAGED else []) + (['--allow-damaged-media'] if allow_damaged_media else []), log)
+    PROG.stage(f'extract {name}', poll=poll, unit='B', total=last[1] if last else base.stat().st_size + (upd.stat().st_size if upd and upd != base else 0), est=not last)
+    run(extract_args(nx, keys, base, upd, tmp, name, cmp_dir) + (['--allow-damaged'] if ALLOW_DAMAGED else []) + (['--allow-damaged-media'] if allow_damaged_media else []), log)
+    if upd == base: (tmp / '.merged-selection').write_text(name + '\n')
     swap_in(tmp, dst)
     if (dst / 'romfs_integrity_warnings.txt').exists():
         say('[WARN] extraction contains explicitly accepted unverified media; see romfs_integrity_warnings.txt and extraction log')
@@ -1862,7 +1881,7 @@ def main(args=None):
         if on: say(src[k][1])
     PROG.add(glslc + vkcap + glcap + uedec + (gfx == 'nvn'))
     aoc = extract_aoc(nx, keys, repo, work, app, fam, logs)
-    base = next((dirs[v] for v in versions if picks[v][1] is None), dirs[versions[0]])   # the folder the base game was extracted to alone
+    base = next((dirs[v] for v in versions if picks[v][1] is None or v == 'v0'), dirs[versions[0]])   # the folder the base game was extracted to alone
     # the app name and bundle ID both come from the base NSP: the game name in its control data, and a bundle ID from its title ID; a setting / the command line overrides them
     app_name = args.app_name or APP_NAME or nacp.name(base / 'control.nacp')
     if not app_name and not mac: raise BuildError(f'no game name in the base extraction ({base / "control.nacp"}; an older extraction did not save it: delete extract/ and run again, or give --app-name)')

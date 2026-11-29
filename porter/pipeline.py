@@ -749,19 +749,19 @@ class Port:
         if pack is None or version != self.pkg_ver: return
         dest, tmp = ex / version, ex / f'{version}.partial'
         if ((dest / 'ExeFS/main').is_file() and
-                (dest / 'RomFS' / self.g.get('romfs_marker')).is_file()):
+                (dest / 'RomFS' / self.g.get('romfs_marker')).is_file() and nsp.merged_selection_matches(dest, version, base, update)):
             return
         nsp.rmtree(tmp)
         say(f'validating previous data and extracting only executable files for {version}')
         try:
-            nsp.run([nx, self.o.keys, base, update or '-', tmp,
-                     '--verify-romfs', pack / 'RomFS'],
+            nsp.run(nsp.extract_args(nx, self.o.keys, base, update, tmp, version) + ['--verify-romfs', pack / 'RomFS'],
                     self.logs / f'verify_romfs_{version}.log', env=self.env)
             if not (tmp / 'ExeFS/main').is_file():
                 raise BuildError('input dump yielded no ExeFS/main')
             (tmp / 'RomFS').symlink_to(pack / 'RomFS', target_is_directory=True)
             if not (tmp / 'RomFS' / self.g.get('romfs_marker')).is_file():
                 raise BuildError('verified companion RomFS marker is inaccessible')
+            if update == base: (tmp / '.merged-selection').write_text(version + '\n')
             nsp.swap_in(tmp, dest)
         except Exception as e:
             nsp.rmtree(tmp)
@@ -887,7 +887,7 @@ class Port:
         ex = self.work / 'extract'; ex.mkdir(parents=True, exist_ok=True)
         # NSZ / XCZ: only what a missing version will read is decompressed.
         # A previous successful extraction takes no new full-game allocation.
-        fresh = lambda v: (ex / v / 'ExeFS/main').exists() and (ex / v / 'RomFS' / g.get('romfs_marker')).exists() and (o.allow_damaged_media or not (ex / v / 'romfs_integrity_warnings.txt').exists())   # nsp.extract's reuse test
+        fresh = lambda v: (ex / v / 'ExeFS/main').exists() and (ex / v / 'RomFS' / g.get('romfs_marker')).exists() and (o.allow_damaged_media or not (ex / v / 'romfs_integrity_warnings.txt').exists()) and nsp.merged_selection_matches(ex / v, v, *picks[v])   # nsp.extract's reuse test
         missing = [v for v in self.versions if not fresh(v)]
         # A prior companion needs only its ExeFS and a streaming full-byte
         # comparison of RomFS, not a second physical extraction of that tree.
@@ -971,7 +971,7 @@ class Port:
             else: nsp.rmtree(dkf)
         self.sysdata = self.extract_sysdata(nx)
         self.drop_unpacked()   # everything that reads them has run, and the shader stages that follow need the room
-        self.base = next((self.dirs[v] for v in self.versions if picks[v][1] is None), self.dirs[self.versions[0]])
+        self.base = next((self.dirs[v] for v in self.versions if picks[v][1] is None or v == 'v0'), self.dirs[self.versions[0]])
         self.app_name = o.app_name or nacp.name(self.base / 'control.nacp') or self.g.get('name', self.g.id)
         self.display = nacp.version(self.game / 'control.nacp') or nacp.version(self.base / 'control.nacp') or '1.0'
         lang_in = o.language or self.cfg.get('language')
