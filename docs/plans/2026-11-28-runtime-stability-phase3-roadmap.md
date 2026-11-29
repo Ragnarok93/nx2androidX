@@ -12,7 +12,7 @@ Branch `fix/ffr-performance-audit-20261128`; start `9948642c1fe0651ef44f86188b84
 | M2.1 | IN PROGRESS | gfx_vk_core.c zcf/slab/pool_back/pool_copy_back/pool_find/mtl_pool_del; hle_nvn finalize | M0.2 for capture | Per-pool sizes, mapping/lock/retirement/pressure attribution |
 | M2.2 | OPEN | zcf_take/put, slab, class budgets | M2.1/M1 | Compatible retired reuse only, exact extents, alignment/import restrictions, pressure and eviction tests |
 | M2.3 | OPEN | pool_back/copy_back, g_lazy_mu, nested pool index | M2.1/M1 | Nested aliases, visibility, logical finalization, transactional mapping tests |
-| M2.4 | OPEN | Physical retirement worker and pressure trim | M1/M2.1 | Exact fences and bounded active/reusable/retired bytes; no critical-path driver destruction |
+| M2.4 | IN PROGRESS | Physical retirement worker and pressure trim | M1/M2.1 | Exact fences and bounded active/reusable/retired bytes; no critical-path driver destruction |
 | M2.5 | OPEN | g_pool_gen, descriptor memoization in core/exec | M2.2/M2.3 | Generation-safe dependency invalidation, recycled slot/alias tests |
 | M3.1 | OPEN | gfx_vk_present.c pace_desired/dependencies_remaining/poll/present_one/window/enqueue | M0.2 for capture | Source-correlated cause classification including RCAS/WSI/lock/display/pacing |
 | M3.2 | OPEN | gfx_vk_pace_policy.h, gfx_vk_replay_work.h, present admission | M3.1 | Measured remaining costs, uncertainty, no double charging or ownership changes |

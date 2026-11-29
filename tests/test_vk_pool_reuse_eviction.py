@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class PoolReuseEviction(unittest.TestCase):
     def test_single_compatible_eviction_and_pressure(self):
         src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text()
+        complete = src.index('static void zcf_destroy_retired(')
+        complete_end = src.index('\n}', complete) + 2
         start = src.index('static int zcf_take(')
         end = src.index('\n}', src.index('static int zcf_put(')) + 2
         harness = r'''
@@ -17,25 +19,30 @@ class PoolReuseEviction(unittest.TestCase):
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include "gfx_vk_pool_observation.h"
 #define VK_NULL_HANDLE 0
 typedef int AHardwareBuffer, VkBuffer, VkDeviceMemory;
 typedef struct {AHardwareBuffer *ahb; VkBuffer buf; VkDeviceMemory mem; uint64_t size,fence;} zcfree_t;
+typedef struct { zcfree_t entry; int charged; } zcf_retired;
 enum {ZCF_N=4};
 static zcfree_t g_zcf[ZCF_N];
 static int g_nzcf;
-static uint64_t g_zcf_bytes,g_zcf_kept,g_zcf_hit,g_zcf_miss;
+static uint64_t g_zcf_bytes,g_zcf_kept,g_zcf_hit,g_zcf_miss,g_zcf_pending_bytes;
+static int g_zcf_pending_count;
 static vk_pool_reuse_observation g_zcf_observation;
 static pthread_mutex_t g_zcf_mu=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_zcf_budget=100;
 static uint64_t done=20;
-static unsigned freed;
+static unsigned freed,queued;
+static zcfree_t waiting;
 static int zcf_on(void){return 1;}
 static uint64_t mtl_last_fence(void){return 21;}
 static uint64_t vk_fence_done(void){return done;}
 static void zcf_free_now(const zcfree_t *e){assert(e->fence<=done);++freed;}
-''' + src[start:end] + r'''
+static void zcf_defer_free(const zcfree_t *e,int charged){assert(charged&&e->fence<=done);assert(!pthread_mutex_trylock(&g_zcf_mu));pthread_mutex_unlock(&g_zcf_mu);waiting=*e;++queued;}
+''' + src[complete:complete_end] + '\n' + src[start:end] + r'''
 int main(void){
     // More than one idle item would be required to make room. Leave
     // these in cache and defer the new buffer through its caller.
@@ -45,14 +52,20 @@ int main(void){
     g_zcf[2]=(zcfree_t){0,3,0,60,25}; // busy
     g_zcf[3]=(zcfree_t){0,4,0,20,13};
     assert(!zcf_put(0,5,0,25)&&!freed&&g_zcf_bytes==96&&g_nzcf==4);
-    // A single eligible victim can make room; pending items remain.
-    assert(zcf_put(0,6,0,24)&&freed==1&&g_zcf_bytes==100&&g_nzcf==4);
-    assert(g_zcf[2].buf==3&&g_zcf[3].buf==6&&g_zcf[3].fence==22);
+    // A single eligible victim is queued, never destroyed by the producer.
+    assert(!zcf_put(0,6,0,24)&&!freed&&queued==1&&waiting.buf==4);
+    assert(g_zcf_bytes==76&&g_nzcf==3&&g_zcf_pending_bytes==20&&g_zcf_pending_count==1);
+    assert(!zcf_put(0,7,0,24)&&queued==1); // no admission against pending bytes
     atomic_store(&g_zcf_budget,0);
-    assert(!zcf_put(0,7,0,8)&&freed==1&&g_zcf_bytes==100);
-    assert(g_zcf_observation.capacity==1 && g_zcf_observation.admitted==1 &&
-        g_zcf_observation.evicted==1 && g_zcf_observation.budget_zero==1);
+    assert(!zcf_put(0,7,0,8)&&!freed&&g_zcf_bytes==76);
     atomic_store(&g_zcf_budget,100);
+    zcf_retired *r=malloc(sizeof *r);assert(r);*r=(zcf_retired){waiting,1};
+    zcf_destroy_retired(r);
+    assert(!g_zcf_pending_bytes&&!g_zcf_pending_count&&freed==1);
+    assert(zcf_put(0,6,0,24)&&g_zcf_bytes==100&&g_nzcf==4);
+    assert(g_zcf[2].buf==3&&g_zcf[3].buf==6&&g_zcf[3].fence==22);
+    assert(g_zcf_observation.capacity==3 && g_zcf_observation.admitted==1 &&
+        g_zcf_observation.evicted==1 && g_zcf_observation.budget_zero==1);
     assert(!zcf_put(0,8,0,26) && g_zcf_observation.entry_limit==1);
     zcfree_t out;
     assert(!zcf_take(60,&out));

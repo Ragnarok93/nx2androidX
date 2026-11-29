@@ -508,12 +508,25 @@ typedef struct { AHardwareBuffer *ahb; VkBuffer buf; VkDeviceMemory mem; uint64_
 enum { ZCF_N = 128 };
 #define ZCF_BYTES (384ull << 20)
 static zcfree_t g_zcf[ZCF_N]; static int g_nzcf; static uint64_t g_zcf_bytes; static pthread_mutex_t g_zcf_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_zcf_pending_bytes; static int g_zcf_pending_count; // charged until physical destruction
 static uint64_t g_zcf_hit, g_zcf_miss, g_zcf_kept;   // under g_zcf_mu (the pool line)
 static vk_pool_reuse_observation g_zcf_observation;
 static _Atomic uint64_t g_zcf_budget = ZCF_BYTES;   // reduced by the pressure monitor, never during a GPU submit
 uint64_t mtl_last_fence(void);
 static int zcf_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_POOL_REUSE"); v = !(e && !atoi(e)); } return v; }
+typedef struct { zcfree_t entry; int charged; } zcf_retired;
+static void zcf_defer_free(const zcfree_t *e,int charged);
 static void zcf_free_now(const zcfree_t *e) { vkDestroyBuffer(V.dev, e->buf, NULL); vkFreeMemory(V.dev, e->mem, NULL); AHardwareBuffer_release(e->ahb); }
+static void zcf_destroy_retired(zcf_retired *r) {
+    zcf_free_now(&r->entry);
+    if (r->charged) {
+        pthread_mutex_lock(&g_zcf_mu);
+        g_zcf_pending_bytes -= r->entry.size;
+        --g_zcf_pending_count;
+        pthread_mutex_unlock(&g_zcf_mu);
+    }
+    free(r);
+}
 static int zcf_take(uint64_t size, zcfree_t *out) {
     if (!zcf_on()) return 0;
     uint64_t done = vk_fence_done(); int r = 0;
@@ -539,10 +552,15 @@ static int zcf_put(AHardwareBuffer *ahb, VkBuffer buf, VkDeviceMemory mem, uint6
         pthread_mutex_unlock(&g_zcf_mu);
         return 0;
     }
-    if (g_nzcf == ZCF_N || g_zcf_bytes + size > budget) {
-        // One idle victim can admit a new buffer. If admission would
-        // require bulk destruction, the caller's retirement path owns
-        // the new buffer instead.
+    // Queued and destroying victims still occupy memory. Do not admit a
+    // replacement against bytes that the worker has not released yet.
+    int kept = g_nzcf + g_zcf_pending_count < ZCF_N &&
+        g_zcf_pending_bytes <= budget && g_zcf_bytes <= budget - g_zcf_pending_bytes &&
+        size <= budget - g_zcf_pending_bytes - g_zcf_bytes;
+    if (!kept && !g_zcf_pending_count) {
+        // Evict at most one completed victim for a future admission.
+        // This call rejects the new buffer; its ordinary retirement path
+        // remains responsible for it.
         uint64_t excess = g_zcf_bytes + size > budget ? g_zcf_bytes + size - budget : 0;
         for (int i = 0; i < g_nzcf; ++i) {
             if (g_zcf[i].fence > done || g_zcf[i].size < excess) continue;
@@ -550,10 +568,11 @@ static int zcf_put(AHardwareBuffer *ahb, VkBuffer buf, VkDeviceMemory mem, uint6
             memmove(g_zcf + i, g_zcf + i + 1, (size_t)(g_nzcf - i - 1) * sizeof *g_zcf);
             --g_nzcf;
             g_zcf_bytes -= victim.size;
+            g_zcf_pending_bytes += victim.size;
+            ++g_zcf_pending_count;
             break;
         }
     }
-    int kept = g_nzcf < ZCF_N && g_zcf_bytes + size <= budget;
     if (kept) {
         g_zcf[g_nzcf++] = entry;
         g_zcf_bytes += size;
@@ -561,12 +580,12 @@ static int zcf_put(AHardwareBuffer *ahb, VkBuffer buf, VkDeviceMemory mem, uint6
     }
     vk_pool_observe_put(&g_zcf_observation,budget,size,kept,victim.buf!=VK_NULL_HANDLE);
     pthread_mutex_unlock(&g_zcf_mu);
-    if (victim.buf) zcf_free_now(&victim);
+    if (victim.buf) zcf_defer_free(&victim,1);
     return kept;
 }
 // Only idle buffers whose last GPU use has completed can leave the reuse
-// cache. Remove entries under the cache lock before destroying the objects
-// outside the lock so another pool cannot reuse a freed entry.
+// cache. Transfer ownership and the budget charge under the cache lock.
+// The ordered worker releases backing only after preceding view retirements.
 static void zcf_trim_to(uint64_t budget) {
     if (!zcf_on()) return;
     zcfree_t old[ZCF_N]; int n = 0; uint64_t bytes = 0;
@@ -576,12 +595,14 @@ static void zcf_trim_to(uint64_t budget) {
         if (g_zcf[i].fence > done) { i++; continue; }
         old[n++] = g_zcf[i]; bytes += g_zcf[i].size;
         g_zcf_bytes -= g_zcf[i].size;
+        g_zcf_pending_bytes += g_zcf[i].size;
+        ++g_zcf_pending_count;
         memmove(g_zcf + i, g_zcf + i + 1, (size_t)(g_nzcf - i - 1) * sizeof *g_zcf);
         g_nzcf--;
     }
     pthread_mutex_unlock(&g_zcf_mu);
-    for (int i = 0; i < n; i++) zcf_free_now(&old[i]);
-    if (n) VKLOG("[mem] Vulkan pool reuse cache: released %d completed buffers (%.1f MB) under pressure",
+    for (int i = 0; i < n; i++) zcf_defer_free(&old[i],1);
+    if (n) VKLOG("[mem] Vulkan pool reuse cache: queued %d completed buffers (%.1f MB) for retirement under pressure",
                  n, bytes / 1048576.0);
 }
 // This monitor runs off the replay/present/allocator threads. Android may
@@ -896,7 +917,7 @@ static int pool_zero_copy(vkpool_t *p, uint8_t *mem, uint64_t size, int lazy, co
     zcfree_t re; int reuse = zcf_take(size, &re);
     AHardwareBuffer *ahb = reuse ? re.ahb : NULL; int ar = reuse ? 0 : AHardwareBuffer_allocate(&d, &ahb);
     if (ar) { mem_diag_zc(1, "AHardwareBuffer_allocate", size, "return", ar); return -1; }
-#define ZC_DROP() do { if (reuse) zcf_free_now(&re); else AHardwareBuffer_release(ahb); } while (0)
+#define ZC_DROP() do { if (reuse) zcf_defer_free(&re,0); else AHardwareBuffer_release(ahb); } while (0)
     int sv[2]; if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv)) {
         mem_diag_zc(2, "socketpair", size, "errno", errno); ZC_DROP(); return -1; }
     int fds[16], nfd = -1;
@@ -1096,6 +1117,7 @@ static void pool_note(int kind, uint64_t bytes, uint64_t ns, uint64_t lock_ns, u
         pthread_mutex_lock(&g_zcf_mu);
         uint64_t hit = g_zcf_hit, kn = (uint64_t)g_nzcf, kb = g_zcf_bytes;
         uint64_t budget = atomic_load_explicit(&g_zcf_budget,memory_order_relaxed);
+        uint64_t pending_bytes = g_zcf_pending_bytes;
         vk_pool_reuse_observation obs = g_zcf_observation;
         memset(&g_zcf_observation,0,sizeof g_zcf_observation);
         pthread_mutex_unlock(&g_zcf_mu);
@@ -1109,11 +1131,11 @@ static void pool_note(int kind, uint64_t bytes, uint64_t ns, uint64_t lock_ns, u
             // Report logical chunk classes and actual cache decision reasons
             // only with the existing busy-window log; never log per allocation.
             int n = snprintf(detail,sizeof detail,
-                "POOL_REUSE_WINDOW budget_bytes=%llu hit=%llu empty=%llu size_miss=%llu fence_blocked=%llu admitted=%llu budget_zero=%llu entry_limit=%llu capacity=%llu evicted=%llu",
+                "POOL_REUSE_WINDOW budget_bytes=%llu hit=%llu empty=%llu size_miss=%llu fence_blocked=%llu admitted=%llu budget_zero=%llu entry_limit=%llu capacity=%llu evicted=%llu pending_bytes=%llu",
                 (unsigned long long)budget,(unsigned long long)obs.hit,(unsigned long long)obs.empty,
                 (unsigned long long)obs.size_miss,(unsigned long long)obs.fence_blocked,
                 (unsigned long long)obs.admitted,(unsigned long long)obs.budget_zero,
-                (unsigned long long)obs.entry_limit,(unsigned long long)obs.capacity,(unsigned long long)obs.evicted);
+                (unsigned long long)obs.entry_limit,(unsigned long long)obs.capacity,(unsigned long long)obs.evicted,(unsigned long long)pending_bytes);
             for (unsigned i=0;i<3 && n>0 && (size_t)n<sizeof detail;i++)
                 n += snprintf(detail+n,sizeof detail-(size_t)n," %s=%llu,%llu,%llu,%llu,%llu",
                     i==0?"created":i==1?"destroyed":"lazy_backed",
@@ -1677,6 +1699,7 @@ static void df_destroy(vk_retire_entry *d) {
     else if (d->kind == 2) vkDestroyImageView(V.dev, (VkImageView)d->a, NULL);
     else if (d->kind == 3) vkDestroyBufferView(V.dev, (VkBufferView)d->a, NULL);
     else if (d->kind == 5) vk_rs_variant_destroy((vk_rs_variant *)d->a);
+    else if (d->kind == 6) zcf_destroy_retired((zcf_retired *)d->a);
 }
 static void *df_main(void *unused) {
     (void)unused; pthread_setname_np(pthread_self(), "dm-vk-retire"); crash_thread_init();
@@ -1707,6 +1730,14 @@ static void df_add(int kind, void *a, void *b) {
     vk_retire_push(&g_df,d);
     pthread_cond_signal(&g_df_cv);
     pthread_mutex_unlock(&g_df_mu);
+}
+// Cache entries use the same FIFO as dependent VkBufferViews. Enqueue
+// outside g_zcf_mu; the worker drops the charge only after all driver calls.
+static void zcf_defer_free(const zcfree_t *e,int charged) {
+    zcf_retired *r = malloc(sizeof *r);
+    if (!r) die("[RED] [vk] retained pool retirement allocation failed");
+    *r = (zcf_retired){*e,charged};
+    df_add(6,r,NULL);
 }
 // Image memory. Small images share blocks: each allocation the driver makes is a mapping of the process (Adreno maps them all), and a game with thousands of textures
 // ran towards the kernel's per-process mapping limit (Xenoblade Chronicles 3: about 9,400 driver mappings in its first area, 2,216 of them 172 KB). Images up to
