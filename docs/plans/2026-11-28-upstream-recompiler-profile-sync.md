@@ -206,3 +206,11 @@ Add the exact v327680 build row from seedds/nxnative 3ea0dd1, retaining v0 and v
 
 - Adapt upstream multi-title discovery: combine ticket and readable content-meta header IDs even in NSP, keep all same-application DLC candidates in a merged or DLC-only bundle, including first-level subfolders. Skip unrelated titles; do not use a merged update's filename version as the DLC's version. Preserve the standalone title_of warning API. Explicitly selected base wins over duplicate base files. Count physical dump paths once in storage preflight.
 - Keep strict explicit-title AOC extraction. Ticket/header inventory is not proof of valid DLC content. Missing data still fails instead of fabricating license ownership; actual empty data NCA and license-only validation remain open. Embedded update versions still require CNMT selection, and cannot be inferred reliably from ticket filenames alone. Added synthetic scanner regressions. Full red-green not run locally; await CI.
+
+### M6a — nxnative donor profile import batch 1
+
+Imported three complete standalone profile directories from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, checking each destination blob SHA against the donor. No existing files overwritten. No Android registration: these source profiles lack Android gameplay evidence and some depend on Mac-only PSO manifests, archive formats, or allocator/layout assumptions. Experimental mode remains available. 124 donor-only directories remain at this pinned revision (Peanuts Native census separate).
+
+- 01004200189F4000
+- 0100D440269E8000
+- 01007B600D5BC000
