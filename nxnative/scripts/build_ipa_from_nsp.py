@@ -596,6 +596,23 @@ def vnum(ver):   # 'v655360' → 655360
     return int(ver[1:])
 
 
+def parse_merged_versions(output, app):
+    """Strict metadata-only inventory emitted by nx_extract --merged-meta."""
+    versions = set()
+    for line in output.splitlines():
+        if not line.startswith('merged '): continue
+        match = re.fullmatch(r'merged ([0-9A-F]{16}) ([0-9]{1,10})', line)
+        if not match or int(match[1], 16) != app:
+            raise BuildError('merged content metadata has an invalid or unrelated title record')
+        version = int(match[2])
+        if version > 0xffffffff or version in versions:
+            raise BuildError('merged content metadata has duplicate or invalid version records')
+        versions.add(version)
+    if 0 not in versions or len(versions) < 2:
+        raise BuildError('merged content metadata did not establish base and update versions')
+    return sorted(versions)
+
+
 def nsp_versions(fam, builds):
     """The versions the folder holds: {version: its update NSP, or None for v0 (the base game alone)}. An update is known by the [v<N>] tag in its file name; a single update without one
     is taken for the newest update the profile registers (its build IDs are checked once extracted), and is left out when the profile registers none or other updates are there"""
@@ -605,7 +622,9 @@ def nsp_versions(fam, builds):
         # Do not label the most recent embedded update as the base version.
         tag = version_of(fam['base'])
         out = {'v0': fam['base']}
-        if tag is not None and tag > 0: out[f'v{tag}'] = fam['base']
+        if 'merged_versions' in fam:
+            out = {f'v{v}': fam['base'] for v in fam['merged_versions']}
+        elif tag is not None and tag > 0: out[f'v{tag}'] = fam['base']
         elif tag is None and reg: out[reg[-1]] = fam['base']
         for v, p in fam['updates']:
             if v is not None: out[f'v{v}'] = p

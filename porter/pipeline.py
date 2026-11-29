@@ -579,6 +579,10 @@ class Port:
         if not re.fullmatch(r'[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+', self.package): raise BuildError(f'not a package name: {self.package}')
         say(f'game profile: {g.id} {g.get("name", "")} (Android: {ap.status}' + (f', tested on {ap.tested}' if ap.tested else '') + ')')
         builds, need = g.builds(), g.words('shader_versions')
+        # For an uncompressed merged dump, CNMT is the version authority.
+        # Do not unpack a multi-gigabyte compressed dump merely for discovery.
+        if self.fam.get('merged') and not self.provisional and not dumps.compressed(self.fam['base']):
+            self.inspect_merged_versions()
         have = nsp.nsp_versions(self.fam, builds)
         self.derived, self.derived_mem, self.lost = '', '', []
         if self.provisional:   # the version the survey saw
@@ -613,6 +617,16 @@ class Port:
         # DM_GAME picks the profile for every tool; WORK keeps their temporary folders inside the build folder (the shader translator writes thousands of files)
         self.env.update(DM_GAME=g.id, DM_ROOT=str(self.work), WORK=str(self.work / 'tmp'))
 
+
+    def inspect_merged_versions(self):
+        logs = self.work / 'logs'
+        nx = nsp.build_nx_extract(NXNATIVE, self.work, logs, self.env)
+        self.update_extractor = nx
+        output = logs / 'merged_metadata.log'
+        nsp.run([nx, self.o.keys, '--merged-meta', self.fam['base']], output, env=self.env)
+        versions = nsp.parse_merged_versions(output.read_text(), self.app)
+        self.fam['merged_versions'] = versions
+        say('verified merged content versions: ' + ', '.join(f'v{v}' for v in versions))
 
     def select_game_update(self, title):
         o, request = self.o, self.o.game_update

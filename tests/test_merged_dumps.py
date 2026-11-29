@@ -80,6 +80,21 @@ class MergedDumps(unittest.TestCase):
         self.assertTrue(nsp.merged_selection_matches(self.root, 'v0', base, base))
         self.assertFalse(nsp.merged_selection_matches(self.root, 'v327680', base, base))
 
+    def test_verified_metadata_supersedes_filename_and_profile_guess(self):
+        base = self.dump('Merged [v327680].nsp', [self.BASE, self.BASE + 0x800])
+        tid = f'{self.BASE:016X}'
+        output = f'content meta {tid.lower()} type Application version 0\nmerged {tid} 0\nmerged {tid} 65536\nmerged {tid} 196608\n'
+        versions = nsp.parse_merged_versions(output, self.BASE)
+        self.assertEqual(versions, [0, 65536, 196608])
+        fam = dict(base=base, merged=True, merged_versions=versions, updates=[], dlc=[])
+        self.assertEqual(nsp.nsp_versions(fam, ['v0', 'v327680']),
+                         {'v0': base, 'v65536': base, 'v196608': base})
+        for bad in (f'merged {tid} 0', output + f'merged {tid} 65536\n',
+                    output + f'merged {self.BASE+0x10000:016X} 1\n',
+                    output + f'merged {tid} 4294967296\n', output + 'merged malformed\n'):
+            with self.subTest(bad=bad), self.assertRaises(nsp.BuildError):
+                nsp.parse_merged_versions(bad, self.BASE)
+
     def test_scan_discovers_same_game_dlc_from_merged_and_subfolder_bundles(self):
         other = self.BASE + 0x10000
         base = self.dump('Merged [v327680].nsp', [self.BASE, self.BASE + 0x800,

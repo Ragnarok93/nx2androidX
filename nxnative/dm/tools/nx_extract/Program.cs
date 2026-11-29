@@ -118,6 +118,8 @@ static class P {
     static int Extract(string[] a) {
         if (a.Length == 3 && a[1] == "--patch-meta")
             return PatchMetadata(ExternalKeyReader.ReadKeyFile(a[0]), a[2]);
+        if (a.Length == 3 && a[1] == "--merged-meta")
+            return Merged(ExternalKeyReader.ReadKeyFile(a[0]), a[2], null, null, false, null, null);
         bool manifest = Array.IndexOf(a, "--manifest") >= 0; a = Array.FindAll(a, s => s != "--manifest");
         g_allow = Array.IndexOf(a, "--allow-damaged") >= 0; a = Array.FindAll(a, s => s != "--allow-damaged");
         g_allowMedia = Array.IndexOf(a, "--allow-damaged-media") >= 0; a = Array.FindAll(a, s => s != "--allow-damaged-media");
@@ -426,6 +428,25 @@ static class P {
         if (apps.Length != 1) { Console.Error.WriteLine("[RED] merged dump must hold exactly one application content meta"); return 4; }
         var app = apps[0];
         var patches = metas.Where(m => m.Type == ContentMetaType.Patch && m.TitleId == (app.TitleId | 0x800)).OrderByDescending(m => m.TitleVersion.Version).ToArray();
+        if (patches.GroupBy(m => m.TitleVersion.Version).Any(g => g.Count() != 1)) {
+            Console.Error.WriteLine("[RED] ambiguous duplicate patch CNMT versions"); return 4;
+        }
+        // Inventory mode reads the same strict metadata as extraction. It never
+        // opens a program filesystem or creates a RomFS/ExeFS output.
+        if (outDir == null) {
+            var baseNca = ContentOf(app, LibHac.Ncm.ContentType.Program, names, app.TitleId);
+            if (baseNca == null || IsPatch(baseNca)) {
+                Console.Error.WriteLine("[RED] merged base CNMT does not resolve to program-0"); return 4;
+            }
+            if (patches.Length == 0 || patches.Any(m => m.TitleVersion.Version == 0 ||
+                ContentOf(m, LibHac.Ncm.ContentType.Program, names, app.TitleId) is not Nca n || n == baseNca)) {
+                Console.Error.WriteLine("[RED] merged patch CNMT does not resolve to unique program-0 content"); return 4;
+            }
+            Console.WriteLine($"merged {app.TitleId:X16} 0");
+            foreach (var m in patches)
+                Console.WriteLine($"merged {app.TitleId:X16} {m.TitleVersion.Version}");
+            return 0;
+        }
         var patch = version == 0 ? null : patches.FirstOrDefault(m => version == null || m.TitleVersion.Version == version);
         if (version.HasValue && version.Value != 0 && patch == null) {
             Console.Error.WriteLine($"[RED] {Path.GetFileName(path)} does not hold requested update v{version.Value}"); return 4;

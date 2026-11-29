@@ -373,3 +373,7 @@ Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd
 - 01004B800AF5A000: Bloodstained: Curse of the Moon (v131072 1.1.1)
 - 01008CB0156BC000: The Legend of Heroes: Trails into Reverie (v262144 1.0.4)
 - 0100EA300DE6E000: Réussir : Code de la route (v65536 1.0.1)
+
+### M1d — exact merged update version inventory (uncompressed registered builds)
+
+Use the same strict LibHac CNMT reader and program-0 resolution as merged extraction in a metadata-only --merged-meta mode. Refuse duplicate version metadata, missing/ambiguous program NCAs and unrelated title records. Registered Android builds now inventory uncompressed merged dumps before selecting the requested/default version; this supersedes filename tags and newest-profile guesses and reuses the already built extractor. Explicit mismatched requests fail with the actual version list. No ExeFS/RomFS extraction during discovery. Preserve the lightweight inspect UI and compressed/provisional paths for now: those still use preliminary heuristics until a space-aware inventory can be integrated without redundant decompression. Separate update selection unchanged. Added parser and version selection fixtures; real merged fixtures and full native CI pending. Local .NET unavailable; no observed red-green cycle.
