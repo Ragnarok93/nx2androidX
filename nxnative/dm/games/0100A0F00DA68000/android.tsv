@@ -1,0 +1,5 @@
+# Candidate from igawa6/peanuts-native c10d5fea0463334ce4016501c7cb69366ce526cc; donor catalog includes the game, but its profile notes are provisional.
+# No Android gameplay verified here. Do not enable donor's untested aspect patches.
+status	experimental
+package	org.nx2a.monstersanctuary
+orientation	landscape
