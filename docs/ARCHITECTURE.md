@@ -369,6 +369,14 @@ Quality decisions that require stable interpolation samples retain their
 own eligibility checks. The summed GPU span remains a workload estimate,
 with integrated reconstruction already accounted for inside replay.
 
+NVN source-aware Android performance hints use measured CPU time for
+registered hint participants. A source with partial CPU coverage reports
+the observed lower bound through the duration-only path. Structured
+reports require a complete CPU observation and an exact source GPU span.
+Missing observations expire after a bounded eight-source window. Session
+thread, lifecycle, and target changes invalidate queued reports. Wall
+time remains diagnostic evidence and does not trigger a CPU load increase.
+
 A 1:1 picture uses the original image at zero sharpness. Sharpening at
 native size uses RCAS on the existing pixel grid. A direct replay
 submission carrying a sharpened draw suppresses repeated sharpening for

@@ -165,6 +165,9 @@ TEMPORAL = re.compile(
 FLOW = re.compile(r'LSFG_FLOW_GRAPH (?:cold |warm )?activated (\d+)%')
 ADPF = re.compile(r'ADPF_SOURCE source=(\d+) cpu_est_ns=(\d+) wall_ns=(\d+) '
                   r'gpu_span_ns=\d+ gpu_known=([01]) structured=([01])$')
+ADPF_ACTIVE = re.compile(
+    r'ADPF_SOURCE source=(\d+) cpu_active_ns=(-?\d+) wall_ns=(\d+) '
+    r'gpu_span_ns=\d+ gpu_known=([01]) structured=([01]) cpu_complete=([01])$')
 DRIVER = '[driver] selected Vulkan device: '
 IDENTITY = {
     'runtime Git SHA': ('runtime_git_commit', r'[0-9a-fA-F]{40,64}'),
@@ -203,6 +206,7 @@ def log_report(blob, head_clipped, have_frame_table):
     identity_values = defaultdict(set)
     replay, outputs = {}, defaultdict(list)
     long_frames, pool_windows, temporal, flow, adpf_unknown = [], [], [], [], []
+    adpf_active, adpf_partial, adpf_unmeasured = [], 0, 0
     crash = driver = counter = last_replay_source = None
 
     for line in lines:
@@ -253,6 +257,13 @@ def log_report(blob, head_clipped, have_frame_table):
             flow.append(int(match[1]))
         if (match := ADPF.search(line)) and match[4] == '0' and int(match[3]) > 0:
             adpf_unknown.append(int(match[2]) / int(match[3]))
+        if match := ADPF_ACTIVE.search(line):
+            cpu = int(match[2])
+            if cpu < 0:
+                adpf_unmeasured += 1
+            else:
+                adpf_active.append(cpu / 1e6)
+                adpf_partial += match[6] == '0'
 
     identity = {}
     for field in IDENTITY:
@@ -285,6 +296,9 @@ def log_report(blob, head_clipped, have_frame_table):
         'slowest_gsr2_timing': max(temporal, key=lambda row: row['gpu_ms'], default=None),
         'flow_graph_activations_percent': flow,
         'adpf_cpu_estimate_wall_ratio_gpu_unknown': distribution(adpf_unknown),
+        'adpf_active_cpu_ms': distribution(adpf_active),
+        'adpf_partial_cpu_samples': adpf_partial,
+        'adpf_unmeasured_cpu_samples': adpf_unmeasured,
         'limitations': ['Each rotated log and startup prefix is analyzed independently.',
                         'Logged long frames and temporal timings are selected observations.',
                         'Display feedback counts outputs, not source cadence.',

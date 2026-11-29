@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 // Present owner publishes completed GPU spans; replay owner reports in order.
-enum { DM_ADPF_GPU_SLOTS=32, DM_ADPF_REPORT_SLOTS=8, DM_ADPF_REPORT_AGE=4 };
+enum { DM_ADPF_GPU_SLOTS=32, DM_ADPF_REPORT_SLOTS=12, DM_ADPF_REPORT_AGE=8 };
 typedef struct {uint64_t ticket,epoch;int64_t ns;} dm_adpf_gpu_row;
 typedef struct {pthread_mutex_t mu;dm_adpf_gpu_row rows[DM_ADPF_GPU_SLOTS];} dm_adpf_gpu_history;
 #define DM_ADPF_GPU_INIT {.mu=PTHREAD_MUTEX_INITIALIZER}
@@ -22,7 +22,29 @@ static inline int dm_adpf_gpu_read(dm_adpf_gpu_history *h,uint64_t t,uint64_t ep
     if(!t||r.ticket!=t||r.epoch!=epoch)return 0;
     *ns=r.ns;return 1;
 }
-typedef struct {uint64_t ticket,epoch;int64_t target,start,wall,cpu,pace,gpu;int gpu_known;} dm_adpf_report;
+typedef struct {
+    uint64_t ticket,epoch,thread_revision;
+    int64_t target,start,wall,cpu,gpu;
+    int cpu_complete,gpu_known;
+} dm_adpf_report;
+
+// A negative result means no observed participant, not zero work. The
+// producer and replay intervals can overlap, including on the same TID.
+static inline int64_t dm_adpf_participant_cpu(const int32_t *tids, int count,
+        int32_t producer_tid, int64_t producer_ns, int32_t replay_tid,
+        int64_t replay_ns, int64_t wall, int *complete) {
+    int64_t measured = -1;
+    *complete = 0;
+    for (int i = 0; i < count; ++i) {
+        if (tids[i] == producer_tid && producer_ns >= 0 && producer_ns <= wall) {
+            if (producer_ns > measured) measured = producer_ns;
+            *complete = count == 1;
+        }
+        if (tids[i] == replay_tid && replay_ns > measured && replay_ns <= wall)
+            measured = replay_ns;
+    }
+    return measured;
+}
 typedef struct {uint64_t last;unsigned head,count;dm_adpf_report rows[DM_ADPF_REPORT_SLOTS];} dm_adpf_report_queue;
 static inline int dm_adpf_report_push(dm_adpf_report_queue *q,dm_adpf_report r) {
     if(!r.ticket||r.ticket<=q->last||(r.epoch&1u)||r.wall<=0||r.target<=0||q->count==DM_ADPF_REPORT_SLOTS)return 0;
@@ -44,5 +66,5 @@ static inline int dm_adpf_report_next(dm_adpf_report_queue *q,dm_adpf_gpu_histor
     return 0;
 }
 static inline int dm_adpf_report_structured(const dm_adpf_report *r) {
-    return r->gpu_known&&r->start>0&&r->cpu>=0&&r->cpu<=r->wall&&r->gpu>=0&&r->gpu<=r->wall&&(r->cpu||r->gpu);
+    return r->cpu_complete&&r->gpu_known&&r->start>0&&r->cpu>=0&&r->cpu<=r->wall&&r->gpu>=0&&r->gpu<=r->wall&&(r->cpu||r->gpu);
 }

@@ -170,7 +170,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Delayed completion, stale epochs, ring wrap, overlapping pass spans.
 - Acceptance: Each fixture attributes the intended source exactly once and reports incomplete evidence.
 - Risk: Different owners publish asynchronously.
-- Phase II SHA is the commit introducing the FG execution envelope (see journal). Focused host tests passed. Combined native CI, device and additional wait/display attribution pending.
+- Phase II SHA `3552e0c5b362f62160a6dfc9fddbb411004a92d7`. Focused host tests passed. Combined native CI, device and additional wait/display attribution pending.
 
 ### [?] M3.2 — Attach all executed FG and reconstruction costs regardless of WSI acceptance
 
@@ -180,7 +180,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Rejected outputs, graph swaps, seeding, disabled FG, timing holes.
 - Acceptance: Cost survives WSI rejection, zero only for proven no work, bounded storage.
 - Risk: Graph retirement and budget readers can race.
-- Phase II SHA is the commit introducing the FG execution envelope (see journal). Focused host tests passed. Combined native CI, device and additional wait/display attribution pending.
+- Phase II SHA `3552e0c5b362f62160a6dfc9fddbb411004a92d7`. Focused host tests passed. Combined native CI, device and additional wait/display attribution pending.
 
 ### [~] M3.3 — Feed correlated costs to existing governors
 
@@ -194,7 +194,7 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M4 — Memory pools
 
-### [ ] M4.1 — Explain missed reuse and expensive pool destruction
+### [~] M4.1 — Explain missed reuse and expensive pool destruction
 
 - Source: gfx_vk_core.c:memory pool diagnostic, hle_nvn.c:nvnMemoryPoolInitialize/nvnMemoryPoolFinalize.
 - Dependencies: M0.1.
@@ -226,7 +226,7 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M5 — ADPF
 
-### [ ] M5.1 — Attribute productive CPU and intentional waits to hint participants
+### [?] M5.1 — Attribute productive CPU and intentional waits to hint participants
 
 - Source: perf_android.c, gfx_vk_adpf_source.h, gfx_vk_exec.c, hle_nvn.c.
 - Dependencies: M0.1; M3.1.
@@ -234,9 +234,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: GPU-bound, CPU-bound, WSI and compile traces.
 - Acceptance: No fabricated CPU demand from wall minus queue; unknown participants explicit.
 - Risk: Partial participant coverage can understate demand.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the commit introducing measured ADPF reporting (see journal). Focused host tests passed. Native CI, device tuning and fuller CPU participant coverage pending.
 
-### [ ] M5.2 — Join valid ADPF reports across observed async latency
+### [?] M5.2 — Join valid ADPF reports across observed async latency
 
 - Source: perf_android.c, gfx_vk_adpf_source.h.
 - Dependencies: M3.3; M5.1.
@@ -244,7 +244,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Delayed/missing samples, target rejection/change, pause/resume.
 - Acceptance: Only source-matched valid structured reports, supported fallback and no added wait.
 - Risk: Old reports must never reach a new hint target/session.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the commit introducing measured ADPF reporting (see journal). Focused host tests passed. Native CI, device tuning and fuller CPU participant coverage pending.
 
 ## M6 — Adaptive Flow Scale
 

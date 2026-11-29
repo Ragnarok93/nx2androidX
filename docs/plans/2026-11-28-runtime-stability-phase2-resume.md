@@ -60,6 +60,17 @@ display feedback to its original ticket without treating it as GPU
 time. M5.1 can audit `perf_android.c:hint_threads_scan/adpf_submit_source`
 while the unified ledger is under validation.
 
+**M5.1/M5.2 implemented, validation pending** — NVN reports measured
+participant CPU, drops stale participant generations, and joins GPU
+spans within eight source advances. See `test_vk_adpf_source_reports.py`.
+
+**Active M4.1** — split pool destruction into synchronous guest mapping
+and deferred Vulkan work at `gfx_vk_core.c:mtl_pool_del`. Audit the
+reuse-cache budget and slab eligibility. The older zero-reuse sample
+followed a recorded zero budget under OS pressure. Keep that pressure
+gate, measure individual stages, then test compatible allocation reuse
+and retirement. The crash run is a separate workload.
+
 **Validation** — reference Actions 46200328626 jobs succeeded. Artifact
 contents and installed runtime identity unverified. Phase II exact-head CI
 and hardware gates open. Actions 46204926562 and 46205167060 correspond

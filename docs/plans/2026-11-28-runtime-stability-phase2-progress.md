@@ -410,3 +410,61 @@
   Continue M5.1 independently: audit `perf_android.c:hint_threads_scan`
   and `adpf_submit_source` for actual participant CPU, which is already
   measured for producer/replay and currently used only as a lower bound.
+
+## 2026-11-28 18:32 CST — M5.1 ADPF attribution inspection
+
+- Parent `3552e0c5b362f62160a6dfc9fddbb411004a92d7` verified clean after
+  publication. M3.3 remains open. M5.1 proceeds independently with existing
+  producer/replay CPU measurements and the executed FG ledger integration.
+- `perf_android.c:hint_report_source` uses elapsed wall minus present
+  queue residency as a CPU estimate. `hint_source_drain` also marks
+  CPU overload on wall minus intentional pacing. In the regression
+  archive this assigned almost 100% of a stalled frame to CPU when
+  GPU timing was unavailable. Confirmed arithmetic and source eligibility
+  are independent of any proposed fix in the guest scheduler.
+- `hint_threads_scan` may add up to five Android threads, but only the
+  acquire producer and replay owner expose source-attributed thread CPU.
+  Their intervals can overlap or refer to the same TID. Use the largest
+  measured participant interval as a lower bound, report complete CPU
+  only for a measured single-participant session, and avoid treating waits
+  or unknown CPU as overload. Other participants require future direct
+  measurements. Preserve the legacy GL path and accepted target updates.
+- `adpf_publish_recent` retries up to eight source tickets but the
+  hint consumer expires at four, potentially discarding valid
+  asynchronous timing. Match the publisher's horizon with bounded
+  queue storage and retain same-epoch, same-target correlation.
+  Next test missing GPU, nonparticipating/multiple TIDs, delayed samples,
+  and target and epoch transitions in `test_vk_adpf_source_reports.py`.
+
+## 2026-11-28 18:34 CST — M5.1/M5.2 measured ADPF workload
+
+- Parent `3552e0c5b362f62160a6dfc9fddbb411004a92d7`. Its Actions
+  46206740718 is running. Fault-context Actions 46206103735 succeeded.
+  Resulting SHA is this entry's commit.
+- `hint_report_source` selects measured acquire/replay CPU only from
+  actual hint participants; overlapping intervals use the maximum.
+  Unmeasured sessions skip CPU-only reporting, partial coverage uses
+  the observed duration lower bound, and a structured report requires
+  one fully observed participant and exact source GPU timing. CPU
+  and GPU overload streaks are independent. Wall time/pacing no longer
+  signal a CPU increase on this NVN path. Legacy GL fallback, rate
+  adaptation and accepted-target handling are preserved.
+- `gfx_vk_adpf_source.h` pairs an eight-ticket expiry with 12 bounded
+  pending slots, matching the existing publisher's lookback. Changed
+  lifecycle, accepted target and participant revision invalidate waiting
+  reports. `trace_runtime.py` separates measured CPU from the older
+  wall-based estimate.
+- `test_vk_adpf*.py` discovery passed 3/3, `test_game_mode.py` 4/4,
+  trace analyzer 7/7, and whitespace check passed. Tests cover unknown
+  and incomplete participants, deliberate waiting separated from CPU,
+  exactly delayed GPU timing, report ordering, target and epoch
+  transitions. Full local host test retry running on current worktree.
+  Long-run device behavior, extra worker attribution and overhead
+  remain pending.
+- Next M4.1: the historical 90/91 pool window occurs after the older
+  run set the reuse budget to zero at 846 MB system available. The
+  crash run also reduced the pool cache to zero at 830 MB, but its
+  largest retained destruction window is 203.2 ms. Keep the pressure
+  limit. Inspect `pool_copy_back`, `pool_back`, `zcf_take/zcf_put`
+  and existing slab compatibility to split mapping, blocking locks,
+  cache admission, and driver retirement.

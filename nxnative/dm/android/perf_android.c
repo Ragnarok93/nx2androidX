@@ -45,6 +45,7 @@ static struct {
     int (*increase)(APerformanceHintSession *, bool cpu, bool gpu, const char *name);
 } H;
 static APerformanceHintSession *g_hint; static int64_t g_hint_target; static int32_t g_hint_tids[8]; static int g_hint_n;
+static uint64_t g_hint_thread_revision;
 static AWorkDuration *g_wd;   // made once, its fields set for each frame's report
 
 static int64_t perf_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec; }
@@ -170,6 +171,7 @@ static void hint_threads_scan(int32_t self) {
     if (same) return;
     if (H.set_threads(g_hint, pick, (size_t)npick)) { LOG("[perf] ADPF: the session refused threads"); return; }
     memcpy(g_hint_tids, pick, sizeof(int32_t) * (size_t)npick); g_hint_n = npick;
+    ++g_hint_thread_revision;
     char l[160]; size_t o = 0; for (int i = 0; i < npick; i++) o += snprintf(l + o, sizeof l - o, " %d", pick[i]);
     LOG("[perf] ADPF session threads:%s", l);
 }
@@ -335,43 +337,56 @@ void dm_perf_source_gpu_publish(uint64_t ticket,uint64_t epoch,int64_t ns) {
     dm_adpf_gpu_publish(&g_adpf_gpu,ticket,epoch,ns);
 }
 static void hint_report_source(int64_t w,int64_t pq,int64_t pace,int64_t now,int64_t target,const dm_perf_work_sample *work) {
-    if(!H.report2&&!H.increase){H.report(g_hint,w);return;}
-    if(!dm_lifecycle_source_current(g_adpf_epoch,work->epoch)){H.report(g_hint,w);return;}
-    // Other guest workers are not measured here. Keep the conservative CPU
-    // estimate, bounded below by independently observed producer/replay work.
-    int64_t cpu=w>pq?w-pq:0;
-    if(work->producer_cpu_known&&work->producer_cpu_ns>cpu)cpu=work->producer_cpu_ns;
-    if(g_adpf_cpu_known&&g_adpf_replay_cpu<=(uint64_t)INT64_MAX&&(int64_t)g_adpf_replay_cpu>cpu)cpu=(int64_t)g_adpf_replay_cpu;
+    (void)pq;
+    (void)pace;
+    if(!dm_lifecycle_source_current(g_adpf_epoch,work->epoch))return;
+
+    int complete;
+    int64_t replay_ns = g_adpf_cpu_known && g_adpf_replay_cpu <= (uint64_t)INT64_MAX ?
+        (int64_t)g_adpf_replay_cpu : -1;
+    int64_t cpu = dm_adpf_participant_cpu(g_hint_tids,g_hint_n,work->producer_tid,
+        work->producer_cpu_known ? work->producer_cpu_ns : -1,(int32_t)gettid(),
+        replay_ns,w,&complete);
+    if(!H.report2&&!H.increase){
+        if(cpu>0)H.report(g_hint,cpu);
+        return;
+    }
     dm_adpf_report sample={.ticket=g_adpf_ticket,.epoch=g_adpf_epoch,.target=target,
-        .start=now-w,.wall=w,.cpu=cpu,.pace=pace};
-    if(!dm_adpf_report_push(&g_adpf_reports,sample))H.report(g_hint,w);
+        .thread_revision=g_hint_thread_revision,.start=now-w,.wall=w,.cpu=cpu,
+        .cpu_complete=complete};
+    if(!dm_adpf_report_push(&g_adpf_reports,sample)&&cpu>0)H.report(g_hint,cpu);
 }
 static void hint_source_drain(uint64_t ticket,uint64_t epoch) {
-    static uint64_t previous,previous_epoch;
+    static uint64_t previous,previous_epoch,previous_threads;
     static int64_t previous_target,last_increase;
-    static unsigned over;
+    static unsigned cpu_run,gpu_run;
     if(!g_hint)return;
     dm_adpf_report r;
     int64_t now=perf_now();
     while(dm_adpf_report_next(&g_adpf_reports,&g_adpf_gpu,ticket,epoch,g_hint_target,&r)){
+        if(r.thread_revision!=g_hint_thread_revision)continue;
         int structured=H.report2&&dm_adpf_report_structured(&r);
         if(structured){
             AWorkDuration *d=g_wd;
             H.wd_start(d,r.start);H.wd_total(d,r.wall);H.wd_cpu(d,r.cpu);H.wd_gpu(d,r.gpu);
-            if(H.report2(g_hint,d))H.report(g_hint,r.wall);
-        }else H.report(g_hint,r.wall);
-        if(previous_epoch!=r.epoch||previous_target!=r.target||r.ticket-previous!=1)over=0;
+            if(H.report2(g_hint,d)&&r.cpu>0)H.report(g_hint,r.cpu);
+        }else if(r.cpu>0)H.report(g_hint,r.cpu);
+        if(previous_epoch!=r.epoch||previous_target!=r.target||
+           previous_threads!=r.thread_revision||r.ticket-previous!=1)
+            cpu_run=gpu_run=0;
         previous=r.ticket;previous_epoch=r.epoch;previous_target=r.target;
-        int cpu_over=r.wall-r.pace>r.target*105/100||r.cpu>r.target*105/100;
-        int gpu_over=r.gpu_known&&r.gpu>r.target*105/100;
-        if(cpu_over||gpu_over){if(over<3)++over;}else over=0;
-        if(H.increase&&over>=3&&now-last_increase>500000000ll){
+        previous_threads=r.thread_revision;
+        int64_t limit=r.target+r.target/20;
+        cpu_run=r.cpu>limit?(cpu_run<3?cpu_run+1:3):0;
+        gpu_run=r.gpu_known&&r.gpu>limit?(gpu_run<3?gpu_run+1:3):0;
+        if(H.increase&&(cpu_run>=3||gpu_run>=3)&&now-last_increase>500000000ll){
             last_increase=now;
-            H.increase(g_hint,cpu_over,r.gpu_known&&r.gpu>r.target*70/100,"source workload over its period");
+            H.increase(g_hint,cpu_run>=3,gpu_run>=3,"measured source workload over its period");
         }
         if(r.ticket%600==0||r.wall>50000000)
-            LOG("[perf] ADPF_SOURCE source=%llu cpu_est_ns=%lld wall_ns=%lld gpu_span_ns=%lld gpu_known=%d structured=%d",
-                (unsigned long long)r.ticket,(long long)r.cpu,(long long)r.wall,(long long)r.gpu,r.gpu_known,structured);
+            LOG("[perf] ADPF_SOURCE source=%llu cpu_active_ns=%lld wall_ns=%lld gpu_span_ns=%lld gpu_known=%d structured=%d cpu_complete=%d",
+                (unsigned long long)r.ticket,(long long)r.cpu,(long long)r.wall,(long long)r.gpu,
+                r.gpu_known,structured,r.cpu_complete);
     }
 }
 // The frames' time on screen (hle_nvn.c, 8 presents late; ms, -1 = discarded by the system, 0 = no reading): a frame shown longer than 1.5 periods of the step,

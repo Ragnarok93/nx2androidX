@@ -17,7 +17,7 @@ int main(void){
 #else
     dm_adpf_gpu_history h=DM_ADPF_GPU_INIT;
     dm_adpf_report_queue q={0};dm_adpf_report out;
-    dm_adpf_report a={.ticket=10,.epoch=2,.target=16666667,.start=1000000000,.wall=12000000,.cpu=8000000,.pace=0};
+    dm_adpf_report a={.ticket=10,.epoch=2,.target=16666667,.start=1000000000,.wall=12000000,.cpu=8000000,.cpu_complete=1};
     assert(dm_adpf_report_push(&q,a));assert(!dm_adpf_report_push(&q,a));
     a.ticket=11;a.start+=16666667;a.wall=10000000;a.cpu=6000000;
     assert(dm_adpf_report_push(&q,a));
@@ -25,8 +25,9 @@ int main(void){
     assert(!dm_adpf_report_next(&q,&h,12,2,16666667,&out)); // don't reorder reports
     dm_adpf_gpu_publish(&h,10,4,1000000); // wrong epoch
     assert(!dm_adpf_report_next(&q,&h,13,2,16666667,&out));
-    assert(dm_adpf_report_next(&q,&h,14,2,16666667,&out)&&out.ticket==10&&!out.gpu_known&&out.wall==12000000);
-    assert(dm_adpf_report_next(&q,&h,14,2,16666667,&out)&&out.ticket==11&&out.gpu_known&&out.gpu==9000000&&out.cpu==6000000);
+    assert(!dm_adpf_report_next(&q,&h,14,2,16666667,&out));
+    assert(dm_adpf_report_next(&q,&h,18,2,16666667,&out)&&out.ticket==10&&!out.gpu_known&&out.wall==12000000);
+    assert(dm_adpf_report_next(&q,&h,18,2,16666667,&out)&&out.ticket==11&&out.gpu_known&&out.gpu==9000000&&out.cpu==6000000);
     assert(!dm_adpf_report_next(&q,&h,14,2,16666667,&out));
     a.ticket=15;a.epoch=2;assert(dm_adpf_report_push(&q,a));
     dm_adpf_gpu_publish(&h,15,2,0); // known zero is not missing
@@ -43,7 +44,19 @@ int main(void){
     assert(dm_adpf_report_next(&q,&h,23,4,33333333,&out)&&out.gpu==7000000&&dm_adpf_report_structured(&out));
     a.ticket=24;assert(dm_adpf_report_push(&q,a));
     dm_adpf_gpu_publish(&h,24,4,1000000);dm_adpf_gpu_publish(&h,24+DM_ADPF_GPU_SLOTS,4,1000000);
-    assert(dm_adpf_report_next(&q,&h,28,4,33333333,&out)&&!out.gpu_known);
+    assert(dm_adpf_report_next(&q,&h,32,4,33333333,&out)&&!out.gpu_known);
+    a.ticket=33;assert(dm_adpf_report_push(&q,a));
+    assert(!dm_adpf_report_next(&q,&h,39,4,33333333,&out));
+    dm_adpf_gpu_publish(&h,33,4,8000000);
+    assert(dm_adpf_report_next(&q,&h,40,4,33333333,&out)&&dm_adpf_report_structured(&out));
+    out.cpu_complete=0;
+    assert(!dm_adpf_report_structured(&out));
+    int32_t tids[]={111,222};int complete;
+    assert(dm_adpf_participant_cpu(tids,1,111,3,111,2,120,&complete)==3&&complete);
+    assert(dm_adpf_participant_cpu(tids,2,111,3,222,5,120,&complete)==5&&!complete);
+    assert(dm_adpf_participant_cpu(tids,1,222,35,111,5,120,&complete)==5&&!complete);
+    assert(dm_adpf_participant_cpu(tids,1,111,-1,111,-1,120,&complete)==-1&&!complete);
+    assert(dm_adpf_participant_cpu(tids,1,222,10,333,5,120,&complete)==-1&&!complete);
 #endif
     return 0;
 }'''
