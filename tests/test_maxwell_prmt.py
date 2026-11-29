@@ -80,9 +80,10 @@ class MaxwellPrmt(unittest.TestCase):
                 inst = (0x5c60 << 48) | 4 | (1 << 8) | (7 << 16) | (2 << 20) | (7 << 39)
                 if not take_min:
                     inst |= 1 << 42
-                path.write_bytes(code(*(0xf0c8000000070000 | (0x21 << 20) | r for r in (1,2)),
+                path.write_bytes(code(0xf0c8000000070000 | (0x21 << 20) | 1,
+                                      0xf0c8000000070000 | (0x22 << 20) | 2,
                                       inst, 0xef5c000000070000 | 4 | 255 << 8 | 12 << 20, EXIT))
-                jobs.append(dict(key=name,stage='cs',code=str(path),tex={},img={},attr={},fout={},local=[32,1,1],debug=True,shared=512))
+                jobs.append(dict(key=name,stage='cs',code=str(path),tex={},img={},attr={},fout={},local=[8,4,1],debug=True,shared=512))
             manifest = work / 'jobs.json'
             manifest.write_text(json.dumps(jobs))
             out = work / 'out'

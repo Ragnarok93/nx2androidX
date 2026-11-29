@@ -413,3 +413,5 @@ Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd
 - 0100777022394000: Cozy Land (v0 1.0.0)
 - 01008D300C50C000: Super Nintendo Entertainment System – Nintendo Classics (v1966080 6.0.0)
 - 0100990011866000: Aokana - Four Rhythms Across the Blue (v65536 1.01)
+
+FMNMX fixture refinement: source X and Y thread coordinates in a 2D workgroup instead of reading the same register twice, so optimizer equivalence cannot trivially remove the tie-break. This is a test robustness change; no production behavior altered.
