@@ -1,7 +1,10 @@
+# Imported upstream candidate; not device-validated on this fork.
+# Source: zFitness/nx2androidX 7e1ea3efa76508c88753325e7e05065c81f8578b
 # Pokémon Violet 4.0.0, SDK 13.3.13, Trinity / NVN.
 # 2026-11-18: AYN Odin 2, Adreno 740, Android 13, Turnip (Mesa 25.99.99, a build named vulkan.ad07xx.so, packed with --vulkan-driver).
-status	playable
-tested	4.0.0 AYN Odin 2 (Adreno 740, Android 13, Turnip)
+# Upstream status: playable
+status	experimental
+# Upstream tested: 4.0.0 AYN Odin 2 (Adreno 740, Android 13, Turnip)
 package	org.nx2a.pokemonviolet
 orientation	landscape
 requires	bcn

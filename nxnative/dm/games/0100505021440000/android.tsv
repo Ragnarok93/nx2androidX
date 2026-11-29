@@ -1,3 +1,5 @@
+# Imported upstream candidate; not device-validated on this fork.
+# Source: zFitness/nx2androidX 7e1ea3efa76508c88753325e7e05065c81f8578b
 # DRAGON QUEST VII Reimagined, Asian release (0100505021440000) on Android (keys in docs/ARCHITECTURE.md "Game profiles on Android")
 # The Korean / Chinese release of DRAGON QUEST VII Reimagined, the game the JP/WW profile (dm/games/0100A9D01C446000) covers: Unreal Engine 4.27 on SDK 19.3.1, update 1.1.0 (v65536), the same
 # sdk and subsdk0 builds (byte for byte), and this main build's allocator cut and vtable found again (patches.py, ue_malloc.tsv). Unreal's 37 GB allocator is cut and the engine region capped at
@@ -16,8 +18,9 @@
 # The heavy scene's cost is fragment work: 243 draws in the main 1080p HDR pass (14.8 ms of a 37 ms frame), ~14 passes per object (3465 draws a frame), and the
 # 3072x1024 shadow atlas only 1.0 ms. Async replay on its own changed nothing here — the clock was the limit, not serialization.
 # Frame rates and the temperature on other devices are not checked.
+# Upstream status: experimental
 status	experimental
-tested	v65536 Lenovo Legion Y700 TB321FU (Snapdragon 8 Gen 3, Adreno 750, Android 16)
+# Upstream tested: v65536 Lenovo Legion Y700 TB321FU (Snapdragon 8 Gen 3, Adreno 750, Android 16)
 package	org.nx2a.dragonquestvii.asia
 orientation	landscape
 vulkan_driver	turnip

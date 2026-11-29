@@ -1,8 +1,11 @@
+# Imported upstream candidate; not device-validated on this fork.
+# Source: zFitness/nx2androidX 7e1ea3efa76508c88753325e7e05065c81f8578b
 # Luigi's Mansion 3 1.4.0, Next Level Games / NVN, SDK 7.3.2.
 # 2026-11-19, Xiaomi 17: tested the title, menus, opening and early hotel gameplay.
 # See README.md for the lobby texture fix and the remaining checks.
+# Upstream status: experimental
 status	experimental
-tested	v327680 Xiaomi 17 (Adreno 840, Android 17)
+# Upstream tested: v327680 Xiaomi 17 (Adreno 840, Android 17)
 package	org.nx2a.luigis3
 orientation	landscape
 env	DM_NVN_CPU_NO_ACCESS_IMAGE_FIRST_USE=1

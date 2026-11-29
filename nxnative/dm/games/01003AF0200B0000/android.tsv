@@ -1,11 +1,14 @@
+# Imported upstream candidate; not device-validated on this fork.
+# Source: zFitness/nx2androidX 7e1ea3efa76508c88753325e7e05065c81f8578b
 # Rune Factory: Guardians of Azuma on Android (Unreal Engine 5, NVN; update v589824 = 1.1.4).
 # Experimental: plays from a new game through the village and combat. Docked it runs at about 21-25 fps against the game's 30 fps
 # target (GPU-bound, ~33-35 ms GPU a frame; DM_VK_X_FENCES removed the CPU wait on each submission). Game speed is time-based, so the low frame rate does not slow the game.
 # Handheld (pause menu, Game tab) at the game's 30 fps setting, with DM_GPU_TURBO: holds 30 fps in Spring Village (GPU ~29 ms a frame). Recommended on mid-range devices.
+# Upstream status: experimental
 status	experimental
 package	org.nx2a.runefactorygoa
 orientation	landscape
-tested	v589824 AYN Odin 2 (Snapdragon 8 Gen 2, Adreno 740, Android 13, Turnip)
+# Upstream tested: v589824 AYN Odin 2 (Snapdragon 8 Gen 2, Adreno 740, Android 13, Turnip)
 readme_image	docs/images/rune-factory-guardians-of-azuma.jpg
 readme_tag	v0.5.0
 # DM_VK_FDZ=0: the fragment-depth variants (gl_FragDepth = gl_FragCoord.z on draws that test a depth buffer a shader wrote) took

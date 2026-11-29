@@ -1,3 +1,5 @@
+# Imported upstream candidate; not device-validated on this fork.
+# Source: zFitness/nx2androidX 7e1ea3efa76508c88753325e7e05065c81f8578b
 # 三國志14 with 威力加強版 on Android (keys in docs/ARCHITECTURE.md "Game profiles on Android")
 # Koei Tecmo's KTGL on NVN, SDK 10.4.1, update 1.1.1; 55,391 shaders split into 55,383 and all translated.
 # Tested 2026-11-16/17 on a Xiaomi 2410DPN6CC (haotian, Snapdragon 8 Elite, Adreno 830, Android 16): the logos, the
@@ -14,7 +16,8 @@
 readme_name	ROMANCE OF THE THREE KINGDOMS XIV
 readme_image	docs/images/romance-of-the-three-kingdoms-xiv.jpg
 readme_tag	v0.4.0
-status	playable
-tested	v786432 Xiaomi 2410DPN6CC haotian (Snapdragon 8 Elite, Adreno 830, Android 16)
+# Upstream status: playable
+status	experimental
+# Upstream tested: v786432 Xiaomi 2410DPN6CC haotian (Snapdragon 8 Elite, Adreno 830, Android 16)
 package	org.nx2a.t0100cd4012dca000
 orientation	landscape

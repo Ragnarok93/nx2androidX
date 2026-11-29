@@ -1,3 +1,5 @@
+# Imported upstream candidate; not device-validated on this fork.
+# Source: zFitness/nx2androidX 7e1ea3efa76508c88753325e7e05065c81f8578b
 # Digimon Story: Time Stranger on Android (Unreal Engine 4 on SDK 20.5.21, update 1.2.2 with its 14 DLC; keys in docs/ARCHITECTURE.md "Game profiles on Android")
 # Brought up on a Poco F5 (Snapdragon 7+ Gen 2, Adreno 725) from Termux, with the whole port built on the phone in Termux.
 # Fast camera turns with DM_NVN_ACQ_REPLAYED=0 produced no whole-screen garbage.
@@ -9,8 +11,9 @@
 # DM_VK_PASS_SPLIT=128 with DM_VK_PASS_SPLIT_DEPTH=1 splits the long 1920x1080 pass (it has depth) so its first part reaches the GPU while the rest records. Same area and route on
 # 2026-11-23, three short runs (300-frame windows, median): p95 frame time 56 ms without the two rows, 38 ms with 128, 45 ms with 512; the log shows only the first three splits, so which passes 512 cut is not known.
 # Only a short session, including one crowded area, was played, in both modes, so the status stays wip until more of the game has been tested.
-status	wip
-tested	v262144 Poco F5 (Snapdragon 7+ Gen 2, Adreno 725, Turnip 26.99.99)
+# Upstream status: wip
+status	experimental
+# Upstream tested: v262144 Poco F5 (Snapdragon 7+ Gen 2, Adreno 725, Turnip 26.99.99)
 package	org.nx2a.t010062e01fe0c000
 orientation	landscape
 vulkan_driver	turnip

@@ -33,7 +33,9 @@ SETTINGS = {'overlay': ('0', '1'), 'rumble': ('0', '1'), 'docked': ('0', '1'), '
 REQUIRES = ('bcn',)
 GRAPHICS = ('vulkan', 'gl', 'nvn')
 KINDS = {'stick_l': 'OV_STICK_L', 'stick_r': 'OV_STICK_R', 'button': 'OV_BUTTON', 'dpad': 'OV_DPAD', 'menu': 'OV_MENU'}
-SINGLE = ('status', 'tested', 'package', 'orientation', 'requires', 'sysdata', 'graphics', 'lan', 'romfs')
+# Upstream port evidence and preference hints are recognized but do not override the local user-selected driver or pacing policy.
+SINGLE = ('status', 'tested', 'package', 'orientation', 'requires', 'sysdata', 'graphics', 'lan', 'romfs',
+          'readme_name', 'readme_image', 'readme_tag', 'readme_note', 'vulkan_driver', 'pacing')
 REPEAT = ('setting', 'env', 'overlay')
 
 

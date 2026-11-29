@@ -1,3 +1,5 @@
+# Imported upstream candidate; not device-validated on this fork.
+# Source: zFitness/nx2androidX 7e1ea3efa76508c88753325e7e05065c81f8578b
 # Super Robot Wars 30 on Android (keys in docs/ARCHITECTURE.md "Game profiles on Android")
 # Bandai Namco's engine on SDK 11.4.3 (NintendoSDK_NVN, NintendoSDK_movie, nnSdk), NVN + CRIWARE. The Korean SKU's single 14.24 GB XCI carries the base game,
 # its 1.2.3 update (v655360) and 15 DLC; RomFS 270 files 12,099.9 MB; 80 BNSH/BAHS shaders in the RomFS and main, 80 of 80 translated. The port runs the
@@ -14,8 +16,9 @@
 # replay: 40-55 ms a frame (6-15 fps), which Turnip cut by an order of magnitude.
 # Open: the heaviest battle animations still miss 30 fps; DM_GPU_TURBO=1 (the GPU's highest clock) is being tried for them; no 60 fps patch exists (the battle's
 # frame rate and clock would have to be raised together).
-status	playable
-tested	v655360 Lenovo Legion Y700 TB321FU (Snapdragon 8 Gen 3, Adreno 750, Android 16)
+# Upstream status: playable
+status	experimental
+# Upstream tested: v655360 Lenovo Legion Y700 TB321FU (Snapdragon 8 Gen 3, Adreno 750, Android 16)
 package	org.nx2a.srw30
 orientation	landscape
 vulkan_driver	turnip

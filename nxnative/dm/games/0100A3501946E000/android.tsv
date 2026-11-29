@@ -1,3 +1,5 @@
+# Imported upstream candidate; not device-validated on this fork.
+# Source: zFitness/nx2androidX 7e1ea3efa76508c88753325e7e05065c81f8578b
 # OCTOPATH TRAVELER II on Android (keys in docs/ARCHITECTURE.md "Game profiles on Android")
 # Square Enix / Acquire, Unreal Engine 4.27 (MallocBinned3), SDK 12.3.2, NVN, CRIWARE sound; update 1.1.1 (v131072).
 # The profile is upstream's (seedds/nxnative dm/games/0100A3501946E000, brought up on the Mac and on a community phone: boot and about 30 minutes of gameplay after the
@@ -8,8 +10,9 @@
 # exit. The engine's address region is capped at 2 GB by the profile's game_args (the game asks for 62 GB by default) and Unreal's allocator runs on a host malloc
 # zone (the profile's patches.py). The opening movies and the save/reload not confirmed.
 # One red log line: "[vk] the surface offers no format 0 for the window texture: its picture is lighter" - the picture is not washed out on this device.
-status	playable
-tested	v131072 Xiaomi 23117RK66C (Android 16, Adreno 750)
+# Upstream status: playable
+status	experimental
+# Upstream tested: v131072 Xiaomi 23117RK66C (Android 16, Adreno 750)
 package	org.nx2a.octopathtravelerii
 orientation	landscape
 graphics	nvn

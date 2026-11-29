@@ -1,3 +1,5 @@
+# Imported upstream candidate; not device-validated on this fork.
+# Source: zFitness/nx2androidX 7e1ea3efa76508c88753325e7e05065c81f8578b
 # Toy Story 3 Complete Edition on Android (keys in docs/ARCHITECTURE.md "Game profiles on Android")
 # Digital Eclipse's Octane engine on NVN, SDK 21.4.4, update v196608 (1.0.3); FMOD on its own AudioOut beside the SDK's audio renderer.
 # 3,070 shaders, all in the .tfx effects of assets/effects/fx_new.zip (Octane zips, shader_split.py octane_shaders), all translate.
@@ -13,8 +15,9 @@
 # --mt-replay is worse here (same device and level): 12.6% of frames dropped against 2.6% without it, frame work p90 42-48 ms. Keep it off.
 readme_image	docs/images/toy-story-3-complete-edition.jpg
 readme_tag	v0.5.0
-status	playable
-tested	v196608 Samsung Galaxy S23 Ultra SM-S918B (Snapdragon 8 Gen 2, Adreno 740, Android 17)
+# Upstream status: playable
+status	experimental
+# Upstream tested: v196608 Samsung Galaxy S23 Ultra SM-S918B (Snapdragon 8 Gen 2, Adreno 740, Android 17)
 package	org.nx2a.t01001dc025bc4000
 orientation	landscape
 # the renderer opens with 0 effects and the game updates it in bursts; catch-up frames ran its voices ahead of the data: one silent

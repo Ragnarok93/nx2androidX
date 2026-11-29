@@ -1,3 +1,5 @@
+# Imported upstream candidate; not device-validated on this fork.
+# Source: zFitness/nx2androidX 7e1ea3efa76508c88753325e7e05065c81f8578b
 # Trails in the Sky the 2nd (Korean release) on Android (keys in docs/ARCHITECTURE.md "Game profiles on Android")
 # Nihon Falcom's engine on SDK 21, NVN, CRIWARE sound; update 1.0.3a (v1); 11,340 shaders, one of them patched (patches.py SPIRV: the instance culling compute shader 37727c65c9440244).
 # Tested 2026-11-25 on the Xiaomi 23117RK66C (Android 16, Adreno 750) with Turnip (Mesa 27.0.0-devel, driver 26.99.99, Vulkan 1.4.367) through the app's 710_720_722_v4.6-sw build
@@ -10,8 +12,9 @@
 # DM_VK_ZEROCOPY_MAX_MB=2048: the game's main pool is 1,508 MiB, and above 1,024 it fell back to a copied (shadow) pool whose sync drains the GPU before every submission (the
 # governor's 30 fps step with every frame late: 15 fps). With the pool zero-copy the submission does not wait for the GPU (the submit+present p50 15.3 ms, the GPU p50 18.1 ms).
 # One red log line: "[vk] the surface offers no format 0 for the window texture: its picture is lighter" - the picture is not washed out on this device.
-status	playable
-tested	v1 Xiaomi 23117RK66C (Android 16, Adreno 750); Turnip (libvulkan_freedreno.so)
+# Upstream status: playable
+status	experimental
+# Upstream tested: v1 Xiaomi 23117RK66C (Android 16, Adreno 750); Turnip (libvulkan_freedreno.so)
 package	org.nx2a.t0100e8b028b54000
 orientation	landscape
 graphics	nvn

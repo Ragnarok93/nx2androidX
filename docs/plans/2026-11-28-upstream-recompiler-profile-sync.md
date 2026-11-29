@@ -142,3 +142,7 @@ Validation command: `python -m unittest discover tests`; APK workflow `.github/w
 ## Archive reader checkpoint
 
 Source backports from direct upstream 7e1ea3e: UnityFS node streaming, DrinkBox SHADERS, CRI CPK, EA BIG, Larian LSPK, Octane, ZXNB and empty LINKDATA handling. Retain local spill files and inline IoStore scheduling. Imported upstream synthetic tests; CI not yet run. Include the behavior-based lazy NSO loading test from ff5f69e. Continue with profile schema/dependencies and extraction, allocator/fps, shader translator parity, GLSLC and legacy decoder work.
+
+## Candidate profile schema and validation gate
+
+All 29 new Android registrations now explicitly have experimental status; original upstream status and test device are preserved as comments. The parser accepts upstream documentation and driver/pacing hints without allowing them to override the local runtime's user-selected policies; their behavioral mapping remains open. The integration branch is added to the existing Android Actions push trigger for executable CI validation. No release is authorized.
