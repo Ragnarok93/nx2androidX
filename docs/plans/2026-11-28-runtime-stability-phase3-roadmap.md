@@ -50,3 +50,7 @@ Branch `fix/ffr-performance-audit-20261128`; start `9948642c1fe0651ef44f86188b84
 | M9.4 | OPEN | Final report | M9.1–M9.3 | Before/after distributions and exact SHA/artifact, remaining limitations |
 
 Device objectives where eligible: source FPS within 5% of target, stable resync <1%, warmed long frames <100 ms except documented transitions, median CPU replay <5 ms where attainable, busy-second destruction <50 ms, eligible FG coverage >95%, safe bidirectional flow recovery, affordable GSR2 active, no RCAS dispatch Off/0%, native RCAS cheaper than old staged path, 60 minutes crash-free per primary configuration. No title hacks, global idle waits, invalid reuse, hidden fallback, fabricated timing or generated FPS. RCAS is real reference RCAS with independent toggle and saved strength; no forced FSR1 sharpening, double execution, history contamination or 1080p cap. Preserve thermal/memory protection and Phase II integration.
+
+## Verified integration baseline
+
+Checkpoint 18 `d6fcafd2a2b5908f571bed29fa506dcba41b33fe` passed Actions run 46218206063. The signed builder has the matching runtime source stamp, and the independently linked native smoke runtime has ELF build ID `05f6ad2bca1997d8`. See the progress journal for artifact identity. This verifies the integration checkpoint. M0.1, M1.1 and M2.1–M2.5 remain IN PROGRESS against their full acceptance criteria. M1.3 and M9.2 remain BLOCKED on matched historical executable evidence and device access, respectively.
