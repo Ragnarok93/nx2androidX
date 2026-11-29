@@ -126,6 +126,8 @@ static class P {
             return Merged(ExternalKeyReader.ReadKeyFile(a[0]), a[2], null, null, false, null, null);
         if (a.Length == 3 && a[1] == "--program-meta")
             return Merged(ExternalKeyReader.ReadKeyFile(a[0]), a[2], null, null, false, null, null, programInventory: true);
+        if (a.Length == 4 && a[1] == "--program-meta")
+            return SeparatePrograms(ExternalKeyReader.ReadKeyFile(a[0]), a[2], a[3], null, null, false, null, null, null);
         bool manifest = Array.IndexOf(a, "--manifest") >= 0; a = Array.FindAll(a, s => s != "--manifest");
         g_allow = Array.IndexOf(a, "--allow-damaged") >= 0; a = Array.FindAll(a, s => s != "--allow-damaged");
         g_allowMedia = Array.IndexOf(a, "--allow-damaged-media") >= 0; a = Array.FindAll(a, s => s != "--allow-damaged-media");
@@ -133,8 +135,9 @@ static class P {
         uint? mergedVersion = null;
         int versionIdx = Array.IndexOf(a, "--version");
         if (versionIdx >= 0) {
-            if (a.Length < 2 || a[1] != "--merged" || versionIdx + 1 >= a.Length || !uint.TryParse(a[versionIdx + 1], out uint version)) {
-                Console.Error.WriteLine("[RED] --version requires a numeric content version with --merged"); return 2;
+            if (a.Length < 2 || (a[1] != "--merged" && a[1] != "--program-extract") ||
+                a.Count(x => x == "--version") != 1 || versionIdx + 1 >= a.Length || !uint.TryParse(a[versionIdx + 1], out uint version)) {
+                Console.Error.WriteLine("[RED] --version requires a numeric content version with --merged or --program-extract"); return 2;
             }
             mergedVersion = version;
             var parsed = new List<string>(a); parsed.RemoveAt(versionIdx + 1); parsed.RemoveAt(versionIdx); a = parsed.ToArray();
@@ -142,12 +145,12 @@ static class P {
         ulong? selectedProgram = null;
         int programIdx = Array.IndexOf(a, "--program");
         if (programIdx >= 0) {
-            if (a.Length < 2 || a[1] != "--merged" || !mergedVersion.HasValue ||
+            if (a.Length < 2 || (a[1] != "--merged" && a[1] != "--program-extract") || !mergedVersion.HasValue ||
                 a.Count(x => x == "--program") != 1 || programIdx + 1 >= a.Length ||
                 a[programIdx + 1].Length != 16 ||
                 !ulong.TryParse(a[programIdx + 1], System.Globalization.NumberStyles.AllowHexSpecifier,
                                 System.Globalization.CultureInfo.InvariantCulture, out ulong programId)) {
-                Console.Error.WriteLine("[RED] --program requires a 16-digit program title ID with --merged and explicit --version"); return 2;
+                Console.Error.WriteLine("[RED] --program requires a 16-digit program title ID with --merged or --program-extract and explicit --version"); return 2;
             }
             selectedProgram = programId;
             var parsed = new List<string>(a); parsed.RemoveAt(programIdx + 1); parsed.RemoveAt(programIdx); a = parsed.ToArray();
@@ -165,7 +168,12 @@ static class P {
             a = parsed.ToArray();
         }
         if (a.Length < 4) { Console.Error.WriteLine("usage: nx_extract <prod.keys> <base.nsp> <update.nsp|-> <out dir> [base RomFS dir] [--manifest] [--allow-damaged] [--allow-damaged-media]\n       nx_extract <prod.keys> --aoc <dlc.nsp> <out dir>\n       nx_extract <prod.keys> --sysdata <firmware dir> <title id> <out dir>"); return 2; }
+        if (a[1] == "--program-extract" && (!selectedProgram.HasValue || !mergedVersion.HasValue || a.Length < 5 || a.Length > 6)) {
+            Console.Error.WriteLine("[RED] usage: --program-extract <base> <update|-> <out> [base RomFS dir] --version <N> --program <ID>"); return 2;
+        }
         KeySet ks = ExternalKeyReader.ReadKeyFile(a[0]);
+        if (a[1] == "--program-extract")
+            return SeparatePrograms(ks, a[2], a[3], a[4], a.Length > 5 ? a[5] : null, manifest, verifyRomfs, mergedVersion, selectedProgram);
         if (a[1] == "--aoc") return Aoc(ks, a[2], a[3], a.Length > 4 ? a[4] : null);
         if (a[1] == "--sysdata") { if (a.Length < 5) { Console.Error.WriteLine("usage: nx_extract <prod.keys> --sysdata <firmware dir> <title id> <out dir>"); return 2; } return SysData(ks, a[2], Convert.ToUInt64(a[3], 16), a[4]); }
         if (a[1] == "--merged") return Merged(ks, a[2], a[3], a.Length > 4 ? a[4] : null, manifest, verifyRomfs, mergedVersion, selectedProgram: selectedProgram);
@@ -534,8 +542,10 @@ static class P {
     }
 
     static (ulong Application, ProgramSet Base, SortedDictionary<uint, ProgramSet> Updates) ReadProgramInventory(
-        List<(ulong Title, byte[] Bytes)> records, Dictionary<Nca, string> names) {
-        foreach (var r in records) {
+        List<(ulong Title, byte[] Bytes)> records, Dictionary<Nca, string> names,
+        List<(ulong Title, byte[] Bytes)> externalRecords = null, Dictionary<Nca, string> externalNames = null) {
+        bool separate = externalRecords != null;
+        foreach (var r in separate ? records.Concat(externalRecords) : records) {
             if (r.Bytes.Length < 0x20 || BinaryPrimitives.ReadUInt64LittleEndian(r.Bytes) != r.Title)
                 throw new PackageDamaged("CNMT common header is truncated or does not match its NCA");
         }
@@ -549,17 +559,31 @@ static class P {
         if (!basePrograms.Programs.ContainsKey(0))
             throw new PackageDamaged("program inventory is missing the base launcher");
         var updates = new SortedDictionary<uint, ProgramSet>();
-        foreach (var r in records.Where(r => r.Bytes[0xC] == 0x81)) {
+        if (separate && (records.Any(r => r.Bytes[0xC] == 0x81) ||
+            externalRecords.Any(r => r.Bytes[0xC] == 0x80) ||
+            externalRecords.Count(r => r.Bytes[0xC] == 0x81) != 1))
+            throw new PackageDamaged("separate program sources require a base without embedded patches and exactly one external patch CNMT");
+        var patchRecords = separate ? externalRecords : records;
+        var patchNames = separate ? externalNames : names;
+        foreach (var r in patchRecords.Where(r => r.Bytes[0xC] == 0x81)) {
             var identity = ReadPatchIdentity(r.Bytes, r.Bytes.Length, r.Title);
             if (identity.Application != app || identity.Version == 0 || updates.ContainsKey(identity.Version))
                 throw new PackageDamaged("unrelated or duplicate program inventory patch version");
-            updates.Add(identity.Version, ProgramEntries(r.Bytes, app, names, isBase: false));
+            updates.Add(identity.Version, ProgramEntries(r.Bytes, app, patchNames, isBase: false));
         }
         return (app, basePrograms, updates);
     }
 
     static int PrintProgramInventory(List<(ulong Title, byte[] Bytes)> records, Dictionary<Nca, string> names) {
-        var inventory = ReadProgramInventory(records, names);
+        return WriteProgramInventory(ReadProgramInventory(records, names));
+    }
+
+    static int PrintSeparateProgramInventory(List<(ulong Title, byte[] Bytes)> records, Dictionary<Nca, string> names,
+        List<(ulong Title, byte[] Bytes)> externalRecords, Dictionary<Nca, string> externalNames) {
+        return WriteProgramInventory(ReadProgramInventory(records, names, externalRecords, externalNames));
+    }
+
+    static int WriteProgramInventory((ulong Application, ProgramSet Base, SortedDictionary<uint, ProgramSet> Updates) inventory) {
         ulong app = inventory.Application;
         var basePrograms = inventory.Base.Programs;
         var updates = inventory.Updates;
@@ -584,7 +608,18 @@ static class P {
     // a missing base is not evidence that all its sections are standalone.
     static (Nca Base, Nca Update, Nca Control) SelectProgram(
         List<(ulong Title, byte[] Bytes)> records, Dictionary<Nca, string> names, ulong program, uint version) {
-        var inventory = ReadProgramInventory(records, names);
+        return SelectInventoryProgram(ReadProgramInventory(records, names), program, version);
+    }
+
+    static (Nca Base, Nca Update, Nca Control) SelectSeparateProgram(
+        List<(ulong Title, byte[] Bytes)> records, Dictionary<Nca, string> names,
+        List<(ulong Title, byte[] Bytes)> externalRecords, Dictionary<Nca, string> externalNames,
+        ulong program, uint version) {
+        return SelectInventoryProgram(ReadProgramInventory(records, names, externalRecords, externalNames), program, version);
+    }
+
+    static (Nca Base, Nca Update, Nca Control) SelectInventoryProgram(
+        (ulong Application, ProgramSet Base, SortedDictionary<uint, ProgramSet> Updates) inventory, ulong program, uint version) {
         if (program < inventory.Application || program - inventory.Application > 255)
             throw new PackageDamaged("selected program does not belong to the application");
         int index = (int)(program - inventory.Application);
@@ -607,13 +642,11 @@ static class P {
         return (baseNca, updateNca, control);
     }
 
-    static int Merged(KeySet ks, string path, string outDir, string cmpDir, bool manifest, string verifyRomfs, uint? version, bool programInventory = false, ulong? selectedProgram = null) {
-        var names = new Dictionary<Nca, string>();
-        var ncas = OpenNamedNsp(ks, path, names, headerOnlyNcz: outDir == null);
+    static List<(ulong Title, byte[] Bytes)> ReadNamedMetadata(KeySet ks, string path, Dictionary<Nca, string> names, bool headerOnly) {
+        var ncas = OpenNamedNsp(ks, path, names, headerOnlyNcz: headerOnly);
         var metaNcas = ncas.Where(n => n.Header.ContentType == NcaContentType.Meta).ToList();
         RequireKeys(new[] { MissingKey(ks, metaNcas, path) });
-        var metas = new List<Cnmt>();
-        var rawMetas = new List<(ulong Title, byte[] Bytes)>();
+        var records = new List<(ulong Title, byte[] Bytes)>();
         foreach (var nca in metaNcas) {
             var fs = nca.OpenFileSystem(NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid);
             foreach (DirectoryEntryEx de in fs.EnumerateEntries("*", SearchOptions.RecurseSubdirectories)) {
@@ -621,19 +654,44 @@ static class P {
                 using var f = new UniqueRef<IFile>();
                 fs.OpenFile(ref f.Ref, de.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
                 f.Get.GetSize(out long n).ThrowIfFailure();
-                if (n < 0x20 || n > (16 << 20)) { Console.Error.WriteLine("[RED] invalid CNMT size"); return 4; }
+                if (n < 0x20 || n > (16 << 20)) throw new PackageDamaged("invalid CNMT size");
                 byte[] v = new byte[n]; f.Get.Read(out long read, 0, v, ReadOption.None).ThrowIfFailure();
-                if (read != n) { Console.Error.WriteLine("[RED] incomplete CNMT"); return 4; }
-                if (programInventory || selectedProgram.HasValue) {
-                    rawMetas.Add((nca.Header.TitleId, v));
-                    continue;
-                }
-                var meta = new Cnmt(new MemoryStream(v));
-                if (meta.TitleId != nca.Header.TitleId) { Console.Error.WriteLine("[RED] CNMT title does not match its NCA"); return 4; }
-                metas.Add(meta);
-                Console.WriteLine($"content meta {meta.TitleId:x16} type {meta.Type} version {meta.TitleVersion.Version}");
+                if (read != n) throw new PackageDamaged("incomplete CNMT");
+                records.Add((nca.Header.TitleId, v));
             }
         }
+        return records;
+    }
+
+    static int SeparatePrograms(KeySet ks, string basePath, string updatePath, string outDir, string cmpDir,
+        bool manifest, string verifyRomfs, uint? version, ulong? program) {
+        var baseNames = new Dictionary<Nca, string>();
+        var baseRecords = ReadNamedMetadata(ks, basePath, baseNames, outDir == null);
+        if (updatePath == "-") {
+            if (baseRecords.Any(r => r.Bytes[0xC] == 0x81))
+                throw new PackageDamaged("base contains embedded patch metadata; use merged program selection");
+            if (outDir == null) return PrintProgramInventory(baseRecords, baseNames);
+        }
+        var updateNames = new Dictionary<Nca, string>();
+        var updateRecords = updatePath == "-" ? null : ReadNamedMetadata(ks, updatePath, updateNames, outDir == null);
+        if (outDir == null) return PrintSeparateProgramInventory(baseRecords, baseNames, updateRecords, updateNames);
+        if (!program.HasValue || !version.HasValue)
+            throw new PackageDamaged("program extraction requires explicit program and version");
+        var selection = SelectSeparateProgram(baseRecords, baseNames, updateRecords, updateNames, program.Value, version.Value);
+        var neededBase = new List<Nca> { selection.Base };
+        var neededUpdate = new List<Nca>();
+        if (selection.Update != null) neededUpdate.Add(selection.Update);
+        if (selection.Control != null)
+            (baseNames.ContainsKey(selection.Control) ? neededBase : neededUpdate).Add(selection.Control);
+        RequireKeys(new[] { MissingKey(ks, neededBase, basePath),
+                            neededUpdate.Count == 0 ? null : MissingKey(ks, neededUpdate, updatePath) });
+        Console.WriteLine($"selected program {program.Value:X16} content version v{version.Value}");
+        return ExtractTitles(selection.Base, selection.Update, selection.Control, outDir, cmpDir, manifest, verifyRomfs);
+    }
+
+    static int Merged(KeySet ks, string path, string outDir, string cmpDir, bool manifest, string verifyRomfs, uint? version, bool programInventory = false, ulong? selectedProgram = null) {
+        var names = new Dictionary<Nca, string>();
+        var rawMetas = ReadNamedMetadata(ks, path, names, outDir == null);
         if (programInventory) return PrintProgramInventory(rawMetas, names);
         if (selectedProgram.HasValue) {
             if (!version.HasValue || outDir == null)
@@ -645,6 +703,13 @@ static class P {
             RequireKeys(new[] { MissingKey(ks, needed, path) });
             Console.WriteLine($"selected program {selectedProgram.Value:X16} content version v{version.Value}");
             return ExtractTitles(selection.Base, selection.Update, selection.Control, outDir, cmpDir, manifest, verifyRomfs);
+        }
+        var metas = new List<Cnmt>();
+        foreach (var r in rawMetas) {
+            var meta = new Cnmt(new MemoryStream(r.Bytes));
+            if (meta.TitleId != r.Title) { Console.Error.WriteLine("[RED] CNMT title does not match its NCA"); return 4; }
+            metas.Add(meta);
+            Console.WriteLine($"content meta {meta.TitleId:x16} type {meta.Type} version {meta.TitleVersion.Version}");
         }
         var apps = metas.Where(m => m.Type == ContentMetaType.Application).ToArray();
         if (apps.Length != 1) { Console.Error.WriteLine("[RED] merged dump must hold exactly one application content meta"); return 4; }

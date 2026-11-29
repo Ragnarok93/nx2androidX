@@ -195,6 +195,35 @@ class ExtractIntegrity(unittest.TestCase):
         self.assertIn('explicit --version', r.stderr)
         self.assertFalse(out.exists())
 
+    def test_separate_program_sources_resolve_only_their_own_content(self):
+        from porter.programs import parse_inventory
+        r, out = self.run_case('program-separate-valid')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        inventory = parse_inventory(r.stdout, 0x010099801C4FA000)
+        self.assertEqual([p.source for p in inventory[131072].values()],
+                         ['patched', 'base-only', 'update-only'])
+        self.assertFalse(out.exists())
+        for mode, expected in (('patched', 'selection 01 04 03'),
+                               ('base-only', 'selection 02 - -')):
+            with self.subTest(mode=mode):
+                r, out = self.run_case('program-separate-' + mode)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(r.stdout.strip(), expected)
+                self.assertFalse(out.exists())
+
+    def test_separate_program_sources_reject_wrong_source_and_ambiguous_metadata(self):
+        for mode in ('missing', 'foreign', 'duplicate', 'combined', 'base-in-update'):
+            with self.subTest(mode=mode):
+                r, out = self.run_case('program-separate-' + mode)
+                self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+                self.assertIn('[RED]', r.stderr)
+                self.assertNotIn('program 0100', r.stdout)
+                self.assertFalse(out.exists())
+        r, out = self.run_case('separate-usage')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('--program-extract', r.stderr)
+        self.assertFalse(out.exists())
+
     def test_card_prefix_and_nsp_header_detection(self):
         for mode in ('card', 'card-prefix', 'card-nsp', 'card-small-nsp'):
             with self.subTest(mode=mode):

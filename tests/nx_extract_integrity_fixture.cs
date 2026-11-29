@@ -219,6 +219,40 @@ static class IntegrityFixture {
             records.Add((app | 0x800UL, patch));
             if (mode == "program-meta-duplicate-version") records.Add((app | 0x800UL, patch));
         }
+        if (mode.StartsWith("program-separate")) {
+            var baseNames = new System.Collections.Generic.Dictionary<Nca, string>();
+            var updateNames = new System.Collections.Generic.Dictionary<Nca, string>();
+            foreach (var e in names) {
+                if (e.Value.StartsWith("01") || e.Value.StartsWith("02") || e.Value.StartsWith("03"))
+                    baseNames.Add(e.Key, e.Value);
+                else updateNames.Add(e.Key, e.Value);
+            }
+            var baseRecords = records.GetRange(0, 1);
+            var updateRecords = records.GetRange(1, records.Count - 1);
+            // Even a correctly named NCA in the wrong source cannot satisfy
+            // the selected patch. A duplicate across sources is not ambiguous.
+            foreach (var e in updateNames)
+                if (e.Value.StartsWith("04")) { baseNames.Add(e.Key, e.Value); break; }
+            if (mode == "program-separate-missing") {
+                Nca remove = null;
+                foreach (var e in updateNames) if (e.Value.StartsWith("04")) remove = e.Key;
+                updateNames.Remove(remove);
+            }
+            if (mode == "program-separate-foreign")
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(updateRecords[0].Bytes.AsSpan(0x20), app + 0x1000);
+            if (mode == "program-separate-duplicate") updateRecords.Add(updateRecords[0]);
+            if (mode == "program-separate-combined") baseRecords.Add(updateRecords[0]);
+            if (mode == "program-separate-base-in-update") updateRecords.Add(baseRecords[0]);
+            if (mode == "program-separate-patched" || mode == "program-separate-base-only") {
+                ulong program = mode == "program-separate-patched" ? app : app + 1;
+                var selection = ((Nca Base, Nca Update, Nca Control))Call("SelectSeparateProgram",
+                    baseRecords, baseNames, updateRecords, updateNames, program, 131072U);
+                string Id(Nca n) => n == null ? "-" : names[n].Substring(0, 2);
+                Console.WriteLine($"selection {Id(selection.Base)} {Id(selection.Update)} {Id(selection.Control)}");
+                return 0;
+            }
+            return (int)Call("PrintSeparateProgramInventory", baseRecords, baseNames, updateRecords, updateNames);
+        }
         if (mode.StartsWith("program-select")) {
             ulong program = mode == "program-select-foreign" ? app + 0x1000 :
                 mode == "program-select-missing" ? app + 7 :
@@ -241,7 +275,9 @@ static class IntegrityFixture {
                 if (mode.StartsWith("copy")) return CopyCase(mode, args[1]);
                 if (mode.StartsWith("nca")) return NcaCase(mode, args[1]);
                 if (mode.StartsWith("patch-id")) return PatchIdentityCase(mode);
-                if (mode.StartsWith("program-meta") || mode.StartsWith("program-select")) return ProgramInventoryCase(mode);
+                if (mode.StartsWith("program-meta") || mode.StartsWith("program-select") || mode.StartsWith("program-separate")) return ProgramInventoryCase(mode);
+                if (mode == "separate-usage")
+                    return (int)Call("Main", (object)new[] { "missing.keys", "--program-extract", "base.nsp", "update.nsp", args[1], "--version", "131072" });
                 if (mode == "program-usage")
                     return (int)Call("Main", (object)new[] { "missing.keys", "--merged", "missing.nsp", args[1], "--program", "010099801C4FA001" });
                 // Exercise the production error boundary with no copyrighted data or real key material.
