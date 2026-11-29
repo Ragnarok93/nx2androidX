@@ -841,6 +841,15 @@ static void zc_next_in(const zcin_t *in, uint64_t a, uint64_t e, uint64_t *lo, u
     for (int i = 0; in && i < in->n; i++) if (in->r[2 * i + 1] > a && in->r[2 * i] < e) { *lo = in->r[2 * i] > a ? in->r[2 * i] : a; *hi = in->r[2 * i + 1] < e ? in->r[2 * i + 1] : e; return; }
 }
 static int zc_anon_fill(void *at, size_t n, size_t off, void *ctx);
+static void copy_back(uint8_t *mem,uint64_t size);
+// Eager placement owns the guest pages and restores writable anonymous
+// mappings; unlike a lazy dirty-tracker swap it must not leave them read-only.
+static void zc_restore_writable(uint8_t *mem,uint64_t n,const zcin_t *in) {
+    for (uint64_t a=(uintptr_t)mem,e=a+n,lo,hi;a<e;a=hi) {
+        zc_next_in(in,a,e,&lo,&hi);
+        if(lo>a)copy_back((uint8_t *)(uintptr_t)a,lo-a);
+    }
+}
 // [at, at+n), off bytes into the pool, copied into its buffer, then the buffer's pages mapped over it (also nvn_dirty_swap's fill), but for the pools inside it (in), whose
 // pages stay their own: the buffer gets their bytes too. map: the buffer's own mapping (a slab's), else a temporary one is made. 0 on success; -5 / -6: the temporary / a
 // fixed mapping failed (the pieces of [at, at+n) mapped before it go back on anonymous pages first, so a failed slice is on no buffer's pages)
@@ -852,7 +861,10 @@ static int zc_fill(void *at, size_t n, size_t off, void *ctx) {
     for (uint64_t a = (uintptr_t)at, e = a + n, lo, hi; a < e; a = hi) {   // [a, lo): the piece up to the next pool inside it, [lo, hi)
         zc_next_in(f->in, a, e, &lo, &hi);
         if (lo > a && mmap((void *)(uintptr_t)a, lo - a, f->prot, MAP_SHARED | MAP_FIXED, f->fd, (off_t)(o + (a - (uintptr_t)at))) != (void *)(uintptr_t)a) {
-            if (a > (uintptr_t)at) zc_anon_fill(at, a - (uintptr_t)at, 0, (void *)f->in);
+            if (a > (uintptr_t)at) {
+                if (f->prot & PROT_WRITE) zc_restore_writable(at,a-(uintptr_t)at,f->in);
+                else zc_anon_fill(at, a - (uintptr_t)at, 0, (void *)f->in);
+            }
             return -6;
         }
     }
@@ -891,7 +903,7 @@ static int zc_anon_fill(void *at, size_t n, size_t off, void *ctx) {
 // (anonymous pages copied onto anonymous pages: no harm)
 static uint64_t zc_unplace(uint8_t *mem, uint64_t n, int lazy, const zcin_t *in) {   // (in: the pools inside it keep their pages, as in zc_fill)
     if (!n) return 0;
-    if (!lazy) { copy_back(mem, n); return 0; }
+    if (!lazy) { zc_restore_writable(mem,n,in); return 0; }
     size_t back = 0; nvn_dirty_swap(mem, n, zc_anon_fill, (void *)in, &back); return back < n ? n : 0;
 }
 // Zero copy: the pages of [mem, mem+size) become an AHardwareBuffer's, imported as a VkBuffer (a slab's slot for a small pool, or a kept buffer of a freed pool of that size).
@@ -1179,6 +1191,35 @@ static void pool_note(int kind, uint64_t bytes, uint64_t ns, uint64_t lock_ns, u
 // game threads' mtl_addr, once a pool was added or removed). Pokémon Scarlet makes and drops pools on three threads at once while a thrown ball flies (its capture assets,
 // ~180 MB read in 1.5 s): the replay thread stood almost still for a second with the GPU idle (simpleperf), in frames of 100-580 ms
 static pthread_mutex_t g_lazy_mu = PTHREAD_MUTEX_INITIALIZER;   // one pool backed at a time (pool_back); mtl_pool_del takes it first, so no entry moves while one is backed
+static int pair_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+// Caller holds the pool table read lock. Only live zero-copy children own
+// mappings which the outer placement must exclude. Sort/merge after unlock.
+static int pool_collect_inner_locked(const vkpool_t *p,uint64_t **out,int *count) {
+    uint64_t *r=NULL;int n=0,cap=0;
+    *out=NULL;*count=0;
+    for(int j=0;j<g_npool;j++)if(pool_within(&g_pool[j],p)) {
+        if(n==cap) {
+            cap=cap?2*cap:8;
+            uint64_t *next=realloc(r,(size_t)cap*2*sizeof *r);
+            if(!next){free(r);return -1;}
+            r=next;
+        }
+        r[2*n]=g_pool[j].lo>p->lo?g_pool[j].lo:p->lo;
+        r[2*n+1]=g_pool[j].hi<p->hi?g_pool[j].hi:p->hi;
+        ++n;
+    }
+    *out=r;*count=n;return 0;
+}
+static int pool_merge_inner_ranges(uint64_t *r,int n) {
+    if(n<2)return n;
+    qsort(r,(size_t)n,2*sizeof *r,pair_cmp);
+    int k=0;
+    for(int i=1;i<n;i++) {
+        if(r[2*i]<=r[2*k+1]) {if(r[2*i+1]>r[2*k+1])r[2*k+1]=r[2*i+1];}
+        else {++k;r[2*k]=r[2*i];r[2*k+1]=r[2*i+1];}
+    }
+    return k+1;
+}
 static void pool_add_one(const void *mem, uint64_t size, uint64_t base, uint64_t end, int lazy) {
     uint64_t t0 = pool_ns();
     vkpool_t q, *p = &q; memset(p, 0, sizeof *p);
@@ -1200,9 +1241,15 @@ static void pool_add_one(const void *mem, uint64_t size, uint64_t base, uint64_t
     pthread_mutex_lock(&g_nest_mu);
     pthread_rwlock_rdlock(&g_pool_mu);
     for (int j = 0; j < g_npool && !inner; j++) inner = g_pool[j].zero_copy && g_pool[j].base != base && g_pool[j].lo < p->hi && g_pool[j].hi > p->lo;
+    uint64_t *inr=NULL;int inn=0;
+    int collect_rc=inner && p->has_inner ? pool_collect_inner_locked(p,&inr,&inn) : 0;
     pthread_rwlock_unlock(&g_pool_mu);
     if (!inner) pthread_mutex_unlock(&g_nest_mu);
-    int zc = ((uintptr_t)mem & 0xfff) || (size & 0xfff) ? -3 : zc_off() ? -4 : zc_over(end - base) ? -5 : lazy ? (p->lazy = 1, 0) : pool_zero_copy(p, (uint8_t *)mem, size, 0, NULL);
+    zcin_t in={inr,pool_merge_inner_ranges(inr,inn)};
+    // A failed exclusion-list allocation cannot authorize remapping children.
+    // Use the existing copied-pool fallback without changing guest mappings.
+    int zc = ((uintptr_t)mem & 0xfff) || (size & 0xfff) ? -3 : zc_off() ? -4 : zc_over(end - base) ? -5 : lazy ? (p->lazy = 1, 0) : collect_rc ? -7 : pool_zero_copy(p, (uint8_t *)mem, size, 0, &in);
+    free(inr);
     if (zc) {
         static int said; if (!said++) VKLOG("[RED] memory pool %p +%#llx could not be zero-copy (%d): a GPU copy is refreshed before each submission (slow)", mem, (unsigned long long)size, zc);
         const char *e = getenv("DM_VK_POOL_CACHED"); int cached = e && atoi(e);
@@ -1234,7 +1281,6 @@ static void pool_add_one(const void *mem, uint64_t size, uint64_t base, uint64_t
 // or skipped ([RED] lines). A pool the host wrote into in the last second (nvn_dirty_swap's 2: a file read may still be writing into it) is tried again a second later
 // without counting as a failed try. → 0: backed; 1: the entry holds another pool now (look again); -1: no buffer
 enum { LAZY_TRIES = 8 };
-static int pair_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
 static int pool_back(vkpool_t *p, uint64_t serial) {
     uint64_t t0 = pool_ns(), lo = 0, size = 0; int rc, said = 0, gave_up = 0;
     pthread_mutex_lock(&g_lazy_mu);
@@ -1246,17 +1292,10 @@ static int pool_back(vkpool_t *p, uint64_t serial) {
     lo = p->lo; size = p->hi - p->lo;
     // the pools inside it keep their own pages, as in vk_pool_remap_ro (see "Pools inside pools"): none of them is lazy (pool_add_one), and with g_lazy_mu held none is made
     // or dropped over this pool meanwhile. Kirby and the Forgotten Land makes small pools over files loaded into its 1.4 GB heap pool (#192, #239)
-    uint64_t *inr = NULL; int inn = 0, incap = 0;
-    if (st == 1) for (int j = 0; j < g_npool; j++) if (pool_within(&g_pool[j], p)) {
-        if (inn == incap) { uint64_t *r = realloc(inr, (size_t)(incap = incap ? 2 * incap : 8) * 2 * sizeof *r); if (!r) { st = 2; break; } inr = r; }
-        inr[2 * inn] = g_pool[j].lo > lo ? g_pool[j].lo : lo; inr[2 * inn + 1] = g_pool[j].hi < p->hi ? g_pool[j].hi : p->hi; inn++;
-    }
+    uint64_t *inr = NULL; int inn = 0;
+    if (st == 1 && pool_collect_inner_locked(p,&inr,&inn)) st=2;
     pthread_rwlock_unlock(&g_pool_mu);
-    if (inn > 1) {   // by address, and the ones that touch or overlap joined
-        qsort(inr, (size_t)inn, 2 * sizeof *inr, pair_cmp); int k = 0;
-        for (int i = 1; i < inn; i++) if (inr[2 * i] <= inr[2 * k + 1]) { if (inr[2 * i + 1] > inr[2 * k + 1]) inr[2 * k + 1] = inr[2 * i + 1]; } else { k++; inr[2 * k] = inr[2 * i]; inr[2 * k + 1] = inr[2 * i + 1]; }
-        inn = k + 1;
-    }
+    inn=pool_merge_inner_ranges(inr,inn);
     if (st == 1) {
         vkpool_t q; memset(&q, 0, sizeof q); zcin_t in = {inr, inn};
         rc = pool_zero_copy(&q, (uint8_t *)(uintptr_t)lo, size, 1, &in);
