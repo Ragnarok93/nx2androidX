@@ -71,6 +71,22 @@ static class IntegrityFixture {
         if (magic == "HFS0") w.Write(new byte[0x28]);
         w.Write(names); w.Write(data); return stream.ToArray();
     }
+    static int NczCase(string mode, string output) {
+        string input = Path.Combine(Path.GetDirectoryName(output), mode + ".nsz");
+        byte[] nca = new byte[mode == "ncz-short" ? 0x3000 : 0x4010];
+        System.Text.Encoding.ASCII.GetBytes("NCA3").CopyTo(nca, 0x200);
+        if (mode == "ncz-meta") nca[0x205] = (byte)NcaContentType.Meta;
+        byte[] bytes = Container("PFS0", "fixture.ncz", nca);
+        File.WriteAllBytes(input, bytes);
+        // The ordinary path must never admit an NCZ header as real game data.
+        var ordinary = (System.Collections.Generic.List<Nca>)Call("OpenNsp", new KeySet(), input);
+        if (ordinary.Count != 0) return 92;
+        var names = new System.Collections.Generic.Dictionary<Nca, string>();
+        var ncas = (System.Collections.Generic.List<Nca>)Call("OpenNamedNsp", new KeySet(), input, names, true);
+        if (ncas.Count != 1 || names[ncas[0]] != "fixture.ncz") return 93;
+        ncas[0].BaseStorage.GetSize(out long size).ThrowIfFailure();
+        return size == 0x4000 && File.ReadAllBytes(input).AsSpan().SequenceEqual(bytes) ? 0 : 94;
+    }
     static int PfsCase(string mode, string output) {
         string input = Path.Combine(Path.GetDirectoryName(output), mode + ".nsp");
         byte[] nca = new byte[0x1400]; System.Text.Encoding.ASCII.GetBytes("NCA3").CopyTo(nca, 0x200);
@@ -147,6 +163,7 @@ static class IntegrityFixture {
                 if (mode == "invalid-data") throw new InvalidDataException("unrelated parser sentinel");
                 if (mode.StartsWith("card")) return CardCase(mode, args[1]);
                 if (mode.StartsWith("pfs-")) return PfsCase(mode, args[1]);
+                if (mode.StartsWith("ncz-")) return NczCase(mode, args[1]);
                 if (mode == "io") throw new IOException("file access sentinel");
                 if (mode == "other-result") throw new LibHac.Common.HorizonResultException(new Result(2, 1));
                 if (mode == "other-module") throw new LibHac.Common.HorizonResultException(new Result(3, 4604));

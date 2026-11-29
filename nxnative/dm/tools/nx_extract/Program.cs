@@ -346,7 +346,7 @@ static class P {
 
     // Open an NSP (PFS0) or the secure partition of an XCI, import the common tickets, list all NCAs
     static List<Nca> OpenNsp(KeySet ks, string path) => OpenNamedNsp(ks, path, null);
-    static List<Nca> OpenNamedNsp(KeySet ks, string path, Dictionary<Nca, string> names) {
+    static List<Nca> OpenNamedNsp(KeySet ks, string path, Dictionary<Nca, string> names, bool headerOnlyNcz = false) {
         IFileSystem pfs; var st0 = new LocalStorage(path, FileAccess.Read);
         st0.GetSize(out long size).ThrowIfFailure(); long card = -1;
         if (size < 4) throw new PackageDamaged($"{Path.GetFileName(path)}: truncated package header");
@@ -385,6 +385,19 @@ static class P {
                 Nca nca;
                 try { nca = new Nca(ks, st); }
                 catch (InvalidDataException x) { throw new NcaOpenException(path, e.Name, x); }
+                ncas.Add(nca);
+                if (names != null) names.Add(nca, e.Name);
+            } else if (headerOnlyNcz && e.Name.EndsWith(".ncz", StringComparison.OrdinalIgnoreCase)) {
+                // NCZ keeps the original 0x4000-byte NCA header region.
+                // Only inventory may consume this view, never extraction.
+                st.GetSize(out long compressedSize).ThrowIfFailure();
+                if (compressedSize < 0x4000)
+                    throw new PackageDamaged($"{Path.GetFileName(path)}: truncated NCZ header in {e.Name}");
+                Nca nca;
+                try { nca = new Nca(ks, st.Slice(0, 0x4000)); }
+                catch (InvalidDataException x) { throw new NcaOpenException(path, e.Name, x); }
+                if (nca.Header.ContentType == NcaContentType.Meta)
+                    throw new PackageDamaged($"{Path.GetFileName(path)}: compressed metadata {e.Name}; inventory requires an uncompressed CNMT NCA");
                 ncas.Add(nca);
                 if (names != null) names.Add(nca, e.Name);
             }
@@ -447,7 +460,7 @@ static class P {
 
     static int Merged(KeySet ks, string path, string outDir, string cmpDir, bool manifest, string verifyRomfs, uint? version) {
         var names = new Dictionary<Nca, string>();
-        var ncas = OpenNamedNsp(ks, path, names);
+        var ncas = OpenNamedNsp(ks, path, names, headerOnlyNcz: outDir == null);
         var metaNcas = ncas.Where(n => n.Header.ContentType == NcaContentType.Meta).ToList();
         RequireKeys(new[] { MissingKey(ks, metaNcas, path) });
         var metas = new List<Cnmt>();

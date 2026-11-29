@@ -579,9 +579,9 @@ class Port:
         if not re.fullmatch(r'[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+', self.package): raise BuildError(f'not a package name: {self.package}')
         say(f'game profile: {g.id} {g.get("name", "")} (Android: {ap.status}' + (f', tested on {ap.tested}' if ap.tested else '') + ')')
         builds, need = g.builds(), g.words('shader_versions')
-        # For an uncompressed merged dump, CNMT is the version authority.
-        # Do not unpack a multi-gigabyte compressed dump merely for discovery.
-        if self.fam.get('merged') and not self.provisional and not dumps.compressed(self.fam['base']):
+        # CNMT is the version authority. Standard NSZ/XCZ retain meta NCAs
+        # and program header regions; inventory does not decompress payloads.
+        if self.fam.get('merged') and not self.provisional:
             self.inspect_merged_versions()
         have = nsp.nsp_versions(self.fam, builds)
         self.derived, self.derived_mem, self.lost = '', '', []

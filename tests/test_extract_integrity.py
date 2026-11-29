@@ -134,6 +134,16 @@ class ExtractIntegrity(unittest.TestCase):
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn('2002-4644', r.stderr)   # an invalid PFS0, never an out-of-range optional card-header read
 
+    def test_ncz_header_is_admitted_only_for_inventory(self):
+        r, _ = self.run_case('ncz-header')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for mode, reason in (('ncz-short', 'truncated NCZ header'), ('ncz-meta', 'compressed metadata')):
+            with self.subTest(mode=mode):
+                r, out = self.run_case(mode)
+                self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+                self.assertIn(reason, r.stderr)
+                self.assertFalse(out.exists())
+
     def test_pfs0_missing_name_terminator_preserves_source_and_payload(self):
         for mode in ('pfs-normal', 'pfs-no-nul'):
             with self.subTest(mode=mode):
