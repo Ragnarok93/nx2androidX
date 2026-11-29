@@ -17,6 +17,9 @@ object Native {
     /** 能力位：宿主能接第二个窗口（游戏到外接屏上，手机当手柄） */
     const val FRONT_CAPS_EXTERNAL = 4
 
+    // Optional receive-side contract; only a verified collection coordinator
+    // may call this before start, after the preceding process has exited.
+    @JvmStatic external fun collectionPrepare(applicationId: Long, programId: Long, previousIndex: Int, parameter: ByteArray): Boolean
     @JvmStatic external fun start(pack: String, internal: String, titleId: String?, dpi: Int, env: Array<String>, ctx: Context): Boolean
     @JvmStatic external fun setSurface(surface: Surface?)
 

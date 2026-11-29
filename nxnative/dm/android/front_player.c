@@ -31,6 +31,7 @@
 #include "pad_map.h"
 #include "saves_android.h"
 #include "jni_android.h"
+#include "collection_launch.h"
 #include <math.h>
 #include <time.h>
 #include <android/configuration.h>
@@ -726,6 +727,7 @@ static void env_file(const char *path) {   // KEY=VALUE per line (# comments): s
 static int g_host_up;   // the host is running (the setup is over)
 static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char *internal) {
     if (g_host_up) return;
+    dm_collection_freeze(); // no launch context can change after host setup begins
     crash_install();   // the signal handlers: the Android host has no main.c to install them, so a crash here used to kill the game silently
     char p[700], q[720];
     snprintf(p, sizeof p, "%s/log.txt", g_root); char prev[720]; snprintf(prev, sizeof prev, "%s/log.prev.txt", g_root); rename(p, prev);

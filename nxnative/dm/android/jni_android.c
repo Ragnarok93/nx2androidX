@@ -7,6 +7,7 @@
 // (front_player.c dm_front_root, overlay_theme.c's file fallback).
 #include "dm.h"
 #include "jni_android.h"
+#include "collection_launch.h"
 #include "dm_framegen.h"
 #include <android/input.h>
 
@@ -23,6 +24,25 @@ int32_t dm_aaudio_get_device(void);       // audiotoolbox_aaudio.c: the output d
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <string.h>
+
+// Optional collection receiving boundary. The Android coordinator must verify
+// its roster and previous process exit before invoking this, prior to start().
+JNIEXPORT jboolean JNICALL
+Java_com_nx_android_game_Native_collectionPrepare(JNIEnv *E, jclass c, jlong application, jlong program, jint previous, jbyteArray parameter) {
+    (void)c;
+    if (application <= 0 || program <= 0) return JNI_FALSE;
+    jsize n = parameter ? (*E)->GetArrayLength(E, parameter) : 0;
+    if (n < 0 || n > DM_COLLECTION_PARAM_MAX) return JNI_FALSE;
+    unsigned char bytes[DM_COLLECTION_PARAM_MAX];
+    if (n) {
+        (*E)->GetByteArrayRegion(E, parameter, 0, n, (jbyte *)bytes);
+        if ((*E)->ExceptionCheck(E)) return JNI_FALSE;
+    }
+    int ok = dm_collection_prepare((uint64_t)application, (uint64_t)program,
+                                   DM_GAME_PROGRAM_ID, previous, n ? bytes : NULL, (size_t)n);
+    memset(bytes, 0, (size_t)n);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
 
 JNIEXPORT jboolean JNICALL
 Java_com_nx_android_game_Native_start(JNIEnv *E, jclass c, jstring pack, jstring internal, jstring title_id, jint dpi, jobjectArray env, jobject ctx) {
