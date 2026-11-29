@@ -148,9 +148,19 @@ class Ue3CompactRecordTests(unittest.TestCase):
         self.assertEqual(split.ue3_shaders(bytes(bad_len), 'bad_len.xxx'), [])
 
     def test_stored_control_section_gates_compact_scan(self):
-        code, ctl = shader(1)
-        mixed = record(code, ctl) + compact_record(self.vs_a, self.c1_small, self.vs_b)
+        stored = record(1)
+        code, ctl = bytes(stored[12:12+0x100]), bytes(stored[12+0x100:])
+        mixed = stored + compact_record(self.vs_a, self.c1_small, self.vs_b)
         got = split.ue3_shaders(mixed, 'mixed.bin')
         self.assertEqual([(st, c, k) for _, st, c, k in got], [('ps', ctl, code)])
 
 
+    def test_disk_backed_compact_cache(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(split, 'SPILL_DIR', ''):
+            p = Path(d) / 'CombinedShaderCache-Switch.xxx'
+            p.write_bytes(package(compact_record(self.ps, self.c1_small), zlib.compress, False)[0])
+            rel, keys, pairs, _ = split.scan_file((str(p), p.name))
+            self.assertEqual(rel, p.name)
+            self.assertEqual(len(keys), 1)
+            self.assertEqual(next(iter(keys.values()))[1], 'ps')
+            self.assertEqual(pairs, set())
