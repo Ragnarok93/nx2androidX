@@ -445,3 +445,9 @@ Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd
 Previously an unregistered merged title was surveyed before metadata inventory; survey() could read the newest embedded update but return invented v1 (or a filename tag unrelated to the actual extraction). Read strict CNMT inventory before the experimental profile path, select an actual embedded version, pass the exact version to --merged --version in the manifest survey and register that version. Cached provisional profiles with a different package version are refused with a regeneration instruction (never silently delete edited profiles). Correct the cached survey path to the private work root used by survey(). For mixed merged and separate updates, require an explicit embedded selection rather than guessing which base/patch combination to survey; ordinary non-merged selection unchanged. Added a focused version-selection fixture; full CI and actual provisional merged game testing pending. Local checkout/.NET unavailable; no observed full red-green cycle.
 
 M1g follow-up: keep the actual selected embedded source in provisional extraction even if a same-version sibling update is present. Added a source-precedence assertion. Registered version-selection behavior unchanged. CI pending.
+
+### M6a — donor profile batch 18
+
+Imported the complete Axiom Verge (0100052004384000), Bridge Constructor Portal (010016E004796000), and FIFA 23 Legacy Edition (01001C8016B4E000) profile directories from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1. Verified each imported blob against the donor tree. No Android registration or device validation. Bridge Constructor Portal is a candidate for eventual license-only DLC testing. There are 92 unique donor-only IDs remaining.
+
+Baseline Android run 46242200368 passed both Vulkan jobs and failed in the APK test step. The 11 merged-dump tests passed locally. The APK job failure still needs diagnosis.
