@@ -48,6 +48,7 @@ static struct {
     int flow_pressure, explicit_target;
     unsigned replay_flags;
     uint64_t ticket, attempted_ticket, retry_after, rcas_retry_after, measured_ticket;
+    uint64_t coordination_deferred_ticket;
     uint64_t report_alloc_wait_ns, report_slot_wait_ns;
     unsigned report_alloc_attempts, report_allocations, report_alloc_waits;
     uint64_t query_ticket[SP_SLOTS];
@@ -124,6 +125,7 @@ static void spatial_drop_images(void) {
     for (unsigned i = 0; i < SP_SLOTS; i++) spatial_release_source(i);
     for (int i = 0; i < SP_IMAGE_COUNT; i++) spatial_image_drop(&g_spatial.image[i]);
     g_spatial.ticket = g_spatial.attempted_ticket = g_spatial.retry_after = g_spatial.rcas_retry_after = 0;
+    g_spatial.coordination_deferred_ticket = 0;
     memset(g_spatial.query_ticket, 0, sizeof g_spatial.query_ticket);
     memset(g_spatial.completion_ticket, 0, sizeof g_spatial.completion_ticket);
     g_spatial.measured_ticket = 0;
@@ -670,6 +672,7 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
     // Intra-call fallback still retries through the existing backend labels.
     if (ticket <= g_spatial.attempted_ticket) return NULL;
     g_spatial.attempted_ticket = ticket;
+    g_spatial.coordination_deferred_ticket = 0;
     if (!g_spatial.resolve_extent.width) (void)spatial_drop_retired_resolve();
     g_spatial.report_alloc_attempts = g_spatial.report_allocations = g_spatial.report_alloc_waits = 0;
     g_spatial.report_alloc_wait_ns = g_spatial.report_slot_wait_ns = 0;
@@ -1153,6 +1156,14 @@ select_backend:;
     g_spatial.query_epoch[slot] = 0;
 #if SP_TEMPORAL
     if (flow) g_spatial.query_epoch[slot] = g_flow.policy.generation;
+#endif
+    // Publish a coordination-only deferral only after the fallback has
+    // actually submitted, using already-resident images. Allocation/wait
+    // activity or missing requested sharpening remains a conservative veto.
+#if SP_TEMPORAL
+    if (!recovery_allows && mode==SP_SGSR1 && !g_spatial.report_alloc_attempts &&
+        !g_spatial.report_alloc_waits && (!sharpness || rcas))
+        g_spatial.coordination_deferred_ticket = ticket;
 #endif
     spatial_report(requested, mode, reason, ticket);
     return output;

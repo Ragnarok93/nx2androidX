@@ -221,6 +221,7 @@ static void swap_destroy(void) {
     dm_recon_source_invalidate(&g_recon_source);
     vk_guest_flow_surface_reset();
     g_spatial.ticket = 0; // a redraw must not reuse pre-rebuild output geometry
+    g_spatial.coordination_deferred_ticket = 0;
     present_time_reset();
     present_cost_reset(); // old swapchain batches cannot describe new geometry
     if (g_swap) {
@@ -1996,7 +1997,13 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     dm_source_budget_begin(&g_source_budget,ticket,fg_workload,cadence.period_us/1000.0,
         reconstructed!=NULL,spatial_active,target.width,target.height);
     int temporal_fallback=dm_spatial_mode()==SP_SGSR2 && spatial_active!=SP_SGSR2 && !(replay_flags&SP_REPLAY_TEMPORAL);
-    dm_fg_prepare_workload(fg_workload,source_ns,source_reset||g_spatial.flow_pressure||temporal_fallback);
+    // A successful, stable GSR1 submission deferred only by recovery
+    // ownership is not evidence of pressure. Do not let it cancel the FG
+    // owner that caused the deferral. All other fallback reasons still veto.
+    int coordination_only=temporal_fallback && spatial_active==SP_SGSR1 &&
+        ticket && reconstructed && fg_source && g_spatial.coordination_deferred_ticket==ticket;
+    dm_fg_prepare_workload(fg_workload,source_ns,source_reset||g_spatial.flow_pressure||
+        (temporal_fallback&&!coordination_only));
     int integrated=(replay_flags&SP_REPLAY_TEMPORAL)!=0;
     int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence);
     vk_quality_recovery_fg_busy(dm_fg_quality_busy());
