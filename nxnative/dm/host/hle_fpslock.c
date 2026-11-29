@@ -4,6 +4,7 @@
 // A port can also bring rows of its own from a FPSLocker config of its main build (DM_FPS_LOCKS, "Imported rows" below)
 #include "hle.h"
 #include "ue_fixed_policy.h"
+#include "ue_pool_policy.h"
 #include <mach/mach.h>
 #include <sys/mman.h>
 
@@ -290,7 +291,49 @@ static void ue_fixed_tick(const module_t *m, int target) {
     if (notices++ < 8) LOG("main: Unreal FixedFrameRate %g -> %d (fixed simulation rate)", cur, target);
 }
 
+// Independent of the FPS selection: a texture pool override must never
+// enable a timing override or require the game to have a known FPS lock.
+static void ue_pool_tick(void) {
+    static int target = -2;
+    static const module_t *m;
+    static unsigned notices;
+    if (target == -2) {
+        target = ue_pool_target(getenv("DM_UE_TEXTURE_POOL"));
+        if (target < 0) {
+            LOG("[RED] DM_UE_TEXTURE_POOL: expected 0..%d MiB; leaving the game's pool", UE_POOL_MAX_MIB);
+            target = 0;
+        }
+        if (!target) return;
+        for (int i = 0; i < g_nmod; i++)
+            if (!strcmp(g_mod[i].name, "main") && ue_cvar_valid(&g_mod[i], g_mod[i].ue_cvar_pool)) m = &g_mod[i];
+        if (!m) {
+            LOG("[RED] Unreal r.Streaming.PoolSize: no validated metadata; recompile required for override");
+            target = 0;
+            return;
+        }
+        LOG("main: Unreal texture pool opt-in floor %d MiB (no automatic raise)", target);
+    }
+    if (target <= 0 || !m) return;
+    uint64_t slot = (uint64_t)(uintptr_t)(m->base + m->ue_cvar_pool + 16), obj, again;
+    int32_t cur[2];
+    if (!rd(slot, &obj, sizeof obj) || !obj || (obj & 3) ||
+        obj > UINT64_MAX - sizeof cur || !rd(obj, cur, sizeof cur)) return;
+    if (!ue_pool_raise(cur[0], target) && !ue_pool_raise(cur[1], target)) return;
+    int32_t *dst = (int32_t *)(uintptr_t)obj;
+    dm_guest_write_prepare(dst, sizeof cur);
+    if (!ue_writable(obj, sizeof cur) || !rd(slot, &again, sizeof again) || again != obj) return;
+    // CAS prevents overwriting a concurrently raised or engine-managed pool.
+    for (int c = 0; c < 2; ++c) {
+        int32_t expected = cur[c];
+        if (ue_pool_raise(expected, target) &&
+            __atomic_compare_exchange_n(dst + c, &expected, (int32_t)target, 0,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED) && notices++ < 8)
+            LOG("main: Unreal texture pool (%s thread) %d -> %d MiB", c ? "render" : "game", cur[c], target);
+    }
+}
+
 void dm_fps_lock_tick(void) {
+    ue_pool_tick();
     static int state = -2, rows[NLOCKS], nrow, nlog[NLOCKS], target; static uint8_t *base; static const char *src; static const module_t *fixed, *automatic;
     if (state == -1) return;
     if (state == -2) {

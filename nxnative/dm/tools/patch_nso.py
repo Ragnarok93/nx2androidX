@@ -107,6 +107,17 @@ if NAME == 'main' and not FS_STATE_OFF and not any(any(k in row[3].lower() for k
     if len(set(UE_CVARS.values())) != len(UE_CVARS):
         print(f'{NAME}: [RED] CVar metadata aliases different registrations; no automatic CVar writes')
         UE_CVARS.clear()
+if NAME == 'main':
+    pool, why = ue_cvar.find(IMG, TEXT_END, RO_OFF, DATA_OFF, 'r.Streaming.PoolSize')
+    if pool is not None and pool % 8 == 0 and DATA_OFF <= pool <= segs[2][1] + segs[2][2] + bss - 24:
+        if pool in UE_CVARS.values():
+            print(f'{NAME}: [RED] pool CVar aliases a timing CVar; refusing automatic CVar writes')
+            UE_CVARS.clear()
+        else:
+            UE_CVARS['UE_CVAR_POOL'] = pool
+            print(f'{NAME}: {why}')
+    elif why.startswith('[RED]') or pool is not None:
+        print(f'{NAME}: [RED] invalid or ambiguous texture pool CVar: {why}')
 if NAME == 'main' and not FS_STATE_OFF:
     UE_FIXED_PTR, UE_FIXED_FIELD, UE_FIXED_FLAG, fixed_why = ue_fixed_rate.metadata(
         IMG, TEXT_END, RO_OFF, DATA_OFF, segs[2][1] + segs[2][2] + bss, cuts)

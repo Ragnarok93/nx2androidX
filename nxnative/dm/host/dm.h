@@ -46,7 +46,7 @@ typedef struct {
     uint8_t *base;             // Start address of the image (including the patch area) in the host address space
     size_t size;
     uint64_t text_end, ro_off, data_off, key_page_off, key_page_size;   // From the rewriter fixups header
-    uint64_t ue_cvar_fps, ue_cvar_rhi, ue_cvar_nvn; // detected TAutoConsoleVariable objects
+    uint64_t ue_cvar_fps, ue_cvar_rhi, ue_cvar_nvn, ue_cvar_pool; // detected TAutoConsoleVariable objects
     uint64_t ue_fixed_ptr, ue_fixed_field, ue_fixed_flag; // GEngine, FixedFrameRate and packed bUseFixedFrameRate
     uint64_t ue_malloc_vt, ue_malloc_slot; // detected allocator address point and name getter slot; 0 = absent
     uint64_t fps_state_off;    // frame step state page (patch_nso.py FRAME_STEP: Tears of the Kingdom 1.4.3 and Breath of the Wild 1.9.0 main); 0 = none
