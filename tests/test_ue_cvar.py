@@ -79,6 +79,16 @@ def find(img, name='t.MaxFPS'): return ue_cvar.find(bytes(img), TEXT, RO, DATA, 
 
 
 class FindTest(unittest.TestCase):
+    def test_project_fps_name_selects_registered_float_variable(self):
+        img = image(lambda a: register_form(a, NAME, OBJ),
+                    lambda a: register_form(a, OTHER, OBJ2))
+        put_name(img, OTHER, 'Project.FrameRateLimit')
+        self.assertEqual(find(img, ue_cvar.fps_name('t.MaxFPS'))[0], OBJ)
+        self.assertEqual(find(img, ue_cvar.fps_name('Project.FrameRateLimit'))[0], OBJ2)
+        for invalid in ('rhi.SyncInterval', 'r.Streaming.PoolSize', ''):
+            with self.assertRaises(ValueError):
+                ue_cvar.fps_name(invalid)
+
     def test_constructor_form(self):
         o, why = find(image(lambda a: ctor_form(a, NAME, OBJ, nxt=OTHER)))
         self.assertEqual(o, OBJ, why)

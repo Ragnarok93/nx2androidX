@@ -20,7 +20,9 @@ class RewriteJobs(unittest.TestCase):
         for name in ('patch_nso.py', 'nso_code.py', 'nso_asm.py', 'sdk_patches.py'):
             path = self.repo / 'dm/tools' / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_text('# fixture\n')
         self.out = self.root / 'patched_test'; self.logs = self.root / 'logs'
-        self.profile = types.SimpleNamespace(words=lambda key: self.modules)
+        self.profile_values = {}
+        self.profile = types.SimpleNamespace(words=lambda key: self.modules,
+                                             get=lambda key, default=None: self.profile_values.get(key, default))
         self.children = []; self.active = set(); self.peak = 0; self.failing_module = None
         for patch in (mock.patch.object(nsp, 'PROG'), mock.patch.object(nsp.os, 'cpu_count', return_value=8),
                       mock.patch.object(nsp.subprocess, 'Popen', side_effect=self.launch), mock.patch.object(nsp.time, 'sleep')):
@@ -34,7 +36,7 @@ class RewriteJobs(unittest.TestCase):
         class Child:
             def __init__(self):
                 self.name = name; self.returncode = None; self.polls = 0; self.terminated = False; self.waited = False
-                self.log = kwargs['stdout']
+                self.log = kwargs['stdout']; self.env = kwargs['env']
 
             def poll(self):
                 self.polls += 1
@@ -92,6 +94,21 @@ class RewriteJobs(unittest.TestCase):
         self.assertEqual(len(self.children), 3)
         self.assertEqual(self.out.with_name(self.out.name + '.key').read_bytes(), key)
         self.assert_outputs()
+
+    def test_profile_fps_cvar_changes_fixup_cache_identity(self):
+        self.rewrite('2')
+        key = self.out.with_name(self.out.name + '.key')
+        before = key.read_bytes()
+        self.assertTrue(all(c.env['DM_UE_FPS_CVAR'] == 't.MaxFPS' for c in self.children))
+        self.profile_values['ue_fps_cvar'] = 'Project.FrameRateLimit'
+        self.rewrite('2')
+        self.assertEqual(len(self.children), 6)
+        self.assertTrue(all(c.env['DM_UE_FPS_CVAR'] == 'Project.FrameRateLimit' for c in self.children[3:]))
+        self.assertNotEqual(before, key.read_bytes())
+        self.profile_values['ue_fps_cvar'] = 'rhi.SyncInterval'
+        with self.assertRaisesRegex(nsp.BuildError, 'unsupported Unreal FPS CVar'):
+            self.rewrite('2')
+        self.assertEqual(len(self.children), 6)
 
     def test_failure_stops_running_sibling_and_leaves_queued_module_unstarted(self):
         self.out.mkdir(); (self.out / 'keep').write_bytes(b'previous output')

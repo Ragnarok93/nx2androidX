@@ -97,7 +97,8 @@ registered_obs = list(PATCHES['OBS'].get(BUILD_ID, []))
 UE_FIXED_PTR, UE_FIXED_FIELD, UE_FIXED_FLAG = None, None, None
 UE_CVARS = {}
 if NAME == 'main' and not FS_STATE_OFF and not any(any(k in row[3].lower() for k in ('fixedframerate', 'fixed frame rate', 'battle step', 'frame ratio')) for row in cuts):
-    for name, key in (('t.MaxFPS', 'UE_CVAR_FPS'), ('rhi.SyncInterval', 'UE_CVAR_RHI'), ('nvn.SyncInterval', 'UE_CVAR_NVN')):
+    fps_name = ue_cvar.fps_name(os.environ.get('DM_UE_FPS_CVAR', 't.MaxFPS'))
+    for name, key in ((fps_name, 'UE_CVAR_FPS'), ('rhi.SyncInterval', 'UE_CVAR_RHI'), ('nvn.SyncInterval', 'UE_CVAR_NVN')):
         obj, why = ue_cvar.find(IMG, TEXT_END, RO_OFF, DATA_OFF, name)
         if obj is not None and obj % 8 == 0 and DATA_OFF <= obj <= segs[2][1] + segs[2][2] + bss - 24:
             UE_CVARS[key] = obj

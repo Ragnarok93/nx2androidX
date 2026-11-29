@@ -326,7 +326,7 @@ void dm_fps_lock_tick(void) {
     if (g_nimp) { imp_tick(base, want == 40 ? 60 : want); return; }
     if (automatic) {
         if (fixed) ue_fixed_tick(fixed, want);
-        ue_cvar_tick(automatic, automatic->ue_cvar_fps, 0, want, "t.MaxFPS");
+        ue_cvar_tick(automatic, automatic->ue_cvar_fps, 0, want, "profile FPS CVar");
         ue_cvar_tick(automatic, automatic->ue_cvar_rhi, 1, want, "rhi.SyncInterval");
         ue_cvar_tick(automatic, automatic->ue_cvar_nvn, 1, want, "nvn.SyncInterval");
         return;

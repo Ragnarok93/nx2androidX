@@ -260,3 +260,7 @@ Local isolated C policy test with immediate-release baseline stub failed the fir
 ### M6b — Monster Sanctuary 2.1.0 (Peanuts Native)
 
 Import all 9 donor source files from c10d5fea0463334ce4016501c7cb69366ce526cc, including shader map and PSO pair evidence. Add experimental Android registration; source profile explicitly records a PC pack, not device validation. Preserve donor aspect-plan rows as evidence, no local implementation of untested Fill patches. Verify Unity extraction, memory sizing, and Vulkan shaders before promotion. 37 Peanuts-only directories remain at this pinned revision.
+
+### M2g — profile-selected Unreal FPS variable
+
+Wire the upstream ue_fps_cvar profile contract into Android rewrite scheduling and fixup detection. Vengeance uses Project.FrameRateLimit, which its settings apply to t.MaxFPS; selecting t.MaxFPS alone was incomplete. Only known float FPS CVar names are accepted. Do not silently use another variable if the chosen registration is absent or ambiguous. Include selected CVar and rewrite target in cache fingerprint to prevent stale fixups; retain existing runtime guard and no unlocked-mode changes. Added synthetic constructor and rewrite reuse/invalid-input fixtures. Full CI pending, no full red-green run observed locally. Direct rewriter invocations without profile context still default to t.MaxFPS. Texture-pool CVar remains unconnected.

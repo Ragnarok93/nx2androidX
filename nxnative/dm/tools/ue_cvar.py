@@ -13,6 +13,15 @@ import re, struct, sys, os
 # The variables the host may write: the engine's frame limit, its present interval (rhi., or nvn. in the Switch RHI of UE 4.18), the texture streaming pool, and a game's own frame-limit
 # variable a profile names with ue_fps_cvar (SHIN MEGAMI TENSEI V: Vengeance's Project.FrameRateLimit, which its settings apply to t.MaxFPS). A name a profile names must be listed here
 NAMES = ('t.MaxFPS', 'rhi.SyncInterval', 'nvn.SyncInterval', 'r.Streaming.PoolSize', 'Project.FrameRateLimit')
+# Only these names are known to have a float frame-rate value. Interval and
+# texture-pool CVars use different units and are not interchangeable.
+FPS_NAMES = ('t.MaxFPS', 'Project.FrameRateLimit')
+
+def fps_name(value):
+    if value not in FPS_NAMES:
+        raise ValueError(f'unsupported Unreal FPS CVar {value!r}; expected one of {FPS_NAMES}')
+    return value
+
 RET = 0xD65F03C0
 
 def adrp_page(w, pc):

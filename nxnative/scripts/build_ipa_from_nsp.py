@@ -1076,6 +1076,12 @@ def rewrite(py, repo, exe_dir, out, env, logs, g):
     and the patch files of their builds), its switch and capstone are as at the last successful rewrite (Monster Hunter Rise's main alone takes 5.5 min)"""
     import capstone
     cores = rewrite_workers(env)   # reject invalid concurrency before touching reusable rewrite outputs
+    # The selected profile, not an inherited process variable, chooses the FPS CVar.
+    # This choice changes fixups and must participate in cache identity.
+    fps_name = g.get('ue_fps_cvar', 't.MaxFPS')
+    if fps_name not in ('t.MaxFPS', 'Project.FrameRateLimit'):
+        raise BuildError(f'unsupported Unreal FPS CVar {fps_name!r}')
+    env = dict(env, DM_UE_FPS_CVAR=fps_name)
     mods = g.words('modules')
     PROG.stage('rewrite', step='checking the inputs')
     nro_dir = out.with_name('nro_' + out.name.removeprefix('patched_'))
@@ -1086,7 +1092,7 @@ def rewrite(py, repo, exe_dir, out, env, logs, g):
     kf = out.with_name(out.name + '.key')
     extra = [Path(p) for p in env.get('DM_PATCHES_EXTRA', '').split(os.pathsep) if p]   # cuts from outside the repository (patch_nso.py DM_PATCHES_EXTRA: an Android port's 60 fps code bytes)
     key = fingerprint(('files', [repo / 'dm/tools' / f for f in ('patch_nso.py', 'nso_code.py', 'nso_asm.py', 'ue_malloc.py', 'loader_census.py', 'ue_fixed_rate.py', 'fps_target.py', 'ue_region.py', 'nso_syms.py', 'ue_cvar.py')] + patch_files(repo, exe_dir, mods) + extra + list(src.values()) + ([manifest] if manifest.is_file() else [])), names, capstone.__version__,
-                      {k: env.get(k) for k in ('DM_PATCH_FRONT',)})
+                      {k: env.get(k) for k in ('DM_PATCH_FRONT', 'DM_TARGET', 'DM_UE_FPS_CVAR')})
     if all((out / f'{m}.patched.bin').is_file() for m in names) and reused(kf, key) is not None:
         PROG.end(f'{", ".join(mods)}{f" and {len(nros)} NROs" if nros else ""}, reused (inputs unchanged)'); return
     tmp = out.with_name(out.name + '.partial'); rmtree(tmp); tmp.mkdir(parents=True); logs.mkdir(parents=True, exist_ok=True)
