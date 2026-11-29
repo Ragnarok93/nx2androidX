@@ -214,3 +214,11 @@ Imported three complete standalone profile directories from seedds/nxnative 3ea0
 - 01004200189F4000
 - 0100D440269E8000
 - 01007B600D5BC000
+
+### M6a — donor profile batch 2
+
+Three more byte-identical source profiles from the same pinned seedds/nxnative revision, no Android compatibility claim or existing files replaced. 121 donor-only directories remain.
+
+- 01007E100456C000
+- 0100D800117F4000
+- 010069C00401A000
