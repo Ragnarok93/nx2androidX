@@ -62,3 +62,5 @@ M1.2 checkpoint 21 starts with the Android replay wait clock and finite deadline
 M3.1 checkpoint 22 adds source-ticketed acquire rejection and pacing estimate/rebase observations. M0.2 also reports source-table correlation separately for each log. Acceptance remains IN PROGRESS until correlating replay, presentation and reconstructed/FG stage timing and running the original analyzer replay.
 
 M3.2 checkpoint 23 replaces the unconditional output GPU allowance with bounded matching output samples. Replay and asynchronous dependency allowances still need measured attribution. M3.2 remains IN PROGRESS.
+
+M2.5 checkpoint 24 removes movable pool slot pointers from CPU shader address translation. GPU replay pointer and descriptor ownership still require verification.

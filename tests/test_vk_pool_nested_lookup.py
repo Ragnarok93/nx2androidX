@@ -50,3 +50,49 @@ int main(void){
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
                             str(p), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True, timeout=5)
+
+    def test_cpu_address_uses_snapshot_before_table_slot_moves(self):
+        source = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text()
+        start = source.index('int mtl_addr(')
+        body = source[start:source.index('\n}', start) + 2]
+        harness = r'''
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <stddef.h>
+#include <pthread.h>
+#include <stdint.h>
+
+typedef struct { uint64_t lo; } vkpool_t;
+static vkpool_t slot;
+static pthread_rwlock_t g_pool_mu = PTHREAD_RWLOCK_INITIALIZER;
+static vkpool_t *pool_lookup_locked(uint64_t addr, uint64_t len, int *across) {
+    (void)across;
+    assert(pthread_rwlock_trywrlock(&g_pool_mu) != 0);
+    return addr == 112 && len == 1 ? &slot : NULL;
+}
+static int recycle_on_unlock(pthread_rwlock_t *lock) {
+    int err = pthread_rwlock_unlock(lock);
+    assert(!pthread_rwlock_wrlock(lock));
+    slot.lo = 400;
+    assert(!pthread_rwlock_unlock(lock));
+    return err;
+}
+#define pthread_rwlock_unlock recycle_on_unlock
+''' + body + r'''
+int main(void) {
+    void *address = NULL;
+    uint64_t offset = 0;
+    slot.lo = 100;
+    assert(mtl_addr(112, 0, &address, &offset));
+    assert((uintptr_t)address == 100 && offset == 12 && slot.lo == 400);
+    assert(!mtl_addr(112, 2, NULL, NULL));
+    assert(!mtl_addr(UINT64_MAX, 2, NULL, NULL));
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'case.c'
+            path.write_text(harness)
+            exe = path.with_suffix('')
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            '-pthread', str(path), '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True, timeout=5)
