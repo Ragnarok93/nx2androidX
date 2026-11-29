@@ -42,7 +42,8 @@ typedef enum {
     VK_PACE_INITIAL,
     VK_PACE_GRID,
     VK_PACE_DEADLINE_REBASE,
-    VK_PACE_HORIZON_REBASE
+    VK_PACE_HORIZON_REBASE,
+    VK_PACE_OPTIONAL_REBASE
 } vk_pace_action;
 
 typedef struct {

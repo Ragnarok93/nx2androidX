@@ -1646,7 +1646,15 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         g_spatial.image[SP_RESOLVE].last_use = g_pfence[k];
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &g_done_sem[idx], 1, &g_swap, &idx, NULL};
     vk_pace_decision decision = {0};
-    VkPresentTimeGOOGLE ptm = {++g_pace_id, period >= 0 ? pace_desired(period, remaining_ns, compose_ns, &decision) : 0};
+    // An incomplete generated batch carries its existing cutoff to the real
+    // output. If it has expired by submission, do not reserve another
+    // future display slot. WSI still owns FIFO ordering and GPU readiness.
+    int release_phase = !optional && with_meta && ticket && optional_deadline_ns &&
+        stall_submit >= optional_deadline_ns && period > 0 && period <= 1.0 &&
+        V.has_dtiming && g_swap && g_pace_on && g_refresh_ns && g_pace_anchor;
+    VkPresentTimeGOOGLE ptm = {++g_pace_id, period >= 0 ?
+        pace_desired(release_phase ? 0.0 : period, remaining_ns, compose_ns, &decision) : 0};
+    if (release_phase) decision.action = VK_PACE_OPTIONAL_REBASE;
     VkPresentTimesInfoGOOGLE pti = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, NULL, 1, &ptm};
     if (V.has_dtiming) pi.pNext = &pti;
     uint64_t refresh_ns = g_refresh_ns;
@@ -1668,7 +1676,8 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         vk_pass_dump_user_active())
         VKLOG("[perf] PACE_REBASE source=%llu id=%u kind=%s reason=%s grid_ns=%llu earliest_ns=%llu desired_ns=%llu dependency_ns=%llu refresh_ns=%llu wsi_result=%d compose_ns=%llu compose_measured=%d",
             (unsigned long long)source_ticket, ptm.presentID, with_meta ? "real" : "generated",
-            decision.action == VK_PACE_DEADLINE_REBASE ? "deadline" : "horizon",
+            decision.action == VK_PACE_OPTIONAL_REBASE ? "optional-cutoff" :
+                decision.action == VK_PACE_DEADLINE_REBASE ? "deadline" : "horizon",
             (unsigned long long)decision.grid_ns, (unsigned long long)decision.earliest_ns,
             (unsigned long long)ptm.desiredPresentTime, (unsigned long long)remaining_ns,
             (unsigned long long)refresh_ns, r, (unsigned long long)compose_ns, compose_measured);
@@ -2079,7 +2088,8 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     double real_period = dm_present_recovery_period(period, hold, (unsigned)ng,
         (unsigned)accepted_generated, optional_deadline ? mono_ns() : 0, optional_deadline);
     int accepted_real = present_one(source, source->img, rect, picture, flip_y,
-                                    real_period, ticket, 1, ticket,0, NULL, source_dependency);
+                                    real_period, ticket, 1, ticket,
+                                    accepted_generated < ng ? optional_deadline : 0, NULL, source_dependency);
     // Retired FG cost belongs to its original serial, even if this source
     // changed settings or did not generate. Seed/transition intervals with
     // unmeasured work cannot become optimistic headroom evidence.
