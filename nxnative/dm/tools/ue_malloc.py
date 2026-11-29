@@ -115,7 +115,7 @@ LEGACY_BUILDS = frozenset({
     'f7ec03e4cb9de3bd8319d4e899d2e9cc', '764daf48e0d3500e369c1baffa5159d6',
     '84e182f72ee1da4f477804bd05b54c15', 'b7f965b9d7227db8e29f04e84ea7331b',
 })
-SLOT_COUNTS = {17: 20, 19: 21, 22: 26, 26: 32}
+SLOT_COUNTS = {17: 18, 19: 21, 22: 26, 26: 32}
 OBS_UE_MALLOC_AUTO = 22
 
 def patch_plan(img, text_end, ro_off, data_off, data_end, build_id, cuts, obs):

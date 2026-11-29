@@ -25,7 +25,7 @@
 enum { UE5, UE4_27, UE5_6, UE4_24 };
 static const struct { int nslot, malloc_, try_malloc, realloc_, try_realloc, free_, quantize, get_size, nothing[6]; } k_lay[] = {
     [UE5] = { 26, 6, 7, 8, 9, 10, 11, 12, { 13, 14, 15, 19 } },      // Trim, the TLS cache setup and teardown, DumpAllocatorStats
-    [UE4_24] = { 20, 3, 0, 4, 0, 5, 6, 7, { 8, 9, 10, 14 } }, // no TryMalloc/TryRealloc in this ABI
+    [UE4_24] = { 18, 3, 0, 4, 0, 5, 6, 7, { 8, 9, 10, 14 } }, // no TryMalloc/TryRealloc in this ABI
     [UE4_27] = { 21, 3, 4, 5, 6, 7, 8, 9, { 10, 11, 12, 16 } },
     [UE5_6] = { 32, 6, 7, 8, 9, 10, 13, 14, { 15, 16, 17, 18, 19, 23 } },   // Trim, the four TLS cache calls, DumpAllocatorStats
 };
