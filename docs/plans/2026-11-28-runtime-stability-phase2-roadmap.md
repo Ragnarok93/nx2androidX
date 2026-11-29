@@ -194,7 +194,7 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M4 — Memory pools
 
-### [~] M4.1 — Explain missed reuse and expensive pool destruction
+### [?] M4.1 — Explain missed reuse and expensive pool destruction
 
 - Source: gfx_vk_core.c:memory pool diagnostic, hle_nvn.c:nvnMemoryPoolInitialize/nvnMemoryPoolFinalize.
 - Dependencies: M0.1.
@@ -202,9 +202,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Repeated pools with lazy first-use, kept buffers, slab and dedicated origin.
 - Acceptance: Known pool episodes explain reuse eligibility and critical-thread cost; compare 90/91 report under matched load.
 - Risk: Legacy log lines lack per-pool provenance.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the bounded pool-retention commit (see journal). Focused host passed. Further attribution/retirement and physical comparisons pending.
 
-### [ ] M4.2 — Defer backing retirement after all consumers
+### [?] M4.2 — Defer backing retirement after all consumers
 
 - Source: gfx_vk_core.c, hle_nvn.c, gfx_vk_exec.c, gfx_vk_tex.c.
 - Dependencies: M4.1; M1.2.
@@ -212,7 +212,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Stale handle/address, alias visibility, delayed transfer/compute/present, OOM rollback.
 - Acceptance: No early reuse or blocking bulk deletion in tested critical paths.
 - Risk: Aliased host mappings and dedicated memory.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the bounded pool-retention commit (see journal). Focused host passed. Further attribution/retirement and physical comparisons pending.
 
 ### [ ] M4.3 — Reuse compatible backing within memory limits
 
@@ -234,7 +234,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: GPU-bound, CPU-bound, WSI and compile traces.
 - Acceptance: No fabricated CPU demand from wall minus queue; unknown participants explicit.
 - Risk: Partial participant coverage can understate demand.
-- Phase II SHA is the commit introducing measured ADPF reporting (see journal). Focused host tests passed. Native CI, device tuning and fuller CPU participant coverage pending.
+- Phase II SHA `d31e6d92502aab10ca6e186531bf4d699126e34c`. Focused host tests passed. Native CI, device tuning and fuller CPU participant coverage pending.
 
 ### [?] M5.2 — Join valid ADPF reports across observed async latency
 
@@ -244,11 +244,11 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Delayed/missing samples, target rejection/change, pause/resume.
 - Acceptance: Only source-matched valid structured reports, supported fallback and no added wait.
 - Risk: Old reports must never reach a new hint target/session.
-- Phase II SHA is the commit introducing measured ADPF reporting (see journal). Focused host tests passed. Native CI, device tuning and fuller CPU participant coverage pending.
+- Phase II SHA `d31e6d92502aab10ca6e186531bf4d699126e34c`. Focused host tests passed. Native CI, device tuning and fuller CPU participant coverage pending.
 
 ## M6 — Adaptive Flow Scale
 
-### [ ] M6.1 — Explain downshift and recovery vetoes
+### [~] M6.1 — Explain downshift and recovery vetoes
 
 - Source: dm_framegen.c, lsfg/, gfx_vk_quality_recovery.h.
 - Dependencies: M3.3; M4.1.
@@ -258,7 +258,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Risk: New diagnostics can add per-frame overhead.
 - Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
 
-### [ ] M6.2 — Use transaction-aware warm/cold recovery
+### [~] M6.2 — Use transaction-aware warm/cold recovery
 
 - Source: dm_framegen.c, lsfg/, gfx_vk_quality_recovery.h.
 - Dependencies: M6.1; M7.1 probe rules.

@@ -468,3 +468,34 @@
   limit. Inspect `pool_copy_back`, `pool_back`, `zcf_take/zcf_put`
   and existing slab compatibility to split mapping, blocking locks,
   cache admission, and driver retirement.
+
+## 2026-11-28 18:37 CST — M4.1/M4.2 bounded pool-retention eviction
+
+- Parent `d31e6d92502aab10ca6e186531bf4d699126e34c`. Resulting SHA
+  is this entry's commit. Full host run at the ADPF worktree ran 936
+  tests in 65.939 s, 19 skips and no failures/errors, with scratch JDK
+  and leak detection disabled. Native CI/device gates remain separate.
+- Confirmed the largest historical zero-reuse window occurs after
+  the pressure monitor disabled retention. The current slab limit is
+  256 KiB and the aggregate historical window averages 1.65 MiB per
+  pool. Aggregate bytes cannot establish every pool's eligibility,
+  memory type or alignment. Existing `mtl_pool_del` already sends
+  non-retained Vulkan buffers to the retirement worker; guest
+  copy/remap still happens synchronously to preserve alias visibility.
+- `zcf_put` no longer destroys multiple idle retained buffers to admit
+  one new entry. It selects at most one completed victim large enough
+  to make room, or leaves the new backing to the existing deferred
+  path. Pressure budget publication is serialized with insertion.
+  No budget, compatible reuse class or retirement fence was widened.
+  Added capture-only table/lock and guest remap timing to pool windows.
+- RED `test_vk_pool_reuse_eviction.py` against the existing path aborted
+  on its multiple-victim assertion. GREEN `test_vk_pool*.py` passed 2/2,
+  `test_resolution_pool*.py` passed 2/2, trace analyzer 7/7, whitespace
+  check passed. Cached-pool tests were skipped 3/3 for missing NDK
+  headers. Native CI and physical 8 GB acceptance remain outstanding.
+- M4.3 needs matched per-pool evidence on the full device workload
+  before expanding any class. Next M6.1/M6.2: diagnose recovery vetoes
+  in `dm_fg_shadow_present` and `fg_upward_poll`. A preflight worker
+  that fails to start currently consumes the shared 12-second lease.
+  Keep active-graph limits and cold rollback while making admission
+  transaction-aware. M7 fair recovery remains independent.

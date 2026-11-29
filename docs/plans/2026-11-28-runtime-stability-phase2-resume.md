@@ -64,12 +64,15 @@ while the unified ledger is under validation.
 participant CPU, drops stale participant generations, and joins GPU
 spans within eight source advances. See `test_vk_adpf_source_reports.py`.
 
-**Active M4.1** — split pool destruction into synchronous guest mapping
-and deferred Vulkan work at `gfx_vk_core.c:mtl_pool_del`. Audit the
-reuse-cache budget and slab eligibility. The older zero-reuse sample
-followed a recorded zero budget under OS pressure. Keep that pressure
-gate, measure individual stages, then test compatible allocation reuse
-and retirement. The crash run is a separate workload.
+**M4.1/M4.2 implemented in part** — retained-cache admission has at most
+one idle eviction. Captures split logical finalization timing. Verify
+`test_vk_pool_reuse_eviction.py` and native pool/readback/lifetime cases.
+M4.3 remains open pending evidence for compatible reuse classes.
+
+**Active M6.1/M6.2** — inspect `dm_fg_shadow_present/fg_upward_poll` and
+`gfx_vk_quality_recovery.h`. Begin with a deterministic failed preflight
+launch. Release tentative ownership promptly while preserving pressure,
+two-graph limits and rollback. Keep M7 fair temporal probes visible.
 
 **Validation** — reference Actions 46200328626 jobs succeeded. Artifact
 contents and installed runtime identity unverified. Phase II exact-head CI

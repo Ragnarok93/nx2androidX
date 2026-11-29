@@ -158,6 +158,7 @@ POOL = re.compile(
     rf'memory pools in the last {NUMBER} s: (\d+) made '
     rf'\({NUMBER} MB, {NUMBER} ms; (\d+) in slab slots, (\d+) from kept buffers\), '
     rf'(\d+) dropped \({NUMBER} MB, {NUMBER} ms\)')
+FINALIZE = re.compile(rf'finalize table\+lock {NUMBER} ms, guest mapping {NUMBER} ms')
 FIRST_BACKING = re.compile(rf'(\d+) given their buffer at first use \({NUMBER} MB, {NUMBER} ms\)')
 TEMPORAL = re.compile(
     rf'real frame (\d+), requested GSR 2, active ([^,]+), ([^,]+), GPU {NUMBER} ms '
@@ -244,11 +245,14 @@ def log_report(blob, head_clipped, have_frame_table):
             long_frames.append((whole, submit, gpu, match[4] == match[5] == '0'))
         if match := POOL.search(line):
             backing = FIRST_BACKING.search(line)
+            finalize = FINALIZE.search(line)
             pool_windows.append({
                 'seconds': float(match[1]), 'created': int(match[2]), 'created_mb': float(match[3]),
                 'create_ms': float(match[4]), 'slab_reused': int(match[5]), 'retained_reused': int(match[6]),
                 'destroyed': int(match[7]), 'destroyed_mb': float(match[8]), 'destroy_ms': float(match[9]),
                 'first_backing_ms': float(backing[3]) if backing else None,
+                'finalize_table_lock_ms': float(finalize[1]) if finalize else None,
+                'finalize_guest_mapping_ms': float(finalize[2]) if finalize else None,
             })
         if match := TEMPORAL.search(line):
             temporal.append({'source': int(match[1]), 'effective': match[2], 'reason': match[3],

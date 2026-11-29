@@ -259,6 +259,12 @@ entries and keeps tails from different launches separate. The tail retains
 recent events after process termination while a normal frame table still
 requires export. The tail provides no power-loss durability guarantee.
 
+Under pool pressure, the retention monitor shrinks the cache budget and
+trims idle backing on its own thread. Pool admission evicts at most one
+size-compatible idle victim. If one cannot make room, the new backing
+uses the existing deferred retirement queue. Armed diagnostics report
+guest remapping and table/lock costs separately from the pool drop total.
+
 Internal resolution controls use the Vulkan renderer independently of game
 engine hooks. Closed lifetimes may use reduced physical backing on either
 NVN replay path. Asynchronous replay uses its existing immutable command

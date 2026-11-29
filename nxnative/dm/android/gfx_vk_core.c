@@ -522,21 +522,38 @@ static int zcf_take(uint64_t size, zcfree_t *out) {
     pthread_mutex_unlock(&g_zcf_mu);
     return r;
 }
-static int zcf_put(AHardwareBuffer *ahb, VkBuffer buf, VkDeviceMemory mem, uint64_t size) {   // 1: kept (the caller frees nothing)
-    uint64_t budget = atomic_load_explicit(&g_zcf_budget, memory_order_relaxed);
-    if (!zcf_on() || !budget || size > budget / 4) return 0;
-    zcfree_t e = {ahb, buf, mem, size, mtl_last_fence() + 1}, old[ZCF_N]; int nold = 0;
+static int zcf_put(AHardwareBuffer *ahb, VkBuffer buf, VkDeviceMemory mem, uint64_t size) {
+    if (!zcf_on()) return 0;
+    zcfree_t entry = {ahb, buf, mem, size, mtl_last_fence() + 1}, victim = {0};
     uint64_t done = vk_fence_done();
     pthread_mutex_lock(&g_zcf_mu);
-    while (g_nzcf == ZCF_N || g_zcf_bytes + size > budget) {   // the oldest the GPU is done with go
-        int i = 0; while (i < g_nzcf && g_zcf[i].fence > done) i++;
-        if (i == g_nzcf) break;
-        old[nold++] = g_zcf[i]; g_zcf_bytes -= g_zcf[i].size; memmove(g_zcf + i, g_zcf + i + 1, (size_t)(g_nzcf - i - 1) * sizeof *g_zcf); g_nzcf--;
+    uint64_t budget = atomic_load_explicit(&g_zcf_budget, memory_order_relaxed);
+    if (!budget || size > budget / 4) {
+        pthread_mutex_unlock(&g_zcf_mu);
+        return 0;
+    }
+    if (g_nzcf == ZCF_N || g_zcf_bytes + size > budget) {
+        // One idle victim can admit a new buffer. If admission would
+        // require bulk destruction, the caller's retirement path owns
+        // the new buffer instead.
+        uint64_t excess = g_zcf_bytes + size > budget ? g_zcf_bytes + size - budget : 0;
+        for (int i = 0; i < g_nzcf; ++i) {
+            if (g_zcf[i].fence > done || g_zcf[i].size < excess) continue;
+            victim = g_zcf[i];
+            memmove(g_zcf + i, g_zcf + i + 1, (size_t)(g_nzcf - i - 1) * sizeof *g_zcf);
+            --g_nzcf;
+            g_zcf_bytes -= victim.size;
+            break;
+        }
     }
     int kept = g_nzcf < ZCF_N && g_zcf_bytes + size <= budget;
-    if (kept) { g_zcf[g_nzcf++] = e; g_zcf_bytes += size; g_zcf_kept++; }
+    if (kept) {
+        g_zcf[g_nzcf++] = entry;
+        g_zcf_bytes += size;
+        ++g_zcf_kept;
+    }
     pthread_mutex_unlock(&g_zcf_mu);
-    for (int i = 0; i < nold; i++) zcf_free_now(&old[i]);
+    if (victim.buf) zcf_free_now(&victim);
     return kept;
 }
 // Only idle buffers whose last GPU use has completed can leave the reuse
@@ -693,7 +710,9 @@ static void *zcf_pressure_main(void *unused) {
         if (!trim || !total || !available) continue;  // incomplete /proc data is not pressure
         uint64_t budget = vk_pool_reuse_budget_update(&recovery,
             atomic_load_explicit(&g_zcf_budget,memory_order_relaxed),available,total);
+        pthread_mutex_lock(&g_zcf_mu);
         uint64_t prior = atomic_exchange_explicit(&g_zcf_budget, budget, memory_order_relaxed);
+        pthread_mutex_unlock(&g_zcf_mu);
         if (budget < ZCF_BYTES) zcf_trim_to(budget);
         if (budget != prior)
             VKLOG("[mem] Vulkan pool reuse budget: %.0f -> %.0f MB (available %.0f / physical %.0f MB)",
@@ -1052,11 +1071,14 @@ void mtl_pool_add(const void *mem, uint64_t size) {
 // given their buffer that second, also how many, their size and time ("4 given their buffer at first use (96.0 MB, 41.0 ms)")
 static uint64_t pool_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static pthread_mutex_t g_pn_mu = PTHREAD_MUTEX_INITIALIZER; static uint64_t g_pn_t0, g_pn_n[3], g_pn_b[3], g_pn_ns[3], g_pn_hit0, g_pn_slab0;
-static void pool_note(int kind, uint64_t bytes, uint64_t ns) {   // kind 0: made, 1: dropped, 2: a lazy pool given its buffer (lock order: g_pn_mu, then g_zcf_mu or g_slab_mu)
-    uint64_t now = pool_ns(); char b[480] = "";
+static uint64_t g_pn_finalize_lock_ns, g_pn_finalize_map_ns;
+static void pool_note(int kind, uint64_t bytes, uint64_t ns, uint64_t lock_ns, uint64_t map_ns) {   // kind 0: made, 1: dropped, 2: a lazy pool given its buffer (lock order: g_pn_mu, then g_zcf_mu or g_slab_mu)
+    uint64_t now = pool_ns(); char b[640] = "";
     pthread_mutex_lock(&g_pn_mu);
     if (!g_pn_t0) g_pn_t0 = now;
     g_pn_n[kind]++; g_pn_b[kind] += bytes; g_pn_ns[kind] += ns;
+    g_pn_finalize_lock_ns += lock_ns;
+    g_pn_finalize_map_ns += map_ns;
     if (now - g_pn_t0 >= 1000000000ull) {
         pthread_mutex_lock(&g_zcf_mu); uint64_t hit = g_zcf_hit, kn = (uint64_t)g_nzcf, kb = g_zcf_bytes; pthread_mutex_unlock(&g_zcf_mu);
         pthread_mutex_lock(&g_slab_mu); uint64_t su = g_slab_used, sbytes = g_slab_bytes; pthread_mutex_unlock(&g_slab_mu);
@@ -1066,7 +1088,13 @@ static void pool_note(int kind, uint64_t bytes, uint64_t ns) {   // kind 0: made
                      (unsigned long long)g_pn_n[1], g_pn_b[1] / 1048576.0, g_pn_ns[1] / 1e6, sbytes / 1048576.0, (unsigned long long)kn, kb / 1048576.0);
             if (g_pn_n[2] && k > 0 && (size_t)k < sizeof b)
                 snprintf(b + k, sizeof b - (size_t)k, "; %llu given their buffer at first use (%.1f MB, %.1f ms)", (unsigned long long)g_pn_n[2], g_pn_b[2] / 1048576.0, g_pn_ns[2] / 1e6);
+            if (g_pn_finalize_lock_ns || g_pn_finalize_map_ns) {
+                size_t offset = strlen(b);
+                snprintf(b + offset, sizeof b - offset, "; finalize table+lock %.1f ms, guest mapping %.1f ms",
+                         g_pn_finalize_lock_ns / 1e6, g_pn_finalize_map_ns / 1e6);
+            }
         }
+        g_pn_finalize_lock_ns = g_pn_finalize_map_ns = 0;
         g_pn_t0 = now; g_pn_hit0 = hit; g_pn_slab0 = su; memset(g_pn_n, 0, sizeof g_pn_n); memset(g_pn_b, 0, sizeof g_pn_b); memset(g_pn_ns, 0, sizeof g_pn_ns);
     }
     pthread_mutex_unlock(&g_pn_mu);
@@ -1123,7 +1151,7 @@ static void pool_add_one(const void *mem, uint64_t size, uint64_t base, uint64_t
     __atomic_fetch_add(zc ? &g_cp_bytes : lazy ? &g_lazy_total : &g_zc_bytes, size, __ATOMIC_RELAXED);
     static int nlog; if (nlog++ < 24) VKLOG("memory pool %p +%#llx: %s (zero-copy %.1f MB, lazy %.1f MB, copied %.1f MB)", mem, (unsigned long long)size, zc ? "copied" : lazy ? "zero-copy when the GPU first uses it" : "zero-copy",
                                         g_zc_bytes / 1048576.0, g_lazy_total / 1048576.0, g_cp_bytes / 1048576.0);
-    pool_note(0, size, pool_ns() - t0);
+    pool_note(0, size, pool_ns() - t0, 0, 0);
 }
 // A lazy pool given its buffer, the first time vk_pool_of finds it. serial: the pool's, read with the entry under the read lock. The buffer is made with g_lazy_mu held and the
 // entry's own lock free (lookups go on), and put in under the write lock, as pool_add_one does. A failed try is made again a second later, up to LAZY_TRIES in all (an
@@ -1179,13 +1207,15 @@ static int pool_back(vkpool_t *p, uint64_t serial) {
     pthread_mutex_unlock(&g_lazy_mu);
     free(inr);
     if (st == 1 && !rc) {
-        uint64_t ns = pool_ns() - t0; pool_note(2, size, ns);
+        uint64_t ns = pool_ns() - t0; pool_note(2, size, ns, 0, 0);
         static int nlog; if (ns >= 16000000ull && nlog++ < 32) VKLOG("memory pool %#llx +%#llx: its buffer took %.1f ms when the GPU first used it", (unsigned long long)lo, (unsigned long long)size, ns / 1e6);
     }
     return rc;
 }
 void mtl_pool_del(const void *mem) {
+    int trace = dm_crash_trace_armed();
     for (;;) {   // every chunk of the pool
+        uint64_t start = trace ? pool_ns() : 0;
         pthread_mutex_lock(&g_lazy_mu); pthread_mutex_lock(&g_nest_mu); pthread_rwlock_wrlock(&g_pool_mu);   // (lock order: g_lazy_mu, g_nest_mu, g_pool_mu)
         int i = 0; while (i < g_npool && g_pool[i].base != (uint64_t)(uintptr_t)mem) i++;
         if (i == g_npool) { pthread_rwlock_unlock(&g_pool_mu); pthread_mutex_unlock(&g_nest_mu); pthread_mutex_unlock(&g_lazy_mu); return; }
@@ -1197,6 +1227,7 @@ void mtl_pool_del(const void *mem) {
         uint64_t t0 = pool_ns();
         if (p.zero_copy) pool_copy_back(&p);
         else if (p.left) copy_back((uint8_t *)(uintptr_t)p.lo, p.left);   // a lazy pool's pages that a failed try left on a dropped buffer (zc_unplace)
+        uint64_t mapped = trace ? pool_ns() - t0 : 0;
         if (inner) pthread_mutex_unlock(&g_nest_mu);
         if (inlazy) pthread_mutex_unlock(&g_lazy_mu);
         free(p.baseline);
@@ -1206,7 +1237,7 @@ void mtl_pool_del(const void *mem) {
             vk_defer_free_buffer(p.buf, p.mem);   // the AHardwareBuffer goes with the imported memory's last reference
             if (p.ahb) AHardwareBuffer_release(p.ahb);
         }
-        pool_note(1, p.hi - p.lo, pool_ns() - t0);
+        pool_note(1, p.hi - p.lo, pool_ns() - t0, trace ? t0 - start : 0, mapped);
     }
 }
 extern int g_pool_slots;   // gfx_vk_exec.c: DM_VK_POOL_SLOTS (live)
