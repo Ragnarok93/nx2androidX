@@ -276,10 +276,12 @@ POOL_REUSE_CLASSES = ('created', 'destroyed', 'lazy_backed')
 def pool_reuse_report(lines):
     """Summarize complete busy-window records without inferring omitted windows."""
     required = {'budget_bytes', *POOL_REUSE_REASONS, *POOL_REUSE_CLASSES}
-    allowed = required | {'pending_bytes', 'pending_allocation_bytes', 'retained_allocation_bytes'}
+    extra_alloc = {'slab_allocation_bytes', 'ordinary_retirement_allocation_bytes'}
+    allowed = required | {'pending_bytes', 'pending_allocation_bytes', 'retained_allocation_bytes'} | extra_alloc
     totals = dict.fromkeys(POOL_REUSE_REASONS, 0)
     classes = {key: [0] * 5 for key in POOL_REUSE_CLASSES}
     budgets, pending, pending_alloc, retained_alloc = [], [], [], []
+    slab_alloc, ordinary_retirement_alloc = [], []
     malformed = 0
 
     def number(text):
@@ -313,6 +315,8 @@ def pool_reuse_report(lines):
             physical = {'pending_allocation_bytes', 'retained_allocation_bytes'} & fields.keys()
             if physical and (len(physical) != 2 or 'pending_bytes' in fields):
                 raise ValueError('incomplete or mixed allocation charge schema')
+            if extra_alloc & fields.keys() and (not physical or not extra_alloc.issubset(fields)):
+                raise ValueError('incomplete pool backing charge schema')
         except ValueError:
             malformed += 1
             continue
@@ -322,6 +326,9 @@ def pool_reuse_report(lines):
         if 'pending_allocation_bytes' in fields:
             pending_alloc.append(fields['pending_allocation_bytes'])
             retained_alloc.append(fields['retained_allocation_bytes'])
+        if 'slab_allocation_bytes' in fields:
+            slab_alloc.append(fields['slab_allocation_bytes'])
+            ordinary_retirement_alloc.append(fields['ordinary_retirement_allocation_bytes'])
         for key in totals:
             totals[key] += fields[key]
         for key in classes:
@@ -334,11 +341,14 @@ def pool_reuse_report(lines):
         'budget_bytes': distribution(budgets), 'pending_bytes': distribution(pending),
         'pending_allocation_bytes': distribution(pending_alloc),
         'retained_allocation_bytes': distribution(retained_alloc),
+        'slab_allocation_bytes': distribution(slab_alloc),
+        'ordinary_retirement_allocation_bytes': distribution(ordinary_retirement_alloc),
         'limitations': ['Busy-window records only; quiet windows are omitted.',
                         'Legacy pending_bytes is a logical charge; allocation_bytes fields use Vulkan reported allocationSize, not total physical residency.',
                         'Admission decisions in older records used logical sizes; newer records use Vulkan allocation size.',
                         'Decision counts and chunk histograms are independent, not per-allocation joins.',
-                        'Missing pending-byte fields are unknown.'],
+                        'Slab totals count one import per slab; ordinary pending charges exclude retained-cache evictions.',
+                        'Missing allocation observations are unknown.'],
     }
 
 

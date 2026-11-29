@@ -170,6 +170,13 @@ class RuntimeTrace(unittest.TestCase):
         self.assertEqual(combined['pending_bytes']['p50'], 20)
         self.assertEqual(combined['pending_allocation_bytes']['p50'], 24)
         self.assertEqual(combined['retained_allocation_bytes']['p50'], 80)
+        extended = physical + ' slab_allocation_bytes=200 ordinary_retirement_allocation_bytes=32'
+        observations = tr.pool_reuse_report([physical, extended, physical + ' slab_allocation_bytes=200'])
+        self.assertEqual(observations['windows'], 2)
+        self.assertEqual(observations['malformed_windows'], 1)
+        self.assertEqual(observations['slab_allocation_bytes']['count'], 1)
+        self.assertEqual(observations['slab_allocation_bytes']['p50'], 200)
+        self.assertEqual(observations['ordinary_retirement_allocation_bytes']['p50'], 32)
         historical = tr.log_report((base + '\n').encode(), True, False)['pool_reuse_observations']
         self.assertIsNone(historical['pending_bytes']['p50'])
         absent = tr.log_report(b'[dm] old runtime\n', True, False)['pool_reuse_observations']

@@ -42,3 +42,69 @@ int main(void) {
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
                 '-I', str(ROOT / 'nxnative/dm/android'), str(p), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
+
+    def test_pool_allocation_stays_charged_until_driver_free(self):
+        core = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text()
+
+        def extract(signature):
+            start = core.index(signature)
+            return core[start:core.index('\n}\n', start) + 3]
+
+        source = r'''
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include "gfx_vk_retire_queue.h"
+
+typedef void *VkBuffer, *VkImage, *VkDeviceMemory, *VkImageView, *VkBufferView;
+typedef void vk_rs_variant;
+typedef void zcf_retired;
+static struct { void *dev; } V;
+static pthread_mutex_t g_df_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_df_cv = PTHREAD_COND_INITIALIZER;
+static vk_retire_queue g_df;
+static _Atomic uint64_t g_pool_retiring_bytes;
+static int calls;
+static void die(const char *msg) { (void)msg; abort(); }
+static void vkDestroyBuffer(void *dev, VkBuffer buffer, void *allocator) {
+    (void)dev; (void)allocator;
+    assert(buffer && calls++ == 0 && atomic_load(&g_pool_retiring_bytes) == 4096);
+}
+static void vkFreeMemory(void *dev, VkDeviceMemory memory, void *allocator) {
+    (void)dev; (void)allocator;
+    assert(memory && calls++ == 1 && atomic_load(&g_pool_retiring_bytes) == 4096);
+}
+#define vkDestroyImage(...) abort()
+#define vkDestroyImageView(...) abort()
+#define vkDestroyBufferView(...) abort()
+#define vk_rs_variant_destroy(...) abort()
+#define zcf_destroy_retired(...) abort()
+void img_sub_free_(void *storage) { (void)storage; abort(); }
+
+ENQUEUE
+DESTROY
+
+int main(void) {
+    vk_retire_begin(&g_df, 7);
+    int buffer, memory;
+    df_add_charged(0, &buffer, &memory, 4096);
+    assert(atomic_load(&g_pool_retiring_bytes) == 4096);
+    assert(!vk_retire_pop(&g_df, 6));
+    vk_retire_entry *entry = vk_retire_pop(&g_df, 7);
+    assert(entry && atomic_load(&g_pool_retiring_bytes) == 4096);
+    df_destroy(entry);
+    assert(calls == 2 && !atomic_load(&g_pool_retiring_bytes));
+    free(entry);
+    return 0;
+}
+'''.replace('ENQUEUE', extract('static void df_add_charged(')).replace(
+            'DESTROY', extract('static void df_destroy('))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'case.c'
+            path.write_text(source)
+            exe = path.with_suffix('')
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread',
+                '-I', str(ROOT / 'nxnative/dm/android'), str(path), '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)

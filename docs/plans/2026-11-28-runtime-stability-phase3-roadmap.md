@@ -54,3 +54,5 @@ Device objectives where eligible: source FPS within 5% of target, stable resync 
 ## Verified integration baseline
 
 Checkpoint 18 `d6fcafd2a2b5908f571bed29fa506dcba41b33fe` passed Actions run 46218206063. The signed builder has the matching runtime source stamp, and the independently linked native smoke runtime has ELF build ID `05f6ad2bca1997d8`. See the progress journal for artifact identity. This verifies the integration checkpoint. M0.1, M1.1 and M2.1–M2.5 remain IN PROGRESS against their full acceptance criteria. M1.3 and M9.2 remain BLOCKED on matched historical executable evidence and device access, respectively.
+
+M2.2/M2.4 checkpoint 20 adds ordinary pending and slab allocation-size telemetry. Both milestones remain IN PROGRESS. Active-pool accounting, slab growth/pressure policy and exact per-resource last use remain open.

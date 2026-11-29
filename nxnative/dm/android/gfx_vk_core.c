@@ -481,7 +481,7 @@ static VkResult pool_copied_alloc(vkpool_t *p, uint64_t size, int cached) {
     void *map; r = vkBindBufferMemory(V.dev, b, m, 0);
     if (!r) r = vkMapMemory(V.dev, m, 0, VK_WHOLE_SIZE, 0, &map);
     if (r) { vkDestroyBuffer(V.dev, b, NULL); vkFreeMemory(V.dev, m, NULL); return r; }
-    p->buf = b; p->mem = m; p->shadow = map;
+    p->buf = b; p->mem = m; p->shadow = map; p->allocation_bytes = req.size;
     p->noncoherent = !(V.mem.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     mem_diag_pool(size, req.memoryTypeBits, type); return VK_SUCCESS;
 }
@@ -514,6 +514,8 @@ static vk_pool_reuse_observation g_zcf_observation;
 static _Atomic uint64_t g_zcf_budget = ZCF_BYTES;   // reduced by the pressure monitor, never during a GPU submit
 uint64_t mtl_last_fence(void);
 static uint64_t pool_retire_fence(void);
+static _Atomic uint64_t g_pool_retiring_bytes;
+static void pool_defer_free_buffer(VkBuffer buf, VkDeviceMemory mem, uint64_t allocation_bytes);
 static int zcf_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_POOL_REUSE"); v = !(e && !atoi(e)); } return v; }
 typedef struct { zcfree_t entry; int charged; } zcf_retired;
 static void zcf_defer_free(const zcfree_t *e,int charged);
@@ -772,10 +774,10 @@ static void zcf_pressure_start(void) {
 #define SLAB_POOL_MAX (256ull << 10)
 static const uint32_t SLAB_PAGES[] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
 enum { SLAB_NCLS = sizeof SLAB_PAGES / sizeof *SLAB_PAGES, SLAB_SLOTS = 512 };
-typedef struct slab_t { struct slab_t *next; AHardwareBuffer *ahb; int fd; uint8_t *map; VkBuffer buf; VkDeviceMemory mem; uint64_t slot_bytes; uint32_t nslot, nfree;
+typedef struct slab_t { struct slab_t *next; AHardwareBuffer *ahb; int fd; uint8_t *map; VkBuffer buf; VkDeviceMemory mem; uint64_t slot_bytes, allocation_bytes; uint32_t nslot, nfree;
                         uint64_t bits[SLAB_SLOTS / 64], fence[SLAB_SLOTS]; } slab_t;   // bits: 1 = slot free; fence: the submission the GPU must have passed before it is taken
 static slab_t *g_slab[SLAB_NCLS]; static pthread_mutex_t g_slab_mu = PTHREAD_MUTEX_INITIALIZER;
-static uint64_t g_slab_used, g_slab_bytes;   // pools placed in slabs so far, slab memory (under g_slab_mu: the pool line)
+static uint64_t g_slab_used, g_slab_bytes;   // slot placements and total Vulkan allocation size (under g_slab_mu)
 static int slab_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_POOL_SLABS"); v = !(e && !atoi(e)); } return v; }
 static slab_t *slab_new(int c) {   // a slab of class c, allocated and imported (no lock held)
     uint64_t sb = (uint64_t)SLAB_PAGES[c] << 12; uint32_t n = 64;
@@ -807,6 +809,7 @@ static slab_t *slab_new(int c) {   // a slab of class c, allocated and imported 
         static int said; if (!said++) VKLOG("[RED] memory pool slab of %llu KB could not be made: small pools get hardware buffers of their own", (unsigned long long)(size >> 10));
         if (s->map != MAP_FAILED) munmap(s->map, size); if (s->fd >= 0) close(s->fd); AHardwareBuffer_release(s->ahb); free(s); return NULL;
     }
+    s->allocation_bytes = ap.allocationSize;
     for (uint32_t i = 0; i < n; i++) s->bits[i >> 6] |= 1ull << (i & 63);
     return s;
 }
@@ -827,7 +830,7 @@ static int slab_take(uint64_t size, slab_t **out, uint32_t *slot) {   // 1: a sl
         pthread_mutex_unlock(&g_slab_mu);
         if (pass) break;
         slab_t *s = slab_new(c); if (!s) return 0;   // every slot taken or still the GPU's: a new slab, made outside the lock
-        pthread_mutex_lock(&g_slab_mu); s->next = g_slab[c]; g_slab[c] = s; g_slab_bytes += s->slot_bytes * s->nslot; pthread_mutex_unlock(&g_slab_mu);
+        pthread_mutex_lock(&g_slab_mu); s->next = g_slab[c]; g_slab[c] = s; g_slab_bytes += s->allocation_bytes; pthread_mutex_unlock(&g_slab_mu);
     }
     return 0;
 }
@@ -1161,11 +1164,12 @@ static void pool_note(int kind, uint64_t bytes, uint64_t ns, uint64_t lock_ns, u
             // Report logical chunk classes and allocation-size cache charges
             // only with the existing busy-window log; never log per allocation.
             int n = snprintf(detail,sizeof detail,
-                "POOL_REUSE_WINDOW budget_bytes=%llu hit=%llu empty=%llu size_miss=%llu fence_blocked=%llu admitted=%llu budget_zero=%llu entry_limit=%llu capacity=%llu evicted=%llu pending_allocation_bytes=%llu retained_allocation_bytes=%llu",
+                "POOL_REUSE_WINDOW budget_bytes=%llu hit=%llu empty=%llu size_miss=%llu fence_blocked=%llu admitted=%llu budget_zero=%llu entry_limit=%llu capacity=%llu evicted=%llu pending_allocation_bytes=%llu retained_allocation_bytes=%llu slab_allocation_bytes=%llu ordinary_retirement_allocation_bytes=%llu",
                 (unsigned long long)budget,(unsigned long long)obs.hit,(unsigned long long)obs.empty,
                 (unsigned long long)obs.size_miss,(unsigned long long)obs.fence_blocked,
                 (unsigned long long)obs.admitted,(unsigned long long)obs.budget_zero,
-                (unsigned long long)obs.entry_limit,(unsigned long long)obs.capacity,(unsigned long long)obs.evicted,(unsigned long long)pending_bytes,(unsigned long long)kb);
+                (unsigned long long)obs.entry_limit,(unsigned long long)obs.capacity,(unsigned long long)obs.evicted,(unsigned long long)pending_bytes,(unsigned long long)kb,(unsigned long long)sbytes,
+                (unsigned long long)atomic_load_explicit(&g_pool_retiring_bytes, memory_order_relaxed));
             for (unsigned i=0;i<3 && n>0 && (size_t)n<sizeof detail;i++)
                 n += snprintf(detail+n,sizeof detail-(size_t)n," %s=%llu,%llu,%llu,%llu,%llu",
                     i==0?"created":i==1?"destroyed":"lazy_backed",
@@ -1370,7 +1374,7 @@ void mtl_pool_del(const void *mem) {
         { void vk_tbuf_drop_pool(uint64_t); vk_tbuf_drop_pool(p.serial); }   // the texel buffer views over its buffer (gfx_vk_tex.c), before the buffer itself goes or is kept
         if (p.slab) slab_give(p.slab, p.slot, pool_retire_fence());   // the slot goes back to its slab (the GPU may still read it until that submission is done)
         else if (p.buf && !(p.zero_copy && p.ahb && zcf_put(p.ahb, p.buf, p.mem, p.hi - p.lo, p.allocation_bytes))) {   // (kept for the next pool of its size; a lazy pool may have no buffer)
-            vk_defer_free_buffer(p.buf, p.mem);   // the AHardwareBuffer goes with the imported memory's last reference
+            pool_defer_free_buffer(p.buf, p.mem, p.allocation_bytes);
             if (p.ahb) AHardwareBuffer_release(p.ahb);
         }
         pool_note(1, p.hi - p.lo, pool_ns() - t0, trace ? t0 - start : 0, mapped);
@@ -1799,6 +1803,7 @@ static void df_destroy(vk_retire_entry *d) {
     else if (d->kind == 3) vkDestroyBufferView(V.dev, (VkBufferView)d->a, NULL);
     else if (d->kind == 5) vk_rs_variant_destroy((vk_rs_variant *)d->a);
     else if (d->kind == 6) zcf_destroy_retired((zcf_retired *)d->a);
+    if (d->pool_bytes) atomic_fetch_sub_explicit(&g_pool_retiring_bytes, d->pool_bytes, memory_order_relaxed);
 }
 static void *df_main(void *unused) {
     (void)unused; pthread_setname_np(pthread_self(), "dm-vk-retire"); crash_thread_init();
@@ -1821,14 +1826,19 @@ static void *df_main(void *unused) {
     }
     return NULL;
 }
-static void df_add(int kind, void *a, void *b) {
+static void df_add_charged(int kind, void *a, void *b, uint64_t pool_bytes) {
     vk_retire_entry *d = malloc(sizeof *d);
     if (!d) die("[RED] [vk] deferred resource retirement allocation failed");
-    *d = (vk_retire_entry){.kind=kind, .a=a, .b=b};
+    *d = (vk_retire_entry){.kind=kind, .a=a, .b=b, .pool_bytes=pool_bytes};
     pthread_mutex_lock(&g_df_mu);
+    if (pool_bytes) atomic_fetch_add_explicit(&g_pool_retiring_bytes, pool_bytes, memory_order_relaxed);
     vk_retire_push(&g_df,d);
     pthread_cond_signal(&g_df_cv);
     pthread_mutex_unlock(&g_df_mu);
+}
+static void df_add(int kind, void *a, void *b) { df_add_charged(kind, a, b, 0); }
+static void pool_defer_free_buffer(VkBuffer buf, VkDeviceMemory mem, uint64_t allocation_bytes) {
+    df_add_charged(0, (void *)buf, (void *)mem, allocation_bytes);
 }
 // Cache entries use the same FIFO as dependent VkBufferViews. Enqueue
 // outside g_zcf_mu; the worker drops the charge only after all driver calls.
@@ -1836,7 +1846,7 @@ static void zcf_defer_free(const zcfree_t *e,int charged) {
     zcf_retired *r = malloc(sizeof *r);
     if (!r) die("[RED] [vk] retained pool retirement allocation failed");
     *r = (zcf_retired){*e,charged};
-    df_add(6,r,NULL);
+    df_add_charged(6, r, NULL, charged ? 0 : e->allocation_bytes);
 }
 // Image memory. Small images share blocks: each allocation the driver makes is a mapping of the process (Adreno maps them all), and a game with thousands of textures
 // ran towards the kernel's per-process mapping limit (Xenoblade Chronicles 3: about 9,400 driver mappings in its first area, 2,216 of them 172 KB). Images up to

@@ -138,7 +138,7 @@ COMPLETION
 #include <stdlib.h>
 #include <unistd.h>
 static struct { VkDevice dev; VkPhysicalDeviceMemoryProperties mem; VkPhysicalDeviceProperties props; int has_xfb; } V;
-typedef struct { VkBuffer buf; VkDeviceMemory mem; uint8_t *shadow; int noncoherent; uint64_t lo, hi; } vkpool_t;
+typedef struct { VkBuffer buf; VkDeviceMemory mem; uint8_t *shadow; int noncoherent; uint64_t lo, hi, allocation_bytes; } vkpool_t;
 static int failure, buffers, memories, mapped, creates, allocs, types[8];
 static uint32_t allowed=3;
 static VkResult failure_result=VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -197,6 +197,7 @@ SELECT
 }
 static void drop(vkpool_t *p) {
     assert(p->buf && p->mem && p->shadow==storage && buffers==1 && memories==1 && mapped==1);
+    assert(p->allocation_bytes == 128);
     vkUnmapMemory(V.dev,p->mem); vkDestroyBuffer(V.dev,p->buf,NULL); vkFreeMemory(V.dev,p->mem,NULL);
     assert(!buffers && !memories && !mapped);
 }
@@ -210,7 +211,7 @@ int main(int argc, char **argv) {
     if (argc>1) { failure=2; failure_result=VK_ERROR_DEVICE_LOST; create(&p,65); return 0; }
     for (int i=1;i<=4;i++) {
         failure=i; assert(pool_copied_alloc(&p,65,1)<0);
-        assert(!p.buf && !p.mem && !p.shadow && !buffers && !memories && !mapped);
+        assert(!p.buf && !p.mem && !p.shadow && !p.allocation_bytes && !buffers && !memories && !mapped);
         allocs=creates=0;
     }
     create(&p,65); assert(types[0]==1 && p.noncoherent);

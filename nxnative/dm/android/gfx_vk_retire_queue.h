@@ -9,6 +9,7 @@
 typedef struct vk_retire_entry {
     struct vk_retire_entry *next;
     uint64_t fence;
+    uint64_t pool_bytes;
     int kind;
     void *a, *b;
 } vk_retire_entry;
