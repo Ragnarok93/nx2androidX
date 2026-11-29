@@ -280,3 +280,11 @@ Resume from 817bcf5. Runs 46235657044 and 46235893114 completed successfully (re
 ### M2h — opt-in Unreal texture pool control
 
 Adapt the upstream r.Streaming.PoolSize behavior to existing CVar metadata and protected memory access. Independently detect the pool (even when FPS is locked by legacy rows); refuse ambiguous/aliased registrations. Runtime only raises positive game/render copies below an explicit DM_UE_TEXTURE_POOL=1..1024 MiB floor; unset/0 leaves defaults, -1 or 0 engine-managed values remain untouched, larger values remain untouched. Compare/exchange prevents replacing a concurrently changed value. No automatic application of Mac profile ue_texture_pool on mobile, no UI toggle, no automatic FFR or 8 GiB pool increase. The 1024 MiB ceiling is a conservative opt-in policy, not a measured device budget. Requires rewritten metadata and an updated host. Isolated C policy test passed locally (cc -std=c11 -Wall -Wextra -Werror; baseline stand-in failed at 512 assertion, exit 134; production header SHA256 9aeca240536edad025d4f0c7c4595ef9331bff7c6f5e302eeb2928e3252fff00, exit 0). Not a full native red-green cycle. Full CI and game validation pending.
+
+### M6a — donor profile batch 5
+
+Three more complete profile directories from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified against source. No existing files replaced or Android status promoted. 112 donor-only source directories remain at the pinned revision.
+
+- 01008B900DC0A000: FINAL FANTASY VIII Remastered (v196608 1.0.1_5)
+- 0100CCF012E9A000: ENDER LILIES: Quietus of the Knights (v458752 1.1.5c)
+- 0100CD701434C000: Twelve Minutes (v0 1.0.1)
