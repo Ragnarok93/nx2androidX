@@ -405,3 +405,11 @@ Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd
 ### M3 — Maxwell FMNMX signed-zero ordering
 
 Resume aa608a2. Port the pinned nxnative FP32 min/max signed-zero tie-break: -0 sorts below +0 in both operand orders. Preserve the existing FP64 and FTZ comparison paths; do not globally change Vulkan float controls. Use integer bit classification and skip the tie-break for known nonzero operands; retain original host min/max for nonzero and NaN cases. Add live synthetic register-form translator fixtures for min and max, asserting the emitted signed-zero classifier and bit operation. No claim of numerical GPU execution validation. Local dotnet/spirv-val absent and GitHub DNS blocked; CI pending, no observed red-green cycle. Directed rounding remains open.
+
+### M6a — donor profile batch 15
+
+Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified. No existing files overwritten or Android status promoted. Remaining inventory updated in the same commit: 101 unique IDs.
+
+- 0100777022394000: Cozy Land (v0 1.0.0)
+- 01008D300C50C000: Super Nintendo Entertainment System – Nintendo Classics (v1966080 6.0.0)
+- 0100990011866000: Aokana - Four Rhythms Across the Blue (v65536 1.01)
