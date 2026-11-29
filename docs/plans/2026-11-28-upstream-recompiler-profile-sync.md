@@ -431,3 +431,11 @@ Inventory all non-identical and one-sided files for profiles already present in 
 ### M7 — deterministic recorder-drain timeout regression fixture
 
 Resume 32a3be6. Run 46241271330 passed both Vulkan jobs, but APK unit tests failed (1094 tests, 1 failure, 9 skips) in test_vk_dq_drain. The existing mock signals ETIMEDOUT before vk_dq_drain samples g_rd; releasing FIRST immediately allows completion before that sample, yielding the legitimate "target already retired" diagnostic. The fixture now waits for the actual production timeout log before releasing the gated recorder. Preserve assertions for a genuine incomplete recording and exactly one timeout; no production queue, timeout or shader behavior changed. Existing failure observed in CI; corrected full suite not yet verified. PFS0 and compressed CNMT runs 46240525346 and 46240643185 passed fully.
+
+### M6a — donor profile batch 17
+
+Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified. Collection main and secondary program kept together; no Android multi-program runtime claim. No existing files overwritten or Android status promoted. Remaining inventory updated in the same commit: 95 unique IDs.
+
+- 01007C50132C8000: Ace Angler: Fishing Spirits (v589824 1.2.3)
+- 010099801C4FA000: METAL GEAR SOLID: Peace Walker - Master Collection Version (v131072 1.3.0)
+- 010099801C4FA001: METAL GEAR SOLID: Peace Walker - Master Collection Version (Game) (v131072 1.3.0)
