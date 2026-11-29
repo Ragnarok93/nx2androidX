@@ -34,6 +34,7 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_present_gpu_cost.h"
 #include "gfx_vk_display_feedback.h"
 #include "gfx_vk_replay_spans.h"
+#include "gfx_vk_replay_work.h"
 static dm_recon_menu_status g_menu_recon;
 static dm_fg_menu_status g_menu_fg;
 static dm_recon_continuity g_recon_source;
@@ -1351,7 +1352,7 @@ static void pace_poll(void) {
         }
 }
 // Compute the deadline after queue submission, using the polled display grid.
-static uint64_t pace_desired(double period, int dependencies_retired) {
+static uint64_t pace_desired(double period, uint64_t remaining_ns) {
     if (!V.has_dtiming || !g_swap) return 0;
     g_pace_n++;
     if (g_pace_n % 600 == 0) VKLOG("[perf] display timing: %llu frames, %llu resyncs, %llu shown a vsync or more after their time (cumulative)%s",
@@ -1362,12 +1363,8 @@ static uint64_t pace_desired(double period, int dependencies_retired) {
     // The earliest vsync this frame can make: its GPU work (submitted just before), the blit, then the latch a vsync before it is shown. When the cadence's next vsync is
     // earlier, the cadence restarts half a vsync further out than that, so the next frames have room for the jitter: restarting at the earliest itself made 31 long frames
     // in 4,200 (5 shown late), and going on until the target was under a vsync away made 54 in 3,600 go out late
-    double vk_gpu_ms_recent(void);
-    double g = dependencies_retired ? 0 : vk_gpu_ms_recent();
-    if (!isfinite(g) || g < 4) g = 4;
-    if (g > 100) g = 100;
-    uint64_t gpu = dependencies_retired ? 3000000 : (uint64_t)(g * 1e6) + 3000000;
-    if (dependencies_retired) g_pace_ready++;
+    uint64_t gpu = remaining_ns + 3000000; // current output's own blit allowance
+    if (!remaining_ns) g_pace_ready++;
     // The cadence advances unsnapped (g_pace_ideal) and only the frame's vsync is snapped: snapping each target and adding the period to it lost the fraction,
     // so a period that is not a whole number of vsyncs always rounded up (40 fps on a 60 Hz panel: 25 ms came out as 2 vsyncs every frame, 30 fps, on a Retroid Pocket 5)
     uint64_t now = mono_ns(), t = 0;
@@ -1415,13 +1412,23 @@ static int present_exact_copy(const vkimg_t *im, VkImage src, int cw, int ch,
     return im && src == im->img && im->fmt == g_sfmt && !flip_y &&
         cw > 0 && ch > 0 && (uint32_t)cw == dw && (uint32_t)ch == dh;
 }
-// A signalled source/FG fence proves that private dependencies preceding it
-// retired. Also require the preceding output fence; unknown is conservative.
-// This is a timing estimate, never a substitute for Vulkan synchronization.
-static int pace_dependencies_retired(VkFence source_dependency) {
-    if (!source_dependency || vkWaitForFences(V.dev,1,&source_dependency,VK_TRUE,0)!=VK_SUCCESS) return 0;
-    return !g_pace_last_fence || g_pace_last_fence==source_dependency ||
-        vkWaitForFences(V.dev,1,&g_pace_last_fence,VK_TRUE,0)==VK_SUCCESS;
+// These local fences cover the requested picture's reconstruction/FG
+// chain and the prior output. An unrelated replay submission does not
+// change a completed source dependency. This estimate cannot authorize
+// resource reuse or substitute for any Vulkan synchronization.
+static uint64_t pace_dependencies_remaining(uint64_t ticket, VkFence source_chain) {
+    int chain_ready = source_chain &&
+        vkWaitForFences(V.dev, 1, &source_chain, VK_TRUE, 0) == VK_SUCCESS;
+    int previous_pending = g_pace_last_fence && g_pace_last_fence != source_chain &&
+        vkWaitForFences(V.dev, 1, &g_pace_last_fence, VK_TRUE, 0) != VK_SUCCESS;
+    vk_replay_dependency dependency = {0};
+    if (!chain_ready) {
+        vk_replay_dependency vk_replay_source_dependency(uint64_t);
+        dependency = vk_replay_source_dependency(ticket);
+    }
+    return vk_pace_dependency_ns(g_refresh_ns, vk_fence_done(), dependency.last_serial,
+        dependency.pending, dependency.submits, dependency.recent_ns,
+        chain_ready, source_chain && !chain_ready, previous_pending);
 }
 static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D picture,
                         int flip_y, double period, uint64_t ticket, int with_meta,
@@ -1555,15 +1562,11 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     extern pthread_mutex_t g_vk_queue_mu;
     uint64_t stall_record = mono_ns();
     if (period >= 0) pace_poll();
-    int dependencies_retired = period > 0 && V.has_dtiming && g_pace_on &&
-        pace_dependencies_retired(source_dependency);
+    uint64_t remaining_ns = period > 0 && V.has_dtiming && g_pace_on ?
+        pace_dependencies_remaining(source_ticket, source_dependency) : 0;
     uint64_t stall_poll=mono_ns();
     pthread_mutex_lock(&g_vk_queue_mu);
     uint64_t stall_lock = mono_ns();
-    // A later replay submission may have entered the queue since the source
-    // fence was signalled. Recheck the committed cursor under queue ownership.
-    uint64_t mtl_last_fence(void);
-    if (dependencies_retired && vk_fence_done() < mtl_last_fence()) dependencies_retired = 0;
     if (vkResetFences(V.dev,1,&g_pfence[k]) != VK_SUCCESS) {
         pthread_mutex_unlock(&g_vk_queue_mu);
         g_present_failed=1; VKLOG("[RED] presentation fence reset failed"); return 0;
@@ -1583,7 +1586,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     if (src == g_spatial.image[SP_RESOLVE].texture.img)
         g_spatial.image[SP_RESOLVE].last_use = g_pfence[k];
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &g_done_sem[idx], 1, &g_swap, &idx, NULL};
-    VkPresentTimeGOOGLE ptm = {++g_pace_id, period >= 0 ? pace_desired(period, dependencies_retired) : 0};
+    VkPresentTimeGOOGLE ptm = {++g_pace_id, period >= 0 ? pace_desired(period, remaining_ns) : 0};
     VkPresentTimesInfoGOOGLE pti = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, NULL, 1, &ptm};
     if (V.has_dtiming) pi.pNext = &pti;
     uint64_t stall_pace = mono_ns();

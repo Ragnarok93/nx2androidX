@@ -39,11 +39,16 @@ thread handle when available. Continue auditing `hle_nvn.c`, replay owners, `gfx
 `gfx_vk_present.c` acquire/release. Run the NVN sync/descriptor/present
 regressions and map concrete defects to the recorded fault evidence.
 
-**Active M2.1** — `gfx_vk_present.c:present_one` invalidates a signalled
-dependency if a later unrelated replay submit advances the global cursor.
-Extract and test the deadline case in `tests/test_vk_pace_dependencies.py`.
-Use the exact source replay dependency plus local output fences. Preserve
-half-vsync timing and keep the estimate separate from synchronization.
+**M2.1 implemented, validation pending** — the output estimate uses the
+source's exact replay serial and local fences. Test
+`python3 -m unittest discover -s tests -p test_vk_pace_dependencies.py -v`.
+
+**Active M2.2** — extend `dm_framegen.c:dm_fg_frame` existing before-dispatch
+deadline check using measured cost when available. Update late real-frame
+deadline policy in `gfx_vk_present_admission.h:dm_present_real_period`;
+preserve healthy fixed cadence and generated chronology. Start with
+`tests/test_vk_present_admission.py`, then run an integrated 60→40→60
+trace with refresh and optional partial acceptance.
 
 **Validation** — reference Actions 46200328626 jobs succeeded. Artifact
 contents and installed runtime identity unverified. Phase II exact-head CI

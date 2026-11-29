@@ -311,3 +311,34 @@
   and 3 ms for every affected output. Next isolate the cursor regression
   and use ticket-scoped replay serial/cost, preserving the half-vsync
   desired-time offset and existing Vulkan queue ordering.
+
+## 2026-11-28 18:25 CST — M2.1 source-specific pacing estimate
+
+- Parent `b88dc61e173eec288928caca5528e5defd730ddd`. Its exact Actions
+  46206103735 is running. Resulting SHA is this journal entry's commit.
+  `gfx_vk_replay_work.h` and `gfx_vk_core.c` preserve the actual final
+  submit serial of a closed exact source. Added independent estimate input
+  from the latest complete replay sample within four sources. Stale,
+  mismatched or open slots cannot claim readiness.
+- `gfx_vk_present.c:pace_dependencies_remaining` uses the matched replay
+  dependency and existing zero-time observations of local source-chain and
+  preceding-output fences. The deadline consumes estimated remaining
+  work, with partial replay scaled by pending groups and clamped to two
+  refresh intervals. Separate provisional quarter-refresh estimates cover
+  pending post-replay and prior-output work. The own-blit 3 ms allowance
+  and half-vsync desired-time offset are preserved. No later global cursor
+  check can invalidate an already completed dependency. These estimates
+  affect timing only. They do not authorize resource reuse and the
+  proportional estimates need compositor and workload validation.
+- Focused RED against `git show HEAD` extracts failed because global
+  replay advancement invalidated the previously retired source. GREEN
+  `python3 -m unittest discover -s tests -p test_vk_pace_dependencies.py -v`
+  1/1, `test_vk_replay*.py` discovery 5/5, `test_vk_present_admission.py`
+  1/1, whitespace check passed. Fixtures include delayed and unrelated
+  serials, partial retire, unknown/clamped samples, 120 Hz and fractional
+  40 FPS behavior. Android native and hardware results remain pending.
+- M2.2 starts next. The actual baseline already avoids FG dispatch if
+  its optional deadline has passed. It does not reserve measured execution
+  cost before that deadline. Inspect `dm_fg_frame` around its existing
+  optional admission, and test `dm_present_real_period` under late,
+  rejected optional prefixes without changing fixed-mode selection.

@@ -5,7 +5,15 @@
 // One source ticket per actual replay present boundary, independent of the
 // guest's asynchronously advanced diagnostics frame counter.
 enum { VK_REPLAY_WORK_SLOTS=64 };
-typedef struct {uint64_t ticket,ns,cpu_ns,active_cpu_ns;unsigned pending,submits;int closed,invalid,cpu_known,active_cpu_known;} vk_replay_work_slot;
+typedef struct {
+    uint64_t ticket, ns, cpu_ns, active_cpu_ns, last_serial;
+    unsigned pending, submits;
+    int closed, invalid, cpu_known, active_cpu_known, bound;
+} vk_replay_work_slot;
+typedef struct {
+    uint64_t last_serial, recent_ns;
+    unsigned pending, submits;
+} vk_replay_dependency;
 typedef struct {
     pthread_mutex_t mu;
     uint64_t current;
@@ -23,14 +31,43 @@ static inline uint64_t vk_replay_work_current(vk_replay_work *w) {
     pthread_mutex_unlock(&w->mu);
     return t;
 }
-static inline uint64_t vk_replay_work_submit(vk_replay_work *w) {
+static inline uint64_t vk_replay_work_submit_at(vk_replay_work *w, uint64_t serial) {
     pthread_mutex_lock(&w->mu);
     uint64_t t=w->current;
     vk_replay_work_slot *s=vk_replay_work_open(w,t);
     if(s->pending==~0u||s->submits==~0u||s->closed)s->invalid=1;
-    else {++s->pending;++s->submits;}
+    else {
+        ++s->pending;
+        ++s->submits;
+        s->last_serial = serial;
+    }
     pthread_mutex_unlock(&w->mu);
     return t;
+}
+static inline uint64_t vk_replay_work_submit(vk_replay_work *w) {
+    return vk_replay_work_submit_at(w, 0);
+}
+static inline vk_replay_dependency vk_replay_work_dependency(vk_replay_work *w, uint64_t ticket) {
+    vk_replay_dependency dependency = {0};
+    if (!ticket) return dependency;
+    pthread_mutex_lock(&w->mu);
+    const vk_replay_work_slot *slot = &w->slots[ticket % VK_REPLAY_WORK_SLOTS];
+    if (slot->ticket == ticket && slot->closed && slot->bound && slot->last_serial) {
+        dependency.last_serial = slot->last_serial;
+        dependency.pending = slot->pending;
+        dependency.submits = slot->submits;
+        for (uint64_t age = 1; age <= 4 && age < ticket; ++age) {
+            uint64_t past_ticket = ticket - age;
+            const vk_replay_work_slot *past = &w->slots[past_ticket % VK_REPLAY_WORK_SLOTS];
+            if (past->ticket == past_ticket && past->closed && past->bound && !past->invalid &&
+                !past->pending && past->submits && past->ns) {
+                dependency.recent_ns = past->ns;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&w->mu);
+    return dependency;
 }
 static inline void vk_replay_work_complete(vk_replay_work *w,uint64_t t,uint64_t ns,int valid) {
     if(!t)return;
@@ -52,6 +89,7 @@ static inline void vk_replay_work_close_cpu(vk_replay_work *w,uint64_t t,int rep
     }
     vk_replay_work_slot *s=vk_replay_work_open(w,t);
     s->closed=1;
+    s->bound=replay;
     s->cpu_known=replay&&cpu_known;
     s->cpu_ns=s->cpu_known?cpu_ns:0;
     s->active_cpu_known=replay&&active_cpu_known;

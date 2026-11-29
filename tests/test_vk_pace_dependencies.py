@@ -13,7 +13,10 @@ class PaceDependencies(unittest.TestCase):
         src = (android / 'gfx_vk_present.c').read_text()
         start = src.index('static uint64_t pace_desired(')
         body = src[start:src.index('\n}', start)+2]
-        modern = 'int dependencies_retired' in body
+        first = src.index('static int present_one(')
+        present = src[first:src.index('\n}', first)]
+        self.assertTrue('vk_fence_done() < mtl_last_fence()' not in present,
+                        'a global replay advance invalidates the already retired source')
         code = r'''
 #include <assert.h>
 #include <math.h>
@@ -27,17 +30,21 @@ static uint64_t g_refresh_ns=8333333,g_pace_anchor=1000000000,g_pace_target,g_pa
 static uint64_t g_pace_n,g_pace_resync,g_pace_slip,g_pace_horizon,g_pace_ready;
 static uint64_t now=1000000000;
 static uint64_t mono_ns(void){return now;}
-double vk_gpu_ms_recent(void){return 12.0;}
 static uint64_t pace_snap(uint64_t t){return vk_pace_snap(t,g_refresh_ns,g_pace_anchor);}
 ''' + body + r'''
 static uint64_t step(double period,int ready){
-#ifdef NEW_PACE
-    return pace_desired(period,ready);
-#else
-    (void)ready;return pace_desired(period);
-#endif
+    return pace_desired(period,ready?0:12000000);
 }
 int main(void){
+    uint64_t refresh = g_refresh_ns;
+    // The target source ended at serial 10. Later unrelated serial 11
+    // cannot make its completed work outstanding.
+    assert(vk_pace_dependency_ns(refresh,10,10,1,1,12000000,0,0,0)==0);
+    assert(vk_pace_dependency_ns(refresh,9,10,1,2,12000000,0,0,0)==6000000);
+    assert(vk_pace_dependency_ns(refresh,9,10,1,2,12000000,1,0,0)==0);
+    assert(vk_pace_dependency_ns(refresh,10,10,0,2,12000000,0,1,1)==2*(refresh/4));
+    assert(vk_pace_dependency_ns(refresh,10,0,0,0,0,0,0,0)==refresh/2);
+    assert(vk_pace_dependency_ns(refresh,9,10,1,1,UINT64_MAX,0,1,1)<=3*refresh);
     (void)g_pace_ready;(void)g_pace_horizon;(void)pace_snap;
     uint64_t pending=step(1./120.,0);
     g_pace_target=g_pace_ideal=0;
@@ -75,7 +82,6 @@ int main(void){
         with tempfile.TemporaryDirectory() as d:
             c=Path(d)/'pace.c';c.write_text(code);exe=c.with_suffix('')
             cmd=['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(android),str(c),'-lm','-o',str(exe)]
-            if modern:cmd.append('-DNEW_PACE')
             subprocess.run(cmd,check=True)
             run=subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)

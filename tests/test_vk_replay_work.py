@@ -18,17 +18,23 @@ int main(void){
     fprintf(stderr,"no complete source-ticket replay timing ledger\n");return 1;
 #else
     vk_replay_work w=VK_REPLAY_WORK_INIT;
-    uint64_t a=vk_replay_work_submit(&w),b=vk_replay_work_submit(&w);
+    uint64_t a=vk_replay_work_submit_at(&w,11),b=vk_replay_work_submit_at(&w,12);
     assert(a==1&&b==1);
     vk_replay_work_complete(&w,a,3000000,1);
     assert(vk_replay_work_ms(&w,1)<0);
     vk_replay_work_close(&w,1,1);
     assert(vk_replay_work_ms(&w,1)<0);
-    uint64_t c=vk_replay_work_submit(&w);assert(c==2);
+    vk_replay_dependency dep=vk_replay_work_dependency(&w,1);
+    assert(dep.last_serial==12&&dep.submits==2&&dep.pending==1);
+    uint64_t c=vk_replay_work_submit_at(&w,13);assert(c==2);
+    assert(!vk_replay_work_dependency(&w,2).last_serial);
+    assert(vk_replay_work_dependency(&w,1).last_serial==12);
     vk_replay_work_complete(&w,b,4000000,1);
     assert(vk_replay_work_ms(&w,1)==7.0);
     vk_replay_work_complete(&w,c,9000000,0);
     vk_replay_work_close(&w,2,1);assert(vk_replay_work_ms(&w,2)<0);
+    dep=vk_replay_work_dependency(&w,2);
+    assert(dep.last_serial==13&&!dep.pending&&dep.recent_ns==7000000);
     vk_replay_work_close(&w,3,1);assert(vk_replay_work_ms(&w,3)<0);
     c=vk_replay_work_submit(&w);assert(c==4);
     vk_replay_work_close(&w,4,0);vk_replay_work_complete(&w,c,1000000,1);

@@ -352,6 +352,12 @@ validation and software Vulkan readbacks. Those fixtures cover the replay
 geometry and reconstruction recorders. Gameplay coverage and output on
 Xclipse and Adreno require device validation.
 
+Display pacing estimates dependency work from the source's last submitted
+replay serial, pending replay groups and the current reconstruction/FG
+and preceding presentation fences. Completed dependencies contribute
+zero. Missing timing uses a refresh-bounded estimate. The estimate drives
+desired display time independently of Vulkan resource synchronization.
+
 A 1:1 picture uses the original image at zero sharpness. Sharpening at
 native size uses RCAS on the existing pixel grid. A direct replay
 submission carrying a sharpened draw suppresses repeated sharpening for

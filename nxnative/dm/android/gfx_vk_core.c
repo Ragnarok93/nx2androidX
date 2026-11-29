@@ -2016,6 +2016,9 @@ unsigned vk_replay_source_load_us(uint64_t ticket,uint32_t *cpu,uint32_t *gpu) {
 }
 double vk_replay_source_ms(uint64_t ticket) { return vk_replay_work_ms(&g_replay_work,ticket); }
 uint64_t vk_replay_current_source(void) { return vk_replay_work_current(&g_replay_work); }
+vk_replay_dependency vk_replay_source_dependency(uint64_t ticket) {
+    return vk_replay_work_dependency(&g_replay_work, ticket);
+}
 void mtl_set_frame(uint64_t f) { __atomic_store_n(&g_cur_frame, f, __ATOMIC_RELAXED); }
 double mtl_gpu_ms(uint64_t f) { return vk_frame_timing_ms(&g_frame_timing,f); }
 double vk_gpu_ms_recent(void) {   // the latest finished frame's GPU time among the last 8 (-1: none known)
@@ -2201,7 +2204,7 @@ uint64_t mtl_sub_commit(void) {
     // closes this batch. All accepted early and final groups share the
     // final retirement fence; dropped or untimed work remains unknown.
     if(er>=0&&ncb)budget_group(s,0);
-    c->source_ticket=vk_replay_work_submit(&g_replay_work);
+    c->source_ticket=vk_replay_work_submit_at(&g_replay_work,f);
 #ifdef __ANDROID__
     if (dm_crash_trace_armed())
         dm_crash_trace_record(DM_TRACE_REPLAY_SUBMIT, submit_end, c->source_ticket, f, ncb);

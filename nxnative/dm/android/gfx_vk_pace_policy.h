@@ -18,3 +18,20 @@ static inline uint64_t vk_pace_next_grid(uint64_t ideal, uint64_t previous, uint
     if (t<minimum) t=minimum;
     return vk_pace_snap(t,refresh,anchor);
 }
+
+// A bounded estimate for scheduling only. A completed dependency contributes
+// zero. A missing source estimate reserves half a refresh; in-queue optional
+// work and the prior output have separate provisional allowances.
+static inline uint64_t vk_pace_dependency_ns(uint64_t refresh, uint64_t done,
+        uint64_t source_serial, unsigned pending, unsigned submits, uint64_t recent,
+        int chain_ready, int chain_pending, int previous_pending) {
+    if (refresh < 1000000 || refresh > 50000000) refresh = 16666667;
+    uint64_t work = 0;
+    if (!chain_ready && (!source_serial || source_serial > done)) {
+        uint64_t nominal = recent && recent < 2 * refresh ? recent : recent ? 2 * refresh : refresh / 2;
+        work = pending && submits && pending <= submits ? nominal * pending / submits : nominal;
+    }
+    if (chain_pending) work += refresh / 4;
+    if (previous_pending) work += refresh / 4;
+    return work;
+}

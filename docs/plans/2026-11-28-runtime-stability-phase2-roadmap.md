@@ -130,7 +130,7 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M2 — Presentation and sustained FPS
 
-### [~] M2.1 — Measure mandatory dependency work per output
+### [?] M2.1 — Measure mandatory dependency work per output
 
 - Source: gfx_vk_present.c:pace_desired, gfx_vk_present_admission.h, gfx_vk_replay_work.h.
 - Dependencies: M0.1 and the existing replay work ledger. M3.1 extends the cost contract for all stages.
@@ -138,9 +138,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Unknown, already retired, delayed and unrelated submissions.
 - Acceptance: Unrelated completion/submit does not change retired output readiness; no repeated charge.
 - Risk: Split queues and unknown GPU execution.
-- Phase II SHA pending. Confirmed global-cursor invalidation in present_one. Next test retired versus unrelated later submission, then add a source-specific readiness and work estimate.
+- Phase II SHA is the commit introducing source-specific pacing (see journal). Focused tests passed for exact serials, partial estimate, and preserved offset. Integrated native/device and deeper cost-ledger validation pending.
 
-### [ ] M2.2 — Predict optional FG admission and correct real deadline after skipped slots
+### [~] M2.2 — Predict optional FG admission and correct real deadline after skipped slots
 
 - Source: gfx_vk_present.c:present_one, gfx_vk_present_admission.h:dm_present_real_period, dm_framegen.c, lsfg_pacer.c.
 - Dependencies: M2.1; M3.2 evidence for predictive cost.
