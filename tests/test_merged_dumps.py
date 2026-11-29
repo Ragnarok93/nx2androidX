@@ -95,6 +95,20 @@ class MergedDumps(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(nsp.BuildError):
                 nsp.parse_merged_versions(bad, self.BASE)
 
+    def test_provisional_survey_uses_exact_embedded_version(self):
+        base = self.dump('Merged [v999999].nsp', [self.BASE, self.BASE + 0x800])
+        fam = dict(base=base, merged=True, merged_versions=[0, 65536, 196608],
+                   updates=[], dlc=[])
+        self.assertEqual(nsp.merged_survey_version(fam), 'v196608')
+        self.assertEqual(nsp.merged_survey_version(fam, 'v0'), 'v0')
+        self.assertEqual(nsp.merged_survey_version(fam, 'v65536'), 'v65536')
+        with self.assertRaisesRegex(nsp.BuildError, 'embedded version'):
+            nsp.merged_survey_version(fam, 'v999999')
+        fam['updates'] = [(327680, self.root / 'external.nsp')]
+        with self.assertRaisesRegex(nsp.BuildError, 'select an embedded version explicitly'):
+            nsp.merged_survey_version(fam)
+        self.assertEqual(nsp.merged_survey_version(fam, 'v65536'), 'v65536')
+
     def test_scan_discovers_same_game_dlc_from_merged_and_subfolder_bundles(self):
         other = self.BASE + 0x10000
         base = self.dump('Merged [v327680].nsp', [self.BASE, self.BASE + 0x800,

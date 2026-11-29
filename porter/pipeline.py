@@ -573,6 +573,8 @@ class Port:
         if not (g and ap):
             what = f'no game profile for {tid}' if not g else f'{g.get("name", g.id)} ({g.id}) has a game profile but is not ported to Android yet (no android.tsv in {g.dir})'
             if not o.experimental: raise BuildError(f'{what}: --experimental tries it anyway (profiles: `porter profiles`)')
+            if self.fam.get('merged'):
+                self.inspect_merged_versions()
             g, ap = self.experimental_profile(g, tid)
         self.g, self.ap = g, ap
         self.package = o.package or ap.package
@@ -581,13 +583,14 @@ class Port:
         builds, need = g.builds(), g.words('shader_versions')
         # CNMT is the version authority. Standard NSZ/XCZ retain meta NCAs
         # and program header regions; inventory does not decompress payloads.
-        if self.fam.get('merged') and not self.provisional:
+        if self.fam.get('merged') and 'merged_versions' not in self.fam:
             self.inspect_merged_versions()
         have = nsp.nsp_versions(self.fam, builds)
         self.derived, self.derived_mem, self.lost = '', '', []
         if self.provisional:   # the version the survey saw
             self.pkg_ver = o.version or g.get('package')
             if self.pkg_ver not in builds: raise BuildError(f'the version to pack must be one the provisional profile registers: {", ".join(builds)}')
+            if self.pkg_ver not in have: raise BuildError(f'provisional profile version {self.pkg_ver} is not in the selected dump; regenerate the profile for an available version')
         else:
             self.pkg_ver = o.version or max(have, key=nsp.vnum)
             if self.pkg_ver not in have: raise BuildError(f'the version to pack ({self.pkg_ver}) is not in the folder, which holds {", ".join(sorted(have, key=nsp.vnum))}')
@@ -874,13 +877,23 @@ class Port:
         A game brought up this way gets its profile into dm/games by hand (docs/ARCHITECTURE.md "Adding a game")"""
         pdir = self.work / 'profile'; d = pdir / tid
         if g is None:
+            selected = nsp.merged_survey_version(self.fam, self.o.version) if self.fam.get('merged') else None
             if (d / 'game.tsv').is_file():
-                nsp.require_64bit(self.o.folder / f'{tid}_survey/extract/ExeFS', f'{tid}')   # a provisional profile an older porter wrote for a 32-bit game (issue #161)
+                if selected is not None:
+                    cached = [line.split('\t', 1)[1].strip() for line in (d / 'game.tsv').read_text().splitlines()
+                              if line.startswith('package\t')]
+                    if cached != [selected]:
+                        raise BuildError(f'cached provisional profile does not match embedded {selected}; remove {d / "game.tsv"} to survey again')
+                nsp.require_64bit(self.work / f'{tid}_survey/extract/ExeFS', f'{tid}')   # a provisional profile an older porter wrote for a 32-bit game (issue #161)
                 say(f'no game profile for {tid}: reusing the provisional profile from the last run ({d}; delete it to survey again)')
             else:
-                ups = [p for _, p in sorted(self.fam['updates'], key=lambda u: u[0] or 0)[-1:]]   # the survey reads the base game and the newest update
+                ups = [] if selected is not None else [p for _, p in sorted(self.fam['updates'], key=lambda u: u[0] or 0)[-1:]]
+                # Survey only the selected embedded version; no sibling decompression.
                 m = self.unpack([self.fam['base'], *ups])
                 fam = dict(self.fam, base=m[self.fam['base']], updates=[(v, m.get(p, p)) for v, p in self.fam['updates']])
+                if selected is not None:
+                    fam['survey_version'] = selected
+                    fam['updates'] = []
                 # the survey's scratch is in the port's own folder: the shared storage cannot run programs
                 facts = nsp.survey(self.o.folder, self.app, fam, self.o.keys, NXNATIVE, PY, self.env, work_root=self.work)
                 facts['survey'] = str(self.work / f'{tid}_survey/survey.md')

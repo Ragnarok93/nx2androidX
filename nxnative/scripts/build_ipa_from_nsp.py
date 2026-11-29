@@ -670,6 +670,18 @@ def can_clone(d):   # whether this volume supports APFS clones (nx_extract uses 
 
 
 # ---- Survey of a new game (when no game profile matches) ----
+def merged_survey_version(fam, requested=None):
+    """Select an actual embedded CNMT version, never a filename or invented v1."""
+    embedded = {f'v{v}' for v in fam['merged_versions']}
+    if requested is None:
+        if fam['updates']:
+            raise BuildError('merged base and separate updates are both present; select an embedded version explicitly for the provisional survey')
+        return max(embedded, key=vnum)
+    if requested not in embedded:
+        raise BuildError(f'provisional merged survey needs an embedded version: {", ".join(sorted(embedded, key=vnum))}')
+    return requested
+
+
 def survey(nsp_dir, app, fam, keys, repo, py, env, work_root=None):
     """The scratch of the survey: where the extractor is put and what it reads.
 
@@ -689,9 +701,15 @@ def survey(nsp_dir, app, fam, keys, repo, py, env, work_root=None):
         except OSError: return None
     PROG.stage('survey: RomFS manifest', poll=listed)
     say(f'extracting the code modules and a RomFS manifest (no game files written) → {ex}')
-    if fam.get('merged') and upd is None: upd = fam['base']
-    version = version_of(fam['base']) if upd == fam['base'] else None
-    run(extract_args(nx, keys, fam['base'], upd, tmp, None if version is None else f'v{version}') + ['--manifest'] + (['--allow-damaged'] if ALLOW_DAMAGED else []), logs / 'extract.log')
+    selected = fam.get('survey_version')
+    if selected is not None:
+        selected = merged_survey_version(fam, selected)
+        upd = fam['base']
+    elif fam.get('merged') and upd is None:
+        upd = fam['base']
+    version = selected if selected is not None else (
+        f'v{tag}' if upd == fam['base'] and (tag := version_of(fam['base'])) is not None else None)
+    run(extract_args(nx, keys, fam['base'], upd, tmp, version) + ['--manifest'] + (['--allow-damaged'] if ALLOW_DAMAGED else []), logs / 'extract.log')
     swap_in(tmp, ex)
     require_64bit(ex / 'ExeFS', f'{nacp.name(ex / "control.nacp") or "the game"} ({app:016X})')
     PROG.stage('survey: code modules', step='reading')
@@ -775,7 +793,8 @@ def survey(nsp_dir, app, fam, keys, repo, py, env, work_root=None):
     for n in notes: say(n)
     say(f'survey report: {work / "survey.md"}')
     upv = ups[-1][0] if ups else None
-    return {'F': F, 'name': nacp.name(ex / 'control.nacp') or '', 'display': dv.group(1) if dv else '?', 'version': 'v0' if upd is None else f'v{upv or 1}'}
+    return {'F': F, 'name': nacp.name(ex / 'control.nacp') or '', 'display': dv.group(1) if dv else '?',
+            'version': version if upd == fam['base'] and version is not None else ('v0' if upd is None else f'v{upv or 1}')}
 
 
 # ---- Provisional profile (a game with no profile in dm/games) ----

@@ -439,3 +439,7 @@ Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd
 - 01007C50132C8000: Ace Angler: Fishing Spirits (v589824 1.2.3)
 - 010099801C4FA000: METAL GEAR SOLID: Peace Walker - Master Collection Version (v131072 1.3.0)
 - 010099801C4FA001: METAL GEAR SOLID: Peace Walker - Master Collection Version (Game) (v131072 1.3.0)
+
+### M1g — exact provisional merged survey version
+
+Previously an unregistered merged title was surveyed before metadata inventory; survey() could read the newest embedded update but return invented v1 (or a filename tag unrelated to the actual extraction). Read strict CNMT inventory before the experimental profile path, select an actual embedded version, pass the exact version to --merged --version in the manifest survey and register that version. Cached provisional profiles with a different package version are refused with a regeneration instruction (never silently delete edited profiles). Correct the cached survey path to the private work root used by survey(). For mixed merged and separate updates, require an explicit embedded selection rather than guessing which base/patch combination to survey; ordinary non-merged selection unchanged. Added a focused version-selection fixture; full CI and actual provisional merged game testing pending. Local checkout/.NET unavailable; no observed full red-green cycle.
