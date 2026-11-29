@@ -329,6 +329,7 @@ static void fg_timing_collect_idle(void) {
     }
     if (slot == NFG || !F.fr[slot].fence ||
         vk.vkWaitForFences(V.dev, 1, &F.fr[slot].fence, VK_TRUE, 0) != VK_SUCCESS) return;
+    vk_fg_fence_retired(F.fr[slot].fence);
     fg_timing_read(slot);
     if (F.timing_latest.valid) fg_decision.timing = F.timing_latest;
 }

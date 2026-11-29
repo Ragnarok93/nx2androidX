@@ -190,8 +190,10 @@ static void present_cost_retire(unsigned slot) {
 static void present_cost_collect(void) {
     if(!g_pres_cost_queries)return;
     for(unsigned slot=0;slot<DM_PRESENT_GPU_SLOTS;slot++)
-        if(g_pres_cost.slot_ticket[slot]&&vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,0)==VK_SUCCESS)
+        if(g_pres_cost.slot_ticket[slot]&&vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,0)==VK_SUCCESS) {
+            vk_native_present_retire(&g_native_consumers,g_pfence[slot]);
             present_cost_retire(slot);
+        }
 }
 static void present_cost_begin(uint64_t ticket) {
     if(g_pres_cost_queries)dm_present_gpu_begin(&g_pres_cost,ticket);
