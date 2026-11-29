@@ -341,3 +341,11 @@ Three more complete profile directories from seedds/nxnative 3ea0dd137bea5cbd24a
 - 01000B20117B8000: Re:ZERO -Starting Life in Another World- The Prophecy of the Throne (v0 1.0.0)
 - 010070E022546000: Fate/hollow ataraxia REMASTERED (v131072 1.0.2 b723)
 - 01008F4014A74000: UnMetal (v262144 1.2.0)
+
+### M6a — donor profile batch 10
+
+Three more complete profile directories from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified against source. No existing files replaced or Android status promoted. 96 donor-only source directories remain at the pinned revision.
+
+- 01002620102C6000: BioShock 2 Remastered (v65536 1.0.2)
+- 010063100B2C2000: Cytus α (v393216 1.0.6)
+- 01004680124E6000: Bloodstained: Curse of the Moon 2 (v327680 1.3.2)
