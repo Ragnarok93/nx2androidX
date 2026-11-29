@@ -1,0 +1,69 @@
+"""Maxwell PRMT regression through the actual Vulkan translator, no game data.
+Opcode encodings adapted from seedds/nxnative's Maxwell PRMT/FTZ fixtures.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+PROJECT = ROOT / 'nxnative/dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj'
+SCHED, NOP, EXIT = 0x001f8000fc0007e0, 0x50b0000000070f00, 0xe30000000007000f
+
+def code(*insts):
+    return b''.join(struct.pack('<4Q', SCHED, *(tuple(insts[k:k+3])+(NOP,NOP))[:3])
+                    for k in range(0,len(insts),3))
+
+def prmt(form, mode):
+    top = {'r':0x5bc,'i':0x36c,'c':0x4bc,'rc':0x53c}[form] << 52
+    fields = 4 | 1 << 8 | 7 << 16 | mode << 48
+    if form == 'r': fields |= 2 << 20 | 3 << 39
+    elif form == 'i': fields |= 0x3210 << 20 | 3 << 39
+    elif form == 'c': fields |= 3 << 34 | 5 << 20 | 3 << 39
+    else: fields |= 3 << 34 | 5 << 20 | 2 << 39
+    return top | fields
+
+@unittest.skipUnless(shutil.which('dotnet'), 'dotnet SDK required')
+class MaxwellPrmt(unittest.TestCase):
+    def test_all_modes_and_operand_forms_translate_and_validate(self):
+        with tempfile.TemporaryDirectory(prefix='nx_prmt_') as d:
+            work = Path(d)
+            build = work / 'tool'
+            subprocess.run(['dotnet','build',str(PROJECT),'-c','Release','-o',str(build)],
+                           cwd=ROOT, check=True, timeout=300, capture_output=True, text=True)
+            jobs = []
+            for form in ('r','i','c','rc'):
+                for mode in range(7):
+                    name = f'{form}{mode}'
+                    path = work / (name+'.bin')
+                    # Live dynamic data from thread ID, result stored into shared memory.
+                    path.write_bytes(code(*(0xf0c8000000070000 | 0x21 << 20 | r for r in (1,2,3)),
+                                          prmt(form,mode),0xef5c000000070000 | 4 | 255 << 8 | 12 << 20,EXIT))
+                    jobs.append(dict(key=name,stage='cs',code=str(path),tex={},img={},attr={},fout={},local=[32,1,1],debug=True,shared=512))
+            manifest = work / 'jobs.json'
+            manifest.write_text(json.dumps(jobs))
+            out = work / 'out'
+            r = subprocess.run(['dotnet',str(build/'dmsh_xlate.dll'),str(manifest),str(out)],
+                               capture_output=True,text=True,timeout=90)
+            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+            for job in jobs:
+                name = job['key']
+                spv = out/(name+'.spv')
+                self.assertTrue(spv.is_file(),name)
+                notes = json.loads((out/(name+'.res.json')).read_text())['notes']
+                self.assertFalse(any('Prmt' in note and 'not implemented' in note for note in notes),notes)
+                self.assertEqual(spv.read_bytes()[:4],b'\x03\x02\x23\x07')
+                if validator := shutil.which('spirv-val'):
+                    subprocess.run([validator,'--target-env','vulkan1.3',str(spv)],check=True)
+            jobs[0]['key'] = 'reserved'
+            bad = work/'reserved.bin'
+            bad.write_bytes(code(prmt('r',7),EXIT))
+            jobs[0]['code'] = str(bad)
+            manifest.write_text(json.dumps(jobs[:1]))
+            r = subprocess.run(['dotnet',str(build/'dmsh_xlate.dll'),str(manifest),str(out)],capture_output=True,text=True,timeout=30)
+            self.assertNotEqual(r.returncode,0,r.stdout+r.stderr)
+            self.assertFalse((out/'reserved.spv').exists())
