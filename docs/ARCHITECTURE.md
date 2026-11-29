@@ -362,6 +362,13 @@ matching batch cost before recording. Under backlog, skipped generated
 slots stop extending the real output's next display interval. Fixed mode
 retains its selected multiplier for subsequent source batches.
 
+The source budget joins frame-generation execution by submission serial
+even if WSI rejects an output or the submission only seeds history.
+A separate timestamp envelope includes graph initialization and warmup.
+Quality decisions that require stable interpolation samples retain their
+own eligibility checks. The summed GPU span remains a workload estimate,
+with integrated reconstruction already accounted for inside replay.
+
 A 1:1 picture uses the original image at zero sharpness. Sharpening at
 native size uses RCAS on the existing pixel grid. A direct replay
 submission carrying a sharpened draw suppresses repeated sharpening for

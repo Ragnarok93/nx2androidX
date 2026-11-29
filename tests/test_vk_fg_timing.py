@@ -25,6 +25,10 @@ int main(void) {
     assert(dm_fg_timing_decode(&s,wrap,4,32,1000000.0));
     assert(s.copy_ms==6 && s.total_ms==13 && !s.refine_ms && !s.output_ms);
     assert(!dm_fg_timing_fresh(&s,2,0)); // history only is not generated evidence
+    uint64_t whole[]={UINT32_MAX-10,19};
+    assert(dm_fg_execution_ms(whole,32,1000000.0)==30);
+    assert(isnan(dm_fg_execution_ms(whole,0,1000000.0)));
+    assert(isnan(dm_fg_execution_ms(whole,64,NAN)));
     uint64_t wrap64[]={UINT64_MAX-3,2,4,9};
     assert(dm_fg_timing_decode(&s,wrap64,4,64,1000000.0));
     assert(s.total_ms==13);

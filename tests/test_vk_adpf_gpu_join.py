@@ -38,6 +38,17 @@ int main(void){
     dm_source_budget_begin(&b,20+DM_SOURCE_BUDGET_SLOTS,123,16.666,0,0,1920,1080);
     assert(isnan(dm_source_budget_full_gpu(&b,20,7.,&epoch)));
     dm_source_budget_clear(&b);assert(isnan(dm_source_budget_full_gpu(&b,21,8.,&epoch)));
+    // Warmup and rejected generated output still consumed GPU time.
+    dm_source_budget_begin(&b,31,1,16.666,0,0,1920,1080);
+    dm_source_budget_begin(&b,32,2,16.666,0,0,1920,1080);
+    assert(dm_source_budget_track_fg(&b,31,4,1,1,111,50,1920,1080,0));
+    assert(dm_source_budget_track_fg(&b,32,4,0,1,112,25,1920,1080,2));
+    assert(!dm_source_budget_fg_complete(&b,111,50,1920,1080,2,1.25));
+    assert(dm_source_budget_fg_complete(&b,112,25,1920,1080,2,5.0)==32);
+    assert(dm_source_budget_fg_complete(&b,111,50,1920,1080,0,1.25)==31);
+    assert(dm_source_budget_guest_external(&b,31,&epoch)==1.25&&epoch==4);
+    assert(dm_source_budget_display(&b,32,0.5));
+    assert(dm_source_budget_full_gpu(&b,32,7.0,&epoch)==12.5&&epoch==4);
 #endif
     return 0;
 }'''

@@ -48,12 +48,17 @@ FG admission uses same-batch timing. An expired optional suffix no longer
 adds skipped slots to the real output deadline. Run focused present/FG
 discovery and resolution validation, then an integrated WSI stress trace.
 
-**Active M3.1** — inspect `dm_framegen.c:fg_timing_read/dm_fg_frame` and
-`gfx_vk_source_budget.h:dm_source_budget_track_fg/dm_source_budget_fg_complete`.
-Track completed execution by serial and source across seed, transition and
-rejected WSI cases. Preserve stable-only results for quality policy where
-needed. Extend `test_vk_fg_timing.py`, `test_vk_source_budget.py` and
-`test_vk_adpf_gpu_join.py`.
+**M3.1/M3.2 implemented, validation pending** — total FG time is
+published per executed submission, including seed and transition work.
+`test_vk_fg_timing.py`, `test_vk_source_budget.py`, and
+`test_vk_adpf_gpu_join.py` provide host regressions. Run exact-head
+CI and keep incomplete epochs explicit.
+
+**Active M3.3** — trace `dm_fg_shadow_present` and the GSR 2/ADPF consumers
+for any remaining WSI acceptance gate on measured cost. Tie output
+display feedback to its original ticket without treating it as GPU
+time. M5.1 can audit `perf_android.c:hint_threads_scan/adpf_submit_source`
+while the unified ledger is under validation.
 
 **Validation** — reference Actions 46200328626 jobs succeeded. Artifact
 contents and installed runtime identity unverified. Phase II exact-head CI
@@ -61,4 +66,5 @@ and hardware gates open. Actions 46204926562 and 46205167060 correspond
 to M0.1 and M0.2. Actions 46205630358 covers the initial crash tail. Local full
 suite on 92a75894 ran 935 cases, with 19 skipped and zero failures. Leak
 detection was disabled. M2.1 Actions 46206316463 failed its host fixture;
-the corrective checkpoint passes the resolution suite locally.
+the corrective checkpoint passes the resolution suite locally and is
+building in Actions 46206539359.

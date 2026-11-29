@@ -40,14 +40,15 @@ static inline double dm_source_budget_residual(const dm_source_budget *b,uint64_
     return r->period_ms-replay_ms-r->recon_ms-(r->display_known?r->display_ms:1.0);
 }
 
-// Track accepted real sources with stable FG configuration. Unknown/partial
-// FG is not zero work. Only integrated temporal sources feed guest recovery.
+// Track actual execution independently of acceptance. Seed-only submissions
+// have a serial and zero generated outputs. A submitted batch with no query
+// remains unknown. Only integrated temporal sources feed guest recovery.
 static inline int dm_source_budget_track_fg(dm_source_budget *b,uint64_t t,uint64_t epoch,
-        int integrated,int enabled,uint64_t serial,unsigned scale,unsigned w,unsigned h,unsigned generated) {
-    if(!t||(epoch&1u)||(enabled?(!serial||!scale||!w||!h||!generated):(serial||generated)))return 0;
+        int integrated,int submitted,uint64_t serial,unsigned scale,unsigned w,unsigned h,unsigned generated) {
+    if(!t||(epoch&1u)||(submitted?(!serial||!scale||!w||!h):(serial||generated)))return 0;
     dm_source_budget_row *r=&b->rows[t%DM_SOURCE_BUDGET_SLOTS];
     if(r->ticket!=t||r->fg_tracked)return 0;
-    r->guest_valid=!!integrated;r->fg_tracked=1;r->guest_epoch=epoch;r->fg_known=!enabled;
+    r->guest_valid=!!integrated;r->fg_tracked=1;r->guest_epoch=epoch;r->fg_known=!submitted;
     r->fg_serial=serial;r->fg_scale=scale;r->fg_w=w;r->fg_h=h;r->fg_generated=generated;
     return 1;
 }
@@ -57,7 +58,7 @@ static inline int dm_source_budget_guest_fg(dm_source_budget *b,uint64_t t,uint6
 }
 static inline uint64_t dm_source_budget_fg_complete(dm_source_budget *b,uint64_t serial,
         unsigned scale,unsigned w,unsigned h,unsigned generated,double ms) {
-    if(!serial||!generated||!isfinite(ms)||ms<0.)return 0;
+    if(!serial||!isfinite(ms)||ms<0.)return 0;
     for(unsigned i=0;i<DM_SOURCE_BUDGET_SLOTS;i++){
         dm_source_budget_row *r=&b->rows[i];
         if(r->fg_tracked&&!r->fg_known&&r->fg_serial==serial&&r->fg_scale==scale&&

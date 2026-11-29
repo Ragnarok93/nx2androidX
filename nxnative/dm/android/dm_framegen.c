@@ -116,7 +116,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     return fg_skip(atomic_load(&g_on)>0?"not compiled":"disabled");
 }
 #else
-enum { NFG = 3, FG_QUERY_STRIDE = 10 };
+enum { NFG = 3, FG_EXECUTION_QUERY = 10, FG_QUERY_STRIDE = 12 };
 enum { FG_COLD_DRAIN=4, FG_COLD_BUILD, FG_COLD_RETRY };
 typedef struct { VkCommandBuffer cb; VkFence fence; int pending; } fg_slot;
 static struct {
@@ -280,7 +280,19 @@ static void fg_timing_read(unsigned slot) {
     dm_fg_timing s=F.timing_pending[slot];
     F.timing_pending[slot].serial=0;
     F.timing_latest.valid=0; // unavailable is not a fresh sample
-    if (!F.timing_queries || !s.serial || s.epoch!=F.timing_epoch) return;
+    if (!F.timing_queries || !s.serial) return;
+    uint32_t base = slot * FG_QUERY_STRIDE;
+    uint64_t execution[2];
+    if (vkGetQueryPoolResults(V.dev,F.timing_queries,base+FG_EXECUTION_QUERY,2,
+            sizeof execution,execution,sizeof execution[0],VK_QUERY_RESULT_64_BIT)==VK_SUCCESS) {
+        double ms = dm_fg_execution_ms(execution,F.timing_bits,F.timestamp_ns);
+        if (isfinite(ms)) {
+            fg_decision.execution = s;
+            fg_decision.execution.valid = 1;
+            fg_decision.execution.total_ms = ms;
+        }
+    }
+    if (s.epoch!=F.timing_epoch || s.transition) return;
     uint64_t stamp[FG_QUERY_STRIDE];
     unsigned n=4+2*s.generated;
     if (vkGetQueryPoolResults(V.dev,F.timing_queries,slot*FG_QUERY_STRIDE,n,
@@ -989,6 +1001,8 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     if (F.timing_latest.valid) fg_decision.timing=F.timing_latest;
     uint32_t qb=slot_index*FG_QUERY_STRIDE;
     if (F.timing_queries) vkCmdResetQueryPool(cb,F.timing_queries,qb,FG_QUERY_STRIDE);
+    fg_timing_stamp(cb,qb+FG_EXECUTION_QUERY);
+    int transition = F.cold_init || seeded || switching;
     full_barrier(cb);
     if (F.cold_init) lsfg_chain_record_init(F.chain,cb);
     fg_timing_stamp(cb,qb);
@@ -1019,6 +1033,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         lsfg_chain_seed(F.graph.extra,cb,index);
     }
     full_barrier(cb);   // the outputs for the presents after this
+    fg_timing_stamp(cb,qb+FG_EXECUTION_QUERY+1);
     result = submit_slot(slot);
     if (result) goto command_error;
     F.cold_init=0;
@@ -1042,11 +1057,10 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     } else lsfg_graph_owner_submit(&F.graph,slot_index,1,1,seeded,F.timing_epoch,graph_ticket);
     if (F.timing_queries) {
         uint64_t serial=++F.timing_serial;
-        // Warmup contributes extra GPU work after the measured interval.
-        // Do not allow its otherwise valid active timings into the governor.
-        F.timing_pending[slot_index]=seeded?(dm_fg_timing){0}:(dm_fg_timing){
+        F.timing_pending[slot_index]=(dm_fg_timing){
             .serial=serial,.epoch=F.timing_epoch,.scale=(unsigned)flow,
-            .width=e.width,.height=e.height,.generated=(unsigned)ng};
+            .width=e.width,.height=e.height,.generated=(unsigned)ng,
+            .transition=(unsigned)transition};
         fg_decision.submission_serial=serial;
     }
     *consumer = slot->fence;

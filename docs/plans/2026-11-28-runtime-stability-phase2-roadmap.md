@@ -148,7 +148,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Fixed 2×/3×/4×, Adaptive, partial acceptance, WSI saturation and refresh.
 - Acceptance: Real deadline independent of rejected optional slots that consumed no mandatory service; deterministic 60→40→60 recovery.
 - Risk: Over-conservative estimates suppress healthy FG.
-- Phase II SHA is the commit introducing predictive admission (see journal). Focused host tests passed. Integrated WSI, native CI and device acceptance pending.
+- Phase II SHA `e8f6582614ea70468bf24fa21aca108de1e9b97d`. Focused host tests passed. Integrated WSI, native CI and device acceptance pending.
 
 ### [ ] M2.3 — Classify residual long waits across software and WSI
 
@@ -162,7 +162,7 @@ Missing frame TSV or runtime identity remains explicit.
 
 ## M3 — Execution cost ledger
 
-### [~] M3.1 — Specify shared execution versus output accounting
+### [?] M3.1 — Specify shared execution versus output accounting
 
 - Source: gfx_vk_source_budget.h, gfx_vk_replay_work.h, gfx_vk_recon_headroom.h, gfx_vk_flow_feedback.h.
 - Dependencies: M0.1.
@@ -170,9 +170,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Delayed completion, stale epochs, ring wrap, overlapping pass spans.
 - Acceptance: Each fixture attributes the intended source exactly once and reports incomplete evidence.
 - Risk: Different owners publish asynchronously.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the commit introducing the FG execution envelope (see journal). Focused host tests passed. Combined native CI, device and additional wait/display attribution pending.
 
-### [ ] M3.2 — Attach all executed FG and reconstruction costs regardless of WSI acceptance
+### [?] M3.2 — Attach all executed FG and reconstruction costs regardless of WSI acceptance
 
 - Source: dm_framegen.c, lsfg/, gfx_vk_present.c, gfx_vk_source_budget.h.
 - Dependencies: M3.1.
@@ -180,9 +180,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Rejected outputs, graph swaps, seeding, disabled FG, timing holes.
 - Acceptance: Cost survives WSI rejection, zero only for proven no work, bounded storage.
 - Risk: Graph retirement and budget readers can race.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA is the commit introducing the FG execution envelope (see journal). Focused host tests passed. Combined native CI, device and additional wait/display attribution pending.
 
-### [ ] M3.3 — Feed correlated costs to existing governors
+### [~] M3.3 — Feed correlated costs to existing governors
 
 - Source: gfx_vk_flow_feedback.h, gfx_vk_recon_headroom.h, gfx_vk_adpf_source.h, gfx_vk_present.c.
 - Dependencies: M3.2.

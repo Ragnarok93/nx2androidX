@@ -6,6 +6,7 @@
 typedef struct {
     uint64_t serial,epoch;
     unsigned scale,width,height,generated,valid;
+    unsigned transition;
     double copy_ms,mip_ms,shared_ms,refine_ms,output_ms,total_ms;
 } dm_fg_timing;
 static inline int dm_fg_timing_decode(dm_fg_timing *s,const uint64_t *t,unsigned n,unsigned bits,double period_ns) {
@@ -21,6 +22,12 @@ static inline int dm_fg_timing_decode(dm_fg_timing *s,const uint64_t *t,unsigned
     s->total_ms=s->copy_ms+s->mip_ms+s->shared_ms+s->refine_ms+s->output_ms;
     s->valid=isfinite(s->total_ms);
     return s->valid;
+}
+static inline double dm_fg_execution_ms(const uint64_t ticks[2], unsigned bits, double period_ns) {
+    if (!bits || bits > 64 || !isfinite(period_ns) || period_ns <= 0) return NAN;
+    uint64_t mask = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+    double ms = (double)((ticks[1] - ticks[0]) & mask) * period_ns / 1e6;
+    return isfinite(ms) ? ms : NAN;
 }
 static inline int dm_fg_timing_fresh(const dm_fg_timing *s,uint64_t epoch,uint64_t last) {
     return s->valid && s->generated && s->epoch==epoch && s->serial>last;

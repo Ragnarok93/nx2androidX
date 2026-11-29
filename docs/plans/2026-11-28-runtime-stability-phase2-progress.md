@@ -377,3 +377,36 @@
   serial-correlated source budget to retain submitted work independently
   of acceptance. Keep stage spans separate from exclusive GPU time.
   M2.3 wait attribution remains open and its recorder repair is retained.
+
+## 2026-11-28 18:31 CST — M3.1/M3.2 separate FG execution from WSI result
+
+- Parent `e8f6582614ea70468bf24fa21aca108de1e9b97d`. Its Actions
+  46206539359 is running. Initial crash-tail Actions 46205630358 and
+  replay/pool Actions 46205811369 succeeded. The latter corresponds to
+  92a75894, which also passed local host discovery with 19 skips.
+- `dm_framegen.c:fg_timing_read/dm_fg_frame` adds two timestamps
+  around the full FG submission, including cold init, pending graph
+  seed and transition work. Reads reuse a retired slot and never
+  wait for query results. Previous graph epochs can contribute exact
+  completed execution to their own serial. Stable interpolation
+  stages retain the existing generation and timing epoch checks.
+- `gfx_vk_source_budget.h` now tracks work independently of WSI
+  acceptance, including a serial with zero generated frames. A known
+  no-submit case records zero; a submitted frame without queries is
+  unknown. `present_window` joins by exact serial, scale, dimensions and
+  generated count. Replay-integrated GSR 2 remains inside the replay
+  sum. Entire spans are conservative workload estimates and may
+  overlap. Geometry/lifecycle resets still discard stale rows. Slots
+  whose queries are destroyed before collection remain unknown.
+- Focused `test_vk_fg_timing.py`, `test_vk_adpf_gpu_join.py`,
+  `test_vk_source_budget.py`, `test_vk_guest_flow_cost.py` and
+  `test_vk_output_present.py` each passed 1/1. FG discovery passed
+  25/25. Tests include seed-only cost, out-of-order serials, wrong
+  generation counts, and total-query wrap. `git diff --check` passed.
+  Combined full host/native CI and device costs remain pending.
+- M3.3 remains open. Separate governor eligibility for display/graph
+  convergence from executed cost, attribute actual displayed outcomes
+  when available and check resets against fresh execution evidence.
+  Continue M5.1 independently: audit `perf_android.c:hint_threads_scan`
+  and `adpf_submit_source` for actual participant CPU, which is already
+  measured for producer/replay and currently used only as a lower bound.
