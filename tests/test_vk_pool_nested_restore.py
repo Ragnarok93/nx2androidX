@@ -16,9 +16,10 @@ class PoolNestedRestore(unittest.TestCase):
             return source[start:source.index('\n}', start) + 2]
 
         finalize = extract('void mtl_pool_del(')
-        self.assertIn('nested |= parent || pool_within(&g_pool[j], &p);', finalize)
-        self.assertIn('if (nested) pool_copy_back(&p);', finalize)
-        self.assertLess(finalize.index('pool_copy_back(&p)'), finalize.index('if (nested) pthread_mutex_unlock(&g_nest_mu)'))
+        self.assertIn('vkpool_t span = p;', finalize)
+        self.assertIn('pool_restore_plan_locked(&span,&nested,&inlazy)', finalize)
+        self.assertLess(finalize.index('pool_restore_pages(&span,nested)'), finalize.index('if (nested) pthread_mutex_unlock(&g_nest_mu)'))
+        self.assertLess(finalize.index('pool_restore_pages(&span,nested)'), finalize.index('if (inlazy) pthread_mutex_unlock(&g_lazy_mu)'))
         harness = r'''
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
@@ -30,7 +31,7 @@ class PoolNestedRestore(unittest.TestCase):
 #include <unistd.h>
 #include <stdio.h>
 #include <errno.h>
-typedef struct {uint64_t base,end,lo,hi,boff;int zero_copy,fd;} vkpool_t;
+typedef struct {uint64_t base,end,lo,hi,boff;int zero_copy,fd;uint64_t left;int lazy;} vkpool_t;
 static vkpool_t g_pool[8];static int g_npool;
 static pthread_rwlock_t g_pool_mu=PTHREAD_RWLOCK_INITIALIZER;
 static uint8_t memory[256], backing[4][256];
@@ -44,8 +45,11 @@ static int mock_munmap(void *at,size_t n){(void)at;(void)n;return 0;}
 #define mmap mock_mmap
 #define munmap mock_munmap
 #define VKLOG(...) ((void)0)
-''' + extract('static int pool_within(') + '\n' + extract('static void pool_copy_back(') + r'''
-static vkpool_t pool(unsigned lo,unsigned hi,unsigned base,unsigned end,int fd){uint64_t m=(uintptr_t)memory;return (vkpool_t){m+base,m+end,m+lo,m+hi,0,fd>0,fd};}
+''' + '\n'.join(extract(signature) for signature in (
+            'static int pool_range_within(', 'static int pool_within(',
+            'static void pool_copy_back(', 'static int pool_restore_plan_locked(',
+            'static void pool_restore_pages(')) + r'''
+static vkpool_t pool(unsigned lo,unsigned hi,unsigned base,unsigned end,int fd){uint64_t m=(uintptr_t)memory;return (vkpool_t){m+base,m+end,m+lo,m+hi,0,fd>0,fd,0,0};}
 static void reset(void){memset(writes,0,sizeof writes);memset(owner,0,sizeof owner);reads=anonymous=0;g_npool=0;}
 int main(void){
     reset();vkpool_t p=pool(32,160,32,160,1);
@@ -72,6 +76,22 @@ int main(void){
     pool_copy_back(&p);
     for(unsigned i=32;i<128;i++)assert(writes[i]==1&&owner[i]==(i<80?2u:0u));
     assert(reads==1&&anonymous==1);
+    reset();p=pool(32,160,32,160,0);p.left=96;
+    g_pool[g_npool++]=pool(64,96,64,96,2);
+    g_pool[g_npool++]=pool(0,256,0,256,3);
+    int nested=0,inlazy=0;
+    vkpool_t span=p;
+    if(pool_restore_plan_locked(&span,&nested,&inlazy))pool_restore_pages(&span,nested);
+    for(unsigned i=32;i<160;i++)assert(writes[i]==(i<64||(i>=96&&i<128))&&"failed lazy restoration overwrote live child or untouched suffix");
+    assert(nested&&!inlazy&&reads==2&&!anonymous);
+    reset();p=pool(32,160,32,160,0);p.left=32;
+    g_pool[g_npool++]=pool(0,256,0,256,0);g_pool[0].lazy=1;
+    span=p;nested=inlazy=0;
+    assert(pool_restore_plan_locked(&span,&nested,&inlazy)&&nested&&inlazy);
+    pool_restore_pages(&span,nested);
+    assert(anonymous==1 && writes[32] && !writes[64]);
+    reset();p=pool(32,160,32,160,0);span=p;
+    assert(!pool_restore_plan_locked(&span,&nested,&inlazy)&&!nested&&!inlazy);
     puts("nested restore boundaries passed");
 }
 '''

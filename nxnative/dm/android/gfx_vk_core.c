@@ -963,8 +963,12 @@ static int pool_zero_copy(vkpool_t *p, uint8_t *mem, uint64_t size, int lazy, co
 // g_nest_mu: an inner pool is made (its pages mapped, then the entry added) and dropped (the entry removed, then its pages given back) as one step against the outer
 // pool's remap. Taken before g_pool_mu; nothing waits on the dirty-page tracking under it (nvn_dirty_defrag calls the remap with its pages busy)
 static pthread_mutex_t g_nest_mu = PTHREAD_MUTEX_INITIALIZER;
-static int pool_within(const vkpool_t *q, const vkpool_t *p) {   // q: a chunk of a zero-copy pool that overlaps p and belongs to a smaller pool than p's
-    return q->zero_copy && q->base != p->base && q->end - q->base < p->end - p->base && q->lo < p->hi && q->hi > p->lo;
+// Logical ownership is distinct from whether a Vulkan backing was successfully imported.
+static int pool_range_within(const vkpool_t *q, const vkpool_t *p) {
+    return q->base != p->base && q->end - q->base < p->end - p->base && q->lo < p->hi && q->hi > p->lo;
+}
+static int pool_within(const vkpool_t *q, const vkpool_t *p) {
+    return q->zero_copy && pool_range_within(q,p);
 }
 // The dma-buf behind a zero-copy pool's pages, whose offset p->boff is p->lo's: a slab's file, or the hardware buffer's (*own: the caller closes it). -1: none
 static int pool_fd(const vkpool_t *p, int *own) {
@@ -1017,7 +1021,7 @@ static void pool_copy_back(vkpool_t *p) {
         uint64_t child_end = a;
         for (int j = 0; j < g_npool; j++) {
             const vkpool_t *q = &g_pool[j];
-            int child = pool_within(q, p), parent = pool_within(p, q);
+            int child = pool_within(q, p), parent = pool_range_within(p, q);
             if ((!child && !parent) || q->hi <= a) continue;
             if (q->lo > a) { if (q->lo < next) next = q->lo; }
             else if (child) { if (q->hi > child_end) child_end = q->hi; }
@@ -1283,6 +1287,26 @@ static int pool_back(vkpool_t *p, uint64_t serial) {
     }
     return rc;
 }
+// Plan only on a local snapshot after removing the original entry. A failed
+// lazy placement can leave a prefix mapped even without an imported buffer.
+// Use that same ownership-aware restoration path, not an unconditional remap.
+static int pool_restore_plan_locked(vkpool_t *p,int *nested,int *inlazy) {
+    *nested=*inlazy=0;
+    if (!p->zero_copy) {
+        if (!p->left) return 0;
+        p->hi = p->lo + p->left;
+    }
+    for (int j=0;j<g_npool;j++) {
+        int parent=pool_range_within(p,&g_pool[j]);
+        *nested|=parent||pool_within(&g_pool[j],p);
+        *inlazy|=parent&&__atomic_load_n(&g_pool[j].lazy,__ATOMIC_ACQUIRE)==1;
+    }
+    return 1;
+}
+static void pool_restore_pages(vkpool_t *p,int nested) {
+    if(nested)pool_copy_back(p);
+    else copy_back((uint8_t *)(uintptr_t)p->lo,p->hi-p->lo);
+}
 void mtl_pool_del(const void *mem) {
     int trace = dm_crash_trace_armed();
     for (;;) {   // every chunk of the pool
@@ -1291,22 +1315,15 @@ void mtl_pool_del(const void *mem) {
         int i = 0; while (i < g_npool && g_pool[i].base != (uint64_t)(uintptr_t)mem) i++;
         if (i == g_npool) { pthread_rwlock_unlock(&g_pool_mu); pthread_mutex_unlock(&g_nest_mu); pthread_mutex_unlock(&g_lazy_mu); return; }
         vkpool_t p = g_pool[i]; g_pool[i] = g_pool[--g_npool]; pool_ord_remove(i); __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);
-        int nested = 0, inlazy = 0;
-        for (int j = 0; j < g_npool && p.zero_copy; j++) {
-            int parent = pool_within(&p, &g_pool[j]);
-            nested |= parent || pool_within(&g_pool[j], &p);
-            inlazy |= parent && __atomic_load_n(&g_pool[j].lazy, __ATOMIC_ACQUIRE) == 1;
-        }
+        vkpool_t span = p;
+        int nested, inlazy;
+        int restore = pool_restore_plan_locked(&span,&nested,&inlazy);
         pthread_rwlock_unlock(&g_pool_mu); if (!inlazy) pthread_mutex_unlock(&g_lazy_mu);
         if (!nested) pthread_mutex_unlock(&g_nest_mu);
         uint64_t t0 = pool_ns();
         // Replay serialization prevents pool insertion/removal during this
         // operation. For a non-nested chunk there is no second table scan.
-        if (p.zero_copy) {
-            if (nested) pool_copy_back(&p);
-            else copy_back((uint8_t *)(uintptr_t)p.lo, p.hi-p.lo);
-        }
-        else if (p.left) copy_back((uint8_t *)(uintptr_t)p.lo, p.left);   // a lazy pool's pages that a failed try left on a dropped buffer (zc_unplace)
+        if (restore) pool_restore_pages(&span,nested);
         uint64_t mapped = trace ? pool_ns() - t0 : 0;
         if (nested) pthread_mutex_unlock(&g_nest_mu);
         if (inlazy) pthread_mutex_unlock(&g_lazy_mu);
