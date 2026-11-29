@@ -333,3 +333,11 @@ Import all 9 source files from c10d5fea0463334ce4016501c7cb69366ce526cc, verifie
 ### M3 follow-up — Maxwell sample-index input
 
 Resume 91d85c8. LZ5 and pool builds 46237205319/46237354846 passed; variable-rate, corrected compact UE3 and shared UE3 runs 46237974843/46238160912/46238271411 passed. Bounds follow-up CI pending. Selectively backport seedds/nxnative's PIXLD.MYINDEX RZ,0/PT fragment form, preserving other diagnostic paths and existing enum ordinals. Add SampleId I/O mapping and SPIR-V capability only when used. Android already enables supported physical-device features; record sampleRateShading and reject a requiring guest module with a diagnostic when unsupported, rather than emitting invalid SPIR-V on an incompatible device. Add synthetic live fragment output fixture validating SPIR-V decoration and capability. Local dotnet/spirv-val unavailable and GitHub DNS blocked, so no observed full red-green cycle. CI and MSAA rendering validation required. No global pacing or reconstruction changes. Directed rounding still needs separate audit.
+
+### M6a — donor profile batch 9
+
+Three more complete profile directories from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified against source. No existing files replaced or Android status promoted. 99 donor-only source directories remain at the pinned revision.
+
+- 01000B20117B8000: Re:ZERO -Starting Life in Another World- The Prophecy of the Throne (v0 1.0.0)
+- 010070E022546000: Fate/hollow ataraxia REMASTERED (v131072 1.0.2 b723)
+- 01008F4014A74000: UnMetal (v262144 1.2.0)
