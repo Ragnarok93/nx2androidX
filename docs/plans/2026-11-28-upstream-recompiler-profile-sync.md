@@ -357,3 +357,7 @@ Three complete non-overlapping Switch 1 profiles imported, hash verified, no new
 - 0100BC60099FE000: Iconoclasts (v65536 1.15p)
 - 0100830004FB6000: L.A. Noire (v131072 1.2)
 - 0100D71004694000: Minecraft for Nintendo Switch (v10747904 1.26.62)
+
+### PIXLD CI fixture correction
+
+Run 46239129441 passed host/SPIR-V and real Vulkan raster jobs, but APK unit suite ran 1082 tests with 1 error and 9 skips: test_dmsv.HostReader's extracted vk_shader_q harness had no V.has_sample_rate state. Supply an enabled-by-default mock device field and exercise both feature states with a sample-rate capability plus unaffected shaders. Keep the production rejection guard. This is a fixture compile correction and a new behavioral assertion, not a verified device fix. Corrected CI pending; bounds follow-up 46238342555 passed fully.

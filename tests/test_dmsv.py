@@ -239,6 +239,8 @@ static void *index_only_mmap(void *addr, size_t len, int prot, int flags, int fd
 typedef void *VkShaderModule, *VkDescriptorSetLayout, *VkBuffer;
 typedef uint64_t VkDeviceSize;
 ''' + types + '\n' + set_of + r'''
+// The extracted lookup consumes this one enabled feature from the device context.
+static struct { int has_sample_rate; } V = {1};
 static nvn_hmap g_shaders = {.klen = 16};
 static pthread_mutex_t g_sh_mu = PTHREAD_MUTEX_INITIALIZER;
 ''' + lookup + r'''
@@ -248,7 +250,8 @@ static pthread_mutex_t g_sh_mu = PTHREAD_MUTEX_INITIALIZER;
     nvn_hm_put(&g_shaders, &hk, s); pthread_mutex_unlock(&g_sh_mu); return s;
 }
 int main(int argc, char **argv) {   // each shader: key, stage, words, FNV-1a 64 of its SPIR-V; exit 2 when the bundle is refused
-    (void)argc; setenv("DM_VK_SHADERS", argv[1], 1); bundle_auto(); if (!g_bundle) return 2;
+    (void)argc; V.has_sample_rate = !getenv("DMSV_NO_SAMPLE_RATE");
+    setenv("DM_VK_SHADERS", argv[1], 1); bundle_auto(); if (!g_bundle) return 2;
     if (getenv("DMSV_PROTECT_PAYLOAD")) { printf("%u shaders indexed\n", g_nent); return 0; }
     for (uint32_t i = 0; i < g_nent; i++) {
         uint64_t key = g_ent[i].key; if (find(key) != &g_ent[i]) return 3;
@@ -280,6 +283,22 @@ int main(int argc, char **argv) {   // each shader: key, stage, words, FNV-1a 64
             for x in b: h = ((h ^ x) * 0x100000001b3) & 0xffffffffffffffff
             return h
         return ''.join(f'{k:016x} {st} {len(spv) // 4} {fnv(spv):016x}\n' for k, st, spv, _ in sorted(entries))
+
+    def test_sample_rate_feature_rejects_only_requiring_shader(self):
+        # The harness stops before vkCreateShaderModule, so this tests the
+        # real bundle admission guard and its cached failure, not GPU execution.
+        k, st, spv, r = ENTRIES[1]
+        requiring = (k, st, spv[:20] + struct.pack('<2I', (2 << 16) | 17, 35) + spv[20:], r)
+        entries = [ENTRIES[0], requiring, ENTRIES[2]]
+        p = self.d / 'sample-rate.dmsv'
+        dmsv.write(str(p), entries, level=0)
+        enabled = self.run_host(p)
+        self.assertEqual(enabled.returncode, 0, enabled.stderr)
+        self.assertEqual(enabled.stdout, self.expect(entries))
+        disabled = self.run_host(p, DMSV_NO_SAMPLE_RATE='1')
+        self.assertEqual(disabled.returncode, 0, disabled.stderr)
+        self.assertEqual(disabled.stdout, f'{k:016x} fail\n' + self.expect([ENTRIES[0], ENTRIES[2]]))
+        self.assertEqual(disabled.stderr.count('requires sampleRateShading'), 1)
 
     def test_both_versions(self):
         for level in (0, 3):
