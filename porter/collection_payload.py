@@ -1,0 +1,166 @@
+"""Seal trusted local build products and assemble a relocatable collection tree.
+
+Receipts detect stale or damaged products, not malicious producers. A collection
+is not yet an installable APK. No save data or mutable runtime state is imported.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import struct
+import tempfile
+
+from porter import collection
+
+RECEIPT = 'collection-product.json'
+MANIFEST = 'nx2a-collection.json'
+BLOCK = 1 << 20
+
+
+def _json_bytes(value):
+    return (json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
+
+
+def _files(root):
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError('collection product must be a real directory')
+    result = {}
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        parent = Path(directory)
+        for name in dirs:
+            path = parent / name
+            if path.is_symlink():
+                raise ValueError('collection product contains a directory symlink')
+            if parent == root and name in ('save', 'saves', 'temp'):
+                raise ValueError('collection product contains mutable runtime state')
+        for name in names:
+            path = parent / name
+            relative = path.relative_to(root).as_posix()
+            if relative == RECEIPT:
+                continue
+            if '\\' in relative or ':' in relative or not stat.S_ISREG(path.stat().st_mode):
+                raise ValueError('invalid collection payload file')
+            result[relative] = path
+    return result
+
+
+def _digest(path, target=None):
+    digest, size = hashlib.sha256(), 0
+    with path.open('rb') as src:
+        before = os.fstat(src.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError('collection payload is not a regular file')
+        if target is not None:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        with (target.open('xb') if target is not None else open(os.devnull, 'wb')) as dst:
+            while chunk := src.read(BLOCK):
+                digest.update(chunk)
+                size += len(chunk)
+                if target is not None:
+                    dst.write(chunk)
+        after = os.fstat(src.fileno())
+        if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns) or size != before.st_size:
+            raise ValueError('collection payload changed during read')
+    return {'size': size, 'sha256': digest.hexdigest()}
+
+
+def _validate(root, files):
+    required = {'nx2a-data.json', 'env.txt', 'host/libdmplay.so', 'mods/main.patched.bin',
+                'mods/main.fixups.tsv', 'mods/build_src.sha256'}
+    if not required <= files.keys() or any(files[p]['size'] == 0 for p in required):
+        raise ValueError('collection product lacks required runtime or rewritten modules')
+    with (root / 'host/libdmplay.so').open('rb') as stream:
+        header = stream.read(64)
+    if len(header) != 64 or header[:7] != b'\x7fELF\x02\x01\x01' or struct.unpack_from('<HH', header, 16) != (3, 183):
+        raise ValueError('collection host is not an AArch64 shared ELF')
+    meta = json.loads((root / 'nx2a-data.json').read_text(encoding='utf-8'))
+    if not isinstance(meta, dict) or meta.get('host') != 'host/libdmplay.so' or meta.get('romfs_at'):
+        raise ValueError('collection product is not a relocatable player pack')
+    if meta.get('graphics') != 'gl' and not files.get('shaders.dmsv', {}).get('size'):
+        raise ValueError('collection product lacks required shader bundle')
+    for prefix, key in (('aoc', 'dlc'), ('sysdata', 'sysdata')):
+        declared = meta.get(key, [])
+        if not isinstance(declared, list):
+            raise ValueError('invalid collection content list')
+        actual = {p.split('/')[1] for p in files if p.startswith(prefix + '/') and len(p.split('/')) >= 3}
+        if set(map(str, declared)) != actual:
+            raise ValueError(f'collection product {prefix} content differs from manifest')
+    return meta
+
+
+def seal(root):
+    """Record the exact bytes of a completed trusted porter product."""
+    root = Path(root)
+    files = {name: _digest(path) for name, path in _files(root).items()}
+    _validate(root, files)
+    receipt = {'schema': 1, 'files': files}
+    with tempfile.NamedTemporaryFile(dir=root, prefix='.seal-', delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            stream.write(_json_bytes(receipt))
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        tmp.replace(root / RECEIPT)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return receipt
+
+
+def assemble(plan, inputs, player_api_revision, destination):
+    """Materialize verified bytes, then publish a new collection by rename.
+
+    Only trusted porter workspaces are inputs; file symlinks are read as bytes
+    for Android's private staging fallback. No source links survive publication.
+    The destination parent must be controlled by the caller. Never replace an
+    existing collection; upgrade/migration is a separate transaction.
+    """
+    destination = Path(destination)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    if set(inputs) != {p.program for p in plan.programs}:
+        raise ValueError('collection payload roster does not match plan')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    roots = {pid: Path(path) for pid, path in inputs.items()}
+    if any(destination.resolve().is_relative_to(root.resolve()) for root in roots.values()):
+        raise ValueError('collection destination is inside a product')
+    staged = Path(tempfile.mkdtemp(dir=destination.parent, prefix=f'.{destination.name}.partial-'))
+    try:
+        products, keys, common_dlc, system = {}, {}, None, {}
+        for p in plan.programs:
+            src = roots[p.program]
+            paths = _files(src)
+            receipt = json.loads((src / RECEIPT).read_text(encoding='utf-8'))
+            expected = receipt.get('files') if isinstance(receipt, dict) and receipt.get('schema') == 1 else None
+            if not isinstance(expected, dict) or paths.keys() != expected.keys():
+                raise ValueError('collection payload differs from sealed file inventory')
+            dst = staged / p.root
+            actual = {name: _digest(path, dst / name) for name, path in paths.items()}
+            if actual != expected:
+                raise ValueError('collection payload bytes differ from sealed receipt')
+            products[p.program] = _validate(dst, actual)
+            dlc = {name: value for name, value in actual.items() if name.startswith('aoc/')}
+            if common_dlc is not None and common_dlc != dlc:
+                raise ValueError('collection programs contain different DLC payloads')
+            common_dlc = dlc
+            for name, value in actual.items():
+                if name.startswith('sysdata/'):
+                    if name in system and system[name] != value:
+                        raise ValueError('collection programs contain conflicting system data')
+                    system[name] = value
+            (dst / RECEIPT).write_bytes(_json_bytes(receipt))
+            keys[p.program] = hashlib.sha256(_json_bytes(receipt)).hexdigest()
+        manifest = collection.manifest(plan, products, player_api_revision)
+        for entry in manifest['programs']:
+            entry['payload_key'] = keys[int(entry['program_id'], 16)]
+        (staged / MANIFEST).write_bytes(_json_bytes(manifest))
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(destination)
+        staged.rename(destination)
+        return manifest
+    finally:
+        if staged.exists():
+            shutil.rmtree(staged)

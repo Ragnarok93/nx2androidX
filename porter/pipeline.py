@@ -7,7 +7,7 @@ import errno, hashlib, importlib.util, json, mmap, os, re, shutil, socket, struc
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from porter import collection, config, datapack, direct_romfs, dumps, fpslocker, install, paths, product_cache, profiles, programs, resources, romfs_pack, signing, toolchain
+from porter import collection, collection_payload, config, datapack, direct_romfs, dumps, fpslocker, install, paths, product_cache, profiles, programs, resources, romfs_pack, signing, toolchain
 from porter.revision import PLAYER_API_REVISION
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
@@ -2158,6 +2158,12 @@ class Port:
                                                     **({'source_set_key': self.collection_source_key}
                                                        if getattr(self.o, 'collection_product', False) else {}))
                                                if getattr(self, 'program_selection', None) else None))
+        if getattr(self.o, 'collection_product', False):
+            PROG.set(step='sealing collection product')
+            try:
+                collection_payload.seal(dst)
+            except (OSError, ValueError) as e:
+                raise BuildError(f'cannot seal collection product: {e}') from e
         self.data_path = dst; self.result['data'] = str(dst)
         if retry_split:
             PROG.set(step='companion game data ready')
