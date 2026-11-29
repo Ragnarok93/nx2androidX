@@ -80,3 +80,8 @@ M2.3 integration correction: 46217914889 failed only missing copy_back seam in d
 ## Current resume point — Checkpoint 28
 
 - Verify exact branch tip and CI. Parent `ea4308bad9bd44cad9f6578ad290ce6c91ca377d`, run 46221437944. Continue the signed Android build once the alternate Graphics assertion clears. Last software Vulkan success includes all native-size RCAS selections. Continue M5.2 nonblocking timing retirement after the suite and native host links clear.
+
+## Current resume point — Checkpoint 29
+
+- Verify branch and exact Actions for this checkpoint. Parent `c3ae62f0fbe63c2c62a43c3aec7a666eb1454d9b`, exact run 46221769681. Confirm pending native/APK gates and artifact IDs. Test previous admission and governor fixtures plus `test_vk_fg_timing.py`.
+- Next M6.3 contention invariant: LSFG preflight ownership and temporal quiet deadline currently update independently. A raced and refused temporal request can leave a deadline that blocks both owners. Correct the transaction and test contention, then implement timed fair pending/cancel/backoff. Continue M1.1 and direct native RCAS, and later M3.3/M3.4 and remaining milestones.

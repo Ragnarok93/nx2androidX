@@ -23,7 +23,7 @@ Branch `fix/ffr-performance-audit-20261128`; start `9948642c1fe0651ef44f86188b84
 | M4.3 | OPEN | Replay descriptor/binding/key/alias/pass/record/submit paths | M2/M4.1 | Measured hot-path improvements, preserve barriers |
 | M4.4 | OPEN | gfx_vk_dq.c, guest/driver/OS waits | M0.2/M3.1 | Attribute 355.2 ms noncompile stall independently |
 | M5.1 | OPEN | dm_framegen.c, gfx_vk_fg_cadence/governor/coordination/pressure/timing.h, source_budget | M3.2 | Workload-aware admission, real throughput protection; fixed multiplier unchanged |
-| M5.2 | OPEN | dm_fg_shadow_present/governor_observe | M5.1 | No-submit gaps, seed/rejected output and source-only re-entry probes; independent backoffs |
+| M5.2 | IN PROGRESS | dm_fg_shadow_present/governor_observe | M5.1 | No-submit gaps, seed/rejected output and source-only re-entry probes; independent backoffs |
 | M5.3 | OPEN | Adaptive flow graph profitability and recovery | M5.2 | 50→25→50, rollback, exact heap reservations, cold replacement |
 | M5.4 | OPEN | Per-heap eligibility, thermal/memory restriction | M2/M5.3 | No aliased heap summation or safeguard bypass |
 | M5.5 | OPEN | LSFG RCAS placement, history, budget | M7.1–M7.5 | Real/generated consistency; no double pass or needless graph rebuild |
@@ -72,3 +72,7 @@ The checkpoint 25 software Vulkan probe lacked the new saved-strength accessor. 
 Checkpoint 27 aligns the remaining Graphics fixtures with the RCAS toggle. The standalone Vulkan RCAS probe passed checkpoint 26. Native/APK integration remains pending.
 
 Checkpoint 28 also covers the Graphics configuration with renderer scaling unavailable. The RCAS row remains available in that configuration.
+
+OGRESS.
+
+M5.2 checkpoint 29 allows source-only intervals to retire already-submitted FG timing. Upward source-only probes, timing-unavailable behavior and independent backoff still require work.

@@ -306,6 +306,23 @@ static void fg_timing_read(unsigned slot) {
             s.copy_ms,s.mip_ms,s.shared_ms,s.refine_ms,s.output_ms,s.total_ms);
     }
 }
+// A suppressed source can still retire a previously submitted batch.
+// Poll at most one fence and leave command-slot ownership untouched.
+static void fg_timing_collect_idle(void) {
+    unsigned slot = NFG;
+    uint64_t oldest = 0;
+    for (unsigned i = 0; i < NFG; ++i) {
+        uint64_t serial = F.timing_pending[i].serial;
+        if (serial && (!oldest || serial < oldest)) {
+            oldest = serial;
+            slot = i;
+        }
+    }
+    if (slot == NFG || !F.fr[slot].fence ||
+        vk.vkWaitForFences(V.dev, 1, &F.fr[slot].fence, VK_TRUE, 0) != VK_SUCCESS) return;
+    fg_timing_read(slot);
+    if (F.timing_latest.valid) fg_decision.timing = F.timing_latest;
+}
 static void fg_timing_stamp(VkCommandBuffer cb,uint32_t index) {
     if (F.timing_queries) vkCmdWriteTimestamp(cb,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,F.timing_queries,index);
 }
@@ -412,18 +429,16 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
         F.shadow_workload=workload;
         memset(F.shadow_rows,0,sizeof F.shadow_rows);
     }
-    if (!d.submission_serial) {
-        dm_fg_governor_gap(&F.shadow);
-        return;
+    // Register only work submitted by this source. A timing result can
+    // belong to an older batch even while the current source submits none.
+    if (d.submission_serial) {
+        unsigned i = d.submission_serial % 8;
+        F.shadow_rows[i].serial = d.submission_serial;
+        F.shadow_rows[i].workload = workload;
+        F.shadow_rows[i].ticket = ticket;
+        F.shadow_rows[i].elapsed = d.measured_ms / 1000.0;
+        F.shadow_rows[i].accepted = real ? generated : 0;
     }
-    // A submission serial is unique and at most NFG slots old when read.
-    // Match the actual acceptance of that batch, not the current present.
-    unsigned i=d.submission_serial%8;
-    F.shadow_rows[i].serial=d.submission_serial;
-    F.shadow_rows[i].workload=workload;
-    F.shadow_rows[i].ticket=ticket;
-    F.shadow_rows[i].elapsed=d.measured_ms/1000.0;
-    F.shadow_rows[i].accepted=real?generated:0;
     dm_fg_timing s=d.timing;
     if (!s.valid) {dm_fg_governor_gap(&F.shadow);return;}
     unsigned j=s.serial%8;
@@ -440,7 +455,7 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     // Pending and retiring graphs cannot launch a third graph. Do not let
     // transition-only workload contaminate profitability or dwell evidence.
     if(live && F.graph.phase!=LSFG_GRAPH_EMPTY){report->status="graph transition in flight";return;}
-    int recover=live && dm_fg_coordination_recover(&F.coordination,F.coordination_ns)&&fg_heap_recovery_gate(mono_s());
+    int recover=live && real && dm_fg_coordination_recover(&F.coordination,F.coordination_ns)&&fg_heap_recovery_gate(mono_s());
     uint64_t recovery_cap=recover?report->pressure.up_cap:0;
     report->recovery_allowed=recover;
     int accepted=F.shadow_rows[j].accepted==(int)s.generated && s.generated;
@@ -1081,6 +1096,8 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     for (size_t g = 0; g < ng; g++) gen[g] = F.out[g];
     if (ng) *hold = dm_fg_output_hold(period, F.pacer.smoothed_interval, fixed_base, ng, rns);
 report:;
+    if (!fg_decision.submission_serial && !fg_decision.execution.valid && !fg_decision.timing.valid)
+        fg_timing_collect_idle();
     fg_decision.graph_phase=F.graph.phase;
     fg_decision.pending_flow=(F.graph.phase==LSFG_GRAPH_BUILDING||F.graph.phase==LSFG_GRAPH_WARMING)?F.graph.scale:0;
     fg_decision.seed_policy=(unsigned)F.seed_policy;

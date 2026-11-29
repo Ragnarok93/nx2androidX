@@ -43,3 +43,60 @@ int main(void) {
             p=Path(tmp)/'check.c';p.write_text(code);exe=p.with_suffix('')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'nxnative/dm/android'),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True)
+
+    def test_suppressed_source_can_collect_prior_timing_without_waiting(self):
+        android = ROOT / 'nxnative/dm/android'
+        code = (android / 'dm_framegen.c').read_text()
+        start = code.index('static void fg_timing_collect_idle(')
+        collector = code[start:code.index('\n}\n', start) + 3]
+        harness = r'''
+#include <assert.h>
+#include "gfx_vk_fg_timing.h"
+enum { NFG = 3, VK_TRUE = 1, VK_SUCCESS = 0, VK_TIMEOUT = 2 };
+static struct {
+    dm_fg_timing timing_pending[NFG], timing_latest;
+    struct { int fence; } fr[NFG];
+} F;
+static struct { dm_fg_timing timing; } fg_decision;
+static struct { int dev; } V;
+static unsigned polls, reads;
+static int ready;
+static int poll(int dev, unsigned count, const int *fence, int all, uint64_t timeout) {
+    (void)dev;
+    assert(count == 1 && all && timeout == 0);
+    assert(*fence == (reads ? 2 : 3));
+    ++polls;
+    return ready ? VK_SUCCESS : VK_TIMEOUT;
+}
+static struct { int (*vkWaitForFences)(int,unsigned,const int *,int,uint64_t); } vk = {poll};
+static void fg_timing_read(unsigned slot) {
+    ++reads;
+    F.timing_latest = F.timing_pending[slot];
+    F.timing_pending[slot].serial = 0;
+}
+''' + collector + r'''
+int main(void) {
+    fg_timing_collect_idle();
+    assert(!reads && !polls);
+    F.fr[0].fence = 2;
+    F.fr[2].fence = 3;
+    F.timing_pending[0] = (dm_fg_timing){.serial=20, .valid=1};
+    F.timing_pending[2] = (dm_fg_timing){.serial=19, .valid=1};
+    fg_timing_collect_idle();
+    assert(polls == 1 && !reads && !fg_decision.timing.valid);
+    ready = 1;
+    fg_timing_collect_idle();
+    assert(polls == 2 && reads == 1 && fg_decision.timing.serial == 19);
+    fg_timing_collect_idle();
+    assert(polls == 3 && reads == 2 && fg_decision.timing.serial == 20);
+    fg_timing_collect_idle();
+    assert(polls == 3 && reads == 2);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'case.c'
+            path.write_text(harness)
+            exe = path.with_suffix('')
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            '-I', str(android), str(path), '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True, timeout=5)
