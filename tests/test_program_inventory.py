@@ -27,8 +27,7 @@ class ProgramInventory(unittest.TestCase):
         self.assertEqual(selected.index, 1)
         self.assertEqual(programs.select_program(inventory, 0, APP).index, 0)
         self.assertEqual(inventory[131072][APP + 2].source, 'update-only')
-        with self.assertRaisesRegex(ValueError, 'self-contained'):
-            programs.select_program(inventory, 131072, APP + 2)
+        self.assertEqual(programs.select_program(inventory, 131072, APP + 2).source, 'update-only')
         with self.assertRaisesRegex(ValueError, 'not present'):
             programs.select_program(inventory, 0, APP + 2)
         with self.assertRaisesRegex(ValueError, 'version'):
@@ -86,7 +85,7 @@ class ProgramExtraction(unittest.TestCase):
             (self.selection, 'base', None, False),
             (self.selection, 'base', 'base', False),
             (self.selection, 'base', 'update', True),
-            (programs.ProgramSelection(APP, APP+2, 131072, 'update-only'), 'base', 'update', False),
+            (programs.ProgramSelection(APP, APP+2, 131072, 'update-only'), 'base', None, False),
             (programs.ProgramSelection(APP, APP+256, 131072, 'base-only'), 'base', 'update', False),
         ):
             with self.subTest(selection=selection, update=update, merged=merged), self.assertRaises(ValueError):
@@ -129,6 +128,21 @@ class ProgramExtraction(unittest.TestCase):
                 programs.verify_receipt(bad, self.selection)
         with self.assertRaises(ValueError):
             programs.verify_receipt(launcher_receipt.split(', update')[0], self.launcher)
+
+    def test_update_only_receipt_requires_native_self_containment_proof(self):
+        pid = APP + 2
+        selected = programs.ProgramSelection(APP, pid, 131072, 'update-only')
+        cmd = programs.extraction_args('nx', 'keys', 'base', 'update', 'out', selected)
+        self.assertEqual(cmd[-4:], ['--version', '131072', '--program', f'{pid:016X}'])
+        receipt = f'selected program {pid:016X} content version v131072\ntitle {pid:016x}, update {pid:016x}\n'
+        proof = f'self-contained update program {pid:016X}\n'
+        programs.verify_receipt(proof + receipt, selected)
+        for bad in (receipt, proof + proof + receipt,
+                    proof.replace(f'{pid:016X}', f'{APP:016X}') + receipt,
+                    proof + receipt.replace(f', update {pid:016x}', ''),
+                    proof + receipt + '[RED] integrity error\n'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                programs.verify_receipt(bad, selected)
 
     def test_source_digest_streams_exact_bytes(self):
         self.assertTrue(callable(getattr(programs, 'source_digest', None)))

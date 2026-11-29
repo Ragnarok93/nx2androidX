@@ -256,11 +256,19 @@ static class IntegrityFixture {
         if (mode.StartsWith("program-select")) {
             ulong program = mode == "program-select-foreign" ? app + 0x1000 :
                 mode == "program-select-missing" ? app + 7 :
-                mode == "program-select-update-only" ? app + 2 :
+                mode.StartsWith("program-select-update-only") ? app + 2 :
                 mode == "program-select-patched" ? app : app + 1;
             uint version = mode == "program-select-base" ? 0U :
                 mode == "program-select-version" ? 65536U : 131072U;
             var result = ((Nca Base, Nca Update, Nca Control))Call("SelectProgram", records, names, program, version);
+            // Metadata selection alone is permitted, but a header-only NCA
+            // cannot prove executable independence or publish a receipt.
+            if (mode == "program-select-update-only")
+                Call("VerifyStandaloneUpdate", result.Update);
+            if (mode == "program-select-update-only-recovery") {
+                Set("g_allowMedia", true);
+                Call("VerifyStandaloneUpdate", result.Update);
+            }
             string Id(Nca n) => n == null ? "-" : names[n].Substring(0, 2);
             Console.WriteLine($"selection {Id(result.Base)} {Id(result.Update)} {Id(result.Control)}");
             return 0;

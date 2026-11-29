@@ -70,8 +70,8 @@ def select_program(inventory, version, program):
     selected = inventory[version].get(program)
     if selected is None:
         raise ValueError(f'program {program:016X} not present at version {version}')
-    if selected.source == 'update-only':
-        raise ValueError('update-only program needs verified self-contained sections')
+    # Update-only is a candidate; only native extraction can prove its
+    # section independence. verify_receipt requires that proof.
     return selected
 
 
@@ -81,9 +81,7 @@ def _validate_selection(selection):
             not 0 <= selection.index <= 255 or
             not 0 <= selection.version <= 0xffffffff):
         raise ValueError('invalid program selection identity')
-    if selection.source == 'update-only':
-        raise ValueError('update-only program needs verified self-contained sections')
-    if selection.source not in ('base', 'patched', 'base-only') or (
+    if selection.source not in ('base', 'patched', 'base-only', 'update-only') or (
             (selection.version == 0) != (selection.source == 'base')):
         raise ValueError('invalid program selection version/source')
 
@@ -176,7 +174,10 @@ def verify_receipt(output, selection):
     expected = f'selected program {selection.program:016X} content version v{selection.version}'
     titles = [line for line in lines if line.startswith('title ')]
     title = f'title {selection.program:016x}'
-    if selection.source == 'patched':
+    if selection.source in ('patched', 'update-only'):
         title += f', update {selection.program:016x}'
-    if selected != [expected] or titles != [title]:
+    proof = [line for line in lines if line.startswith('self-contained update program ')]
+    expected_proof = ([f'self-contained update program {selection.program:016X}']
+                      if selection.source == 'update-only' else [])
+    if selected != [expected] or titles != [title] or proof != expected_proof:
         raise ValueError('missing, ambiguous or mismatched program extraction receipt')

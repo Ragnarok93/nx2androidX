@@ -153,8 +153,7 @@ class ExtractIntegrity(unittest.TestCase):
                     self.assertEqual([p.source for p in inventory[131072].values()],
                                      ['patched', 'base-only', 'update-only'])
                     self.assertEqual(select_program(inventory, 131072, app + 1).index, 1)
-                    with self.assertRaisesRegex(ValueError, 'self-contained'):
-                        select_program(inventory, 131072, app + 2)
+                    self.assertEqual(select_program(inventory, 131072, app + 2).source, 'update-only')
                 else:
                     self.assertEqual(set(inventory), {0})
                 self.assertFalse(out.exists())
@@ -172,7 +171,8 @@ class ExtractIntegrity(unittest.TestCase):
     def test_program_selection_uses_exact_cnmt_content_ids(self):
         for mode, expected in (('base', 'selection 02 - -'),
                                ('base-only', 'selection 02 - -'),
-                               ('patched', 'selection 01 04 03')):
+                               ('patched', 'selection 01 04 03'),
+                               ('update-only-candidate', 'selection - 05 06')):
             with self.subTest(mode=mode):
                 r, out = self.run_case('program-select-' + mode)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -183,7 +183,8 @@ class ExtractIntegrity(unittest.TestCase):
         for mode, reason in (('foreign', 'does not belong'),
                              ('missing', 'not present'),
                              ('version', 'version is not present'),
-                             ('update-only', 'self-contained')):
+                             ('update-only', 'self-contained'),
+                             ('update-only-recovery', 'self-contained')):
             with self.subTest(mode=mode):
                 r, out = self.run_case('program-select-' + mode)
                 self.assertEqual(r.returncode, 4, r.stdout + r.stderr)

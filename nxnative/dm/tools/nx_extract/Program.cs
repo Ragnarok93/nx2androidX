@@ -603,9 +603,9 @@ static class P {
         return 0;
     }
 
-    // Exact selection shares the same CNMT resolution as inventory. A program
-    // newly introduced by a patch is discoverable but not extractable here:
-    // a missing base is not evidence that all its sections are standalone.
+    // Exact selection shares the same CNMT resolution as inventory. A null
+    // base is an update-only candidate, never a claim of section independence.
+    // Actual extraction must prove the selected update's self-containment.
     static (Nca Base, Nca Update, Nca Control) SelectProgram(
         List<(ulong Title, byte[] Bytes)> records, Dictionary<Nca, string> names, ulong program, uint version) {
         return SelectInventoryProgram(ReadProgramInventory(records, names), program, version);
@@ -632,14 +632,71 @@ static class P {
             update.Programs.TryGetValue(index, out updateNca);
             update.Controls.TryGetValue(index, out control);
         }
-        if (baseNca == null) {
-            if (updateNca != null)
-                throw new PackageDamaged("update-only program requires verified self-contained sections");
+        if (baseNca == null && updateNca == null)
             throw new PackageDamaged("selected program is not present at the requested version");
-        }
         if (ReferenceEquals(baseNca, updateNca)) updateNca = null;
         if (control == null) inventory.Base.Controls.TryGetValue(index, out control);
         return (baseNca, updateNca, control);
+    }
+
+    // Backport of seedds/nxnative SelfContainedSection (pinned 3ea0dd13),
+    // with fail-closed bounds and progress checks. Opening a raw relocation
+    // table is not permission to read its payload or publish any game files.
+    static bool SelfContainedSection(Nca program, NcaSectionType section) {
+        int index = Nca.GetSectionIndexFromType(section, program.Header.ContentType);
+        if (!program.SectionExists(index)) return section != NcaSectionType.Code;
+        var fs = program.GetFsHeader(index);
+        if (fs.ExistsSparseLayer()) return false;
+        if (!fs.IsPatchSection()) return true;
+        using var raw = program.OpenRawStorageWithPatch(program, index);
+        if (raw is not IndirectStorage patch) return false;
+        patch.GetSize(out long size).ThrowIfFailure();
+        if (size <= 0) return false;
+        Span<IndirectStorage.Entry> entries = stackalloc IndirectStorage.Entry[256];
+        for (long offset = 0; offset < size;) {
+            patch.GetEntryList(entries, out int count, offset, size - offset).ThrowIfFailure();
+            if (count <= 0 || count > entries.Length) return false;
+            long previous = -1;
+            foreach (var entry in entries[..count]) {
+                long current = entry.GetVirtualOffset();
+                if (entry.StorageIndex != 1 || current < 0 || current >= size || current <= previous)
+                    return false;
+                previous = current;
+            }
+            if (entries[0].GetVirtualOffset() > offset) return false;
+            if (count < entries.Length) return true;
+            // Revisit the final entry of a full batch; never skip a boundary.
+            long next = entries[count - 1].GetVirtualOffset();
+            if (next <= offset || next >= size) return false;
+            offset = next;
+        }
+        return false;
+    }
+
+    static void VerifyStandaloneUpdate(Nca program) {
+        if (program == null || program.Header.ContentType != NcaContentType.Program ||
+            g_allow || g_allowMedia)
+            throw new PackageDamaged("update-only program requires strict self-contained sections");
+        for (int i = 0; i < 4; i++)
+            if (program.SectionExists(i) && program.GetFsHeader(i).ExistsSparseLayer())
+                throw new PackageDamaged("update-only program has a sparse section and needs a matching base");
+        if (!SelfContainedSection(program, NcaSectionType.Code) ||
+            !SelfContainedSection(program, NcaSectionType.Data))
+            throw new PackageDamaged("update-only program requires verified self-contained sections (code required; no base relocations)");
+    }
+
+    static int ExtractSelectedProgram((Nca Base, Nca Update, Nca Control) selection,
+        ulong program, uint version, string outDir, string cmpDir, bool manifest, string verifyRomfs) {
+        if (selection.Base == null) {
+            VerifyStandaloneUpdate(selection.Update);
+            Console.WriteLine($"self-contained update program {program:X16}");
+        }
+        Console.WriteLine($"selected program {program:X16} content version v{version}");
+        // LibHac applies the BKTR relocation map with Open*WithPatch. The
+        // update is used as both arguments only after proving no base reads.
+        // ExtractTitles still performs the normal strict filesystem checks.
+        return ExtractTitles(selection.Base ?? selection.Update, selection.Update,
+                             selection.Control, outDir, cmpDir, manifest, verifyRomfs);
     }
 
     static List<(ulong Title, byte[] Bytes)> ReadNamedMetadata(KeySet ks, string path, Dictionary<Nca, string> names, bool headerOnly) {
@@ -678,15 +735,15 @@ static class P {
         if (!program.HasValue || !version.HasValue)
             throw new PackageDamaged("program extraction requires explicit program and version");
         var selection = SelectSeparateProgram(baseRecords, baseNames, updateRecords, updateNames, program.Value, version.Value);
-        var neededBase = new List<Nca> { selection.Base };
+        var neededBase = new List<Nca>();
+        if (selection.Base != null) neededBase.Add(selection.Base);
         var neededUpdate = new List<Nca>();
         if (selection.Update != null) neededUpdate.Add(selection.Update);
         if (selection.Control != null)
             (baseNames.ContainsKey(selection.Control) ? neededBase : neededUpdate).Add(selection.Control);
-        RequireKeys(new[] { MissingKey(ks, neededBase, basePath),
+        RequireKeys(new[] { neededBase.Count == 0 ? null : MissingKey(ks, neededBase, basePath),
                             neededUpdate.Count == 0 ? null : MissingKey(ks, neededUpdate, updatePath) });
-        Console.WriteLine($"selected program {program.Value:X16} content version v{version.Value}");
-        return ExtractTitles(selection.Base, selection.Update, selection.Control, outDir, cmpDir, manifest, verifyRomfs);
+        return ExtractSelectedProgram(selection, program.Value, version.Value, outDir, cmpDir, manifest, verifyRomfs);
     }
 
     static int Merged(KeySet ks, string path, string outDir, string cmpDir, bool manifest, string verifyRomfs, uint? version, bool programInventory = false, ulong? selectedProgram = null) {
@@ -697,12 +754,12 @@ static class P {
             if (!version.HasValue || outDir == null)
                 throw new PackageDamaged("program selection requires an explicit version and output directory");
             var selection = SelectProgram(rawMetas, names, selectedProgram.Value, version.Value);
-            var needed = new List<Nca> { selection.Base };
+            var needed = new List<Nca>();
+            if (selection.Base != null) needed.Add(selection.Base);
             if (selection.Update != null) needed.Add(selection.Update);
             if (selection.Control != null) needed.Add(selection.Control);
             RequireKeys(new[] { MissingKey(ks, needed, path) });
-            Console.WriteLine($"selected program {selectedProgram.Value:X16} content version v{version.Value}");
-            return ExtractTitles(selection.Base, selection.Update, selection.Control, outDir, cmpDir, manifest, verifyRomfs);
+            return ExtractSelectedProgram(selection, selectedProgram.Value, version.Value, outDir, cmpDir, manifest, verifyRomfs);
         }
         var metas = new List<Cnmt>();
         foreach (var r in rawMetas) {
