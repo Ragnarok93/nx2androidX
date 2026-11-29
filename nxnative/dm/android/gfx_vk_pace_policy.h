@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <string.h>
 static inline int vk_pace_refresh_update(uint64_t *refresh, uint64_t sample) {
     if (sample <= 1000000) return 0;
     uint64_t was=*refresh;
@@ -48,3 +49,42 @@ typedef struct {
     vk_pace_action action;
     uint64_t grid_ns, earliest_ns;
 } vk_pace_decision;
+
+// These query pairs cover the output command buffer after earlier queue
+// work reaches its final stage. Keep them separate from source dependencies.
+enum { VK_PACE_COST_HISTORY = 16, VK_PACE_COMPOSE_PROVISIONAL_NS = 3000000 };
+typedef struct { uint32_t words[12]; } vk_pace_cost_key;
+typedef struct {
+    vk_pace_cost_key key;
+    uint64_t ns;
+    uint32_t id;
+} vk_pace_cost_sample;
+typedef struct {
+    vk_pace_cost_sample samples[VK_PACE_COST_HISTORY];
+    unsigned next;
+} vk_pace_cost_history;
+
+static inline void vk_pace_cost_record(vk_pace_cost_history *history, vk_pace_cost_key key,
+                                       uint32_t id, uint64_t ns) {
+    if (!ns) return;
+    history->samples[history->next++ % VK_PACE_COST_HISTORY] =
+        (vk_pace_cost_sample){.key=key, .id=id, .ns=ns};
+}
+
+static inline uint64_t vk_pace_compose_ns(const vk_pace_cost_history *history,
+                                          const vk_pace_cost_key *key, uint32_t next_id,
+                                          uint64_t refresh, int *measured) {
+    uint64_t highest = 0;
+    for (unsigned i = 0; i < VK_PACE_COST_HISTORY; ++i) {
+        const vk_pace_cost_sample *sample = &history->samples[i];
+        uint32_t age = next_id - sample->id;
+        if (age && age <= VK_PACE_COST_HISTORY && sample->ns > highest &&
+            !memcmp(&sample->key, key, sizeof *key))
+            highest = sample->ns;
+    }
+    *measured = highest != 0;
+    // Use the upper end of comparable samples. More than one refresh of
+    // output slack would convert a transient stall into a future WSI delay.
+    if (!highest) return VK_PACE_COMPOSE_PROVISIONAL_NS;
+    return refresh && highest > refresh ? refresh : highest;
+}

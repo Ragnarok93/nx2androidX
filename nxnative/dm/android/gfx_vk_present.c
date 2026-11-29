@@ -35,6 +35,7 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_display_feedback.h"
 #include "gfx_vk_replay_spans.h"
 #include "gfx_vk_replay_work.h"
+#include "gfx_vk_pace_policy.h"
 static dm_recon_menu_status g_menu_recon;
 static dm_fg_menu_status g_menu_fg;
 static dm_recon_continuity g_recon_source;
@@ -103,6 +104,9 @@ static void crash_trace_present(enum dm_crash_trace_event event, uint64_t ns,
 #endif
 static VkQueryPool g_pres_cost_queries;
 static dm_present_gpu_cost g_pres_cost;
+static vk_pace_cost_history g_compose_cost;
+static vk_pace_cost_key g_compose_slot_key[DM_PRESENT_GPU_SLOTS];
+static uint32_t g_compose_slot_id[DM_PRESENT_GPU_SLOTS], g_pace_id;
 static ANativeWindow *g_win;
 static VkImageView g_sview[8];
 // Where the game's picture lies in the window (fractions: x, y, width, height; aspect kept, black borders around it), for the front end's touch points, which hle_touch.c
@@ -141,7 +145,6 @@ static struct { VkImage img; VkDeviceMemory mem; VkImageView view; VkDescriptorS
 static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to);
 #include "gfx_vk_reconstruction.h"
 #include "gfx_vk_spatial.h"
-#include "gfx_vk_pace_policy.h"
 static void rot_drop_image(void) {
     if (g_rot.view) vkDestroyImageView(V.dev, g_rot.view, NULL);
     if (g_rot.img) vkDestroyImage(V.dev, g_rot.img, NULL);
@@ -172,6 +175,7 @@ static void present_cost_retire(unsigned slot) {
     int valid=vkGetQueryPoolResults(V.dev,g_pres_cost_queries,2*slot,2,sizeof stamp,
         stamp,sizeof stamp[0],VK_QUERY_RESULT_64_BIT)==VK_SUCCESS&&
         vk_replay_spans_ns(stamp,2,&span,1,V.timestamp_bits,V.props.limits.timestampPeriod,&ns);
+    if (valid) vk_pace_cost_record(&g_compose_cost, g_compose_slot_key[slot], g_compose_slot_id[slot], ns);
     present_cost_publish(dm_present_gpu_retire(&g_pres_cost,slot,ns,valid));
 }
 static void present_cost_collect(void) {
@@ -189,6 +193,7 @@ static void present_cost_close(uint64_t ticket) {
 }
 static void present_cost_reset(void) {
     dm_present_gpu_clear(&g_pres_cost);
+    memset(&g_compose_cost, 0, sizeof g_compose_cost);
 #ifdef __ANDROID__
     memset(g_trace_outputs, 0, sizeof g_trace_outputs);
 #endif
@@ -1254,7 +1259,7 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: thi
 static _Atomic uint64_t g_refresh_published;
 static uint64_t g_refresh_ns, g_pace_target, g_pace_ideal, g_pace_anchor, g_pace_n, g_pace_resync, g_pace_slip;
 static uint64_t g_pace_horizon, g_pace_ready;
-static VkFence g_pace_last_fence; static uint32_t g_pace_id; static int g_pace_on = 1;
+static VkFence g_pace_last_fence; static int g_pace_on = 1;
 static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 // ---- the frame generation's state, for the paths outside the present thread ----
 // The output stream's period (ns; 0 = the frame generation is off): the rate the window asks the system for, so the panel can carry the extra images. Without it the
@@ -1352,7 +1357,8 @@ static void pace_poll(void) {
         }
 }
 // Compute the deadline after queue submission, using the polled display grid.
-static uint64_t pace_desired(double period, uint64_t remaining_ns, vk_pace_decision *decision) {
+static uint64_t pace_desired(double period, uint64_t remaining_ns, uint64_t compose_ns,
+                             vk_pace_decision *decision) {
     *decision = (vk_pace_decision){0};
     if (!V.has_dtiming || !g_swap) return 0;
     g_pace_n++;
@@ -1364,7 +1370,7 @@ static uint64_t pace_desired(double period, uint64_t remaining_ns, vk_pace_decis
     // The earliest vsync this frame can make: its GPU work (submitted just before), the blit, then the latch a vsync before it is shown. When the cadence's next vsync is
     // earlier, the cadence restarts half a vsync further out than that, so the next frames have room for the jitter: restarting at the earliest itself made 31 long frames
     // in 4,200 (5 shown late), and going on until the target was under a vsync away made 54 in 3,600 go out late
-    uint64_t gpu = remaining_ns + 3000000; // current output's own blit allowance
+    uint64_t gpu = remaining_ns + compose_ns;
     if (!remaining_ns) g_pace_ready++;
     // The cadence advances unsnapped (g_pace_ideal) and only the frame's vsync is snapped: snapping each target and adding the period to it lost the fraction,
     // so a period that is not a whole number of vsyncs always rounded up (40 fps on a 60 Hz panel: 25 ms came out as 2 vsyncs every frame, 30 fps, on a Retroid Pocket 5)
@@ -1535,18 +1541,21 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     if (with_meta) vk_pic_set((float)dx / g_sext.width, (float)dy / g_sext.height, (float)dw / g_sext.width, (float)dh / g_sext.height);
     VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
     if (flip_y) { b.srcOffsets[0].y = cy + ch; b.srcOffsets[1].y = cy; }   // lower-left origin: the window image is stored bottom-up (gfx_vk_exec.c)
-    if (im && im->layout == VK_IMAGE_LAYOUT_UNDEFINED) { barrier(cb, im->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL); im->layout = VK_IMAGE_LAYOUT_GENERAL; }   // an imported frame buffer, first shown (gl_android.c)
+    int initialize_image = im && im->layout == VK_IMAGE_LAYOUT_UNDEFINED;
+    if (initialize_image) { barrier(cb, im->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL); im->layout = VK_IMAGE_LAYOUT_GENERAL; }   // an imported frame buffer, first shown (gl_android.c)
     VkImageLayout lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     int vivid = dm_vivid_enabled() && vivid_record(cb, src, crop, flip_y, tgt, tview, dx, dy, dw, dh);
+    int exact_copy = !vivid && present_exact_copy(im,src,cw,ch,dw,dh,flip_y);
     if (vivid) lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    else if (present_exact_copy(im,src,cw,ch,dw,dh,flip_y)) {
+    else if (exact_copy) {
         VkImageCopy copy = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {cx, cy, 0},
             {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {dx, dy, 0}, {dw, dh, 1}};
         vkCmdCopyImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, tgt, lay, 1, &copy);
     } else vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, tgt, lay, 1, &b, VK_FILTER_LINEAR);
     int external = dm_external_active();
     int ovm = external ? 0 : dm_overlay_visible(), menu = external ? -1 : dm_menu_state(), fps = dm_overlay_fps();
-    if ((ovm || menu >= 0 || fps) && overlay_ready(cb, k, menu) && (V.has_dynrender || ov_fb(idx))) {   // without dynamic rendering, only with the image's framebuffer
+    int overlay = (ovm || menu >= 0 || fps) && overlay_ready(cb, k, menu) && (V.has_dynrender || ov_fb(idx));
+    if (overlay) {
         barrier(cb, tgt, lay, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL); lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, tview, lay, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE};
         VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, g_sext}, 1, 0, 1, &ca, NULL, NULL};
@@ -1592,6 +1601,19 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     if (period >= 0) pace_poll();
     uint64_t remaining_ns = period > 0 && V.has_dtiming && g_pace_on ?
         pace_dependencies_remaining(source_ticket, source_dependency) : 0;
+    const unsigned path = (unsigned)exact_copy | ((unsigned)!!vivid << 1) |
+        ((unsigned)!!flip_y << 2) | ((unsigned)!!overlay << 3) |
+        ((unsigned)(overlay && ovm) << 4) | ((unsigned)(overlay && fps) << 5) |
+        ((unsigned)!!with_meta << 6);
+    const vk_pace_cost_key compose_key = {{
+        (unsigned)cw, (unsigned)ch, dw, dh, g_sext.width, g_sext.height,
+        (unsigned)(im ? im->fmt : VK_FORMAT_UNDEFINED), (unsigned)g_sfmt,
+        (unsigned)g_pre, path, (unsigned)(overlay ? menu + 1 : 0),
+        (unsigned)initialize_image
+    }};
+    int compose_measured = 0;
+    uint64_t compose_ns = period > 0 && V.has_dtiming && g_pace_on ?
+        vk_pace_compose_ns(&g_compose_cost, &compose_key, g_pace_id + 1, g_refresh_ns, &compose_measured) : 0;
     uint64_t stall_poll=mono_ns();
     pthread_mutex_lock(&g_vk_queue_mu);
     uint64_t stall_lock = mono_ns();
@@ -1606,7 +1628,10 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         return 0;
     }
     uint64_t stall_submit = mono_ns();
-    if(measure_cost)dm_present_gpu_submit(&g_pres_cost,k);
+    if (measure_cost && dm_present_gpu_submit(&g_pres_cost, k)) {
+        g_compose_slot_key[k] = compose_key;
+        g_compose_slot_id[k] = g_pace_id + 1;
+    }
     g_pace_last_fence = g_pfence[k];
     if (vivid) g_spatial.image[SP_DISPLAY].last_use = g_pfence[k];
     if (src == g_spatial.image[SP_OUTPUT].texture.img)
@@ -1615,7 +1640,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         g_spatial.image[SP_RESOLVE].last_use = g_pfence[k];
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &g_done_sem[idx], 1, &g_swap, &idx, NULL};
     vk_pace_decision decision = {0};
-    VkPresentTimeGOOGLE ptm = {++g_pace_id, period >= 0 ? pace_desired(period, remaining_ns, &decision) : 0};
+    VkPresentTimeGOOGLE ptm = {++g_pace_id, period >= 0 ? pace_desired(period, remaining_ns, compose_ns, &decision) : 0};
     VkPresentTimesInfoGOOGLE pti = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, NULL, 1, &ptm};
     if (V.has_dtiming) pi.pNext = &pti;
     uint64_t refresh_ns = g_refresh_ns;
@@ -1635,12 +1660,12 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     pthread_mutex_unlock(&g_vk_queue_mu);
     if (source_ticket && period >= 0 && decision.action >= VK_PACE_DEADLINE_REBASE &&
         vk_pass_dump_user_active())
-        VKLOG("[perf] PACE_REBASE source=%llu id=%u kind=%s reason=%s grid_ns=%llu earliest_ns=%llu desired_ns=%llu dependency_ns=%llu refresh_ns=%llu wsi_result=%d",
+        VKLOG("[perf] PACE_REBASE source=%llu id=%u kind=%s reason=%s grid_ns=%llu earliest_ns=%llu desired_ns=%llu dependency_ns=%llu refresh_ns=%llu wsi_result=%d compose_ns=%llu compose_measured=%d",
             (unsigned long long)source_ticket, ptm.presentID, with_meta ? "real" : "generated",
             decision.action == VK_PACE_DEADLINE_REBASE ? "deadline" : "horizon",
             (unsigned long long)decision.grid_ns, (unsigned long long)decision.earliest_ns,
             (unsigned long long)ptm.desiredPresentTime, (unsigned long long)remaining_ns,
-            (unsigned long long)refresh_ns, r);
+            (unsigned long long)refresh_ns, r, (unsigned long long)compose_ns, compose_measured);
 #ifdef __ANDROID__
     if (trace_output)
         dm_crash_trace_record(DM_TRACE_WSI_RESULT, stall_present, source_ticket,

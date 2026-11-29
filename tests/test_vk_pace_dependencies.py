@@ -34,10 +34,23 @@ static uint64_t pace_snap(uint64_t t){return vk_pace_snap(t,g_refresh_ns,g_pace_
 ''' + body + r'''
 static vk_pace_decision decision;
 static uint64_t step(double period,int ready){
-    return pace_desired(period,ready?0:12000000,&decision);
+    return pace_desired(period,ready?0:12000000,VK_PACE_COMPOSE_PROVISIONAL_NS,&decision);
 }
 int main(void){
     uint64_t refresh = g_refresh_ns;
+    vk_pace_cost_history history = {0};
+    const vk_pace_cost_key copy = {{1920,1080}}, overlay = {{1920,1080,1}};
+    int measured;
+    assert(vk_pace_compose_ns(&history,&copy,2,refresh,&measured)==3000000 && !measured);
+    vk_pace_cost_record(&history,overlay,1,7000000);
+    vk_pace_cost_record(&history,copy,2,800000);
+    vk_pace_cost_record(&history,copy,3,900000);
+    assert(vk_pace_compose_ns(&history,&copy,4,refresh,&measured)==900000 && measured);
+    assert(vk_pace_compose_ns(&history,&overlay,4,refresh,&measured)==7000000 && measured);
+    assert(vk_pace_compose_ns(&history,&copy,100,refresh,&measured)==3000000 && !measured);
+    vk_pace_cost_record(&history,copy,100,50000000);
+    assert(vk_pace_compose_ns(&history,&copy,101,refresh,&measured)==refresh && measured);
+    assert(vk_pace_compose_ns(&history,&copy,100,refresh,&measured)==3000000 && !measured);
     // The target source ended at serial 10. Later unrelated serial 11
     // cannot make its completed work outstanding.
     assert(vk_pace_dependency_ns(refresh,10,10,1,1,12000000,0,0,0)==0);

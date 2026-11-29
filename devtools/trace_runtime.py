@@ -357,7 +357,8 @@ def present_schedule_report(lines):
                          r'attempts=([12]) elapsed_ns=([0-9]{1,20}) result=(-?[0-9]{1,10})$')
     rebase = re.compile(r'\bPACE_REBASE source=([1-9][0-9]{0,19}) id=([0-9]{1,20}) kind=(real|generated) '
                         r'reason=(deadline|horizon) grid_ns=([0-9]{1,20}) earliest_ns=([0-9]{1,20}) '
-                        r'desired_ns=([0-9]{1,20}) dependency_ns=([0-9]{1,20}) refresh_ns=([0-9]{1,20}) wsi_result=(-?[0-9]{1,10})$')
+                        r'desired_ns=([0-9]{1,20}) dependency_ns=([0-9]{1,20}) refresh_ns=([0-9]{1,20}) wsi_result=(-?[0-9]{1,10})'
+                        r'(?: compose_ns=([0-9]{1,20}) compose_measured=([01]))?$')
     rejects = defaultdict(list)
     reasons = defaultdict(list)
     for line in lines:
@@ -365,8 +366,9 @@ def present_schedule_report(lines):
             _, kind, attempts, ns, result = match.groups()
             rejects[kind, int(result), int(attempts)].append(int(ns) / 1e6)
         elif match := rebase.search(line):
-            _, _, kind, reason, grid, earliest, _, dependency, _, result = match.groups()
-            reasons[kind, reason, int(result)].append((int(earliest) - int(grid), int(dependency)))
+            _, _, kind, reason, grid, earliest, _, dependency, _, result, compose, measured = match.groups()
+            reasons[kind, reason, int(result)].append(
+                (int(earliest) - int(grid), int(dependency), int(compose) if compose is not None else None, measured))
     return {
         'acquire_rejections': [
             {'kind': kind, 'result': result, 'attempts': attempts, 'elapsed_ms': distribution(times)}
@@ -374,8 +376,10 @@ def present_schedule_report(lines):
         ],
         'pacing_rebases': [
             {'kind': kind, 'reason': reason, 'wsi_result': result,
-             'earliest_minus_grid_ms': distribution([difference / 1e6 for difference, _ in times]),
-             'estimated_dependency_ms': distribution([dependency / 1e6 for _, dependency in times])}
+             'earliest_minus_grid_ms': distribution([row[0] / 1e6 for row in times]),
+             'estimated_dependency_ms': distribution([row[1] / 1e6 for row in times]),
+             'compose_allowance_ms': distribution([row[2] / 1e6 for row in times if row[2] is not None]),
+             'compose_measurement_used': counts([int(row[3]) if row[3] is not None else None for row in times])}
             for (kind, reason, result), times in sorted(reasons.items())
         ],
         'limitations': ['Retained event records only. Generated rejections and rebase records require capture.',

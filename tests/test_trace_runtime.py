@@ -122,7 +122,7 @@ class RuntimeTrace(unittest.TestCase):
         blob = (
             '[dm] [vk] [perf] PRESENT_ACQUIRE_REJECT source=3 kind=real attempts=2 elapsed_ns=60000000 result=2\n'
             '[dm] [vk] [perf] PACE_REBASE source=4 id=10 kind=real reason=deadline grid_ns=20000000 '
-            'earliest_ns=24000000 desired_ns=32000000 dependency_ns=3000000 refresh_ns=8000000 wsi_result=0\n'
+            'earliest_ns=24000000 desired_ns=32000000 dependency_ns=3000000 refresh_ns=8000000 wsi_result=0 compose_ns=900000 compose_measured=1\n'
             '[dm] [vk] [perf] PACE_REBASE source=5 id=11 kind=generated reason=horizon grid_ns=88000000 '
             'earliest_ns=24000000 desired_ns=0 dependency_ns=0 refresh_ns=8000000 wsi_result=-1000000000\n'
             '[dm] [vk] [driver] selected Vulkan device: one\n'
@@ -137,6 +137,9 @@ class RuntimeTrace(unittest.TestCase):
         self.assertEqual(generated['wsi_result'], -1000000000)
         self.assertEqual(generated['earliest_minus_grid_ms']['p50'], -64)
         self.assertEqual(real['estimated_dependency_ms']['p50'], 3)
+        self.assertEqual(real['compose_allowance_ms']['p50'], .9)
+        self.assertEqual(real['compose_measurement_used'], {'known': 1, 'count': 1})
+        self.assertEqual(generated['compose_measurement_used']['known'], 0)
         self.assertEqual(report['display']['real']['records'], 0)
 
     def test_actual_serial_pattern_and_unknowns(self):
