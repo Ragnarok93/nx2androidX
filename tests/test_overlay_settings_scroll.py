@@ -74,7 +74,7 @@ int main(void){
         for(int i=0;i<3;i++)assert(ov_settings_flow_hit(p,a+(i+.5f)*(b-a)/3)==i);
         assert(ov_settings_flow_hit(p,a-1)==-1 && ov_settings_flow_hit(p,b)==-1);
     }
-    live=0;assert(ov_settings_count(2)==6);
+    live=0;assert(ov_settings_count(2)==7);
     ov_menu_rect(1536,720,p);assert(!ov_settings_row(p,2,8,0,r));
     assert(ov_settings_gesture(1,0,0,3,60)==OV_SETTINGS_PENDING);
     assert(ov_settings_gesture(1,0,30,0,60)==OV_SETTINGS_SLIDER);

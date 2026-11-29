@@ -76,3 +76,7 @@ M2.3 integration correction: 46217914889 failed only missing copy_back seam in d
 
 - Verify branch and exact Actions. Parent `ec10aa1aa9f4d714f6721b9f90de7ecc131ad760`, checkpoint 26 run 46221128270. Check all four corrected Graphics expectations, then Android native links and artifact. Software Vulkan verified native-size Off, On zero and 25/50/75/100 across all five requested selections, alpha stability and distinct enlarged spatial output. Active GSR 2 with the RCAS toggle and full device matrix remain unverified.
 - Continue M5.2 once CI clears: make the oldest completed FG query discoverable during source-only intervals, keeping serial/epoch/workload acceptance correlation. Follow with atomic temporal/FG admission transactions, then remaining source scheduling, backing ownership and independent RCAS validation.
+
+## Current resume point — Checkpoint 28
+
+- Verify exact branch tip and CI. Parent `ea4308bad9bd44cad9f6578ad290ce6c91ca377d`, run 46221437944. Continue the signed Android build once the alternate Graphics assertion clears. Last software Vulkan success includes all native-size RCAS selections. Continue M5.2 nonblocking timing retirement after the suite and native host links clear.

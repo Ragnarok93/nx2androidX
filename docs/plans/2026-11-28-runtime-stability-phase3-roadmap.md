@@ -70,3 +70,5 @@ M7.1–M7.3 checkpoint 25 adds the independent RCAS preference and initial nativ
 The checkpoint 25 software Vulkan probe lacked the new saved-strength accessor. Checkpoint 26 restores the probe's link and extends its Off/On image checks. M7 remains IN PROGRESS.
 
 Checkpoint 27 aligns the remaining Graphics fixtures with the RCAS toggle. The standalone Vulkan RCAS probe passed checkpoint 26. Native/APK integration remains pending.
+
+Checkpoint 28 also covers the Graphics configuration with renderer scaling unavailable. The RCAS row remains available in that configuration.

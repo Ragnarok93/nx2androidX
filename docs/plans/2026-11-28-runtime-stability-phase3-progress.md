@@ -177,3 +177,7 @@
 
 - Exact run 46221128270 at checkpoint 26 passed host/SPIR-V and software Vulkan, including the RCAS probe. APK suite ran 963 tests, with 3 failures, 1 error and 9 skips. All four failures were old Graphics row or count expectations in `test_live_graphics_policy.py`, `test_overlay_layout.py`, `test_standalone_graphics_saves.py`, and `test_overlay_settings_scroll.py`. Updated the expected row order and row-count assertions to include the single new RCAS toggle; no runtime change or deleted assertion. Signed APK and native-link steps were skipped after the suite failure.
 - Checkpoint 23 run 46220280113 fully passed (961 tests, 9 skipped): artifact 15294002128, archive digest `e93f564179e89cde38d0a4cdefe9c74a27ac39f51eff005cd2ad7b33ce10b041`, APK SHA256 `85ad09c32479be64b7ab494cf64c255de268f90807b22bcca4b6231ad7ae041a`, native smoke ELF `ad2a19371d1ae43a`. Local executor and sanitizer/baseline archive replay still unavailable.
+
+## Checkpoint 28 — Correct the scaling-unavailable Graphics layout assertion
+
+- Exact checkpoint 27 run 46221437944 passed both resolution jobs and all previously failing menu tests except the alternate Graphics view with renderer scaling disabled. APK suite ran 963 tests, one error, 9 skips. The fixture had expected six controls without Maximum Scale but now sees seven because RCAS is independent of renderer scaling. Update that assertion only. No runtime change.
