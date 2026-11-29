@@ -361,3 +361,7 @@ Three complete non-overlapping Switch 1 profiles imported, hash verified, no new
 ### PIXLD CI fixture correction
 
 Run 46239129441 passed host/SPIR-V and real Vulkan raster jobs, but APK unit suite ran 1082 tests with 1 error and 9 skips: test_dmsv.HostReader's extracted vk_shader_q harness had no V.has_sample_rate state. Supply an enabled-by-default mock device field and exercise both feature states with a sample-rate capability plus unaffected shaders. Keep the production rejection guard. This is a fixture compile correction and a new behavioral assertion, not a verified device fix. Corrected CI pending; bounds follow-up 46238342555 passed fully.
+
+### M3 — FP32 compare flush-to-zero
+
+Resume 81a1cdf. Its corrected PIXLD CI passed both Vulkan resolution jobs, APK pending at start. Backport donor FCMP/FSET/FSETP .FTZ flag propagation, preserving our existing comparison lowering and FP64 paths. Implement bit-level signed-zero classification to avoid reliance on host denormal mode; skip redundant classification when the other operand is a proven normal nonzero constant/infinity. Add live FSET and FCMP flagged/unflagged synthetic translation cases, check emitted classifier and SPIR-V validation. No global float controls, normal unflagged arithmetic, or directed rounding changes. Local dotnet/spirv-val absent and repository DNS still blocked; test red/green not observed. Full CI pending. Directed FADD/FMUL/FFMA error-correction remains separate because the donor algorithm documents denormal limitations and Apple-specific precision assumptions.

@@ -59,6 +59,19 @@ class MaxwellPrmt(unittest.TestCase):
             pix.write_bytes(struct.pack('<20I', *header) +
                             code((int('1110111111101', 2) << 51) | (255 << 8) | (7 << 16) | (5 << 31) | (7 << 45), EXIT))
             jobs.append(dict(key='sample_index',stage='ps',code=str(pix),tex={},img={},attr={},fout={'0':'uint'},local=[1,1,1],debug=True))
+            # Dynamic raw FP32 bits from S2R, compared with RZ. Only the
+            # flagged FSET/FCMP must emit a bit-level subnormal classifier.
+            for op in ('fset', 'fcmp'):
+                for ftz in (False, True):
+                    name = f'{op}_{int(ftz)}'
+                    path = work / (name + '.bin')
+                    if op == 'fset':
+                        inst = (0x58 << 56) | 4 | (1 << 8) | (7 << 16) | (255 << 20) | (7 << 39) | (2 << 48) | (int(ftz) << 55)
+                    else:
+                        inst = (0x5ba << 52) | 4 | (1 << 8) | (7 << 16) | (255 << 20) | (1 << 39) | (2 << 48) | (int(ftz) << 47)
+                    path.write_bytes(code(0xf0c8000000070000 | (0x21 << 20) | 1, inst,
+                                          0xef5c000000070000 | 4 | (255 << 8) | (12 << 20), EXIT))
+                    jobs.append(dict(key=name,stage='cs',code=str(path),tex={},img={},attr={},fout={},local=[32,1,1],debug=True,shared=512))
             manifest = work / 'jobs.json'
             manifest.write_text(json.dumps(jobs))
             out = work / 'out'
@@ -100,6 +113,22 @@ class MaxwellPrmt(unittest.TestCase):
             self.assertIn(18, builtins) # BuiltIn SampleId
             notes = json.loads((out/'sample_index.res.json').read_text())['notes']
             self.assertFalse(any('Pixld' in note and 'not implemented' in note for note in notes), notes)
+            for op in ('fset', 'fcmp'):
+                for ftz in (0, 1):
+                    raw = (out / f'{op}_{ftz}.spv').read_bytes()
+                    words = struct.unpack(f'<{len(raw)//4}I', raw)
+                    literals, opcodes = [], []
+                    i = 5
+                    while i < len(words):
+                        count, opcode = words[i] >> 16, words[i] & 0xffff
+                        self.assertGreater(count, 0)
+                        opcodes.append(opcode)
+                        if opcode == 43 and count == 4: literals.append(words[i+3])
+                        i += count
+                    self.assertEqual(bool({0x00800000, 0x007fffff}.intersection(literals)), bool(ftz), (op, ftz))
+                    if ftz:
+                        self.assertIn(199, opcodes)  # OpBitwiseAnd
+                        self.assertTrue(176 in opcodes or 178 in opcodes, (op, opcodes)) # unsigned comparison
             jobs[0]['key'] = 'reserved'
             bad = work/'reserved.bin'
             bad.write_bytes(code(prmt('r',7),EXIT))

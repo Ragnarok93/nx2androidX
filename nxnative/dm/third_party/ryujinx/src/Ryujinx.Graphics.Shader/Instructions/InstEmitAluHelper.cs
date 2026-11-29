@@ -9,6 +9,51 @@ namespace Ryujinx.Graphics.Shader.Instructions
 {
     static class InstEmitAluHelper
     {
+        // Maxwell .FTZ comparison: treat subnormal FP32 inputs as signed zero.
+        // Use integer bits so the test itself does not depend on host FP denormal mode.
+        private static bool TryComparisonConstant(Operand v, out int bits)
+        {
+            if (v.Type == OperandType.Constant)
+            {
+                bits = v.Value;
+                return true;
+            }
+            if (v.Type == OperandType.Register &&
+                v.GetRegister() is { Type: RegisterType.Gpr, Index: RegisterConsts.RegisterZeroIndex })
+            {
+                bits = 0;
+                return true;
+            }
+            bits = 0;
+            return false;
+        }
+
+        public static Operand FlushDenormal(EmitterContext context, Operand v)
+        {
+            if (TryComparisonConstant(v, out int bits))
+            {
+                return (bits & 0x7fffffff) < 0x00800000 ? Const(bits & int.MinValue) : v;
+            }
+            return context.ConditionalSelect(
+                context.ICompareLessUnsigned(context.BitwiseAnd(v, Const(0x7fffffff)), Const(0x00800000)),
+                context.BitwiseAnd(v, Const(int.MinValue)), v);
+        }
+
+        private static bool NormalNonzeroComparisonConstant(Operand v)
+        {
+            return TryComparisonConstant(v, out int bits) &&
+                   (bits & 0x7fffffff) >= 0x00800000 && (bits & 0x7fffffff) <= 0x7f800000;
+        }
+
+        public static (Operand A, Operand B) FlushDenormalForCompare(EmitterContext context, Operand a, Operand b, bool ftz)
+        {
+            if (!ftz) return (a, b);
+            // Against a known normal nonzero value or infinity, flushing the other
+            // input cannot change ordering or NaN classification.
+            return (NormalNonzeroComparisonConstant(b) ? a : FlushDenormal(context, a),
+                    NormalNonzeroComparisonConstant(a) ? b : FlushDenormal(context, b));
+        }
+
         public static long GetIntMin(IDstFmt type)
         {
             return type switch
