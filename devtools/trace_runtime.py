@@ -268,6 +268,71 @@ def summarize_display(outputs, replay):
     return result
 
 
+POOL_REUSE_REASONS = ('hit', 'empty', 'size_miss', 'fence_blocked', 'admitted',
+                      'budget_zero', 'entry_limit', 'capacity', 'evicted')
+POOL_REUSE_CLASSES = ('created', 'destroyed', 'lazy_backed')
+
+
+def pool_reuse_report(lines):
+    """Summarize complete busy-window records without inferring omitted windows."""
+    required = {'budget_bytes', *POOL_REUSE_REASONS, *POOL_REUSE_CLASSES}
+    allowed = required | {'pending_bytes'}
+    totals = dict.fromkeys(POOL_REUSE_REASONS, 0)
+    classes = {key: [0] * 5 for key in POOL_REUSE_CLASSES}
+    budgets, pending = [], []
+    malformed = 0
+
+    def number(text):
+        if not text.isascii() or not text.isdecimal() or len(text) > 20:
+            raise ValueError('invalid unsigned counter')
+        result = int(text)
+        if result > (1 << 64) - 1:
+            raise ValueError('counter overflow')
+        return result
+
+    for line in lines:
+        _, marker, payload = line.partition('POOL_REUSE_WINDOW')
+        if not marker:
+            continue
+        try:
+            if not payload.startswith(' '):
+                raise ValueError('missing record separator')
+            fields = {}
+            for token in payload.split():
+                key, raw = token.split('=', 1)
+                if key not in allowed or key in fields:
+                    raise ValueError('unknown or duplicate field')
+                if key in POOL_REUSE_CLASSES:
+                    fields[key] = [number(item) for item in raw.split(',')]
+                    if len(fields[key]) != 5:
+                        raise ValueError('invalid logical chunk histogram')
+                else:
+                    fields[key] = number(raw)
+            if not required.issubset(fields):
+                raise ValueError('missing field')
+        except ValueError:
+            malformed += 1
+            continue
+        budgets.append(fields['budget_bytes'])
+        if 'pending_bytes' in fields:
+            pending.append(fields['pending_bytes'])
+        for key in totals:
+            totals[key] += fields[key]
+        for key in classes:
+            classes[key] = [a + b for a, b in zip(classes[key], fields[key])]
+    return {
+        'windows': len(budgets), 'malformed_windows': malformed,
+        'reason_totals': totals if budgets else None,
+        'logical_chunk_counts': classes if budgets else None,
+        'logical_chunk_classes': ['<=256KiB', '256KiB-1MiB', '1-4MiB', '4-16MiB', '>16MiB'],
+        'budget_bytes': distribution(budgets), 'pending_bytes': distribution(pending),
+        'limitations': ['Busy-window records only; quiet windows are omitted.',
+                        'Cache budget and pending bytes are sampled logical charges, not physical allocations.',
+                        'Decision counts and chunk histograms are independent, not per-allocation joins.',
+                        'Missing pending-byte fields are unknown.'],
+    }
+
+
 def log_report(blob, head_clipped, have_frame_table):
     tail_partial = not blob.endswith(b'\n')
     lines = blob.decode('utf-8', errors='replace').split('\n')[:-1]
@@ -383,6 +448,7 @@ def log_report(blob, head_clipped, have_frame_table):
         },
         'prewarm_admission_windows': prewarm_windows,
         'memory_pool_windows': len(pool_windows),
+        'pool_reuse_observations': pool_reuse_report(lines),
         'longest_pool_destruction': max(pool_windows, key=lambda row: row['destroy_ms'], default=None),
         'gsr2_timing_records': len(temporal),
         'slowest_gsr2_timing': max(temporal, key=lambda row: row['gpu_ms'], default=None),

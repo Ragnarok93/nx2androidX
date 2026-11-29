@@ -144,3 +144,27 @@ class RuntimeTrace(unittest.TestCase):
         self.assertEqual(result['fg_conflicting_timing_serials'], 1)
         self.assertEqual(result['fg_serial_matched'], 0)
         self.assertIsNone(result['fg_reported_timing_ms']['p50'])
+
+    def test_pool_reuse_record_versions_and_malformed(self):
+        base = ('[dm] [vk] POOL_REUSE_WINDOW budget_bytes=100 hit=1 empty=2 size_miss=3 '
+                'fence_blocked=4 admitted=5 budget_zero=6 entry_limit=7 capacity=8 evicted=9 '
+                'created=1,2,3,4,5 destroyed=5,4,3,2,1 lazy_backed=0,1,0,1,0')
+        new = base.replace('created=', 'pending_bytes=20 created=')
+        lines = [base, new, base.replace('hit=1', 'hit=-1'),
+                 new.replace('created=1,2,3,4,5', 'created=1,2'),
+                 base + ' hit=1', base.replace('empty=2 ', ''),
+                 base.replace('hit=1', 'hit=18446744073709551616')]
+        # The partial final line cannot become a measured zero or malformed record.
+        blob = ('\n'.join(lines) + '\n' + new).encode()
+        report = tr.log_report(blob, True, False)['pool_reuse_observations']
+        self.assertEqual(report['windows'], 2)
+        self.assertEqual(report['malformed_windows'], 5)
+        self.assertEqual(report['reason_totals']['fence_blocked'], 8)
+        self.assertEqual(report['logical_chunk_counts']['created'], [2,4,6,8,10])
+        self.assertEqual(report['pending_bytes']['count'], 1)
+        self.assertEqual(report['pending_bytes']['p50'], 20)
+        historical = tr.log_report((base + '\n').encode(), True, False)['pool_reuse_observations']
+        self.assertIsNone(historical['pending_bytes']['p50'])
+        absent = tr.log_report(b'[dm] old runtime\n', True, False)['pool_reuse_observations']
+        self.assertIsNone(absent['reason_totals'])
+        self.assertEqual(absent['budget_bytes']['count'], 0)
