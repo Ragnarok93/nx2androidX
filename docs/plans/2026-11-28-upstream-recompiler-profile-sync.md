@@ -158,3 +158,7 @@ Performance branch ff5f69e passed APK workflow 46227730737. Integration CI ran 1
 ## Shader finalization checkpoint
 
 Adapt upstream semaphore-free forkpool approach to local Vulkan exporter. Preserve original validated SPIR-V/reflection and resolution metadata semantics, deterministic ordering, bounded translation retries, and disk-backed output. Workers return only reflection and paths. Add a serial/parallel byte-equivalence regression. Separate new SPIR-V lowering semantics from this performance-only change until independently validated.
+
+## Unreal detection checkpoint
+
+Import seedds/nxnative 3ea0dd1's FMallocBinned3, engine-region, fixed-rate and FPS target detectors, the checked NSO loader, defined-symbol lookup, and synthetic detector fixtures. Tools can be invoked against extracted modules independently; no automatic code cuts or host hooks enabled yet. The local host's allocator ABI uses x19 and build-ID layouts; upstream uses x0 and fixup-described layouts. Reconcile gate ABI, loader fields, allocator layouts, and FPS ownership before activating automatic patches. Avoid disabling any existing build-specific patches until verified.
