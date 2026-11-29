@@ -116,3 +116,31 @@ class RuntimeTrace(unittest.TestCase):
         self.assertEqual(table['metadata']['runtime_git_commit'], 'recorded')
         self.assertIsNone(log['identity']['runtime Git SHA'])
         self.assertIn('source cadence and queue residency for this log segment', log['missing_evidence'])
+
+    def test_actual_serial_pattern_and_unknowns(self):
+        rows = [
+            dict(ticket='24646', fg_submission_serial='0', fg_timing_serial='0',
+                 fg_total_ms='0.000', fg_reason='explicit base cadence protection',
+                 reconstruction_timing_ticket='24644', reconstruction_gpu_ms='1.182',
+                 source_w='1920', source_h='1080', actual_reconstruction_w='1920',
+                 actual_reconstruction_h='1080', reconstruction_submitted='1', sharpness_applied='100'),
+            dict(ticket='28371', fg_submission_serial='11440', fg_timing_serial='0',
+                 fg_total_ms='0.000', fg_reason='history warmup'),
+            dict(ticket='28374', fg_submission_serial='11443', fg_timing_serial='11440',
+                 fg_timing_epoch='86', fg_timing_generated='0', fg_total_ms='0.251'),
+        ]
+        result = tr.retained_execution(rows)
+        self.assertEqual(result['fg_submission_serials'], 2)
+        self.assertEqual(result['fg_serial_matched'], 1)
+        self.assertEqual(result['fg_submission_without_unique_timing'], 1)
+        self.assertEqual(result['fg_reported_timing_ms']['p50'], .251)
+        self.assertEqual(result['native_size_sharpened_rows'], 1)
+        self.assertEqual(result['reconstruction_tickets_in_retained_window'], 0)
+        # Duplicate identical publications count once; conflicts never become measurements.
+        rows.append(dict(rows[-1], ticket='28375', fg_submission_serial='0'))
+        self.assertEqual(tr.retained_execution(rows)['fg_reported_timing_serials'], 1)
+        rows.append(dict(rows[-1], ticket='28376', fg_total_ms='99'))
+        result = tr.retained_execution(rows)
+        self.assertEqual(result['fg_conflicting_timing_serials'], 1)
+        self.assertEqual(result['fg_serial_matched'], 0)
+        self.assertIsNone(result['fg_reported_timing_ms']['p50'])

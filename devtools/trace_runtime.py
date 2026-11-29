@@ -95,6 +95,69 @@ def summarize(rows):
             'generated_planned': counts(planned), 'gsr2_active': counts(temporal)}
 
 
+def retained_execution(rows):
+    """Describe actual recorded identities; do not infer missing GPU work."""
+    def histogram(key):
+        result = defaultdict(int)
+        for row in rows:
+            if row.get(key):
+                result[row[key]] += 1
+        return dict(sorted(result.items()))
+
+    def timings(identity, fields, cost):
+        observations = defaultdict(set)
+        for row in rows:
+            ident = value(row, identity)
+            ms = value(row, cost, float)
+            if ident is not None and ident > 0 and ms is not None and ms >= 0:
+                observations[ident].add((tuple(row.get(k, '') for k in fields), ms))
+        valid = {ident: next(iter(samples)) for ident, samples in observations.items()
+                 if len(samples) == 1}
+        return valid, len(observations) - len(valid)
+
+    submissions = defaultdict(list)
+    for row in rows:
+        serial = value(row, 'fg_submission_serial')
+        if serial is not None and serial > 0:
+            submissions[serial].append(row)
+    fg, fg_conflicts = timings('fg_timing_serial', ('fg_timing_epoch', 'fg_timing_scale',
+        'fg_timing_w', 'fg_timing_h', 'fg_timing_generated'), 'fg_total_ms')
+    recon, recon_conflicts = timings('reconstruction_timing_ticket', ('timing_backend',
+        'timing_iw', 'timing_ih', 'timing_ow', 'timing_oh', 'timing_generation',
+        'timing_history_epoch'), 'reconstruction_gpu_ms')
+    matched_fg = {serial: sample for serial, sample in fg.items()
+                  if len(submissions.get(serial, ())) == 1}
+    tickets = {value(row, 'ticket') for row in rows}
+    native_sharp = 0
+    for row in rows:
+        iw, ih, ow, oh = (value(row, k) for k in ('source_w', 'source_h',
+            'actual_reconstruction_w', 'actual_reconstruction_h'))
+        if (iw and ih and (iw, ih) == (ow, oh) and
+                value(row, 'reconstruction_submitted') == 1 and
+                (value(row, 'sharpness_applied') or 0) > 0):
+            native_sharp += 1
+    return {
+        'fg_reason_counts': histogram('fg_reason'),
+        'fg_governor_status_counts': histogram('fg_governor_status'),
+        'fg_submission_serials': len(submissions),
+        'fg_ambiguous_submission_serials': sum(len(v) != 1 for v in submissions.values()),
+        'fg_reported_timing_serials': len(fg),
+        'fg_conflicting_timing_serials': fg_conflicts,
+        'fg_serial_matched': len(matched_fg),
+        'fg_submission_without_unique_timing': len(submissions) - len(matched_fg),
+        'fg_reported_timing_ms': distribution([sample[1] for sample in matched_fg.values()]),
+        'reconstruction_timing_tickets': len(recon),
+        'reconstruction_conflicting_tickets': recon_conflicts,
+        'reconstruction_tickets_in_retained_window': sum(t in tickets for t in recon),
+        'reconstruction_reported_ms': distribution([sample[1] for sample in recon.values()]),
+        'native_size_sharpened_rows': native_sharp,
+        'limitations': ['Legacy FG timing is not the full executed-work ledger.',
+                        'Serial joins do not establish display acceptance or graph compatibility.',
+                        'Native-size sharpening is not evidence of upscaling.',
+                        'Reported reconstruction spans may include sharpening; not standalone RCAS timing.'],
+    }
+
+
 def report(blob):
     lines = blob.decode('utf-8-sig').splitlines()
     metadata = dict(s[2:].split('=', 1) for s in lines if s.startswith('# ') and '=' in s)
@@ -109,6 +172,7 @@ def report(blob):
     for r in rows:
         groups[workload(r)].append(r)
     return {'metadata': metadata, 'overall': overall,
+            'retained_execution': retained_execution(rows),
             'workloads': [{'key': list(k), **summarize(v)} for k,v in sorted(groups.items())],
             'workload_key': ['docked', 'internal_scaling', 'requested_upscaler', 'source_w', 'source_h', 'output_w', 'output_h', 'fg_period_ms'],
             'limitations': ['Retained source rows only; not a full session.', 'Cadence excludes ticket gaps and explicit discontinuities, not ordinary long intervals.', 'Accepted presents and reported active upscalers are not proof of actual display or graphical correctness.', 'Queue CPU retirement is not GPU completion. Missing data is unknown.']}
