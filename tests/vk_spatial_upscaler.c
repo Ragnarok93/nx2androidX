@@ -1,4 +1,5 @@
 // Exercise the production spatial recorder with a desktop Vulkan loader.
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <math.h>
 #include <pthread.h>
