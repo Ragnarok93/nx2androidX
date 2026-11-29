@@ -288,3 +288,11 @@ Three more complete profile directories from seedds/nxnative 3ea0dd137bea5cbd24a
 - 01008B900DC0A000: FINAL FANTASY VIII Remastered (v196608 1.0.1_5)
 - 0100CCF012E9A000: ENDER LILIES: Quietus of the Knights (v458752 1.1.5c)
 - 0100CD701434C000: Twelve Minutes (v0 1.0.1)
+
+### M6a — donor profile batch 6 (multi-program collection)
+
+Import the launcher and both program profiles of Baten Kaitos I & II HD Remaster 1.0.3 together from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1; verified every source blob hash. This is source-only: the Android porter still requires multi-program CNMT routing and runtime switching validation; no Android registration or playability claim. 109 donor-only source directories remain.
+
+- 0100C07018CA6000: Baten Kaitos I & II HD Remaster (v196608 1.0.3)
+- 0100C07018CA6001: Baten Kaitos I (v196608 1.0.3)
+- 0100C07018CA6002: Baten Kaitos II (v196608 1.0.3)
