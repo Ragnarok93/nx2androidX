@@ -219,3 +219,32 @@
   instrumentation bounded and avoid dereferencing pooled/recycled memory.
   Source enqueue intervals in the crash tail are still retention-limited.
   M0.4 device overhead measurement remains open.
+
+## 2026-11-28 18:19 CST — M0.3 replay and NVN pool events
+
+- Parent `2dd277c4d1a3fc61e3ca2a33fec16125218af3ff`. Actions 46205630358
+  in progress at inspection. Resulting SHA is the Git commit containing
+  this entry. The Vulkan capture begin/stop owner arms the tail for
+  shared NVN calls. `gfx_vk_core.c` records final replay submissions and
+  existing fence completions by the same serial and replay source ticket.
+  GPU completion precedes CPU readback/retirement. Early replay groups
+  share the final submission's completion fence.
+- `hle_nvn.c:nvnMemoryPoolInitialize/nvnMemoryPoolFinalize` records
+  initialization and logical finalization begin/end. Finalize entry does
+  not dereference the object before the existing drain. Pool identity is
+  its address, scoped to one process, and can repeat across lifetimes.
+  Physical backing destruction remains distinct and is tracked in M4.
+- Host focused `test_runtime_crash_trace.py` 2/2, `test_vk_capture_session.py`
+  1/1, `test_nvn_sync_lifetime.py` 1/1 and `git diff --check` passed
+  via unittest discovery. Supplied archive replay still reports its
+  original five log segments. Full host retry with JDK started but
+  did not produce a test summary before its session disappeared.
+  No pass is recorded for that run. Native integration, hardware
+  process death and overhead are pending.
+- M0.3 implemented with validation pending. M0.4 needs a same-build,
+  matched device trace with capture Off/Performance/Detailed. Source
+  audit can continue through M1.2 and M2 while this hardware gate is open.
+  Before M1.2, document the missing guest executable and register
+  evidence in M1.1. The crash log includes PC/LR, registers and guest
+  and host thread lists, but no instruction words at the fault site
+  and no direct guest-handle mapping for host TID 0x4dd3.

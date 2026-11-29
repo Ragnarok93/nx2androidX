@@ -1,4 +1,5 @@
 #include "gfx_vk_runtime_identity.h"
+#include "crash_trace.h"
 #include "gfx_vk_capture_scale.h"
 #include "spatial_upscaler.h"
 
@@ -218,6 +219,9 @@ int vk_pass_dump_user_begin_level(int delay,int level) {
     g_capture_next_present = 0;
     g_pd_scene_waited = 0;
     atomic_store(&g_pd_user_pending,level);
+#ifdef __ANDROID__
+    dm_crash_trace_arm(1);
+#endif
     pthread_mutex_unlock(&g_capture_lock);
     return 1;
 }
@@ -229,6 +233,9 @@ int vk_pass_dump_user_begin(int delay,int full) {
 
 static void capture_stop_locked(void) {
     atomic_store(&g_pd_user_pending, CAPTURE_OFF);
+#ifdef __ANDROID__
+    dm_crash_trace_arm(0);
+#endif
     if (g_capture_timeline && fclose(g_capture_timeline) != 0)
         VKLOG("[diagnostics] could not finish capture_timeline.tsv");
     g_capture_timeline = NULL;

@@ -9,10 +9,17 @@ enum dm_crash_trace_event {
     DM_TRACE_OUTPUT_COMPLETE,
     DM_TRACE_WSI_RESULT,
     DM_TRACE_DISPLAY,
-    DM_TRACE_DQ_WAIT
+    DM_TRACE_DQ_WAIT,
+    DM_TRACE_REPLAY_SUBMIT,
+    DM_TRACE_REPLAY_COMPLETE,
+    DM_TRACE_POOL_INIT,
+    DM_TRACE_POOL_FINALIZE_BEGIN,
+    DM_TRACE_POOL_FINALIZE_END
 };
 
 void dm_crash_trace_start(const char *root);
+void dm_crash_trace_arm(int armed);
+int dm_crash_trace_armed(void);
 void dm_crash_trace_record(enum dm_crash_trace_event event, uint64_t timestamp_ns,
                           uint64_t ticket, uint64_t serial, uint64_t detail);
 

@@ -17,6 +17,7 @@
 #include "nvn_fstep.h"
 #include "nvn_dynres_policy.h"
 #ifdef __ANDROID__
+#include "crash_trace.h"
 #include "gfx_vk_resolution_adaptive.h"
 #include "gfx_vk_resolution_live.h"
 #include "gfx_vk_resolution_window.h"
@@ -237,10 +238,20 @@ static void fl_add(const uint8_t *a, uint64_t n); static void fl_drop(const uint
 static void ft_drop(const uint8_t *a, uint64_t n);   // first-touch textures over a pool that goes, see ft_add
 // Under asynchronous replay the submissions queued before it are replayed first: they may still read the pool (Unicorn Overlord's skipped scenes freed theirs
 // right after submitting, and the replay then found its index buffers outside every pool and the command memory overwritten: a black screen, the sound going on)
-NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) { nvn_drain(); if (((pool_t *)p)->flags & 0x200 && ((pool_t *)p)->vp) vpool_release((pool_t *)p);
+NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) {
+#ifdef __ANDROID__
+    if (dm_crash_trace_armed())
+        dm_crash_trace_record(DM_TRACE_POOL_FINALIZE_BEGIN, now_ns(), 0, (uintptr_t)p, 0);
+#endif
+    nvn_drain(); if (((pool_t *)p)->flags & 0x200 && ((pool_t *)p)->vp) vpool_release((pool_t *)p);
     if (((pool_t *)p)->mem && !(((pool_t *)p)->flags & 0x200)) {   // A virtual pool's storage is borrowed from a physical pool; do not unregister it
  nvn_dirty_remove_range(((pool_t *)p)->mem); replay_lock(); mtl_pool_del(((pool_t *)p)->mem); replay_unlock(); fl_drop(((pool_t *)p)->mem, ((pool_t *)p)->size); ft_drop(((pool_t *)p)->mem, ((pool_t *)p)->size); }
-    replay_lock(); mtl_alias_drop_pool(p); replay_unlock(); ((pool_t *)p)->magic = 0; }
+    replay_lock(); mtl_alias_drop_pool(p); replay_unlock(); ((pool_t *)p)->magic = 0;
+#ifdef __ANDROID__
+    if (dm_crash_trace_armed())
+        dm_crash_trace_record(DM_TRACE_POOL_FINALIZE_END, now_ns(), 0, (uintptr_t)p, 0);
+#endif
+}
 static void ft_flush(const uint8_t *a, uint64_t n);
 NVN(nvnMemoryPoolFlushMappedRange, void, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {   // see ft_add and nvn_flushed
     const pool_t *o = (const pool_t *)p;

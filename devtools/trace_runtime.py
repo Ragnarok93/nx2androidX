@@ -127,6 +127,11 @@ CRASH_TRACE_EVENTS = {
     5: 'wsi_result',
     6: 'displayed',
     7: 'recorder_wait_entered',
+    8: 'replay_submitted',
+    9: 'replay_fence_observed_complete',
+    10: 'nvn_pool_initialized',
+    11: 'nvn_pool_finalize_entered',
+    12: 'nvn_pool_finalized',
 }
 LOG_TAIL_BYTES = 8 << 20
 TRACE_LIMIT = 32 << 20
@@ -304,7 +309,8 @@ def crash_trace_report(blob):
             'incomplete_slots': incomplete, 'events': records,
             'limitations': ['Latest bounded events from one process, with possible gaps.',
                             'Record sequence is publication order. Event timestamps may precede it.',
-                            'CPU-side source retirement is separate from GPU completion and display.']}
+                            'CPU-side source retirement is separate from GPU completion and display.',
+                            'For pool events, serial identifies the guest object address, which can be reused.']}
 
 
 def archive_report(archive):

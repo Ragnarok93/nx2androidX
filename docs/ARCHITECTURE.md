@@ -248,8 +248,11 @@ its own log member and keeps event streams independent.
 An armed capture also publishes an independent fixed-size process tail
 through a preallocated shared file. Entries distinguish source observation,
 CPU-side retirement, presentation submission, observed fence completion,
-WSI result, compositor timing, and entry into the recorder's blocking
-wait. Writers never acquire a trace mutex or wait for a GPU event.
+WSI result, compositor timing, replay submit/fence identity, and entry into
+the recorder's blocking wait. Pool records mark initialization and the
+start and end of logical finalization. They identify the guest object
+address and must be interpreted in lifetime order because addresses can
+be reused. Logical finalization does not prove physical backing release. Writers never acquire a trace mutex or wait for a GPU event.
 The host prepares and rotates files at startup. The archive recognizes
 only the fixed-size current and previous tails. The decoder skips torn
 entries and keeps tails from different launches separate. The tail retains

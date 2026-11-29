@@ -76,7 +76,7 @@ Missing frame TSV or runtime identity remains explicit.
 - Risk: A builder revision and game runtime revision can differ.
 - Phase II implementation SHA: `2f5d0e87375d2bea8c717bd4ba919b2b29fa5fcb`. Validation: focused ELF 2/2, DMSV 20/20, trace 7/7, TSV 1/1. Native CI and device/archive identity comparison pending.
 
-### [~] M0.3 — Retain crash-adjacent evidence when normal export never runs
+### [?] M0.3 — Retain crash-adjacent evidence when normal export never runs
 
 - Source: gfx_vk_capture_session.inc:capture_scale_replay, gfx_vk_dq.c, gfx_vk_present.c, hle_nvn.c.
 - Dependencies: M0.2.
@@ -84,9 +84,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Crash/torn writes, rotation, concurrent publishers, overflow and reused tickets.
 - Acceptance: Useful committed tail after abrupt process exit, fixed footprint, no added GPU waits or blocking recorder I/O.
 - Risk: Flush delay, process death and partial records.
-- Partial implementation SHA: commit introducing the crash recorder (see journal). Validation: 2/2 process/torn tests, 10/10 present, 1/1 recorder and 2/2 archive host tests passed. NVN lifetime and replay serial correlation, native CI and hardware pending.
+- Initial SHA `2dd277c4d1a3fc61e3ca2a33fec16125218af3ff`; replay and pool additions in the next implementation commit (see journal). Focused host process, archive, recorder, present and NVN tests passed. Native CI and device capture overhead pending.
 
-### [ ] M0.4 — Quantify diagnostic overhead and document ownership
+### [!] M0.4 — Quantify diagnostic overhead and document ownership
 
 - Source: gfx_vk_capture_session.inc, DiagnosticArchive.java, docs/ARCHITECTURE.md.
 - Dependencies: M0.3.
@@ -94,11 +94,11 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Host stress and matched device samples.
 - Acceptance: Report p50/p95/p99 CPU and frame deltas, memory footprint and event completeness for all levels.
 - Risk: Logging biases thread scheduling.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA pending. Blocker: capture-capable Android hardware is unavailable. Next execute matched Off/Performance/Detailed runs and record frame, CPU and resident memory deltas.
 
 ## M1 — Guest RHI crash
 
-### [ ] M1.1 — Resolve fault instruction, caller and guest-thread map
+### [!] M1.1 — Resolve fault instruction, caller and guest-thread map
 
 - Source: nxnative/dm/tools/nso_asm.py, loader.c, hle_thread.c.
 - Dependencies: M0.1; exact rewritten FFR 1.0.1 main or matching verified NSO and rewrite metadata.
@@ -106,9 +106,9 @@ Missing frame TSV or runtime identity remains explicit.
 - Regression: Map module offsets and build IDs; verify decoded instruction against registers.
 - Acceptance: Traceable main+0x142a0e0 and LR main+0x14864b4 chain with precise missing inputs when blocked.
 - Risk: An older NSO or differently patched module misidentifies the object.
-- Phase II implementation SHA: pending. Validation: host pending, native CI pending, hardware pending.
+- Phase II SHA pending. Blocker: matching rewritten main or verified same-build disassembly is absent. Next identify main's NSO build ID and use its executable mapping to decode PC/LR. M1.2 remains independent.
 
-### [ ] M1.2 — Audit source-side object ownership and apparent-success paths
+### [~] M1.2 — Audit source-side object ownership and apparent-success paths
 
 - Source: hle_nvn.c, gfx_vk_dq.c, gfx_vk_exec.c, gfx_vk_core.c, gfx_vk_present.c.
 - Dependencies: M0.1; can run alongside M1.1.

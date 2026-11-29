@@ -8,6 +8,7 @@
 //   (event writes, counter reports), as nvn_mtl.m does in its completion handler.
 #define _GNU_SOURCE
 #include "gfx_vk.h"
+#include "crash_trace.h"
 #include "gfx_vk_img_alloc_plan.h"
 #include "nvn_hmap.h"
 #include "nvn_dirty.h"
@@ -2061,6 +2062,11 @@ static void *completion_main(void *a) {
         while (!g_ch) pthread_cond_wait(&g_ccv, &g_cmu);
         cpend *c = g_ch; pthread_mutex_unlock(&g_cmu);
         if (V.has_timeline) wait_fence(c->fence); else { VkResult r = vkWaitForFences(V.dev, 1, &g_fring[c->fence % NFRING], VK_TRUE, UINT64_MAX); if (r != VK_SUCCESS) die("[vk] GPU fence wait did not complete: %d", r); }
+#ifdef __ANDROID__
+        if (dm_crash_trace_armed())
+            dm_crash_trace_record(DM_TRACE_REPLAY_COMPLETE, mem_diag_ns(),
+                                  c->source_ticket, c->fence, 0);
+#endif
         if (g_shadow_pools && c->rslot >= 0) pools_copy_back(&g_slot[c->rslot]);
         if (g_tsq && c->slot >= 0) { uint64_t t[2]; if (vkGetQueryPoolResults(V.dev, g_tsq, 2 * (uint32_t)c->slot, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0])
             { uint64_t ns = (uint64_t)((double)(t[1] - t[0]) * V.props.limits.timestampPeriod); __atomic_fetch_add(&g_gpu_ns,ns,__ATOMIC_RELAXED);
@@ -2196,6 +2202,10 @@ uint64_t mtl_sub_commit(void) {
     // final retirement fence; dropped or untimed work remains unknown.
     if(er>=0&&ncb)budget_group(s,0);
     c->source_ticket=vk_replay_work_submit(&g_replay_work);
+#ifdef __ANDROID__
+    if (dm_crash_trace_armed())
+        dm_crash_trace_record(DM_TRACE_REPLAY_SUBMIT, submit_end, c->source_ticket, f, ncb);
+#endif
     c->source_timing_valid=er>=0&&!s->budget_invalid&&g_budget_q&&s->budget_group_count;
     c->budget_mains=(unsigned)s->nmain_used;
     c->budget_uploads=(unsigned)(s->nup_used-!s->up_used);

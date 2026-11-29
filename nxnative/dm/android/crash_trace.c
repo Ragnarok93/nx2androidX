@@ -30,6 +30,7 @@ _Static_assert(ATOMIC_LONG_LOCK_FREE == 2 && ATOMIC_LLONG_LOCK_FREE == 2,
 
 static _Atomic(trace_file *) current_trace;
 static _Atomic uint64_t next_sequence;
+static _Atomic int trace_armed;
 
 static void trace_open(const char *root) {
     static const char *const names[] = {
@@ -84,6 +85,14 @@ void dm_crash_trace_start(const char *root) {
     if (!atomic_load_explicit(&current_trace, memory_order_acquire))
         trace_open(root);
     pthread_mutex_unlock(&start_lock);
+}
+
+void dm_crash_trace_arm(int armed) {
+    atomic_store_explicit(&trace_armed, armed != 0, memory_order_relaxed);
+}
+
+int dm_crash_trace_armed(void) {
+    return atomic_load_explicit(&trace_armed, memory_order_relaxed);
 }
 
 void dm_crash_trace_record(enum dm_crash_trace_event event, uint64_t timestamp_ns,

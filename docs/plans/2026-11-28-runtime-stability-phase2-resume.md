@@ -24,17 +24,23 @@ Check CI at the startup-identity commit and verify a new signed runtime's
 startup identity against its mapped ELF. The original archive cannot
 retroactively identify the crashed binary.
 
-**Active M0.3** — the current checkpoint adds a fixed-size crash tail
-with source/WSI/GPU-output and recorder-wait events. Verify
-`python3 -m unittest discover -s tests -p test_runtime_crash_trace.py -v`.
-Next locate the matching replay fence/cursor at `gfx_vk_exec.c` and
-logical NVN lifetime owners in `hle_nvn.c` and `gfx_vk_core.c`.
-Extend timestamps/identities while preserving the bounded recorder. Do
-not defer the whole M1.2 source-side investigation for missing guest
-disassembly.
+**M0.3 implemented, validation pending** — bounded tail contains source,
+WSI, replay submit/completion, recorder waits and logical NVN pool lifetimes.
+Verify with `python3 -m unittest discover -s tests -p test_runtime_crash_trace.py -v`.
+M0.4 needs controlled Android hardware measurements at Off, Performance
+and Detailed capture levels.
+
+**M1.1 blocked, M1.2 active** — the crash tail provides registers, backtrace
+and host/guest thread lists, but no fault instruction bytes or confirmed TID
+mapping. Obtain the exact relocated/recompiled FFR 1.0.1 main text at guest
+module offsets `0x142a0e0` and `0x14864b4` with its build ID and map.
+Independently audit `hle_nvn.c` initialization/finalization and async
+replay ownership paths, `gfx_vk_core.c` queue/retirement, and
+`gfx_vk_present.c` acquire/release. Run the NVN sync/descriptor/present
+regressions and map concrete defects to the recorded fault evidence.
 
 **Validation** — reference Actions 46200328626 jobs succeeded. Artifact
 contents and installed runtime identity unverified. Phase II exact-head CI
 and hardware gates open. Actions 46204926562 and 46205167060 correspond
-to M0.1 and M0.2. Local full suite with JDK 21 is in progress at
-`../phase2-crash-tail-full-host.log`. Leak detection remains outstanding.
+to M0.1 and M0.2. Actions 46205630358 covers the initial crash tail. Local full
+suite retry needs a fresh run with JDK 21. Leak detection remains outstanding.
