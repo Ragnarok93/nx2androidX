@@ -349,3 +349,11 @@ Three more complete profile directories from seedds/nxnative 3ea0dd137bea5cbd24a
 - 01002620102C6000: BioShock 2 Remastered (v65536 1.0.2)
 - 010063100B2C2000: Cytus α (v393216 1.0.6)
 - 01004680124E6000: Bloodstained: Curse of the Moon 2 (v327680 1.3.2)
+
+### M6a — donor profile batch 11 and exact remaining inventory
+
+Three complete non-overlapping Switch 1 profiles imported, hash verified, no new Android registrations. Pinned donor source license texts preserved under nxnative/upstream-licenses (included by APK assets). The remaining inventory is [2026-11-29-upstream-profile-inventory.tsv](2026-11-29-upstream-profile-inventory.tsv), generated from complete Git trees, excluding already present game.tsv paths. It records 128 donor rows, 113 unique missing IDs, per-profile byte size, and exact game.tsv blob IDs. Non-Switch1 IDs, overlapping donors and profiles above 5 MiB are flagged for review, not skipped silently. APK build_assets.py copies the entire nxnative tree, so indiscriminate large/unsupported imports would inflate both APK and unpacked tool tree. 5 MiB is an inventory triage threshold, not a runtime limit. Inventory does not claim compatibility or reconcile existing profile versions. No automatic import workflow with repository write credentials was introduced.
+
+- 0100BC60099FE000: Iconoclasts (v65536 1.15p)
+- 0100830004FB6000: L.A. Noire (v131072 1.2)
+- 0100D71004694000: Minecraft for Nintendo Switch (v10747904 1.26.62)

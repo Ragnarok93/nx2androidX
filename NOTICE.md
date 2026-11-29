@@ -99,3 +99,7 @@ Nintendo Switch, the game names and the trademarks and game artwork shown in
 this repository identify the games this tool is compatible with. They belong to
 Nintendo and to the respective publishers and developers. This project is not
 affiliated with or endorsed by them.
+
+## Additional upstream imports (November 2026)
+
+Source/profile backports from [seedds/nxnative](https://github.com/seedds/nxnative/tree/3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1) and [igawa6/peanuts-native](https://github.com/igawa6/peanuts-native/tree/c10d5fea0463334ce4016501c7cb69366ce526cc) preserve the respective original MIT notices in [`nxnative/upstream-licenses/`](nxnative/upstream-licenses/). Donor compatibility claims do not constitute Android validation in this fork.
