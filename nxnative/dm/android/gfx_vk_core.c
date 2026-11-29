@@ -513,6 +513,7 @@ static uint64_t g_zcf_hit, g_zcf_miss, g_zcf_kept;   // under g_zcf_mu (the pool
 static vk_pool_reuse_observation g_zcf_observation;
 static _Atomic uint64_t g_zcf_budget = ZCF_BYTES;   // reduced by the pressure monitor, never during a GPU submit
 uint64_t mtl_last_fence(void);
+static uint64_t pool_retire_fence(void);
 static int zcf_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_POOL_REUSE"); v = !(e && !atoi(e)); } return v; }
 typedef struct { zcfree_t entry; int charged; } zcf_retired;
 static void zcf_defer_free(const zcfree_t *e,int charged);
@@ -543,7 +544,7 @@ static int zcf_take(uint64_t size, zcfree_t *out) {
 }
 static int zcf_put(AHardwareBuffer *ahb, VkBuffer buf, VkDeviceMemory mem, uint64_t size) {
     if (!zcf_on()) return 0;
-    zcfree_t entry = {ahb, buf, mem, size, mtl_last_fence() + 1}, victim = {0};
+    zcfree_t entry = {ahb, buf, mem, size, pool_retire_fence()}, victim = {0};
     uint64_t done = vk_fence_done();
     pthread_mutex_lock(&g_zcf_mu);
     uint64_t budget = atomic_load_explicit(&g_zcf_budget, memory_order_relaxed);
@@ -1288,7 +1289,7 @@ void mtl_pool_del(const void *mem) {
         if (inlazy) pthread_mutex_unlock(&g_lazy_mu);
         free(p.baseline);
         { void vk_tbuf_drop_pool(uint64_t); vk_tbuf_drop_pool(p.serial); }   // the texel buffer views over its buffer (gfx_vk_tex.c), before the buffer itself goes or is kept
-        if (p.slab) slab_give(p.slab, p.slot, mtl_last_fence() + 1);   // the slot goes back to its slab (the GPU may still read it until that submission is done)
+        if (p.slab) slab_give(p.slab, p.slot, pool_retire_fence());   // the slot goes back to its slab (the GPU may still read it until that submission is done)
         else if (p.buf && !(p.zero_copy && p.ahb && zcf_put(p.ahb, p.buf, p.mem, p.hi - p.lo))) {   // (kept for the next pool of its size; a lazy pool may have no buffer)
             vk_defer_free_buffer(p.buf, p.mem);   // the AHardwareBuffer goes with the imported memory's last reference
             if (p.ahb) AHardwareBuffer_release(p.ahb);
@@ -1454,6 +1455,14 @@ static vksub_t g_slot[NSLOT]; static int g_cur = -1; uint64_t g_cmd_gen;   // g_
 static pthread_mutex_t g_df_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_df_cv = PTHREAD_COND_INITIALIZER;
 static vk_retire_queue g_df;
+// Share the retirement queue's reservation: idle releases must not require
+// an unrelated future submission; an open submission must still complete.
+static uint64_t pool_retire_fence(void) {
+    pthread_mutex_lock(&g_df_mu);
+    uint64_t fence = g_df.fence;
+    pthread_mutex_unlock(&g_df_mu);
+    return fence;
+}
 static uint64_t pool_merge_back(vkpool_t *p, uint64_t lo, uint64_t hi) {
     int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0;
     uint64_t bytes = 0;

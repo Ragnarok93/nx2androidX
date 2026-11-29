@@ -12,6 +12,9 @@ class PoolReuseEviction(unittest.TestCase):
         src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text()
         complete = src.index('static void zcf_destroy_retired(')
         complete_end = src.index('\n}', complete) + 2
+        fence = src.index('static uint64_t pool_retire_fence(void) {')
+        fence_end = src.index('\n}', fence) + 2
+        self.assertIn('slab_give(p.slab, p.slot, pool_retire_fence())', src)
         start = src.index('static int zcf_take(')
         end = src.index('\n}', src.index('static int zcf_put(')) + 2
         harness = r'''
@@ -22,6 +25,7 @@ class PoolReuseEviction(unittest.TestCase):
 #include <stdlib.h>
 #include <string.h>
 #include "gfx_vk_pool_observation.h"
+#include "gfx_vk_retire_queue.h"
 #define VK_NULL_HANDLE 0
 typedef int AHardwareBuffer, VkBuffer, VkDeviceMemory;
 typedef struct {AHardwareBuffer *ahb; VkBuffer buf; VkDeviceMemory mem; uint64_t size,fence;} zcfree_t;
@@ -38,14 +42,16 @@ static uint64_t done=20;
 static unsigned freed,queued;
 static zcfree_t waiting;
 static int zcf_on(void){return 1;}
-static uint64_t mtl_last_fence(void){return 21;}
+static pthread_mutex_t g_df_mu=PTHREAD_MUTEX_INITIALIZER;
+static vk_retire_queue g_df;
 static uint64_t vk_fence_done(void){return done;}
 static void zcf_free_now(const zcfree_t *e){assert(e->fence<=done);++freed;}
 static void zcf_defer_free(const zcfree_t *e,int charged){assert(charged&&e->fence<=done);assert(!pthread_mutex_trylock(&g_zcf_mu));pthread_mutex_unlock(&g_zcf_mu);waiting=*e;++queued;}
-''' + src[complete:complete_end] + '\n' + src[start:end] + r'''
+''' + src[fence:fence_end] + '\n' + src[complete:complete_end] + '\n' + src[start:end] + r'''
 int main(void){
     // More than one idle item would be required to make room. Leave
     // these in cache and defer the new buffer through its caller.
+    vk_retire_begin(&g_df,22);
     g_nzcf=4;g_zcf_bytes=96;
     g_zcf[0]=(zcfree_t){0,1,0,8,12};
     g_zcf[1]=(zcfree_t){0,2,0,8,10};
@@ -80,6 +86,20 @@ int main(void){
     assert(vk_pool_observe_class(4ull<<20)==2 && vk_pool_observe_class((4ull<<20)+1)==3);
     assert(vk_pool_observe_class(16ull<<20)==3 && vk_pool_observe_class((16ull<<20)+1)==4);
     assert(vk_pool_observe_class(UINT64_MAX)==4);
+    // Idle after completed replay: immediately reusable, without a future submit.
+    done=22;
+    assert(zcf_put(0,9,0,8));
+    assert(g_zcf[0].fence==22 && zcf_take(8,&out) && out.buf==9);
+    // An open reservation must still block the exact same allocation.
+    vk_retire_begin(&g_df,23);
+    assert(zcf_put(0,10,0,8));
+    assert(g_zcf[0].fence==23 && !zcf_take(8,&out));
+    done=23;
+    assert(zcf_take(8,&out) && out.buf==10);
+    // Startup with no submitted work also requires no future submission.
+    g_df=(vk_retire_queue){0};done=0;
+    assert(zcf_put(0,11,0,8));
+    assert(g_zcf[0].fence==0 && zcf_take(8,&out) && out.buf==11);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
