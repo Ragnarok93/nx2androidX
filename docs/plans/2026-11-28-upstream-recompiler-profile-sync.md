@@ -304,3 +304,7 @@ Import all three program profiles from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb
 - 0100D0B00FB74000: XCOM 2 Collection (v131072 1.0.3)
 - 0100D0B00FB74001: XCOM 2 Collection: XCOM 2 (v131072 1.0.3)
 - 0100D0B00FB74002: XCOM 2 Collection: War of the Chosen (v131072 1.0.1)
+
+### M3 follow-up — Maxwell variable-rate register
+
+Resume 0d3ffa7. Port seedds/nxnative 3ea0dd1's SR_VARIABLE_RATE register number 132 and packed 1x1 fragment-size value 0x00010100. The old S2R default returned zero, causing invalid area arithmetic in the upstream documented Switch Sports sea shader. Preserve the existing subgroup and special-register handling. Extend the real Vulkan translator fixture with a live shared-memory store and assert that its SPIR-V contains the expected constant. No GPU numerical/visual validation, and no locally observed red-green run (dotnet unavailable, GitHub DNS blocked). PIXLD sample-index and directed-rounding changes need further backend dependency analysis; Ampere is out of scope for Switch 1 profiles.

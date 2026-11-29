@@ -44,6 +44,12 @@ class MaxwellPrmt(unittest.TestCase):
                     path.write_bytes(code(*(0xf0c8000000070000 | 0x21 << 20 | r for r in (1,2,3)),
                                           prmt(form,mode),0xef5c000000070000 | 4 | 255 << 8 | 12 << 20,EXIT))
                     jobs.append(dict(key=name,stage='cs',code=str(path),tex={},img={},attr={},fout={},local=[32,1,1],debug=True,shared=512))
+            # SR_VARIABLE_RATE (132) is packed 1x1 for full-rate shading.
+            # Store its value to shared memory to prevent dead-code removal.
+            rate = work / 'variable_rate.bin'
+            rate.write_bytes(code(0xf0c8000000070000 | 132 << 20 | 4,
+                                  0xef5c000000070000 | 4 | 255 << 8 | 12 << 20, EXIT))
+            jobs.append(dict(key='variable_rate',stage='cs',code=str(rate),tex={},img={},attr={},fout={},local=[32,1,1],debug=True,shared=512))
             manifest = work / 'jobs.json'
             manifest.write_text(json.dumps(jobs))
             out = work / 'out'
@@ -59,6 +65,18 @@ class MaxwellPrmt(unittest.TestCase):
                 self.assertEqual(spv.read_bytes()[:4],b'\x03\x02\x23\x07')
                 if validator := shutil.which('spirv-val'):
                     subprocess.run([validator,'--target-env','vulkan1.3',str(spv)],check=True)
+            # Check the actual generated constant, not just successful translation.
+            raw = (out / 'variable_rate.spv').read_bytes()
+            words = struct.unpack(f'<{len(raw)//4}I', raw)
+            literals = []
+            i = 5
+            while i < len(words):
+                count, opcode = words[i] >> 16, words[i] & 0xffff
+                self.assertGreater(count, 0)
+                if opcode == 43 and count == 4:  # OpConstant
+                    literals.append(words[i+3])
+                i += count
+            self.assertIn(0x00010100, literals)
             jobs[0]['key'] = 'reserved'
             bad = work/'reserved.bin'
             bad.write_bytes(code(prmt('r',7),EXIT))

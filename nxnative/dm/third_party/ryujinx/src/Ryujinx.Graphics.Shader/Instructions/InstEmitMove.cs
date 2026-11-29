@@ -91,6 +91,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     src = context.TranslatorContext.Definitions.Stage == ShaderStage.Fragment ? context.Load(StorageKind.Input, IoVariable.ThreadKill) : Const(0);
                     break;
 
+                // nxnative: NAK_SV_VARIABLE_RATE packs fragment width in bits
+                // 8..15 and height in bits 16..23. Our full-rate Vulkan
+                // path shades 1x1; returning zero makes area-based math invalid.
+                case SReg.VariableRate:
+                    src = Const(0x00010100);
+                    break;
+
                 case SReg.InvocationInfo:
                     if (context.TranslatorContext.Definitions.Stage is not ShaderStage.Compute and not ShaderStage.Fragment)
                     {
