@@ -358,7 +358,7 @@ static void spatial_draw(VkCommandBuffer cb, int pass, VkDescriptorSet set, VkIm
     vkCmdEndRendering(cb);
 }
 
-#ifndef SPATIAL_HOST_PROBE
+#if !defined(SPATIAL_HOST_PROBE) || defined(NATIVE_RCAS_HOST_PROBE)
 // The lease owns this view for as long as the cache or any asynchronous
 // consumer owns the image. Only the serialized presenter creates it lazily.
 // Direct RCAS is equivalent to the staged pass only for a full, unflipped
@@ -967,7 +967,7 @@ select_backend:;
     // Bilinear and temporal reconstruction share the same optional RCAS output
     // pass. Never sharpen the temporal history or feed RCAS back into motion.
     VkImageView native_view = VK_NULL_HANDLE;
-#ifndef SPATIAL_HOST_PROBE
+#if !defined(SPATIAL_HOST_PROBE) || defined(NATIVE_RCAS_HOST_PROBE)
     if (!flow && mode == SP_BILINEAR && native_grid && !physical && !isolated && !flip_y &&
         sharpness > 0.001f && !disable_post && ticket >= g_spatial.rcas_retry_after &&
         (raster_features & sampling) == sampling &&
@@ -1193,7 +1193,7 @@ select_backend:;
                   w, h, stage_needed ? " (physical-size staging)" : "");
     } else {
         src->layout = VK_IMAGE_LAYOUT_GENERAL;
-#ifndef SPATIAL_HOST_PROBE
+#if !defined(SPATIAL_HOST_PROBE) || defined(NATIVE_RCAS_HOST_PROBE)
         if (src->present_backing) {
             vk_native_present_retain(src->present_backing);
             g_spatial.source[slot]=src->present_backing;

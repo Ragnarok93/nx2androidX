@@ -88,6 +88,9 @@ static int spatial_pipeline_ready(int pass) { assert(pass==SP_RCAS);return 1; }
 static VkImageView choose(vkimg_t *src,int native_grid,int physical,int isolated,int flip_y,float sharpness,int flow,int disable_post) {
     unsigned mode=SP_BILINEAR,slot=0,sample_fmt=37,src_features=3,raster_features=7,sampling=3;
     uint64_t ticket=100;
+    (void)src;(void)native_grid;(void)physical;(void)isolated;(void)flip_y;(void)sharpness;
+    (void)flow;(void)disable_post;(void)mode;(void)slot;(void)sample_fmt;(void)src_features;
+    (void)raster_features;(void)sampling;(void)ticket;(void)spatial_pipeline_ready;
 '''+gate+r'''
     return native_view;
 }
@@ -125,11 +128,12 @@ int main(void) {
 }
 '''
         self.compile_run(code)
+        self.compile_run(code, ("-DSPATIAL_HOST_PROBE", "-DNATIVE_RCAS_HOST_PROBE"))
 
-    def compile_run(self, code):
+    def compile_run(self, code, defines=()):
         with tempfile.TemporaryDirectory() as tmp:
             src=Path(tmp)/'case.c';src.write_text(code);exe=src.with_suffix('')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',
-                            '-I',str(ROOT),str(src),'-o',str(exe)],check=True)
+                            *defines,'-I',str(ROOT),str(src),'-o',str(exe)],check=True)
             result=subprocess.run([str(exe)],capture_output=True,text=True,timeout=10)
             self.assertEqual(result.returncode,0,result.stderr)

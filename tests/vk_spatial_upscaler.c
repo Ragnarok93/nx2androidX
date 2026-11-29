@@ -21,6 +21,7 @@
     fprintf(stderr, "%s returned %d\n", #call, r); exit(1); } } while (0)
 #define VKLOG(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
 
+typedef struct vk_rs_variant vk_rs_variant;
 typedef struct {
     VkImage img;
     VkDeviceMemory mem;
@@ -28,6 +29,9 @@ typedef struct {
     uint32_t w, h, samples, layers, levels, d;
     VkImageAspectFlags aspect;
     VkImageLayout layout;
+    VkImageUsageFlags usage;
+    VkImageViewType vtype;
+    vk_rs_variant *present_backing;
 } vkimg_t;
 
 static struct {
@@ -74,11 +78,15 @@ static void vk_img_barrier_all(VkCommandBuffer cb) {
                          0, 1, &b, 0, NULL, 0, NULL);
 }
 
-typedef struct {
+struct vk_rs_variant {
     VkImage image;
     VkImageView view;
     _Atomic unsigned refs;
-} vk_rs_variant;
+    VkFormat format;
+    VkImageAspectFlags aspect;
+    VkImageLayout layout;
+    uint32_t logical_w, logical_h, physical_w, physical_h;
+};
 #include "gfx_vk_reconstruction.h"
 
 static void vk_rs_variant_destroy(vk_rs_variant *v) {
@@ -99,6 +107,8 @@ static VkResult allocate_spatial_memory(VkDevice device, const VkMemoryAllocateI
 }
 
 #define SPATIAL_HOST_PROBE 1
+#define NATIVE_RCAS_HOST_PROBE 1
+#include "gfx_vk_native_present.h"
 #define vkAllocateMemory allocate_spatial_memory
 #include "gfx_vk_spatial.h"
 #undef vkAllocateMemory
@@ -388,6 +398,109 @@ static void check_spatial_slider(void) {
     sharpness = 50;
 }
 
+// Exercise the production direct path, not a separate copy of its shader.
+// A fixture-owned allocation is borrowed by the same fence-retained lease
+// used by Android. Run each variant with a fresh intermediate/cache state.
+static void check_native_direct_rcas(void) {
+    const VkFormat formats[] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM};
+    VkFormat saved = g_sfmt;
+    uint64_t ticket = 10000;
+    const int full[] = {0, 0, SRC, SRC};
+    uint8_t input[SRC * SRC * 4], staged[SRC * SRC * 4];
+    unsigned comparisons = 0;
+    for (unsigned f = 0; f < sizeof formats / sizeof formats[0]; ++f) {
+        CHECK(vkQueueWaitIdle(V.q));
+        spatial_drop_images();
+        g_sfmt = formats[f];
+        spatial_image src = source_image(SRC);
+        src.texture.usage = src.usage;
+        src.texture.vtype = VK_IMAGE_VIEW_TYPE_2D;
+        vk_rs_variant backing = {.image=src.texture.img, .refs=1,
+            .format=g_sfmt, .aspect=VK_IMAGE_ASPECT_COLOR_BIT, .layout=VK_IMAGE_LAYOUT_GENERAL,
+            .logical_w=SRC, .logical_h=SRC, .physical_w=SRC, .physical_h=SRC};
+        selected_mode = SP_NATIVE;
+        rcas_enabled = 1;
+        for (unsigned pattern = 0; pattern < 4; ++pattern) {
+            for (unsigned y = 0; y < SRC; ++y)
+                for (unsigned x = 0; x < SRC; ++x) {
+                    uint8_t *p = input + 4*(y*SRC+x);
+                    p[0] = pattern==0 ? 90 : pattern==1 ? (x<2 || y==0 ? 255 : 30) :
+                        pattern==2 ? ((x+y)%2 ? 220 : 35) : (uint8_t)(x*13+y*7);
+                    p[1] = pattern==0 ? 125 : (uint8_t)(x*17+y*11);
+                    p[2] = pattern==0 ? 180 : (uint8_t)(y*19+x*3);
+                    p[3] = (uint8_t)(x*23+y*29); // varying alpha, including zero
+                }
+            memcpy(mapped,input,sizeof input);
+            begin();
+            barrier(test_cb,src.texture.img,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            VkBufferImageCopy region = {0,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0},{SRC,SRC,1}};
+            vkCmdCopyBufferToImage(test_cb,pixels,src.texture.img,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&region);
+            barrier(test_cb,src.texture.img,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL);
+            complete();
+            for (sharpness=25; sharpness<=100; sharpness+=25) {
+                spatial_drop_images();
+                src.texture.present_backing=NULL;
+                spatial_image *out=spatial_reconstruct(&src.texture,full,0,SRC,SRC,++ticket,NULL);
+                assert(out && spatial_active==SP_NATIVE && g_spatial.report_sharpness_applied==sharpness);
+                assert(g_spatial.image[SP_INTERMEDIATE].texture.img);
+                readback_pixels(out->texture.img,SRC,SRC);
+                memcpy(staged,mapped,sizeof staged);
+                spatial_drop_images();
+                src.texture.present_backing=&backing;
+                out=spatial_reconstruct(&src.texture,full,0,SRC,SRC,++ticket,NULL);
+                assert(out && spatial_active==SP_NATIVE && g_spatial.report_sharpness_applied==sharpness);
+                assert(!g_spatial.image[SP_SOURCE].texture.img && !g_spatial.image[SP_INTERMEDIATE].texture.img);
+                assert(backing.view && atomic_load(&backing.refs)==2);
+                readback_pixels(out->texture.img,SRC,SRC);
+                for (unsigned i=0;i<sizeof staged;++i) {
+                    if (i%4==3) assert(mapped[i]==input[i] && staged[i]==input[i]);
+                    else assert(abs((int)mapped[i]-(int)staged[i])<=1);
+                }
+                spatial_collect_sources();
+                assert(atomic_load(&backing.refs)==1);
+                ++comparisons;
+            }
+        }
+        // Retaining the lease must not accidentally enable direct sampling
+        // for a cropped image or a full image with vertical inversion.
+        const int cropped[] = {2, 2, SRC-4, SRC-4};
+        sharpness=50;
+        for (unsigned flip=0;flip<2;++flip) {
+            const int *rect=flip ? full : cropped;
+            const unsigned size=(unsigned)rect[2], bytes=size*size*4;
+            spatial_drop_images();
+            src.texture.present_backing=NULL;
+            spatial_image *out=spatial_reconstruct(&src.texture,rect,flip,size,size,++ticket,NULL);
+            assert(out && spatial_active==SP_NATIVE && g_spatial.report_sharpness_applied==sharpness);
+            readback_pixels(out->texture.img,size,size);
+            memcpy(staged,mapped,bytes);
+            spatial_drop_images();
+            src.texture.present_backing=&backing;
+            out=spatial_reconstruct(&src.texture,rect,flip,size,size,++ticket,NULL);
+            assert(out && spatial_active==SP_NATIVE && g_spatial.report_sharpness_applied==sharpness);
+            assert(g_spatial.image[SP_INTERMEDIATE].texture.img && atomic_load(&backing.refs)==2);
+            readback_pixels(out->texture.img,size,size);
+            assert(!memcmp(staged,mapped,bytes));
+            spatial_collect_sources();
+            assert(atomic_load(&backing.refs)==1);
+        }
+        sharpness=0;
+        assert(!spatial_reconstruct(&src.texture,full,0,SRC,SRC,++ticket,NULL));
+        sharpness=75;rcas_enabled=0;
+        assert(!spatial_reconstruct(&src.texture,full,0,SRC,SRC,++ticket,NULL));
+        rcas_enabled=1;
+        CHECK(vkQueueWaitIdle(V.q));
+        spatial_drop_images();
+        assert(atomic_load(&backing.refs)==1);
+        vkDestroyImageView(V.dev,backing.view,NULL);
+        src.texture.present_backing=NULL;
+        spatial_image_drop(&src);
+    }
+    sharpness=50;g_sfmt=saved;
+    assert(comparisons==32);
+    printf("native direct/staged RCAS: %u comparisons PASS (RGBA8/BGRA8, alpha and edge patterns)\n",comparisons);
+}
+
 static void run_physical(VkFormat source_format) {
     static uint64_t ticket = 100;
     int raw[] = {0, 0, OUT, OUT};
@@ -643,6 +756,7 @@ int main(void) {
 #else
     run_spatial();
     check_spatial_slider();
+    check_native_direct_rcas();
     run_physical(g_sfmt);
     g_sfmt = VK_FORMAT_R8G8B8A8_SRGB;
     run_spatial();
