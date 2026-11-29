@@ -415,3 +415,11 @@ Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd
 - 0100990011866000: Aokana - Four Rhythms Across the Blue (v65536 1.01)
 
 FMNMX fixture refinement: source X and Y thread coordinates in a 2D workgroup instead of reading the same register twice, so optimizer equivalence cannot trivially remove the tie-break. This is a test robustness change; no production behavior altered.
+
+### M6a — donor profile batch 16
+
+Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified. No existing files overwritten or Android status promoted. Remaining inventory updated in the same commit: 98 unique IDs.
+
+- 0100354017668000: A Little to the Left (v1179648 3.6.0)
+- 010042D00D900000: LEGO® Star Wars™: The Skywalker Saga (v589824 1.10.0)
+- 0100F9600E746000: ESP Ra.De. Ψ (v327680 1.4.1)
