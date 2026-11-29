@@ -373,6 +373,15 @@ def int_inputs(spv):
     return {str(loc[v]): 'sint' if v in sint else 'uint' for v in uses if v not in other and v in loc}
 
 def main(w):
+    # Only the selected profile's binary SPIR-V patches are applied, before reflection.
+    patches = {}
+    profile_patch = GAME.table('patches.py')
+    if profile_patch.exists():
+        import importlib.util, sys
+        sys.path.append(str(profile_patch.parents[2] / 'tools'))
+        spec = importlib.util.spec_from_file_location('profile_patches', profile_patch)
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        patches = {str(k).lower(): fn for k, fn in getattr(module, 'SPIRV', {}).items()}
     handle_remaps = {}
     table = GAME.table('android_shader_handles.tsv')
     if table.exists():
@@ -496,11 +505,18 @@ def main(w):
             product = shader_products.output(w, k, STAGES[stages[k]])
             if product is None: raise ValueError(batch_errors.get(k) or 'no output')
             spv, res = product
+            original_spv = spv
+            if k in patches:
+                import spv_post
+                # A required profile patch that cannot be applied is an explicit failed shader.
+                # The porter verifies the expected inventory before publishing the bundle.
+                spv = spv_post.text_patch(spv, patches[k], '', w, k)
             binds, local, io = spirv_bindings(spv)
             shader_products.validate_bindings(binds, res)
             spv_path = Path(w) / f'{k}.spv'
             if k in handle_remaps:
                 spv = remap_handles(spv, *handle_remaps[k])
+            if spv != original_spv:
                 spv_path = Path(w) / f'{k}.bundle.spv'
                 partial = spv_path.with_suffix('.partial')
                 partial.write_bytes(spv)

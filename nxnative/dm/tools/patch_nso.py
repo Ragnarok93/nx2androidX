@@ -71,6 +71,9 @@ else:
 PATCH_FILES = [os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sdk_patches.py')] + sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../games/*/patches.py')))
 EXTRA_PATCH_FILES = [p for p in os.environ.get('DM_PATCHES_EXTRA', '').split(os.pathsep) if p]
 def load_patches():
+    # Profile files can also declare binary SPIR-V patches using the Android tools.
+    android_tools = os.path.abspath(os.path.join(os.path.dirname(__file__), '../android/tools'))
+    if android_tools not in sys.path: sys.path.insert(0, android_tools)
     tables, where = {'CUTS': {}, 'OBS': {}, 'FRAME_STEP': {}}, {}
     for n, path in enumerate(PATCH_FILES + EXTRA_PATCH_FILES):
         spec = importlib.util.spec_from_file_location(f'patches_{n}', path); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
