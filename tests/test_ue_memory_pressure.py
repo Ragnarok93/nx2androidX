@@ -2,6 +2,7 @@
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from porter.upstream import uepak
 
@@ -63,11 +64,25 @@ class IoStoreStreamingTests(unittest.TestCase):
         self.assertNotIn("want.setdefault(k, bytes(comp))", section)
 
     def test_unencrypted_iostore_defers_nso_decompression(self):
-        root = Path(__file__).resolve().parents[1]
-        text = (root / 'nxnative/dm/gfx/tools/uepak.py').read_text()
-        section = text[text.index('def job(romfs, main_nso, work, decode=None):'):text.index('def finish(work, out):')]
-        self.assertIn('if img is None: img, lo, hi = nso_image(main_nso)', section)
-        self.assertIn('io_archive_file(t, i, decode', section)
+        toc, decode = sample_toc()
+        toc.ids = [b'fixture-lib!']
+        toc.of_type = lambda kind: [0] if kind == uepak.IO_SHADER_LIBRARY else []
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            rom = root / 'RomFS'; rom.mkdir()
+            work = root / 'work'
+            tp = str(rom / 'fixture.utoc')
+            toc.path = tp
+            with patch.object(uepak, 'io_shader_tocs', return_value=[tp]), \
+                 patch.object(uepak, 'Toc', return_value=toc), \
+                 patch.object(uepak, 'nso_image', side_effect=AssertionError('unencrypted archive must not expand main')) as image:
+                listing, jobs = uepak.job(str(rom), 'unused-main', str(work), decode)
+            image.assert_not_called()
+            self.assertEqual(jobs, 0)
+            self.assertEqual(len(listing), 1)
+            self.assertEqual(listing[0]['shaders'], 4)
+            self.assertEqual((work / 'archives' / listing[0]['name']).read_bytes(),
+                             uepak.io_archive(toc, 0, decode))
 
 
 if __name__ == '__main__':
