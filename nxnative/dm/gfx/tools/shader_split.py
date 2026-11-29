@@ -2334,6 +2334,24 @@ def scan_file(args):
             return rel, uniq_keys(found), var_pairs(found), {}
     if ext in ('.data', '.patch', '.debug', '.nxpc') and os.path.exists(stem + '.dict'): return rel, {}, set(), {}   # read through its Next Level Games index (nlg_shaders)
     with open(path, 'rb') as f: head = f.read(16)
+    if head[:4] == b'IGA\x1a':
+        import igarchive
+        uniq, pairs = {}, set()
+        try:
+            if SPILL_DIR: os.makedirs(SPILL_DIR, exist_ok=True)
+            for name, data in igarchive.shader_members(path, scratch=SPILL_DIR or None):
+                found = glslc_shaders(data, f'/{rel}/{name}', need=False)
+                pairs.update(var_pairs(found))
+                for key, item in uniq_keys(found).items():
+                    if key in uniq:
+                        spill_flush()
+                        if not same_shader(uniq[key][2:4], item[2:4]):
+                            red(f'{rel}: differing igArchive shader key {key}')
+                    else:
+                        uniq[key] = item
+        except (ValueError, OSError) as e:
+            red(f'{rel}: igArchive shader extraction failed: {e}')
+        return rel, uniq, pairs, {}
     if len(args) > 2 and args[2][0] in (UE_LEGACY, UE_IO):
         found = []
         reader = ue_legacy_shaders if args[2][0] == UE_LEGACY else ue_io_shaders
