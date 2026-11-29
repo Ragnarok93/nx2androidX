@@ -150,3 +150,7 @@ All 29 new Android registrations now explicitly have experimental status; origin
 ## DLC selection checkpoint
 
 Port the direct upstream explicit DLC title-ID argument to the shared extractor and caller. Keep strict integrity/recovery and key diagnostics; preflight the selected DLC rather than unrelated package entries. Full merged CNMT selection and real license-only DLC validation are still open. Do not claim the prior ResultFsOutOfRange is resolved without a fresh extraction.
+
+## CI follow-up: 46228252528
+
+Performance branch ff5f69e passed APK workflow 46227730737. Integration CI ran 1010 tests (3 failures, 2 errors, 9 skips). Backport missing BL/CBNZW/MOVX encoders and PlatinumGames sized binding-table reader; synchronize architecture validator with accepted metadata. Preserve all failing assertions. Re-run CI before promotion.
