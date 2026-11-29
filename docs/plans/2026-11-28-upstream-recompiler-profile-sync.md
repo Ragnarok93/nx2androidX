@@ -296,3 +296,11 @@ Import the launcher and both program profiles of Baten Kaitos I & II HD Remaster
 - 0100C07018CA6000: Baten Kaitos I & II HD Remaster (v196608 1.0.3)
 - 0100C07018CA6001: Baten Kaitos I (v196608 1.0.3)
 - 0100C07018CA6002: Baten Kaitos II (v196608 1.0.3)
+
+### M6a — donor profile batch 7 (XCOM 2 Collection)
+
+Import all three program profiles from seedds/nxnative 3ea0dd137bea5cbd24ae29dcb69c10d901ceaae1, byte-verified. No Android registration: multi-program switching and compact/shared UE3 shader cache support remain unimplemented and need testing. 106 donor-only source directories remain.
+
+- 0100D0B00FB74000: XCOM 2 Collection (v131072 1.0.3)
+- 0100D0B00FB74001: XCOM 2 Collection: XCOM 2 (v131072 1.0.3)
+- 0100D0B00FB74002: XCOM 2 Collection: War of the Chosen (v131072 1.0.1)
