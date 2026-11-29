@@ -129,7 +129,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     break;
 
                 case Instruction.FP32 | Instruction.CompareNotEqual:
-                    EvaluateFPBinary(operation, (x, y) => x != y);
+                    // Match SPIR-V OpFOrdNotEqual: unordered operands are false.
+                    EvaluateFPBinary(operation, (x, y) => !float.IsNaN(x) && !float.IsNaN(y) && x != y);
                     break;
 
                 case Instruction.FP32 | Instruction.Divide:
