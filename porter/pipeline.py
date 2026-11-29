@@ -578,9 +578,16 @@ class Port:
         if not (g and ap):
             what = f'no game profile for {tid}' if not g else f'{g.get("name", g.id)} ({g.id}) has a game profile but is not ported to Android yet (no android.tsv in {g.dir})'
             if not o.experimental: raise BuildError(f'{what}: --experimental tries it anyway (profiles: `porter profiles`)')
-            if self.fam.get('merged'):
+            if self.fam.get('merged') and not getattr(self, 'program_selection', None):
                 self.inspect_merged_versions()
             g, ap = self.experimental_profile(g, tid)
+        if getattr(self, 'program_selection', None):
+            if (g.id != f'{self.program_selection.program:016X}' or
+                    g.get('program_of', '').upper() != f'{self.app:016X}' or
+                    g.get('program_id', '').upper() != g.id or
+                    o.version not in g.builds() or
+                    set(nsp.profile_shader_versions(g, o.version)) != {o.version}):
+                raise BuildError('cached experimental program profile no longer matches the verified selection; regenerate it')
         self.g, self.ap = g, ap
         self.package = o.package or ap.package
         if not re.fullmatch(r'[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+', self.package): raise BuildError(f'not a package name: {self.package}')
@@ -694,7 +701,10 @@ class Port:
         self.work = programs.cache_dir(self.work_root, selection) / key
         self.work.mkdir(parents=True, exist_ok=True)
         tools = self.work / 'tools' / 'nx_extract'
-        shutil.copytree(nx.parent, tools, dirs_exist_ok=True)
+        nsp.rmtree(tools)
+        shutil.copytree(nx.parent, tools)
+        if nsp.fingerprint(('files', sorted(p for p in tools.rglob('*') if p.is_file()))) != extractor:
+            raise BuildError('program extractor copy does not match the verified tool identity')
         self.update_extractor = tools / nx.name
         if merged:
             self.fam['merged_versions'] = [version] if version == 0 else [0, version]
@@ -715,7 +725,11 @@ class Port:
         return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
 
     def check_program_sources(self):
-        if any(self.program_source_stat(p) != sig for p, sig in self.program_originals.items()):
+        try:
+            changed = any(self.program_source_stat(p) != sig for p, sig in self.program_originals.items())
+        except OSError as e:
+            raise BuildError(f'program source is no longer readable: {e}') from e
+        if changed:
             raise BuildError('program source changed after inventory; restart the port')
 
     def program_extraction_matches(self, dst, version):
