@@ -325,3 +325,7 @@ Four more complete profile directories from seedds/nxnative 3ea0dd137bea5cbd24ae
 - 010049901D704000: Shin chan: Shiro and the Coal Town (v131072 1.0.2)
 - 010065301A2E0000: Star Ocean: The Second Story R (v196608 1.1.0)
 - 01006CB010840000: Oceanhorn 2: Knights of the Lost Realm (v65536 1.1)
+
+### M6b — Battle Brothers 1.14.0 (Peanuts Native)
+
+Import all 9 source files from c10d5fea0463334ce4016501c7cb69366ce526cc, verified by Git blob identity. The donor documents gameplay, save/load and 9 add-ons on Motorola Adreno 829 (Turnip Gen8 V39, also system Qualcomm Vulkan), 11 GiB RAM. Register experimental on this fork only; do not transfer donor playability to Xclipse 940 or Adreno 650. Donor notes one unsupported advanced blend-state call; nine DLC still require validation. 36 Peanuts-only directories remain before overlap reconciliation. Compact reader initial run 46238111106 had one NameError from imported fixture using unavailable shader() helper, corrected in 4713233; its successor and shared reader passed resolution jobs, APK pending. Cross-repository tree reuse failed GitHub 422, so bulk transfer still requires individual source blobs.

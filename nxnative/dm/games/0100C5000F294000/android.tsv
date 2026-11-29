@@ -1,0 +1,5 @@
+# Peanuts Native c10d5fea0463334ce4016501c7cb69366ce526cc: donor reports gameplay on Adreno 829 with Turnip and Qualcomm system Vulkan.
+# Our Android fork and 8 GiB devices have not been validated; keep experimental.
+status	experimental
+package	org.nx2a.battlebrothers
+orientation	landscape
