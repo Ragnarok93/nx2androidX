@@ -138,3 +138,7 @@ Existing profile Android registration additions:
 - nxnative/dm/games/0100DCA0064A6000/android.tsv — 76240002aa6a74a3c44b0706d49e5ca59fec2e61
 
 Validation command: `python -m unittest discover tests`; APK workflow `.github/workflows/android-apk.yml` via workflow dispatch. Local checkout is unavailable (DNS restriction), so CI is the executable validation gate. No red-green cycle claimed.
+
+## Archive reader checkpoint
+
+Source backports from direct upstream 7e1ea3e: UnityFS node streaming, DrinkBox SHADERS, CRI CPK, EA BIG, Larian LSPK, Octane, ZXNB and empty LINKDATA handling. Retain local spill files and inline IoStore scheduling. Imported upstream synthetic tests; CI not yet run. Include the behavior-based lazy NSO loading test from ff5f69e. Continue with profile schema/dependencies and extraction, allocator/fps, shader translator parity, GLSLC and legacy decoder work.
