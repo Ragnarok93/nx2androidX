@@ -42,9 +42,11 @@ static struct {
 
 static VkFormat g_sfmt = VK_FORMAT_R8G8B8A8_UNORM;
 pthread_mutex_t g_vk_queue_mu = PTHREAD_MUTEX_INITIALIZER;
-static int selected_mode, sharpness = 50;
+static int selected_mode, sharpness = 50, rcas_enabled = 1;
 int dm_spatial_mode(void) { return selected_mode; }
-int dm_fsr_sharpness(void) { return sharpness; }
+int dm_rcas_enabled(void) { return rcas_enabled; }
+int dm_rcas_saved_strength(void) { return sharpness; }
+int dm_fsr_sharpness(void) { return rcas_enabled ? sharpness : 0; }
 int vk_pass_dump_user_active(void) { return 1; }
 static void vk_pipeline_cache_changed(void) {}
 
@@ -227,6 +229,7 @@ static void run_spatial(void) {
     const int modes[] = {SP_BILINEAR, SP_FSR1, SP_SGSR1, SP_NATIVE};
     for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; i++) {
         selected_mode = modes[i];
+        rcas_enabled = selected_mode != SP_NATIVE;  // legacy selection
         spatial_image *out = spatial_reconstruct(&src.texture, crop, 1, OUT, OUT, ++ticket, NULL);
         if (selected_mode == SP_NATIVE) {
             assert(!out && spatial_active == SP_NATIVE);
@@ -246,6 +249,7 @@ static void run_spatial(void) {
             check_vivid(out);
         }
     }
+    rcas_enabled = 1;
     // Zero sharpness bypasses a native-size picture, even when a previous
     // frame submitted reconstruction.
     sharpness = 0;
@@ -273,7 +277,7 @@ static void run_spatial(void) {
     g_spatial.failed_passes |= 1u << SP_RCAS;
     spatial_image *no_sharpness = spatial_reconstruct(&src.texture, crop, 1, 24, OUT, ++ticket, NULL);
     assert(no_sharpness && spatial_active == SP_FSR1);
-    assert(!strcmp(spatial_reason, "FSR 1 sharpening unavailable"));
+    assert(!strcmp(spatial_reason, "output sharpening unavailable"));
     readback(no_sharpness->texture.img, 24, OUT);
     assert(!memcmp(easu_only, mapped, sizeof easu_only));
     g_spatial.failed_passes &= ~(1u << SP_RCAS);
@@ -283,14 +287,14 @@ static void run_spatial(void) {
     fail_spatial_allocation = 1;
     no_sharpness = spatial_reconstruct(&src.texture, crop, 1, 24, OUT, ++ticket, NULL);
     assert(!fail_spatial_allocation && no_sharpness && spatial_active == SP_FSR1);
-    assert(!strcmp(spatial_reason, "FSR 1 sharpening unavailable"));
+    assert(!strcmp(spatial_reason, "output sharpening unavailable"));
     readback(no_sharpness->texture.img, 24, OUT);
     assert(!memcmp(easu_only, mapped, sizeof easu_only));
 
     fail_spatial_allocation = 1;
     no_sharpness = spatial_reconstruct(&src.texture, crop, 1, 24, OUT, ++ticket, NULL);
     assert(fail_spatial_allocation && no_sharpness && spatial_active == SP_FSR1);
-    assert(!strcmp(spatial_reason, "FSR 1 sharpening unavailable"));
+    assert(!strcmp(spatial_reason, "output sharpening unavailable"));
     fail_spatial_allocation = 0;
 
     selected_mode = SP_SGSR2;
@@ -339,21 +343,33 @@ static void check_spatial_slider(void) {
             assert(g_spatial.encoding == (unsigned)mode * 128u + (unsigned)sharpness);
         }
         assert(quarter > 0 && previous > quarter);
+        sharpness = 75;
+        rcas_enabled = 0;
+        out = spatial_reconstruct(&src.texture, crop, 1, OUT, OUT, ++ticket, NULL);
+        assert(out && spatial_active == mode && g_spatial.report_sharpness_requested == 75 &&
+               g_spatial.report_sharpness_applied == 0);
+        readback(out->texture.img, OUT, OUT);
+        assert(!memcmp(unsharpened, mapped, sizeof unsharpened));
+        rcas_enabled = 1;
     }
     uint8_t native[16 * 16 * 4];
     readback_pixels(src.texture.img, SRC, SRC);
     for (unsigned y = 0; y < 16; y++)
         memcpy(native + y * 16 * 4, mapped + ((17 - y) * SRC + 2) * 4, 16 * 4);
-    const int modes[] = {SP_BILINEAR, SP_FSR1, SP_SGSR1, SP_SGSR2};
+    const int modes[] = {SP_NATIVE, SP_BILINEAR, SP_FSR1, SP_SGSR1, SP_SGSR2};
     for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; ++i) {
         selected_mode = modes[i];
+        rcas_enabled = 0;
+        sharpness = 75;
+        assert(!spatial_reconstruct(&src.texture, crop, 1, 16, 16, ++ticket, NULL));
+        rcas_enabled = 1;
         sharpness = 0;
         assert(!spatial_reconstruct(&src.texture, crop, 1, 16, 16, ++ticket, NULL));
         uint64_t last = 0;
         for (sharpness = 25; sharpness <= 100; sharpness += 25) {
             spatial_image *out = spatial_reconstruct(&src.texture, crop, 1, 16, 16, ++ticket, NULL);
             assert(out && out->texture.w == 16 && out->texture.h == 16 &&
-                   g_spatial.report_sharpness_applied == sharpness);
+                   spatial_active == SP_NATIVE && g_spatial.report_sharpness_applied == sharpness);
             readback(out->texture.img, 16, 16);
             uint64_t distance = slider_distance(native, mapped, sizeof native);
             assert(distance && distance >= last);

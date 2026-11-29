@@ -66,3 +66,8 @@ M2.3 integration correction: 46217914889 failed only missing copy_back seam in d
 
 - Verify exact branch tip and current Actions. Parent `7ecb7cd2819a572803fc79d67406c1277b53dd6a`, checkpoint 24 run 46220650886. Check RCAS, overlay scroll/touch, reconstruction allocation, SPIR-V and software Vulkan fixtures as well as native link before promoting any M7 status.
 - Continue M7.4/M7.5 with exact image-generation ownership and safe direct-source RCAS, then independent diagnostics/reference tests. Preserve color, alpha, guest composition and LSFG source identity. Keep the old setting's strength through upgrades. Also advance M3.3/M3.4 and M5/M6 recovery; note that FG reads completed timing at command-slot reuse today, leaving suppressed intervals without retirement evidence. Device and baseline archive gates require their respective access.
+
+## Current resume point — Checkpoint 26
+
+- Verify current exact branch tip and Actions. Parent `e37bc71697854d6952f4f238432da56c2f5605ff`, failed checkpoint 25 run 46220935507: host/SPIR-V passed, standalone software probe missing saved-strength seam, APK skipped. This correction adds the seam and strengthens the existing probe. Check software Vulkan fully, then the complete APK test suite, native link and signed artifact.
+- Continue unblocked milestones after CI. M5.2 first target: `dm_framegen.c` polls FG query slots when preparing replacement commands. Suppressed source frames exit through `report` with retired timing potentially stranded. Nonblocking oldest-submission retirement and serial-correlated governor consumption can be developed without bypassing base cadence protection. M1.1, M3.3/M3.4, remaining independent RCAS placement/reference work and M6 recovery continue in scope.

@@ -66,3 +66,5 @@ M3.2 checkpoint 23 replaces the unconditional output GPU allowance with bounded 
 M2.5 checkpoint 24 removes movable pool slot pointers from CPU shader address translation. GPU replay pointer and descriptor ownership still require verification.
 
 M7.1–M7.3 checkpoint 25 adds the independent RCAS preference and initial native/GSR1 paths. Guest-integrated placement, direct native reads, independent GPU/byte diagnostics and reference comparisons are outstanding.
+
+The checkpoint 25 software Vulkan probe lacked the new saved-strength accessor. Checkpoint 26 restores the probe's link and extends its Off/On image checks. M7 remains IN PROGRESS.
