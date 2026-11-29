@@ -54,6 +54,23 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     NormalNonzeroComparisonConstant(a) ? b : FlushDenormal(context, b));
         }
 
+        // Maxwell FMNMX orders -0 below +0. Use integer bits for the tie
+        // rather than depending on the host's GLSL.std.450 FMin/FMax zero choice.
+        public static Operand FPMinMax(EmitterContext context, Operand isMin, Operand a, Operand b)
+        {
+            if ((TryComparisonConstant(a, out int abits) && (abits & 0x7fffffff) != 0) ||
+                (TryComparisonConstant(b, out int bbits) && (bbits & 0x7fffffff) != 0))
+            {
+                return context.ConditionalSelect(isMin, context.FPMinimum(a, b), context.FPMaximum(a, b));
+            }
+
+            Operand or = context.BitwiseOr(a, b);
+            Operand bothZero = context.ICompareEqual(context.ShiftLeft(or, Const(1)), Const(0));
+            Operand min = context.ConditionalSelect(bothZero, or, context.FPMinimum(a, b));
+            Operand max = context.ConditionalSelect(bothZero, context.BitwiseAnd(a, b), context.FPMaximum(a, b));
+            return context.ConditionalSelect(isMin, min, max);
+        }
+
         public static long GetIntMin(IDstFmt type)
         {
             return type switch

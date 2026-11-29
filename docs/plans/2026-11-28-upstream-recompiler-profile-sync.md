@@ -401,3 +401,7 @@ Three complete source directories imported from seedds/nxnative 3ea0dd137bea5cbd
 - 010023301E41C000: Fate/stay night REMASTERED (v589824 1.4.1)
 - 010055700CEA8000: SD GUNDAM G GENERATION CROSS RAYS (v720896 1.6.3)
 - 0100A8E016236000: Kirby's Dream Buffet (v0 1.0.0)
+
+### M3 — Maxwell FMNMX signed-zero ordering
+
+Resume aa608a2. Port the pinned nxnative FP32 min/max signed-zero tie-break: -0 sorts below +0 in both operand orders. Preserve the existing FP64 and FTZ comparison paths; do not globally change Vulkan float controls. Use integer bit classification and skip the tie-break for known nonzero operands; retain original host min/max for nonzero and NaN cases. Add live synthetic register-form translator fixtures for min and max, asserting the emitted signed-zero classifier and bit operation. No claim of numerical GPU execution validation. Local dotnet/spirv-val absent and GitHub DNS blocked; CI pending, no observed red-green cycle. Directed rounding remains open.

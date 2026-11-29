@@ -72,6 +72,17 @@ class MaxwellPrmt(unittest.TestCase):
                     path.write_bytes(code(0xf0c8000000070000 | (0x21 << 20) | 1, inst,
                                           0xef5c000000070000 | 4 | (255 << 8) | (12 << 20), EXIT))
                     jobs.append(dict(key=name,stage='cs',code=str(path),tex={},img={},attr={},fout={},local=[32,1,1],debug=True,shared=512))
+            # FMNMX with live register operands: signed-zero ordering needs
+            # an integer tie-break, not the host's choice of zero sign.
+            for take_min in (False, True):
+                name = f'fmnmx_{int(take_min)}'
+                path = work / (name + '.bin')
+                inst = (0x5c60 << 48) | 4 | (1 << 8) | (7 << 16) | (2 << 20) | (7 << 39)
+                if not take_min:
+                    inst |= 1 << 42
+                path.write_bytes(code(*(0xf0c8000000070000 | (0x21 << 20) | r for r in (1,2)),
+                                      inst, 0xef5c000000070000 | 4 | 255 << 8 | 12 << 20, EXIT))
+                jobs.append(dict(key=name,stage='cs',code=str(path),tex={},img={},attr={},fout={},local=[32,1,1],debug=True,shared=512))
             manifest = work / 'jobs.json'
             manifest.write_text(json.dumps(jobs))
             out = work / 'out'
@@ -129,6 +140,18 @@ class MaxwellPrmt(unittest.TestCase):
                     if ftz:
                         self.assertIn(199, opcodes)  # OpBitwiseAnd
                         self.assertTrue(176 in opcodes or 178 in opcodes, (op, opcodes)) # unsigned comparison
+            for take_min in (0, 1):
+                raw = (out / f'fmnmx_{take_min}.spv').read_bytes()
+                words = struct.unpack(f'<{len(raw)//4}I', raw)
+                opcodes = []
+                i = 5
+                while i < len(words):
+                    count, opcode = words[i] >> 16, words[i] & 0xffff
+                    self.assertGreater(count, 0)
+                    opcodes.append(opcode)
+                    i += count
+                self.assertIn(196, opcodes) # OpShiftLeftLogical: classify signed zeros
+                self.assertIn(197 if take_min else 199, opcodes) # OR for min, AND for max
             jobs[0]['key'] = 'reserved'
             bad = work/'reserved.bin'
             bad.write_bytes(code(prmt('r',7),EXIT))
