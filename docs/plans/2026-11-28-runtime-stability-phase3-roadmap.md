@@ -7,7 +7,7 @@ Branch `fix/ffr-performance-audit-20261128`; start `9948642c1fe0651ef44f86188b84
 | M0.1 | IN PROGRESS | Git, Actions, build.py, loader, shader startup | baseline | Exact runtime, builder signer, guest and DMSV identity separated |
 | M0.2 | IN PROGRESS | devtools/trace_runtime.py; tests/test_trace_runtime.py | M0.1; archive recovered | Replay 185945 archive, per-session independent summaries, source and display, FG, pool, ADPF and drop fixtures |
 | M1.1 | IN PROGRESS | hle_nvn.c job_push/present_complete/acquire/window finalize | M0.1 | Extend present ticket test: concurrent producer, delayed completion, replacement, cancellation; no stale objects |
-| M1.2 | OPEN | hle_nvn.c QueueWaitSync/SyncWait/QueueFenceSync; gfx_vk_dq.c | M1.1 contract audit | Unresolved sync and concurrent replay tests; distinct CPU/GPU/WSI/display, no device idle |
+| M1.2 | IN PROGRESS | hle_nvn.c QueueWaitSync/SyncWait/QueueFenceSync; gfx_vk_dq.c | M1.1 contract audit | Unresolved sync and concurrent replay tests; distinct CPU/GPU/WSI/display, no device idle |
 | M1.3 | BLOCKED | Matching guest main and crash producers | M0.1; executable unavailable | Exact PC/LR instruction, register, caller/object; source audit independent |
 | M2.1 | IN PROGRESS | gfx_vk_core.c zcf/slab/pool_back/pool_copy_back/pool_find/mtl_pool_del; hle_nvn finalize | M0.2 for capture | Per-pool sizes, mapping/lock/retirement/pressure attribution |
 | M2.2 | IN PROGRESS | zcf_take/put, slab, class budgets | M2.1/M1 | Compatible retired reuse only, exact extents, alignment/import restrictions, pressure and eviction tests |
@@ -56,3 +56,5 @@ Device objectives where eligible: source FPS within 5% of target, stable resync 
 Checkpoint 18 `d6fcafd2a2b5908f571bed29fa506dcba41b33fe` passed Actions run 46218206063. The signed builder has the matching runtime source stamp, and the independently linked native smoke runtime has ELF build ID `05f6ad2bca1997d8`. See the progress journal for artifact identity. This verifies the integration checkpoint. M0.1, M1.1 and M2.1–M2.5 remain IN PROGRESS against their full acceptance criteria. M1.3 and M9.2 remain BLOCKED on matched historical executable evidence and device access, respectively.
 
 M2.2/M2.4 checkpoint 20 adds ordinary pending and slab allocation-size telemetry. Both milestones remain IN PROGRESS. Active-pool accounting, slab growth/pressure policy and exact per-resource last use remain open.
+
+M1.2 checkpoint 21 starts with the Android replay wait clock and finite deadline invariant. Queue dependency registration and command-buffer waits remain open.

@@ -1371,7 +1371,23 @@ static nvn_job *g_jobs; static int g_njob, g_capjob;
 static uint64_t g_replaying;   // the job being replayed (nvn_replaying_job)
 static _Atomic uint64_t g_job_enq;
 static uint64_t g_job_done, g_job_fence[JOB_RING];   // jobs queued and replayed so far; the commit fence each left (by job number)
-static pthread_mutex_t g_job_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_job_cv = PTHREAD_COND_INITIALIZER, g_jobdone_cv = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t g_job_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_job_cv = PTHREAD_COND_INITIALIZER;
+#ifdef __ANDROID__
+#define NVN_JOB_WAIT_CLOCK CLOCK_MONOTONIC
+static pthread_cond_t g_jobdone_cv;
+static void job_wait_init(void) {
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr)) die("nvn replay completion condition attributes");
+    int rc = pthread_condattr_setclock(&attr, NVN_JOB_WAIT_CLOCK);
+    if (!rc) rc = pthread_cond_init(&g_jobdone_cv, &attr);
+    pthread_condattr_destroy(&attr);
+    if (rc) die("nvn monotonic replay completion condition");
+}
+#else
+#define NVN_JOB_WAIT_CLOCK CLOCK_REALTIME
+static pthread_cond_t g_jobdone_cv = PTHREAD_COND_INITIALIZER;
+#endif
 static int nvn_async(void) { static int on = -1; if (on < 0) { const char *e = getenv("DM_NVN_ASYNC"); on = e && atoi(e); } return on; }
 static void submit_now(NVNqueue *q, int n, const NVNcommandHandle *h);
 #ifdef __ANDROID__
@@ -1483,17 +1499,38 @@ static uint64_t job_push(nvn_job j) {   // → the job's number
     pthread_cond_signal(&g_job_cv); pthread_mutex_unlock(&g_job_mu);
     return id;
 }
-void replay_start(void) { pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 8 << 20); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+void replay_start(void) {
+#ifdef __ANDROID__
+    // job_push starts the worker once before publishing any waitable job ID.
+    job_wait_init();
+#endif
+    pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 8 << 20); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     if (pthread_create(&t, &a, replay_main, NULL)) die("nvn replay thread"); pthread_attr_destroy(&a); LOG("[nvn] asynchronous replay: submissions and presents run on a replay thread"); }
 // Wait until job `id` has been replayed (0 = already, 1 = within the timeout, -1 = timed out)
 static int job_wait(uint64_t id, uint64_t timeout_ns) {
     pthread_mutex_lock(&g_job_mu);
     if (g_job_done >= id) { pthread_mutex_unlock(&g_job_mu); return 0; }
     if (!timeout_ns) { pthread_mutex_unlock(&g_job_mu); return -1; }
-    struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); uint64_t ns = timeout_ns > 100000000000ull ? 100000000000ull : timeout_ns;
-    dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec += (long)(ns % 1000000000ull); if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
-    while (g_job_done < id) if (pthread_cond_timedwait(&g_jobdone_cv, &g_job_mu, &dl) && g_job_done < id) { if (timeout_ns > 100000000000ull) { clock_gettime(CLOCK_REALTIME, &dl); dl.tv_sec += 100; continue; } pthread_mutex_unlock(&g_job_mu); return -1; }
-    pthread_mutex_unlock(&g_job_mu); return 1;
+    const int finite = timeout_ns != UINT64_MAX;
+    struct timespec deadline = {0};
+    if (finite) {
+        clock_gettime(NVN_JOB_WAIT_CLOCK, &deadline);
+        deadline.tv_sec += (time_t)(timeout_ns / 1000000000ull);
+        deadline.tv_nsec += (long)(timeout_ns % 1000000000ull);
+        if (deadline.tv_nsec >= 1000000000L) {
+            ++deadline.tv_sec;
+            deadline.tv_nsec -= 1000000000L;
+        }
+    }
+    while (g_job_done < id) {
+        int rc = finite ? pthread_cond_timedwait(&g_jobdone_cv, &g_job_mu, &deadline)
+                        : pthread_cond_wait(&g_jobdone_cv, &g_job_mu);
+        if (rc == ETIMEDOUT) break;
+        if (rc) die("nvn replay completion wait failed");
+    }
+    int complete = g_job_done >= id;
+    pthread_mutex_unlock(&g_job_mu);
+    return complete ? 1 : -1;
 }
 // The fence a sync takes now: the last job queued, or the last commit when replay is synchronous
 static uint64_t nvn_fence_now(void) { return nvn_async() ? ASYNC_FENCE | nvn_jobs_queued() : mtl_last_fence(); }
