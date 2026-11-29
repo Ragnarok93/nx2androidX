@@ -776,6 +776,9 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
     VkFormatFeatureFlags sampling = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     uint32_t iw = (uint32_t)crop[2], ih = (uint32_t)crop[3];
     int flow = 0, disable_post = 0, reclaimed_optional = 0;
+#if SP_TEMPORAL && !defined(SPATIAL_HOST_PROBE)
+    int recovery_reserved = 0;
+#endif
     unsigned slot = g_spatial.slot % SP_SLOTS;
     VkFence fence = g_spatial.fence[slot];
     VkCommandBuffer cb = g_spatial.cb[slot];
@@ -810,16 +813,27 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
     spatial_retire_timing(slot, ticket);
 #if SP_TEMPORAL
     if (wants_flow) dm_flow_budget_pressure(&g_flow.policy, ticket, g_spatial.flow_pressure);
+    // Test the cooldown without clearing it. Only a successfully submitted
+    // temporal frame can consume the recovery opportunity.
+    int recovery_due = wants_flow && dm_flow_budget_recovery_due(&g_flow.policy,ticket);
+    int budget_allows = wants_flow && g_flow.policy.valid &&
+        (!g_flow.policy.retry_after || recovery_due);
+    int capable = (g_spatial.queries || g_spatial.flow_budget_ms == 0.0f) &&
+        (src_features & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
+        (dst_features & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && ticket >= g_flow.retry_after;
     int recovery_allows=1;
 #ifndef SPATIAL_HOST_PROBE
-    if(wants_flow && dm_flow_budget_recovery_due(&g_flow.policy,ticket))
-        recovery_allows=vk_quality_recovery_try(4000);
+    if (budget_allows && capable && recovery_due)
+        recovery_allows = recovery_reserved = vk_quality_recovery_temporal_begin();
 #endif
-    int budget_allows = wants_flow && recovery_allows && dm_flow_budget_allow(&g_flow.policy, ticket);
-    flow = budget_allows && (g_spatial.queries || g_spatial.flow_budget_ms == 0.0f) &&
-        (src_features & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
-        (dst_features & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
+    flow = budget_allows && capable && recovery_allows &&
         spatial_flow_ready(iw, ih, w, h, format, crop, flip_y, physical != NULL, ticket);
+#if !defined(SPATIAL_HOST_PROBE)
+    if (recovery_reserved && !flow) {
+        vk_quality_recovery_temporal_finish(0);
+        recovery_reserved = 0;
+    }
+#endif
     if (flow) {
         mode = SP_SGSR2;
         reason = "image-driven motion";
@@ -855,7 +869,7 @@ select_backend:;
         (mode == SP_BILINEAR && !((crop[0] || crop[1] || iw != sw || ih != sh
             ? dst_features : src_features) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))) {
         spatial_report(requested, SP_NATIVE, "image format cannot be reconstructed", ticket);
-        return NULL;
+        goto recovery_failed;
     }
 
     spatial_image *stage = &g_spatial.image[SP_SOURCE];
@@ -948,7 +962,7 @@ select_backend:;
         }
         g_spatial.retry_after = ticket + 120;
         spatial_report(requested, SP_NATIVE, "image allocation unavailable", ticket);
-        return NULL;
+        goto recovery_failed;
     }
     // Base images have priority. A failed optional post pass must not
     // discard the selected reconstruction algorithm or temporal history.
@@ -975,7 +989,7 @@ select_backend:;
     }
     if (native_grid && !post) {
         spatial_report(requested, SP_NATIVE, "native-size sharpening unavailable", ticket);
-        return NULL;
+        goto recovery_failed;
     }
     spatial_image *resolve = (dst_features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ?
         spatial_prepare_resolve(w, h, ticket) : NULL;
@@ -1065,6 +1079,10 @@ select_backend:;
     if (r) goto submit_error;
 
 #if SP_TEMPORAL
+    if (flow) (void)dm_flow_budget_allow(&g_flow.policy, ticket);
+#ifndef SPATIAL_HOST_PROBE
+    if (recovery_reserved) vk_quality_recovery_temporal_finish(flow);
+#endif
     g_flow.budget_ms[slot] = flow ? g_spatial.flow_budget_ms : 0.0f;
     g_flow.query_generation[slot] = flow ? g_flow.policy.generation : 0;
     if (!flow) { g_flow.ticket = 0; g_flow.resource_streak = 0; }
@@ -1125,6 +1143,10 @@ submit_error:
 #endif
     g_spatial.submit_failed = 1;
     spatial_report(requested, SP_NATIVE, "reconstruction submission failed", ticket);
+recovery_failed:
+#if SP_TEMPORAL && !defined(SPATIAL_HOST_PROBE)
+    if (recovery_reserved) vk_quality_recovery_temporal_finish(0);
+#endif
     return NULL;
 }
 

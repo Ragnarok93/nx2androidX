@@ -72,6 +72,8 @@ const void *vk_sg_pin(VkShaderStageFlagBits stage, const uint32_t *local);   // 
 uint32_t *spv_one_lane(const uint32_t *w, uint32_t nw, uint32_t ops, uint32_t *onw, char *why, size_t nwhy);
 uint32_t vk_mem_type(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid);
 int vk_quality_recovery_try(unsigned hold_ms);
+int vk_quality_recovery_temporal_begin(void);
+void vk_quality_recovery_temporal_finish(int submitted);
 int vk_quality_recovery_fg_begin(void);
 void vk_quality_recovery_hold(unsigned hold_ms);
 void vk_quality_recovery_fg_busy(int busy); // present-owner graph transition state
