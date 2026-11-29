@@ -51,6 +51,26 @@ class RegisteredShaderVariantTests(unittest.TestCase):
             return 'result'
         self.port.build_shaders = build_shaders
 
+    def test_registered_shader_inputs_are_selected_per_version(self):
+        from porter.upstream import nsp
+        from porter.upstream import game
+        folder = self.original.dir
+        (folder / 'game.tsv').write_text(
+            'build\tv0\t1.0\tmain=0000\n'
+            'build\tv131072\t2.0.73\tmain=1111\n'
+            'build\tv327680\t2.0.76\tmain=2222\n'
+            'shader_versions\tv0\n'
+            'version_shaders\tv131072\tv131072\n'
+            'version_shaders\tv327680\tv327680\n')
+        g = game.Game(folder)
+        self.assertEqual(nsp.profile_shader_versions(g, 'v0'), ['v0'])
+        self.assertEqual(nsp.profile_shader_versions(g, 'v131072'), ['v131072'])
+        self.assertEqual(nsp.profile_shader_versions(g, 'v327680'), ['v327680'])
+        (folder / 'game.tsv').write_text((folder / 'game.tsv').read_text() +
+                                        'version_shaders\tv327680\tv0\n')
+        with self.assertRaises(nsp.BuildError):
+            nsp.profile_shader_versions(game.Game(folder), 'v327680')
+
     def test_alternate_uses_private_tables(self):
         self.assertEqual(self.shaders(self.port), 'result')
         self.assertEqual(self.calls, [True])

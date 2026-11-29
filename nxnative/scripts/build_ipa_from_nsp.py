@@ -597,6 +597,17 @@ def nsp_versions(fam, builds):
     return out
 
 
+def profile_shader_versions(g, version):
+    """An Android registered variant names the exact shader inputs it regenerates."""
+    rows = [r for r in g.values('version_shaders') if r and r[0] == version]
+    if not rows: return g.words('shader_versions')
+    if len(rows) != 1: raise BuildError(f'{g.id}: duplicate shader-version mapping for {version}')
+    versions = list(dict.fromkeys(v for entry in rows[0][1:] for v in entry.split()))
+    if not versions or any(v not in g.builds() for v in versions):
+        raise BuildError(f'{g.id}: invalid shader-version mapping for {version}: {versions}')
+    return versions
+
+
 def pick_nsps(fam, have, versions):
     """For each version to extract, (base game, update or None): v0 = the base game alone, v<N> = the base game + the update with version number N"""
     say(f'base: {fam["base"].name}')

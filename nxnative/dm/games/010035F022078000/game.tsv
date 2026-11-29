@@ -13,9 +13,12 @@ app_category	public.app-category.games
 # ---- Versions ----
 build	v0	1.0.0	main=764daf48e0d3500e369c1baffa5159d6	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
 build	v131072	2.0.73	main=7b53433fa04477fc8a540bd80d5ce665	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
+# seedds/nxnative 3ea0dd1: Mac tutorial validated; Android experimental.
+build	v327680	2.0.76	main=68edafd68c7bc1a1af50b82aac838018	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
 package	v0
 shader_versions	v0
 version_shaders	v131072	v131072
+version_shaders	v327680	v327680
 
 # ---- Files ----
 modules	main subsdk0 sdk
@@ -44,5 +47,5 @@ sys_resource	0x1E00000
 pad_layout	full
 
 # ---- Shader split ----
-shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
+shader_groups	ShaderArchive-Global-=global ShaderArchive-=game GlobalShaderCache=global #Engine/=engine #SparkingZERO/=game
 shader_note	DRAGON BALL: Sparking! ZERO shaders
