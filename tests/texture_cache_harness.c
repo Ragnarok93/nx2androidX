@@ -28,7 +28,7 @@ typedef struct vkimg {
     struct vkimg *bc_draw; // No compressed-format stand-in in this family fixture.
     unsigned family_formats,family_closed;
     int format,content,nvn_format;
-    struct vk_rs_variant *rs_backing;
+    struct vk_rs_variant *rs_backing, *present_backing; // never adopted in this cache-only fixture
     uint32_t w,h;
     uint64_t rs_guest_addr;
     uint8_t rs_presented;

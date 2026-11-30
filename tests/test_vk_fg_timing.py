@@ -59,8 +59,13 @@ static struct {
 } F;
 static struct { dm_fg_timing timing; } fg_decision;
 static struct { int dev; } V;
-static unsigned polls, reads;
+static unsigned polls, reads, retired;
 static int ready;
+static void vk_fg_fence_retired(int fence) {
+    assert(ready && polls > retired && retired == reads);
+    assert(fence == (reads ? 2 : 3));
+    ++retired;
+}
 static int poll(int dev, unsigned count, const int *fence, int all, uint64_t timeout) {
     (void)dev;
     assert(count == 1 && all && timeout == 0);
@@ -83,14 +88,14 @@ int main(void) {
     F.timing_pending[0] = (dm_fg_timing){.serial=20, .valid=1};
     F.timing_pending[2] = (dm_fg_timing){.serial=19, .valid=1};
     fg_timing_collect_idle();
-    assert(polls == 1 && !reads && !fg_decision.timing.valid);
+    assert(polls == 1 && !reads && !retired && !fg_decision.timing.valid);
     ready = 1;
     fg_timing_collect_idle();
-    assert(polls == 2 && reads == 1 && fg_decision.timing.serial == 19);
+    assert(polls == 2 && reads == 1 && retired == 1 && fg_decision.timing.serial == 19);
     fg_timing_collect_idle();
-    assert(polls == 3 && reads == 2 && fg_decision.timing.serial == 20);
+    assert(polls == 3 && reads == 2 && retired == 2 && fg_decision.timing.serial == 20);
     fg_timing_collect_idle();
-    assert(polls == 3 && reads == 2);
+    assert(polls == 3 && reads == 2 && retired == 2);
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:

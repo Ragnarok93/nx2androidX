@@ -157,17 +157,20 @@ int main(void){
 #include <stddef.h>
 typedef struct {unsigned width,height;} VkExtent2D;
 static struct {int chain,flow,state,failed_flow;VkExtent2D ext,failed_extent;double rebuild_retry_at;} F;
-static atomic_int g_state;
-static int attempts;
+static atomic_int g_state, g_retirement_failed;
+static int attempts, fail_retirement;
+static double period_result;
 static int fg_skip(const char *why){assert(why&&*why);return 0;}
 static void reason(const char *fmt,const char *s){(void)fmt;(void)s;}
 static void unavailable(const char *fmt,const char *s){reason(fmt,s);F.state=-1;}
 static int rebuild(VkExtent2D e,int flow){
     ++attempts;
+    if(fail_retirement){atomic_store(&g_retirement_failed,1);return 0;}
     if(e.width>=3840){F.chain=0;return 0;}
     F.chain=1;F.ext=e;F.flow=flow;return 1;
 }
 static int run(VkExtent2D e,int flow,double tnow){
+    double *out_period=&period_result;
     (void)tnow; if(F.state<0)return 0;
 '''+block+r'''
     return 1;
@@ -182,6 +185,14 @@ int main(void){
     assert(run((VkExtent2D){2560,1440},50,3.1));assert(attempts==3);
     assert(run((VkExtent2D){2560,1440},50,3.2));assert(attempts==3);
     assert(!run((VkExtent2D){3840,2160},50,3.3));assert(attempts==4);
+    // A failed retirement is not a retryable geometry allocation failure.
+    VkExtent2D previous_failed=F.failed_extent;
+    double previous_retry=F.rebuild_retry_at;
+    atomic_store(&g_state,1);fail_retirement=1;period_result=.01;
+    assert(!run((VkExtent2D){1920,1080},50,4));assert(attempts==5);
+    assert(atomic_load(&g_retirement_failed)&&atomic_load(&g_state)==1&&!period_result);
+    assert(F.failed_extent.width==previous_failed.width&&F.failed_extent.height==previous_failed.height);
+    assert(F.rebuild_retry_at==previous_retry);
 }
 '''
         with tempfile.TemporaryDirectory() as d:

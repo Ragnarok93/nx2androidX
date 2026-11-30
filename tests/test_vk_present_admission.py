@@ -40,7 +40,8 @@ static int g_present_failed,g_swap=1,g_pfence[8],g_acq[8];
 static unsigned g_pi;
 static VkExtent2D g_sext={1920,1080};
 static uint64_t now=1000000000, fence_timeout, acquire_timeout;
-static unsigned acquire_calls, fence_calls, recreates;
+static unsigned acquire_calls, fence_calls, recreates, retired;
+static int g_native_consumers;
 static int wait_result, acquire_result, last_rejection;
 static unsigned rejected_attempts;
 static uint64_t mono_ns(void){return now;}
@@ -52,6 +53,10 @@ static int vkWaitForFences(int d,int n,int *f,int all,uint64_t timeout){
     (void)d;(void)n;(void)f;(void)all;fence_calls++;fence_timeout=timeout;return wait_result;
 }
 static void spatial_forget_fence(int f){(void)f;}
+static void vk_native_present_retire(int *registry, VkFence fence){
+    assert(registry==&g_native_consumers && wait_result==VK_SUCCESS && fence==g_pfence[(g_pi-1)%8]);
+    assert(fence_calls>retired);++retired;
+}
 static void present_cost_retire(unsigned slot){assert(slot<8);}
 static void present_acquire_rejected(uint64_t source, int real, uint64_t start,
                                      unsigned attempts, VkResult result) {
@@ -85,13 +90,13 @@ int main(void){
     acquire_result=VK_TIMEOUT;
     if(attempt(1,deadline,&why)){fprintf(stderr,"acquire timeout reached recording\n");return 1;}
     assert(fence_timeout==0 && acquire_timeout<=5000000 && acquire_timeout>0);
-    assert(last_rejection==VK_TIMEOUT && rejected_attempts==1);
+    assert(last_rejection==VK_TIMEOUT && rejected_attempts==1 && retired==1);
     unsigned called=acquire_calls, fences=fence_calls;
-    assert(!attempt(1,now,&why)&&acquire_calls==called&&fence_calls==fences);
+    assert(!attempt(1,now,&why)&&acquire_calls==called&&fence_calls==fences&&retired==1);
     wait_result=VK_TIMEOUT;
-    assert(!attempt(1,deadline,&why)&&acquire_calls==called);
+    assert(!attempt(1,deadline,&why)&&acquire_calls==called&&retired==1);
     wait_result=VK_SUCCESS;acquire_result=VK_NOT_READY;
-    assert(!attempt(1,deadline,&why));
+    assert(!attempt(1,deadline,&why)&&retired==2);
     acquire_result=VK_ERROR_OUT_OF_DATE_KHR;
     assert(!attempt(1,deadline,&why)&&recreates==0);
     assert(last_rejection==VK_ERROR_OUT_OF_DATE_KHR && rejected_attempts==1);
