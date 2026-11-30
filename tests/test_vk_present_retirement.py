@@ -28,10 +28,11 @@ class PresentRetirement(unittest.TestCase):
 #include "gfx_vk_present_queue_trace.h"
 #include "gfx_vk_source_continuity.h"
 #define PQ_N 4
-typedef int vkimg_t;
+typedef struct {int img;void *present_backing;} vkimg_t;
 typedef struct {void *backing;} vk_reconstruction_input;
 static struct {
     vkimg_t *im;
+    vkimg_t native;
     int crop[4],has_crop,docked,flip_y;
     unsigned replay_flags;
     uint64_t n,source_ns,lifecycle_epoch;
@@ -70,7 +71,8 @@ static void present_window(vkimg_t *im,const int *crop,double period,uint64_t n,
     (void)im;(void)crop;(void)period;(void)n;(void)redraw;(void)ns;(void)docked;(void)flip;(void)flags;(void)lifecycle_epoch;(void)physical;
     abort(); // detached source must never call WSI
 }
-static void vk_rs_variant_destroy(void *b){(void)b;}
+static unsigned leases_released;
+static void vk_rs_variant_destroy(void *b){if(b)++leases_released;}
 static void vk_capture_scale_queue(uint64_t n,dm_present_queue_trace s){(void)n;(void)s;}
 ''' + function('static uint64_t present_enqueue(') + '\n' + function('void mtl_present_wait(') + r'''
 int main(void){
@@ -81,14 +83,15 @@ int main(void){
     waits=clock_calls=0;target=10;wait_mode=1;mtl_present_wait(target);
     assert(g_pq_done==10&&waits==2&&clock_calls==1);
     waits=0;mtl_present_wait(10);assert(!waits);
-    vkimg_t image=1;
+    vkimg_t image={.img=1};
+    vkimg_t native={.img=2,.present_backing=(void*)1};
     // No window and no worker: ordered synchronous retirement.
-    assert(present_enqueue(&image,NULL,11,1./60.,0,NULL)==11&&g_pq_done==11);
+    assert(present_enqueue(&native,NULL,11,1./60.,0,NULL)==11&&g_pq_done==11&&leases_released==1);
     // An existing worker already owns ticket 12 when the surface detaches.
     atomic_store(&g_present_thread_started,1);g_pq_head=1;g_pq_tail=0;
     g_pq[0].n=12;g_pq[0].im=&image;g_pq[0].source_ns=100;
-    assert(present_enqueue(&image,NULL,13,1./60.,0,NULL)==13);
-    assert(g_pq_head==2&&g_pq_done==11&&g_pq[1].n==13&&!g_pq[1].im);
+    assert(present_enqueue(&native,NULL,13,1./60.,0,NULL)==13&&leases_released==2);
+    assert(g_pq_head==2&&g_pq_done==11&&g_pq[1].n==13&&!g_pq[1].im&&!g_pq[1].native.present_backing);
     assert(g_pq[1].trace.entry_occupied==2&&g_pq[1].trace.source_ns);
     puts("timeout predicate, spurious wake, detached ordered retirement: PASS");
 }

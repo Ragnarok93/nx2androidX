@@ -37,6 +37,14 @@ static const vkfmt_t *vk_fmt(int fmt) {
     default:return NULL;
     }
 }
+// This isolated probe allocates dedicated VkDeviceMemory only. The real
+// destructor also supports Android's shared slots; an unexpected slot in
+// this fixture is a failure, not an invitation to silently skip cleanup.
+void img_sub_free_(void *slot) {
+    (void)slot;
+    fputs("unexpected Android image suballocation in dedicated raster probe\n", stderr);
+    abort();
+}
 #include "rs_alloc.inc"
 static struct {vkimg_t *im;uint32_t w,h,layers;VkFormat fmt;} P_att[9];
 static VkRenderingInfo P_ri;

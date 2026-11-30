@@ -12,6 +12,7 @@ class OutputPresent(unittest.TestCase):
 #include <stdatomic.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdlib.h>
 #include "gfx_vk_reconstruction_limits.h"
 #include "gfx_vk_output_target.h"
 #include "gfx_vk_source_continuity.h"
@@ -28,7 +29,7 @@ static struct {int panel;} g_ov;
 typedef struct {uint32_t width,height;} VkExtent2D;
 typedef int VkFormat,VkFence,VkImage;
 #define VK_NULL_HANDLE 0
-typedef struct {uint32_t w,h;VkFormat fmt;VkImage img;} vkimg_t;
+typedef struct {uint32_t w,h;VkFormat fmt;VkImage img;void *present_backing;} vkimg_t;
 typedef struct {vkimg_t texture;VkFence last_use;} spatial_image;
 typedef struct {int backing;} vk_reconstruction_input;
 static dm_recon_continuity g_recon_source;
@@ -43,7 +44,7 @@ static struct {
     VkImage report_image;
     int report_crop[4], report_recorded;
     uint64_t report_completed_ticket;
-    uint64_t retry_after, rcas_retry_after, ticket, measured_ticket, measured_epoch, measured_history_epoch, report_alloc_wait_ns, report_slot_wait_ns;
+    uint64_t retry_after, rcas_retry_after, ticket, coordination_deferred_ticket, measured_ticket, measured_epoch, measured_history_epoch, report_alloc_wait_ns, report_slot_wait_ns;
     unsigned flow_cadence_us, measured_cadence, report_alloc_attempts, report_allocations, report_alloc_waits;
     double flow_budget_ms, gpu_ms, measured_budget, measured_stage_ms[4];
     spatial_image image[1];
@@ -52,6 +53,14 @@ static int g_present_failed,g_want=37,g_sfmt=37,spatial_requested,spatial_active
 static const char *spatial_reason;
 static _Atomic uint64_t g_fg_out_ns,g_hud_last_ns;
 static uint64_t g_pace_target,g_pace_ideal;
+static int g_pace_source_recovery;
+static unsigned fg_cancelled,temporal_cancelled;
+static int g_native_consumers;
+static int vk_native_present_submit(int *registry,VkFence fence,void *backing) {
+    assert(registry==&g_native_consumers && fence==44 && !backing);
+    return 1;
+}
+#define die(...) abort()
 static uint64_t mono_ns(void){return 100000000;}
 static _Atomic int g_fg_images;
 static int configured=2160,mode=SP_SGSR2,force_fail,fail_resolve,fg_on=1;
@@ -72,6 +81,8 @@ int dm_perf_rate_fps(void){return 30;}
 static int dm_fg_wants_input(void){return fg_on;}
 static int dm_fg_quality_busy(void){return 0;}
 static void vk_quality_recovery_fg_busy(int busy){assert(!busy);}
+static void vk_quality_recovery_fg_cancel(void){++fg_cancelled;}
+static void vk_quality_recovery_temporal_cancel(void){++temporal_cancelled;}
 static uint64_t dm_fg_budget_signature(void){return (uint64_t)fg_on;}
 static uint64_t vk_refresh_cycle_ns(void){return 16666667;}
 static double vk_replay_source_ms(uint64_t ticket){(void)ticket;return -1.;}
@@ -104,13 +115,13 @@ static VkExtent2D picture_extent(int w,int h){VkExtent2D p;dm_recon_picture_exte
 static spatial_image *spatial_reconstruct(vkimg_t *im,const int *raw,int flip,uint32_t w,uint32_t h,uint64_t ticket,const vk_reconstruction_input *physical){
     (void)flip;(void)physical;rec_calls++;rec_target=(VkExtent2D){w,h};
     spatial_requested=mode;g_spatial.report_input=(VkExtent2D){(unsigned)raw[2],(unsigned)raw[3]};
-    g_spatial.ticket=0;resolved_ticket=0;spatial_active=SP_NATIVE;
+    g_spatial.ticket=0;g_spatial.coordination_deferred_ticket=0;resolved_ticket=0;spatial_active=SP_NATIVE;
     if(mode==SP_NATIVE||force_fail||!w||!h||(w==(unsigned)raw[2]&&h==(unsigned)raw[3]))return NULL;
     int downscale=w<=(unsigned)raw[2]&&h<=(unsigned)raw[3];
     if(downscale&&!g_spatial.explicit_target)return NULL;
-    spatial_active=downscale?SP_BILINEAR:mode;g_spatial.ticket=ticket;g_spatial.image[0].texture=(vkimg_t){w,h,im->fmt,22};
+    spatial_active=downscale?SP_BILINEAR:mode;g_spatial.ticket=ticket;g_spatial.image[0].texture=(vkimg_t){w,h,im->fmt,22,NULL};
     if(g_spatial.resolve_extent.width&&!fail_resolve){
-        resolved_ticket=ticket;resolve.texture=(vkimg_t){g_spatial.resolve_extent.width,g_spatial.resolve_extent.height,im->fmt,55};}
+        resolved_ticket=ticket;resolve.texture=(vkimg_t){g_spatial.resolve_extent.width,g_spatial.resolve_extent.height,im->fmt,55,NULL};}
     return &g_spatial.image[0];
 }
 static int dm_fg_frame(vkimg_t *im,const int *rect,int flip,unsigned encoding,unsigned reset,double period,VkImage gen[3],double *hold,double *out_period,VkFence *consumer){
@@ -135,10 +146,11 @@ static int present_one(vkimg_t *im,VkImage src,const int *crop,VkExtent2D pictur
     return src != 11;
 }
 '''+code[start:end]+r'''
-static vkimg_t src={1920,1080,37,11};
+static vkimg_t src={1920,1080,37,11,NULL};
 static void real(uint64_t ticket,int docked){present_calls=0;present_window(&src,NULL,1.0/30,ticket,0,ticket*33333333,docked,1,0,0,NULL);}
 int main(void){
     real(1,1);
+    assert(fg_cancelled==1&&temporal_cancelled==1&&!g_pace_source_recovery);
     assert(rec_target.width==3840&&rec_target.height==2160); // must not inherit drawable limit
     assert(rec_calls==1&&fg_calls==1&&fg_input.width==1920&&fg_input.height==1080);
     assert(present_calls==2&&observed[0].image==33&&observed[1].image==55);
@@ -165,7 +177,7 @@ int main(void){
     // An allocation failure keeps native presentation alive, with native FG input.
     test_flow=40;force_fail=1;real(4,1);assert(fg_image==11&&fg_input.width==1920&&fg_input.height==1080&&observed[1].image==11&&observed[1].flip);
     assert(!cap.reconstruction_submitted&&!cap.actual_w&&!cap.actual_h&&cap.final_source_w==1920);
-    assert(!cap.present_accepted&&cap.generated_accepted==1);
+    assert(!cap.present_accepted&&cap.generated_accepted==1&&g_pace_source_recovery);
     assert(g_menu_recon.w==2560&&g_menu_recon.h==1440); // failed real present cannot publish
     assert(g_menu_fg.scale==50);
     force_fail=0;configured=1080;real(5,1);assert(rec_target.width==1920&&observed[1].image==11);
@@ -211,7 +223,7 @@ int main(void){
     gen_count=3;reject_generated=1;configured=2160;real(22,1);
     assert(present_calls==2&&observed[0].image==33&&observed[0].deadline);
     assert(observed[1].meta&&observed[1].ticket==22&&observed[1].period>.0399&&observed[1].period<.0401);
-    assert(!cap.generated_accepted&&cap.present_accepted&&!strcmp(cap.fg_present_reason,"generated acquire deadline"));
+    assert(!cap.generated_accepted&&cap.present_accepted&&!g_pace_source_recovery&&!strcmp(cap.fg_present_reason,"generated acquire deadline"));
     dm_recon_cost_row *cost=&g_recon_headroom.rows[22%DM_RECON_COST_SLOTS];
     assert(cost->ticket==22&&cost->serial==123&&cost->generated==3&&!cost->known&&!cost->prospective_full);
     // A seed-only submit has no optional present but retains its query identity.

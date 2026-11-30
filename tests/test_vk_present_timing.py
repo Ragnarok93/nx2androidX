@@ -80,12 +80,12 @@ int main(void) {
 #include <stdint.h>
 typedef struct { int width, height; } ANativeWindow;
 static ANativeWindow *g_win, *current;
-static int g_swap, destroys;
+static int g_swap, destroys, g_present_failed, fail_retirement;
 static struct { uint32_t width, height; } g_sext;
 static ANativeWindow *dm_front_window(void) { return current; }
 static int ANativeWindow_getWidth(ANativeWindow *w) { return w->width; }
 static int ANativeWindow_getHeight(ANativeWindow *w) { return w->height; }
-static void swap_destroy(void) { g_swap = 0; destroys++; }
+static void swap_destroy(void) { destroys++; if(fail_retirement) {g_present_failed=1;return;} g_swap = 0; }
 ''' + prefix + r'''
     return 2;
 }
@@ -100,6 +100,9 @@ int main(void) {
     assert(swap_make() == 2 && destroys == 2);
     g_swap = 1; w.width = 0;
     assert(swap_make() == 1 && destroys == 2);
+    fail_retirement=1;w.width=3200;w.height=1440;
+    assert(!swap_make()&&g_present_failed&&g_swap==1&&destroys==3);
+    assert(!swap_make()&&destroys==3);
     return 0;
 }
 '''
