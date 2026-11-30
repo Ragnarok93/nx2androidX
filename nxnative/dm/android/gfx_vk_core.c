@@ -19,6 +19,7 @@
 #include "gfx_vk_frame_timing.h"
 #include "gfx_vk_replay_work.h"
 #include "gfx_vk_replay_spans.h"
+#include "gfx_vk_submit_timing.h"
 #include "gfx_vk_fg_pressure.h"
 #include "spatial_upscaler.h"
 #include "gfx_vk_quality_recovery.h"
@@ -48,6 +49,22 @@ const char *dm_vk_driver_status(void) {
 vkdev_t V;
 #include "gfx_vk_pipeline_cache.inc"
 pthread_mutex_t g_vk_queue_mu = PTHREAD_MUTEX_INITIALIZER;   // VkQueue access is externally synchronized: submissions and presents
+// Existing queue mutex protects both producers and the 600-present snapshot.
+static vk_submit_timing g_replay_submit_timing[2]; // final, early split
+static void replay_submit_report(void) {
+    vk_submit_timing window[2];
+    pthread_mutex_lock(&g_vk_queue_mu);
+    for (unsigned i=0;i<2;i++) window[i]=vk_submit_timing_take(&g_replay_submit_timing[i]);
+    pthread_mutex_unlock(&g_vk_queue_mu);
+    for (unsigned i=0;i<2;i++) {
+        vk_submit_timing *p=&window[i];
+        if (!p->calls) continue;
+        VKLOG("[perf] REPLAY_SUBMIT_WINDOW kind=%s calls=%llu cbs=%llu lock_ns=%llu driver_ns=%llu max_lock_ns=%llu max_driver_ns=%llu",
+            i?"early":"final",(unsigned long long)p->calls,(unsigned long long)p->cbs,
+            (unsigned long long)p->lock_ns,(unsigned long long)p->driver_ns,
+            (unsigned long long)p->max_lock_ns,(unsigned long long)p->max_driver_ns);
+    }
+}
 
 // DM_VK_MEM_DIAG=1 at startup: observe copied-pool costs without changing memory protection or rendering.
 static int mem_diag_on(void) {
@@ -1676,6 +1693,7 @@ void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws) {
     if (end) { g_pmeta[g_cur][*n] = (pass_meta){w, h, fmt, draws, (uint32_t)(g_fpass < FPASSQ - 1 ? g_fpass : FPASSQ - 1)}; (*n)++; g_fpass++; }
 }
 void vk_pass_report(void) {   // the most expensive passes since the last report, then the counters start again
+    replay_submit_report(); // CPU submit breakdown is independent of expensive GPU pass profiling.
     if (!pass_times_on()) return;
     static int idx[FPASSQ]; int m = g_pmax; for (int i = 0; i < m; i++) idx[i] = i;
     for (int i = 0; i < m; i++) for (int j = i + 1; j < m; j++) if (g_pcnt[idx[j]] && (!g_pcnt[idx[i]] || g_pacc[idx[j]] / g_pcnt[idx[j]] > g_pacc[idx[i]] / g_pcnt[idx[i]])) { int t = idx[i]; idx[i] = idx[j]; idx[j] = t; }
@@ -1791,7 +1809,13 @@ static void vk_cmd_split_(void) {
         cbs[n++] = s->main;
         if (!s->cb_err) {
             VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, n, cbs, 0, NULL};
-            pthread_mutex_lock(&g_vk_queue_mu); VkResult r = vkQueueSubmit(V.q, 1, &si, VK_NULL_HANDLE); pthread_mutex_unlock(&g_vk_queue_mu);
+            uint64_t submit_start=mem_diag_ns();
+            pthread_mutex_lock(&g_vk_queue_mu);
+            uint64_t submit_lock=mem_diag_ns();
+            VkResult r=vkQueueSubmit(V.q,1,&si,VK_NULL_HANDLE);
+            uint64_t submit_end=mem_diag_ns();
+            vk_submit_timing_add(&g_replay_submit_timing[1],submit_start,submit_lock,submit_end,n);
+            pthread_mutex_unlock(&g_vk_queue_mu);
             if (r) { void vk_crumbs_report(void); vk_crumbs_report(); die("[vk] vkQueueSubmit (part): %d (device lost?)", r); }
             { static int n; if (n++ < 3) VKLOG("a long submission: part %d sent early", s->nmain_used); }
             budget_group(s,1);
@@ -2438,6 +2462,7 @@ uint64_t mtl_sub_commit(void) {
     uint64_t submit_lock=mem_diag_ns();
     VkResult r=vkQueueSubmit(V.q,1,&si,fe);
     uint64_t submit_end=mem_diag_ns();
+    vk_submit_timing_add(&g_replay_submit_timing[0],submit_start,submit_lock,submit_end,ncb);
     pthread_mutex_unlock(&g_vk_queue_mu);
     g_ns_submit+=submit_end-submit_start;
     if (submit_end-submit_start>=50000000ull)
