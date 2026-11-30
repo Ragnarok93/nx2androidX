@@ -982,10 +982,11 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         lsfg_pacer_reset(&F.pacer);
         F.count = F.warm_streak = 0;
     }
-    // Target-aware default floor; the existing explicit override remains.
+    // Standalone fixed multipliers have no base FPS floor. Preserve only
+    // the inherited target-rate policy (not exposed as a new feature).
     F.pacer.fixed_base = fixed_base;
-    F.pacer.min_base = dm_fg_base_floor(fixed_base);
-    { const char *e = getenv("DM_LSFG_MIN_FPS"); if (e && atoi(e) > 0) F.pacer.min_base = (float)atoi(e); }
+    F.pacer.min_base = target > 0 ? dm_fg_base_floor(fixed_base) : 0;
+    if (target > 0) { const char *e = getenv("DM_LSFG_MIN_FPS"); if (e && atoi(e) > 0) F.pacer.min_base = (float)atoi(e); }
     // Decoupled (the pacer's other measure of the game's own rate): a game whose speed follows its measured rate keeps its speed at any rate, so a
     // slower base does not slow it down. Every game here is held by a limiter or by its own engine, so a slower base slows it too: not decoupled.
     F.pacer.decoupled = 0;
@@ -1008,7 +1009,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     fg_decision.planned=(unsigned)plan.generations;
     fg_decision.warm_streak=F.warm_streak;
     fg_decision.refresh_ns=rns;
-    if (F.pacer.base_blocked) {
+    if (target > 0 && F.pacer.base_blocked) {
         // No optional copy/seed/submit while the explicit base is below
         // its recovery floor. Keep graph ownership, not stale history.
         F.count = F.warm_streak = F.pacer.issued = 0;
@@ -1169,8 +1170,8 @@ report:;
         reason("%s", st2 == 1 ? "generating" : capped ? why : met ? "on, the target rate is met: no frame to add" : "on, waiting for a steady frame rate");
         static int ncap; if (st2 == 2 && capped && ncap++ < 4) VLOG("frame generation: not generating, %s (game frame period %.1f ms)", why + 4, period * 1e3);
     }
-    fg_decision.reason=admission_reason?admission_reason:ng?"generated":seed_only_generation?"adaptive flow warmup":F.pacer.base_blocked?"explicit base cadence protection":capped?"refresh cap":met?"target met":
-        !plan.warm?"pacer not warm or floor cooldown":!warm||F.warm_streak<LSFG_GRAPH_HISTORY_COUNT?"history warmup":"pacer issued zero";
+    fg_decision.reason=admission_reason?admission_reason:ng?"generated":seed_only_generation?"adaptive flow warmup":(target > 0 && F.pacer.base_blocked)?"explicit base cadence protection":capped?"refresh cap":met?"target met":
+        !plan.warm?(target > 0?"pacer not warm or floor cooldown":"source cadence discontinuity or pacer warmup"):!warm||F.warm_streak<LSFG_GRAPH_HISTORY_COUNT?"history warmup":"pacer issued zero";
     was_capped = st2 == 2 && capped;
     was_met = st2 == 2 && met;
     return (int)ng;
