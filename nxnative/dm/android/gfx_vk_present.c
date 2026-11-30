@@ -1450,12 +1450,13 @@ static VkExtent2D picture_extent(int width, int height) {
     return (VkExtent2D){w, h};
 }
 
-// Identity copies preserve encoded pixels; do not apply this to generated
-// images whose format is not identified by the supplied vkimg_t.
+// Identity copies preserve encoded pixels. A null vkimg_t is exclusively
+// the LSFG-generated output at present_window's call site: out_new in
+// dm_framegen.c allocates single-sample RGBA8 UNORM transfer sources.
 static int present_exact_copy(const vkimg_t *im, VkImage src, int cw, int ch,
                               uint32_t dw, uint32_t dh, int flip_y) {
-    return im && src == im->img && im->fmt == g_sfmt && !flip_y &&
-        cw > 0 && ch > 0 && (uint32_t)cw == dw && (uint32_t)ch == dh;
+    return src && (im ? src == im->img && im->fmt == g_sfmt : g_sfmt == VK_FORMAT_R8G8B8A8_UNORM) &&
+        !flip_y && cw > 0 && ch > 0 && (uint32_t)cw == dw && (uint32_t)ch == dh;
 }
 // These local fences cover the requested picture's reconstruction/FG
 // chain and the prior output. An unrelated replay submission does not
@@ -1667,7 +1668,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         ((unsigned)!!with_meta << 6);
     const vk_pace_cost_key compose_key = {{
         (unsigned)cw, (unsigned)ch, dw, dh, g_sext.width, g_sext.height,
-        (unsigned)(im ? im->fmt : VK_FORMAT_UNDEFINED), (unsigned)g_sfmt,
+        (unsigned)(im ? im->fmt : VK_FORMAT_R8G8B8A8_UNORM), (unsigned)g_sfmt,
         (unsigned)g_pre, path, (unsigned)(overlay ? menu + 1 : 0),
         (unsigned)initialize_image
     }};
