@@ -1561,7 +1561,9 @@ void vk_end_pass(void) {
         capture_level_timeline(atomic_load_explicit(&g_pd_user_pending, memory_order_relaxed)))
         g_pd_frame_has_scene = 1;
     if (S.pass_open == 2 && P_cleared) (void)pass_commit();   // only clears: the pass still runs, for its load ops
-    if (S.pass_open == 1) { if (S.rp_pass) vkCmdEndRenderPass(vk_cmd()); else vkCmdEndRendering(vk_cmd()); if (g_input_pending) input_capture_end_pass(); bc_draw_back(); void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws); vk_pass_ts(1, S.pass_w, S.pass_h, (uint32_t)S.cfmt[0], (uint32_t)g_pass_draws | (g_pass_draws ? (uint32_t)((g_pass_bb[2] - g_pass_bb[0]) & 0xffff) << 16 : 0));  pass_dump(); if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) { setenv("DM_VK_TRACE_PASS", "-1", 1); g_x_tracepass = -1; } }
+    if (S.pass_open == 1) { if (S.rp_pass) vkCmdEndRenderPass(vk_cmd()); else vkCmdEndRendering(vk_cmd()); if (g_input_pending) input_capture_end_pass(); bc_draw_back();
+        if (g_pass_draws || P_cleared) for (int a = 0; a < 8; ++a) vk_tex_bc_alias_publish(vk_cmd(), P_att[a].im);
+        void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws); vk_pass_ts(1, S.pass_w, S.pass_h, (uint32_t)S.cfmt[0], (uint32_t)g_pass_draws | (g_pass_draws ? (uint32_t)((g_pass_bb[2] - g_pass_bb[0]) & 0xffff) << 16 : 0));  pass_dump(); if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) { setenv("DM_VK_TRACE_PASS", "-1", 1); g_x_tracepass = -1; } }
     if (S.pass_open == 1) guest_store_clear();
     if (S.pass_open == 1 && g_lin_back && g_pass_draws) lin_back();
     if (S.pass_open == 1) crumb_mark(0);
@@ -2073,6 +2075,10 @@ static void *async_pipe_thread(void *arg) {
 static int async_pipe_allowed(const pkey *k) {
     if (!g_async_pipe || k->guest_filter || k->raster_discard || (S.sh[0] && S.sh[0]->xfb) || (S.sh[2] && S.sh[2]->xfb)) return 0;
     for (int i = 0; i < S.ncol && i < 8; i++) if (S.rt_has_col[i] && (S.rt_col[i].d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) return 0;   // (the CPU reads it: lin_back)
+    for (int i = 0; i < S.ncol && i < 8; i++) if (S.rt_has_col[i]) {
+        const vkfmt_t *f = vk_fmt(S.rt_has_cview[i] && S.rt_cview[i].set_format ? S.rt_cview[i].format : S.rt_col[i].d.format);
+        if (f && f->is_int) return 0; // persistent integer tables/compressed blocks cannot skip writes
+    }
     int natt = 0; for (int i = 0; i < 9; i++) { const vkimg_t *a = P_att[i].im; if (!a) continue; natt++; if (a->rt_frames < 3) {
             if (g_prof_on) { static int n; if (n++ < 300) VKLOG("pipeline built here: attachment %d %ux%u nvn format %#x drawn in %llu presents in a row (shaders %016llx %016llx)", i, a->w, a->h, a->nvn_format, (unsigned long long)a->rt_frames, (unsigned long long)k->key[0], (unsigned long long)k->key[1]); }
             return 0; } }   // (counted in this present too)
@@ -2645,6 +2651,7 @@ static void note_storage_image(int stage, vkimg_t *im) {
 }
 static void compute_images_written(void) {
     for (unsigned i = 0; i < g_compute_image_count; i++) vk_tex_mark_written(g_compute_images[i]);
+    for (unsigned i = 0; i < g_compute_image_count; i++) vk_tex_bc_alias_publish(vk_cmd(), g_compute_images[i]);
 }
 // stage_set: integer views (uint/sint) and R32 storage format overrides.
 // Each bit is an index in the shader binding table.
@@ -3874,6 +3881,13 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
         }
     }
     g_input_collect_descriptors = g_guest_filter_check = 0;
+    if (vk_tex_bc_alias_pending()) {
+        guest_admitted = guest_temporal = 0;
+        guest_rejection = "compressed alias synchronization";
+        vk_end_pass(); vk_tex_bc_alias_flush(vk_cmd());
+        if (!begin_draw_pass()) { g_vkst.skip_rt++; return 0; }
+        cb = vk_cmd();
+    }
     if (g_order_check) {   // the order-only barrier before this draw (see g_order_keep): kept, or the pass ends here with it
         g_order_check = 0; vkshader_t *fs = k.raster_discard ? NULL : S.sh[1];
         if (g_pass_wmem || shader_wmem(S.sh[0]) || shader_wmem(fs) || shader_wmem(S.sh[2]) || order_feedback(3)) {
@@ -4882,6 +4896,7 @@ static void dispatch(const p_dispatch *d) {
     g_compute_image_count = 0;
     uint32_t dofs[96]; VkDescriptorSet set = stage_set(5, cs, dofs, d->ind ? &indirect_c0 : NULL);
     if (g_rs_replay && !set) { g_compute_failed++; return; }
+    vk_tex_bc_alias_flush(cb);
     VkPipeline p = compute_pipeline_lookup(cs);
     if (p == (void *)1) {
         g_compute_failed++;

@@ -1045,9 +1045,86 @@ static void alias_unlink(vkimg_t *im) {
     for (int i = 0; i < im->novl; i++) { vkimg_t *o = im->ovl[i]; for (int j = 0; j < o->novl; j++) if (o->ovl[j] == im) { o->ovl[j] = o->ovl[--o->novl]; break; } }
     im->novl = 0;
 }
+// GPU-written block aliases (Peanuts Native PR #167): only exact storage
+// and complete, size-compatible block grids, never scaled or decoded images.
+static int bc_alias_match(const vkimg_t *src, const vkimg_t *dst) {
+    if (!src || !dst || src == dst || !src->pool || src->pool != dst->pool ||
+        src->off != dst->off || src->size <= 0 || src->size != dst->size ||
+        src->img == dst->img || src->rs_backing || dst->rs_backing ||
+        src->bc_of || dst->bc_of || src->d != 1 || dst->d != 1 ||
+        src->samples != 1 || dst->samples != 1 ||
+        src->aspect != VK_IMAGE_ASPECT_COLOR_BIT || dst->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
+        !src->levels || src->levels > 16 || src->levels != dst->levels ||
+        !src->layers || src->layers != dst->layers ||
+        !(src->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+        !(dst->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return 0;
+    if ((src->vtype != VK_IMAGE_VIEW_TYPE_2D && src->vtype != VK_IMAGE_VIEW_TYPE_2D_ARRAY) ||
+        (dst->vtype != VK_IMAGE_VIEW_TYPE_2D && dst->vtype != VK_IMAGE_VIEW_TYPE_2D_ARRAY)) return 0;
+    const vkfmt_t *uf = vk_fmt(src->nvn_format), *cf = vk_fmt(dst->nvn_format);
+    if (!uf || !cf || !uf->is_int || uf->compressed || uf->dec || !cf->compressed || cf->dec ||
+        !cf->bw || !cf->bh || (cf->bpb != 8 && cf->bpb != 16) || uf->bpb != cf->bpb) return 0;
+    for (uint32_t l = 0; l < src->levels; ++l) {
+        uint32_t sw = src->w >> l ? src->w >> l : 1, sh = src->h >> l ? src->h >> l : 1;
+        uint32_t dw = dst->w >> l ? dst->w >> l : 1, dh = dst->h >> l ? dst->h >> l : 1;
+        if (sw != (dw + cf->bw - 1) / cf->bw || sh != (dh + cf->bh - 1) / cf->bh) return 0;
+    }
+    return 1;
+}
+static int bc_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
+    return src && dst && src->gpu_w && src->wseq > dst->wseq &&
+        src->layout == VK_IMAGE_LAYOUT_GENERAL && dst->layout == VK_IMAGE_LAYOUT_GENERAL &&
+        bc_alias_match(src, dst);
+}
+// Replay-only flag: no queued image pointers outlive the cache lock.
+static int g_bc_alias_pending;
+int vk_tex_bc_alias_pending(void) { return g_bc_alias_pending; }
+static void bc_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst) {
+    if (!bc_alias_stale(src, dst)) return;
+    VkImageCopy reg[16];
+    for (uint32_t l = 0; l < src->levels; ++l) {
+        uint32_t w = src->w >> l ? src->w >> l : 1, h = src->h >> l ? src->h >> l : 1;
+        reg[l] = (VkImageCopy){{VK_IMAGE_ASPECT_COLOR_BIT,l,0,src->layers},{0,0,0},
+                              {VK_IMAGE_ASPECT_COLOR_BIT,l,0,dst->layers},{0,0,0},{w,h,1}};
+    }
+    // The extent is in source texels, scaled to the destination block grid.
+    vk_img_barrier_all(cb);
+    vkCmdCopyImage(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, src->levels, reg);
+    vk_img_barrier_all(cb);
+    dst->gpu_w = 1; dst->wseq = src->wseq; dst->guest_clear_write = 0;
+    uint64_t fence = mtl_last_fence() + 1;
+    if (src->last_use < fence) src->last_use = fence;
+    if (dst->last_use < fence) dst->last_use = fence;
+    static unsigned n; if (n++ < 16) VKLOG("[bc-alias] synchronized %ux%u fmt %#x -> %ux%u fmt %#x, sequence %llu",
+        src->w, src->h, src->nvn_format, dst->w, dst->h, dst->nvn_format, (unsigned long long)src->wseq);
+}
+void vk_tex_bc_alias_publish(VkCommandBuffer cb, vkimg_t *src) {
+    if (!src || !src->novl) return;
+    const vkfmt_t *f = vk_fmt(src->nvn_format);
+    if (!f || !f->is_int || f->compressed) return;
+    pthread_mutex_lock(&g_img_mu);
+    for (int i = 0; i < src->novl; ++i) bc_alias_copy_locked(cb, src, src->ovl[i]);
+    pthread_mutex_unlock(&g_img_mu);
+}
+// Late consumer registration: scan only on a detected stale pair, outside rendering.
+void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
+    if (!g_bc_alias_pending) return;
+    g_bc_alias_pending = 0;
+    pthread_mutex_lock(&g_img_mu);
+    for (uint32_t i = 0; i < g_by_key.cap; ++i) {
+        vkimg_t *dst = g_by_key.vals[i]; if (!dst || !dst->novl) continue;
+        vkimg_t *src = NULL;
+        for (int j = 0; j < dst->novl; ++j) {
+            vkimg_t *p = dst->ovl[j];
+            if (bc_alias_stale(p, dst) && (!src || p->wseq > src->wseq)) src = p;
+        }
+        if (src) bc_alias_copy_locked(cb, src, dst);
+    }
+    pthread_mutex_unlock(&g_img_mu);
+}
 static void alias_check(vkimg_t *im) {   // im is about to be sampled
     for (int i = 0; i < im->novl; i++) {
-        vkimg_t *o = im->ovl[i]; if (o->wseq <= im->wseq || o->wseq <= im->rseen) continue;
+        vkimg_t *o = im->ovl[i]; if (bc_alias_stale(o, im)) g_bc_alias_pending = 1;
+        if (o->wseq <= im->wseq || o->wseq <= im->rseen) continue;
         im->rseen = o->wseq;
         static int n; if (n++ < 200) VKLOG("[alias] possible stale read: pool %#llx, %ux%u fmt %#x levels %u at %+lld..%+lld sampled (CPU uploads %d, attachment sequence %llu), overlaps %ux%u fmt %#x levels %u at %+lld..%+lld (attachment sequence %llu)",
             (unsigned long long)im->pool, im->w, im->h, im->nvn_format, im->levels,

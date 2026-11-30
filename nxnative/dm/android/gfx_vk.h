@@ -251,6 +251,9 @@ int vk_window_bottom_up(void);                                   // the game dra
 int vk_tex_trace_alias(vkimg_t *im, uint64_t shader, unsigned stage, unsigned binding,
                        uint64_t submission, int pass, uint64_t capture, vkimg_t *producer);
 void vk_tex_mark_written(vkimg_t *im);
+int vk_tex_bc_alias_pending(void);
+void vk_tex_bc_alias_flush(VkCommandBuffer cb);
+void vk_tex_bc_alias_publish(VkCommandBuffer cb, vkimg_t *src);
 VkBufferView vk_tbuf_snapshot(const tex_t *t, int *direct);
 VkImageView vk_tex_view(const tex_t *t, const view_t *v, int dim, int arrayed, int as_attachment, vkimg_t **img_out);   // a view for sampling / storage / rendering
 VkImageView vk_tex_view_as(const tex_t *t, const view_t *v, int dim, int arrayed, int as_attachment, vkimg_t **img_out, VkFormat want);   // the same, in the format want (a storage view of the shader's integer class; 0: the texture's own)
