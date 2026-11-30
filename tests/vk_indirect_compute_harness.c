@@ -149,7 +149,7 @@ int vk_sub_open(void) { return 1; }
 VkCommandBuffer vk_cmd(void) { return (VkCommandBuffer)2; }
 /* No image aliases in this buffer-only fixture. Still enforce that the
  * production dispatch visits the flush boundary outside rendering. */
-static unsigned alias_flush_calls;
+static int alias_flush_calls;
 void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
     assert(cb == vk_cmd() && !S.pass_open);
     alias_flush_calls++;
