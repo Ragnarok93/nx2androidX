@@ -25,7 +25,7 @@
 #   are built through dm/gfx/tools/own_compilers.py, which says so in one line and leaves the lock and the chain version as they are.
 # The Python running this file needs lz4, capstone and fonttools (and backports.zstd before Python 3.14); also needed: Xcode, xcodegen, .NET SDK 10, zstd, spirv-cross. A first run takes 2 (Metroid Dread) to 10 minutes (Breath of the Wild: 5 of them the shader split), longer when shader libraries must be compiled; a repeat run with unchanged inputs takes about 20 s (Metroid Dread), mostly packing the IPA. Key values are never printed.
 # The console shows one line per stage ([k/n] stage, with a bar, done/total, percent, elapsed time and ETA where the work can be counted); the tools' own output goes only to logs/ (PROGRESS / --progress). --progress json writes newline-delimited JSON events to stdout.
-import ast, collections, ctypes, getpass, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, tempfile, threading, time, types, zlib
+import ast, collections, ctypes, getpass, hashlib, json, os, re, shlex, shutil, signal, struct, subprocess, sys, tempfile, threading, time, types, zlib
 from pathlib import Path
 
 # ---- Settings ----
@@ -329,7 +329,7 @@ def run(cmd, log, env=None, cwd=None, on_line=None):
     log.parent.mkdir(parents=True, exist_ok=True)
     tail = collections.deque(maxlen=40)
     reds = []   # the red lines of the log: the reason is in one of them, and the last lines may hold only the noise behind it (a pool's children dying)
-    p = subprocess.Popen(cmd, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', bufsize=1)
+    p = subprocess.Popen(cmd, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', bufsize=1, start_new_session=os.name == 'posix')
     try:
         with open(log, 'w') as f:
             for line in p.stdout:
@@ -339,8 +339,19 @@ def run(cmd, log, env=None, cwd=None, on_line=None):
                     try: on_line(line.rstrip('\n'))
                     except Exception: pass   # progress never stops the build
         p.wait()
-    except KeyboardInterrupt:
-        p.terminate(); p.wait(); raise
+    except BaseException:
+        # A full stage log (ENOSPC), cancellation or another I/O failure must
+        # not leave the translator or its descendants writing to the workspace.
+        try:
+            if os.name == 'posix':
+                os.killpg(p.pid, signal.SIGKILL)
+            elif p.poll() is None:
+                p.kill()
+        except ProcessLookupError:
+            pass
+        finally:
+            p.wait()
+        raise
     finally:
         p.stdout.close()
     if p.returncode:
