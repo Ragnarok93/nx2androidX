@@ -762,6 +762,21 @@ static void full_barrier(VkCommandBuffer cb) {   // the game's writes to the win
     vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
 }
 
+static void fg_record_input(VkCommandBuffer cb, const vkimg_t *im, VkImage dst,
+                            int cx, int cy, int cw, int ch, int flip_y) {
+    // Both history graphs use single-sample RGBA8 UNORM input images.
+    // Keep the blit for orientation or format conversion.
+    if (im->fmt == VK_FORMAT_R8G8B8A8_UNORM && im->samples == 1 && !flip_y && cw > 0 && ch > 0) {
+        VkImageCopy c = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {cx, cy, 0},
+            {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)cw, (uint32_t)ch, 1}};
+        vkCmdCopyImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        return;
+    }
+    VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {cw, ch, 1}}};
+    if (flip_y) { b.srcOffsets[0].y = cy + ch; b.srcOffsets[1].y = cy; }
+    vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+}
+
 static VkResult begin_slot(fg_slot *slot) {
     VkResult result;
     if (!F.pool) {
@@ -1087,9 +1102,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     full_barrier(cb);
     if (F.cold_init) lsfg_chain_record_init(F.chain,cb);
     fg_timing_stamp(cb,qb);
-    VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {cw, ch, 1}}};
-    if (flip_y) { b.srcOffsets[0].y = cy + ch; b.srcOffsets[1].y = cy; }   // lower-left origin: the window image is stored bottom-up, the chain sees it upright
-    vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(record_chain, record_count), VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+    fg_record_input(cb, im, lsfg_chain_input(record_chain, record_count), cx, cy, cw, ch, flip_y);
     fg_timing_stamp(cb,qb+1);
     if (ng) lsfg_chain_shared_timed(record_chain,cb,record_count,F.timing_queries,qb+2);
     else {
@@ -1109,8 +1122,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         uint64_t index=lsfg_graph_history_index(&F.graph.history,graph_ticket);
         if (!F.graph.history.initialized) lsfg_chain_record_init(F.graph.extra,cb);
         full_barrier(cb);
-        vk.vkCmdBlitImage(cb,im->img,VK_IMAGE_LAYOUT_GENERAL,
-            lsfg_chain_input(F.graph.extra,index),VK_IMAGE_LAYOUT_GENERAL,1,&b,VK_FILTER_NEAREST);
+        fg_record_input(cb, im, lsfg_chain_input(F.graph.extra,index), cx, cy, cw, ch, flip_y);
         lsfg_chain_seed(F.graph.extra,cb,index);
     }
     full_barrier(cb);   // the outputs for the presents after this
