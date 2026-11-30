@@ -4,8 +4,7 @@ Three pieces, each exercised without a device:
 
 - the window's rate vote (gfx_vk_present.c): the frame generation's output rate while it is on, the game's own rate while it is off;
   a higher rate is asked for at once, a lower one only after the current one held.
-- the pacer (lsfg/lsfg_pacer.c, the real source): the multiplier's plan, the target rate's plan, and the floor that holds the generation
-  back when the game's own rate falls under it.
+- the pacer (lsfg/lsfg_pacer.c, the real source): the multiplier's plan, the inherited target-rate plan, and fixed-count invariance below the legacy floor.
 - the adaptive frame rate's judgement (perf_android.c): the wait for the present thread is work at 60 fps, but with the frame generation on it is
   a pace (the present thread presents more images per game frame by design).
 """
@@ -133,54 +132,33 @@ int main(void) {
     for (int i = 0; i < 240; i++) { pl = lsfg_pacer_plan(&p, 3, 2, 60, t); t += 1.0 / 30.0; }
     assert(pl.generations == 1);           // one generated frame per game frame: 30 + 30 = 60 fps on the screen
 
-    // the generation's own cost: the game runs at 60 without it and collapses to 20 with it -> the generation is held back
-    // (a second under the floor, then the back-off) and comes back when the game does
-    lsfg_pacer_reset(&p);
-    p.min_base = 30.0f;
-    t = 100.0;
-    for (int i = 0; i < 20; i++) { pl = lsfg_pacer_plan(&p, 3, 2, 0, t); t += 1.0 / 60.0; }
-    assert(pl.generations == 1);            // the generation runs while the game keeps its rate
-    for (int i = 0; i < 10; i++) { pl = lsfg_pacer_plan(&p, 3, 2, 0, t); t += 1.0 / 20.0; }
-    assert(pl.generations == 1);            // half a second under the floor: it still generates (one slow frame does not stop it)
-    for (int i = 0; i < 60; i++) { pl = lsfg_pacer_plan(&p, 3, 2, 0, t); t += 1.0 / 20.0; }
-    assert(pl.generations == 0);            // a second under: the generation is held back, the game runs at its own rate
-    assert(p.unloaded_base_rate > 50.0f);   // the reference (the game without the generation) did not follow it down
-    for (int i = 0; i < 400; i++) { pl = lsfg_pacer_plan(&p, 3, 2, 0, t); t += 1.0 / 60.0; }
-    assert(pl.generations == 1);            // the back-off is over and the game is at its own rate: the generation is back
-
-    // Sustained low base FPS without any generation cannot extend the
-    // fixed-mode cooldown indefinitely. Keep its first deadline, then probe.
-    lsfg_pacer_reset(&p);
-    p.min_base = 30.0f;
-    t = 100.0;
-    for (int i = 0; i < 20; ++i) { pl = lsfg_pacer_plan(&p, 3, 2, 0, t); t += 1.0/60.0; }
-    while (pl.generations && t < 104.0) { pl = lsfg_pacer_plan(&p, 3, 2, 0, t); t += 1.0/20.0; }
-    assert(!pl.generations && p.next_probe > t);
-    double deadline = p.next_probe;
-    while (t < deadline) {
-        pl = lsfg_pacer_plan(&p, 3, 2, 0, t);
-        assert(!pl.generations && p.next_probe == deadline);
-        t += 1.0/20.0;
+    // Fixed count must not back off, even when source FPS falls below
+    // the legacy floor, and even if the caller rejected earlier outputs.
+    for (int decoupled=0;decoupled<=1;decoupled++) {
+        for (int mult=2;mult<=4;mult++) {
+            lsfg_pacer_reset(&p);
+            p.min_base=30.f;p.decoupled=decoupled;
+            t=100.;
+            pl=lsfg_pacer_plan(&p,3,mult,0,t);
+            assert(!pl.generations);
+            for(int i=0;i<20;i++) {
+                t+=1./60.;
+                pl=lsfg_pacer_plan(&p,3,mult,0,t);
+                assert(pl.generations==(size_t)(mult-1));
+            }
+            for(int i=0;i<160;i++) {
+                if(i%13==0)p.issued=0;
+                t+=1./20.;
+                pl=lsfg_pacer_plan(&p,3,mult,0,t);
+                assert(pl.generations==(size_t)(mult-1) && !p.next_probe && !p.base_blocked);
+            }
+            for(int i=0;i<120;i++) {
+                t+=1./60.;
+                pl=lsfg_pacer_plan(&p,3,mult,0,t);
+                assert(pl.generations==(size_t)(mult-1));
+            }
+        }
     }
-    pl = lsfg_pacer_plan(&p, 3, 2, 0, t);
-    assert(pl.generations == 1 && !p.next_probe);
-    // Model a plan rejected by the caller (refresh cap or history warmup).
-    // No actual GPU generation is issued, even while the base is slow.
-    for (int i=0;i<80;++i) {
-        p.issued=0;
-        t+=1.0/20.0;
-        pl=lsfg_pacer_plan(&p,3,2,0,t);
-        assert(pl.generations==1 && !p.next_probe);
-    }
-
-    // decoupled (the game's speed follows its measured rate, so a slower base does not slow it down): the floor is what holds it back
-    lsfg_pacer_reset(&p);
-    p.decoupled = 1; p.min_base = 30.0f;
-    t = 100.0;
-    for (int i = 0; i < 20; i++) { pl = lsfg_pacer_plan(&p, 3, 2, 0, t); t += 1.0 / 60.0; }
-    assert(pl.generations == 1);            // the generation runs while the game stays above the floor
-    for (int i = 0; i < 90; i++) { pl = lsfg_pacer_plan(&p, 3, 2, 0, t); t += 1.0 / 20.0; }
-    assert(pl.generations == 0);            // under the floor for a second: the generation is held back
 
     // the mode change (the drawer's live switch): the multiplier's limit does not carry over to the target rate
     lsfg_pacer_reset(&p);
