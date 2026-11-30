@@ -48,8 +48,7 @@ int main(void) {
     }
     for(int i=0;i<300;i++)n=tick(&p,&t,2,120,1./60.);
     assert(n==1);
-    // Fixed mode never rewrites the requested multiplier. Long overload
-    // suppresses optional generation; a few jitter frames do not latch off.
+    // Fixed mode never reduces its count merely because the source is slow.
     for(int rate=30;rate<=60;rate+=10){
         if(rate==50)continue;
         for(int mult=2;mult<=4;mult++){
@@ -59,8 +58,11 @@ int main(void) {
             for(int i=0;i<3;i++)n=tick(&p,&t,mult,0,1./(rate*.8));
             for(int i=0;i<60;i++)n=tick(&p,&t,mult,0,1./rate);
             assert(n==(size_t)(mult-1));
-            for(int i=0;i<120;i++)n=tick(&p,&t,mult,0,1./(rate*2./3.));
-            assert(!n);
+            for(int i=0;i<120;i++) {
+                if (i%13==0) p.issued=0; // previous output rejected or not submitted
+                n=tick(&p,&t,mult,0,1./(rate*2./3.));
+                assert(n==(size_t)(mult-1));
+            }
             for(int i=0;i<120;i++)n=tick(&p,&t,mult,0,1./rate);
             assert(n==(size_t)(mult-1));
         }
@@ -76,7 +78,7 @@ int main(void) {
     assert(n==1 && !tick(&p,&t,2,0,1.2));
     for(int i=0;i<120;i++)n=tick(&p,&t,2,0,1./60.);
     assert(n==1);
-    puts("explicit base guard, adaptive output demand, fixed multiplier recovery, jitter and stall: PASS");
+    puts("explicit base guard, adaptive output demand, fixed multiplier invariance, jitter and stall: PASS");
 }
 '''
         with tempfile.TemporaryDirectory() as d:
