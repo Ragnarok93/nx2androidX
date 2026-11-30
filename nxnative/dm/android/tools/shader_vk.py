@@ -8,7 +8,7 @@
 #   control section, code area), translated beside the package's; a file whose content does not hash to its name, or whose key the package has, is left out
 # Bundle (read by the Vulkan backend, dm/android/gfx_vk_shader.c): dmsv.py has the format and writes it. Each shader's SPIR-V and its binary reflection (refl_bin, below);
 #   version 2, the SPIR-V of each module zstd-compressed (--zstd, default dmsv.LEVEL; 0 or a Python without zstd: version 1, uncompressed).
-import argparse, collections, concurrent.futures as cf, gc, hashlib, json, mmap, os, re, signal, struct, subprocess, sys, tempfile
+import argparse, collections, concurrent.futures as cf, contextlib, errno, hashlib, json, mmap, os, re, shutil, signal, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -396,33 +396,33 @@ def main(w):
     cap = {k: v for k, v in captured(a.capture).items() if k not in loc}
     if cap: print(f'{len(cap)} shaders captured at run time: {" ".join(f"{k} ({st})" for k, (st, _) in sorted(cap.items()))}', flush=True)
     keys = sorted(k for k in (a.keys.split(',') if a.keys else [*loc, *cap]) if k in loc or k in cap)
-    packs = {}
-    source = mapped = offsets = rec = None
-    jobs, c1s, stages = {}, {}, {}
-    for k in keys:
-        if k in cap: stages[k], rec = cap[k]
-        else:
-            name, idx = loc[k]
-            if name not in packs:
-                source = open(Path(a.pkg) / name, 'rb')
-                mapped = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
-                packs[name] = (source, mapped, records(mapped))
-            source, mapped, offsets = packs[name]
-            stages[k], rec = name[:2], record_at(mapped, offsets, idx)
-        jobs[k], c1s[k] = job_for(k, stages[k], rec, w)
-    for source, mapped, _ in packs.values():
-        mapped.close()
-        source.close()
-    packs.clear()
-    source = mapped = offsets = rec = None
-    # A geometry shader's input primitive is the draw's (Maxwell's shader header doesn't say it; Ryujinx asks the GPU state): one translation for each kind, as the Mac
-    # chain's _g0.._g4 (dmsh_build.py), triangles under the shader's own key and the others under gs_variant_key, chosen by the pipeline's topology (gfx_vk_shader.c
-    # vk_shader_gs_topo). Xenoblade Chronicles 3's particle updates draw points into theirs: read as triangles, each took three particles as one and their records came out wrong
+    # Inventory is small; guest code, translation products and reflection are
+    # materialized only for the current wave. Keep geometry siblings together
+    # because their translator jobs share the same input code file.
+    root = w
+    base_keys = keys
+    stages = {k: cap[k][0] if k in cap else loc[k][0][:2] for k in base_keys}
     gs_var = {}
-    for k in [k for k in keys if stages[k] == 'gs']:
-        for t in (0, 1, 2, 4):
-            vk_ = f'{k}_t{t}'; jobs[vk_] = {**jobs[k], 'key': vk_, 'gs_input': t}; c1s[vk_] = c1s[k]; stages[vk_] = 'gs'; gs_var[vk_] = gs_variant_key(int(k, 16), t)
-    keys = keys + sorted(gs_var)
+    groups = {}
+    for k in base_keys:
+        groups[k] = [k]
+        if stages[k] == 'gs':
+            for t in (0, 1, 2, 4):
+                vk_ = f'{k}_t{t}'
+                groups[k].append(vk_)
+                stages[vk_] = 'gs'
+                gs_var[vk_] = gs_variant_key(int(k, 16), t)
+    keys = base_keys + sorted(gs_var)
+    jobs, c1s = {}, {}
+    reserve = 256 << 20 if a.batch_size else 0
+
+    def check_space(directory):
+        if reserve and shutil.disk_usage(directory).free < reserve:
+            raise OSError(errno.ENOSPC, 'shader translation storage reserve reached', directory)
+
+    def fatal_io(exc):
+        return isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT, errno.EIO)
+
     if not keys: raise ValueError('no shaders selected for export')
     if a.report and os.path.abspath(a.report) == os.path.abspath(a.out): raise ValueError('shader report must not overwrite the bundle')
     batch_errors, failures, errs = {}, {}, collections.Counter()
@@ -432,10 +432,17 @@ def main(w):
             jp.write_text(json.dumps([jobs[k] for k in ch]), encoding='utf-8')
             result = subprocess.run([a.dotnet, XLATE_DLL, str(jp), w], capture_output=True, text=True, errors='replace')
         except OSError as e:
+            if fatal_io(e): raise
             if a.batch_size: raise RuntimeError(f"could not run shader translator: {e}") from e
             return [(ch, None, str(e))]
         finally:
             jp.unlink(missing_ok=True)
+        # The translator can report a filesystem error as an individual shader
+        # failure. Do not accept such a batch as a deterministic unsupported shader.
+        stderr = result.stderr.lower()
+        if any(message in stderr for message in ('no space left on device', 'disk quota exceeded', 'not enough space on the disk')):
+            raise OSError(errno.ENOSPC, 'shader translator exhausted storage', w)
+        check_space(w)
         # A killed process can leave incomplete or stale products. Retry this
         # slice using fresh processes with less work before accepting its output.
         if a.batch_size and (result.returncode in (-signal.SIGKILL, 128 + signal.SIGKILL) or
@@ -454,12 +461,13 @@ def main(w):
         except RuntimeError as e:
             if a.batch_size: raise
             return [(ch, result, str(e))]
-    def translate(selected):
+    def translate(selected, prior=0, total=None):
         if a.batch_size:
             chunks = [selected[i:i + a.batch_size] for i in range(0, len(selected), a.batch_size)]
         else:
             chunks = [selected[i::a.jobs] for i in range(min(a.jobs, len(selected)))]
-        done = 0
+        done = prior
+        total = len(selected) if total is None else total
         workers = min(a.jobs, len(chunks))
         with cf.ThreadPoolExecutor(workers) as ex:
             for i in range(0, len(chunks), workers):
@@ -472,32 +480,10 @@ def main(w):
                             batch_errors.update(dict.fromkeys(ch, error))
                         done += len(ch)
                     if a.batch_size:
-                        print(f'Vulkan translation: {done:,}/{len(selected):,} shaders processed', flush=True)
-    print(f'translating {len(keys)} shaders with up to {min(a.jobs, len(keys))} worker(s) ...', flush=True)
-    translate(keys)
-    # second pass (as the Mac chain's dmsh_build.py finish): vertex shaders with inputs used only as integers, translated again with those inputs reported as uint (int_inputs)
-    again = []
-    for k in keys:
-        if stages[k] != 'vs' or k in failures: continue
-        try:
-            product = shader_products.output(w, k, STAGES[stages[k]])
-            if product is None: continue
-            extra = {l: t for l, t in int_inputs(product[0]).items() if l not in jobs[k]['attr']}
-            if extra:
-                jobs[k]['attr'].update(extra)
-                # A failed retry must not retain the first pass's incompatible input interface.
-                for suffix in ('.spv', '.res.json'): os.unlink(os.path.join(w, k + suffix))
-                again.append(k)
-        except Exception as e: failures[k] = str(e)
-    if again:
-        print(f'translating {len(again)} vertex shaders again with their integer inputs ...', flush=True)
-        translate(again)
-    entries, fails, failed = [], collections.Counter(), []
+                        print(f'Vulkan translation: {done:,}/{total:,} shaders processed', flush=True)
+    fails, failed = collections.Counter(), []
     expected = [[f'{gs_var[k] if k in gs_var else int(k, 16):016x}', STAGES[stages[k]]] for k in keys]
     if len({k for k, _ in expected}) != len(expected): raise ValueError('shader keys collide with geometry variants')
-    # Each worker reads one module at a time and returns only its small reflection.
-    # Forkpool does not depend on Android's absent /dev/shm. Do not send SPIR-V
-    # bytes over the pipe or keep another aggregate copy of the bundle in RAM.
     def finalize(k):
         key16 = gs_var[k] if k in gs_var else int(k, 16)
         try:
@@ -505,7 +491,6 @@ def main(w):
             product = shader_products.output(w, k, STAGES[stages[k]])
             if product is None: raise ValueError(batch_errors.get(k) or 'no output')
             spv, res = product
-            original_spv = spv
             spv = spv_precise.lower(spv_half.lower(spv_texture_offsets.lower(spv)))
             if k in patches:
                 import spv_post
@@ -514,46 +499,102 @@ def main(w):
                 spv = spv_post.text_patch(spv, patches[k], '', w, k)
             binds, local, io = spirv_bindings(spv)
             shader_products.validate_bindings(binds, res)
-            spv_path = Path(w) / f'{k}.spv'
             if k in handle_remaps:
                 spv = remap_handles(spv, *handle_remaps[k])
-            if spv != original_spv:
-                spv_path = Path(w) / f'{k}.bundle.spv'
-                partial = spv_path.with_suffix('.partial')
-                partial.write_bytes(spv)
-                os.replace(partial, spv_path)
             st = stages[k]
             cl = [classify(st, binding, res) for binding in binds]
             hdr3 = (local or jobs[k].get('local') or [1, 1, 1]) if st == 'cs' else io[1] if st == 'vs' else io[3] if st == 'ps' else [0, 0, 0]
             refl = refl_bin(cl, c1s[k], hdr3) + encode_resolution_meta(st, cl, res)
-            return key16, STAGES[st], str(spv_path), refl, dict(collections.Counter(e['kind'] for e in cl)), None
+            return key16, STAGES[st], spv, refl, dict(collections.Counter(e['kind'] for e in cl)), None
         except Exception as e:
+            if fatal_io(e): raise
             return key16, None, None, None, None, str(e)
-    workers = min(a.jobs, len(keys))
-    if workers > 1 and hasattr(os, 'fork'):
-        from forkpool import fork_map
-        results = fork_map(finalize, keys, workers)
-    else:
-        results = map(finalize, keys)
-    for key16, stage, spv_path, refl, kinds, err in results:
-        if err is not None:
-            failed.append([f'{key16:016x}', err])
-            fails[err] += 1
-            print(f'[RED] {failed[-1][0]}: {err}', flush=True)
-            continue
-        kinds_all.update(kinds)
-        entries.append((key16, stage, Path(spv_path), refl))
-    del results, finalize
-    # Translator state and package mappings are dead now. SPIR-V stays file-backed until
-    # dmsv writes the bundle, avoiding a second copy of the complete shader set in RAM.
-    product = spv = res = binds = local = io = cl = hdr3 = st = None
-    del jobs, c1s, stages, gs_var, loc, cap, handle_remaps, batch_errors, failures, again, keys
-    gc.collect()
-    if a.zstd: print(f'compressing {len(entries)} shaders (zstd level {a.zstd}, {a.jobs} worker(s), disk-backed output) ...', flush=True)
-    ver, raw, stored = dmsv.write(a.out, entries, level=a.zstd, jobs=a.jobs)
+    def entries():
+        nonlocal w
+        # A wave contains at most one process-sized batch per worker (plus
+        # indivisible geometry siblings). All its files have one owner.
+        limit = max(5, (a.batch_size or 512) * a.jobs)
+        done = 0
+        packs = {}
+        try:
+            start = 0
+            while start < len(base_keys):
+                check_space(root)
+                end, selected = start, []
+                while end < len(base_keys):
+                    group = groups[base_keys[end]]
+                    if selected and len(selected) + len(group) > limit: break
+                    selected.extend(group)
+                    end += 1
+                with tempfile.TemporaryDirectory(prefix='batch_', dir=root) as w:
+                    jobs.clear(); c1s.clear(); failures.clear(); batch_errors.clear()
+                    for k in base_keys[start:end]:
+                        if k in cap:
+                            _, rec = cap[k]
+                        else:
+                            name, idx = loc[k]
+                            if name not in packs:
+                                source = open(Path(a.pkg) / name, 'rb')
+                                try:
+                                    mapped = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
+                                except BaseException:
+                                    source.close(); raise
+                                packs[name] = (source, mapped, [])
+                                packs[name] = (source, mapped, records(mapped))
+                            source, mapped, offsets = packs[name]
+                            rec = record_at(mapped, offsets, idx)
+                        jobs[k], c1s[k] = job_for(k, stages[k], rec, w)
+                        for variant in groups[k][1:]:
+                            jobs[variant] = {**jobs[k], 'key': variant, 'gs_input': int(variant.rsplit('t', 1)[1])}
+                            c1s[variant] = c1s[k]
+                    check_space(w)
+                    translate(selected, done, len(keys))
+                    # Retry integer vertex attributes before any output is consumed.
+                    again = []
+                    for k in selected:
+                        if stages[k] != 'vs': continue
+                        try:
+                            product = shader_products.output(w, k, STAGES[stages[k]])
+                            if product is None: continue
+                            extra = {l: t for l, t in int_inputs(product[0]).items() if l not in jobs[k]['attr']}
+                            if extra:
+                                jobs[k]['attr'].update(extra)
+                                for suffix in ('.spv', '.res.json'):
+                                    (Path(w) / (k + suffix)).unlink()
+                                again.append(k)
+                        except Exception as e:
+                            if fatal_io(e): raise
+                            failures[k] = str(e)
+                    if again:
+                        print(f'translating {len(again)} vertex shaders again with their integer inputs ...', flush=True)
+                        translate(again)
+                    for k in selected:
+                        key16, stage, spv, refl, kinds, err = finalize(k)
+                        if err is not None:
+                            failed.append([f'{key16:016x}', err])
+                            fails[err] += 1
+                            print(f'[RED] {failed[-1][0]}: {err}', flush=True)
+                        else:
+                            kinds_all.update(kinds)
+                            yield key16, stage, spv, refl
+                        # The writer consumed this shader synchronously. No
+                        # modified SPIR-V copy and no completed wave on disk.
+                        for suffix in ('.spv', '.res.json'):
+                            (Path(w) / (k + suffix)).unlink(missing_ok=True)
+                    done += len(selected)
+                    print(f'Vulkan translation: {done:,}/{len(keys):,} shaders finalized; {shutil.disk_usage(w).free / 2**30:.2f} GiB free', flush=True)
+                start = end
+        finally:
+            for source, mapped, _ in packs.values():
+                mapped.close()
+                source.close()
+
+    print(f'translating {len(keys)} shaders with up to {a.jobs} worker(s), streaming bundle output ...', flush=True)
+    with contextlib.closing(entries()) as stream:
+        ver, raw, stored = dmsv.write_stream(a.out, stream, len(expected), level=a.zstd, reserve=reserve)
     if a.report:
         with open(a.report, 'w', encoding='utf-8') as f: json.dump(dict(schema=1, expected=expected, failed=failed), f)
-    print(f'{len(entries)} of {len(expected)} shaders → {a.out} ({os.path.getsize(a.out) / 2**20:.1f} MB, version {ver}: SPIR-V {raw / 2**20:.1f} MB'
+    print(f'{len(expected) - len(failed)} of {len(expected)} shaders → {a.out} ({os.path.getsize(a.out) / 2**20:.1f} MB, version {ver}: SPIR-V {raw / 2**20:.1f} MB'
           f'{f", {stored / 2**20:.1f} MB compressed" if ver > 1 else ""}); failed: {dict(fails)}; binding kinds: {dict(kinds_all)}')
     for e, n in errs.most_common(8): print(f'  translator: {n:5d}  {e}')
 
