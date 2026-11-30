@@ -2273,24 +2273,21 @@ VkBufferView vk_tbuf_snapshot(const tex_t *t, int *direct) {
     vk_defer_free_bview(view);
     return view;
 }
-typedef struct { uint64_t mem, pool; uint32_t fmt, n; } tbkey;   // pool: the chunk's serial (vkpool_t.serial)
+#include "gfx_vk_tbuf_index.h"
 static nvn_hmap g_tbuf_cache = {.klen = sizeof(tbkey)}; static pthread_mutex_t g_tbuf_mu = PTHREAD_MUTEX_INITIALIZER;
-// A pool chunk goes (gfx_vk_core.c mtl_pool_del): the views over its buffer leave the cache and are destroyed once the GPU is past the submission open or next (vk_defer_free_bview,
-// listed before the buffer itself). Keyed by the serial they were never handed out again (a pool made at the same address has another serial), but never destroyed either: one
-// VkBufferView and one entry per buffer texture bound from every pool ever made stayed for the life of the process (a game that makes and drops pools as it streams kept growing)
+static nvn_hmap g_tbuf_index = {.klen = sizeof(uint64_t)};
+// Pool retirement removes only views belonging to its unique serial.
+// Preserve bounded batches and defer Vulkan destruction outside the mutex,
+// before the owning buffer's existing retirement.
 void vk_tbuf_drop_pool(uint64_t serial) {
-    for (int n = 64; n == 64;) {   // 64 keys a pass (nvn_hm_del rehashes), the views destroyed outside the lock
-        tbkey ks[64]; VkBufferView vs[64]; n = 0;
+    unsigned n;
+    do {
+        void *vs[64];
         pthread_mutex_lock(&g_tbuf_mu);
-        for (uint32_t i = 0; i < g_tbuf_cache.cap && n < 64; i++) {
-            if (!g_tbuf_cache.vals[i]) continue;
-            memcpy(&ks[n], g_tbuf_cache.keys + (size_t)i * g_tbuf_cache.klen, sizeof ks[n]);
-            if (ks[n].pool == serial) n++;
-        }
-        int nv = 0; for (int j = 0; j < n; j++) { VkBufferView v = nvn_hm_del(&g_tbuf_cache, &ks[j]); if (v) vs[nv++] = v; }
+        n=vk_tbuf_index_take(&g_tbuf_cache,&g_tbuf_index,serial,vs,64);
         pthread_mutex_unlock(&g_tbuf_mu);
-        for (int j = 0; j < nv; j++) vk_defer_free_bview(vs[j]);
-    }
+        for (unsigned j=0;j<n;j++) vk_defer_free_bview(vs[j]);
+    } while (n==64);
 }
 VkBufferView vk_tbuf_view(const tex_t *t, int storage) {
     // keyed by the pool too: a pool finalized and another made at the same address has a new VkBuffer, and the old one's memory is freed once the GPU is past it. Keyed by address
@@ -2308,7 +2305,7 @@ VkBufferView vk_tbuf_view(const tex_t *t, int storage) {
             VkDeviceSize align = texel_alignment(f);
             if (off % align == 0) {
                 VkBufferViewCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, NULL, 0, b, f->vk, off, n};
-                if (vkCreateBufferView(V.dev, &ci, NULL, &v) == VK_SUCCESS) nvn_hm_put(&g_tbuf_cache, &k, v);
+                if (vkCreateBufferView(V.dev, &ci, NULL, &v) == VK_SUCCESS) vk_tbuf_index_put(&g_tbuf_cache,&g_tbuf_index,&k,v);
                 else v = VK_NULL_HANDLE;
             } else {
                 VKRED_ONCE(16, "%s texel buffer at unsupported offset %llu (requires %llu alignment, format %#x)",
