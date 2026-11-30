@@ -454,7 +454,7 @@ const void *vk_sg_pin(VkShaderStageFlagBits stage, const uint32_t *local) {
 // DARK SOULS: REMASTERED made more than 4,096 pools within 3 s of boot (FromSoftware's engine gives many resources a small pool of its own: 0x1000, 0x12000 bytes), which stopped it
 // with "too many memory pools"; the index (g_pool_ord) is 16-bit, so up to 65,535
 #define MAXPOOL 32768
-static vkpool_t g_pool[MAXPOOL]; static int g_npool;
+static vkpool_t g_pool[MAXPOOL]; static int g_npool; static unsigned g_nshadow_pool; // protected by g_pool_mu
 static pthread_rwlock_t g_pool_mu = PTHREAD_RWLOCK_INITIALIZER;
 static uint32_t g_pool_gen;   // bumped under the write lock when a pool is added or removed: vk_pool_of's per-thread cache holds while it is unchanged
 // g_pool's indices by lo, remade under the write lock whenever a pool is added or removed: vk_pool_of searches it. A linear scan of g_pool behind the per-thread
@@ -1299,6 +1299,7 @@ static void pool_add_one(const void *mem, uint64_t size, uint64_t base, uint64_t
     if (g_npool == MAXPOOL) { pthread_rwlock_unlock(&g_pool_mu); die("[vk] too many memory pools"); }
     { static uint64_t ser; p->serial = ++ser; }
     g_pool[g_npool] = q; pool_ord_insert(g_npool++); __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);
+    g_nshadow_pool += q.shadow != NULL;
     int np = g_npool;
     pthread_rwlock_unlock(&g_pool_mu);
     if (inner) pthread_mutex_unlock(&g_nest_mu);
@@ -1388,6 +1389,7 @@ void mtl_pool_del(const void *mem) {
         int i = 0; while (i < g_npool && g_pool[i].base != (uint64_t)(uintptr_t)mem) i++;
         if (i == g_npool) { pthread_rwlock_unlock(&g_pool_mu); pthread_mutex_unlock(&g_nest_mu); pthread_mutex_unlock(&g_lazy_mu); return; }
         vkpool_t p = g_pool[i]; g_pool[i] = g_pool[--g_npool]; pool_ord_remove(i); __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);
+        g_nshadow_pool -= p.shadow != NULL;
         vkpool_t span = p;
         int nested, inlazy;
         int restore = pool_restore_plan_locked(&span,&nested,&inlazy);
@@ -2051,7 +2053,7 @@ static void begin_segment(int continuing) {
     budget_main_begin(s);
     // copied pools: what the game wrote before submitting goes into the GPU copy before any part of the submission can reach the GPU (DM_VK_CB_DRAWS sends
     // parts early; synced at the commit, those parts read the copy as the last submission left it), and only once no earlier submission still reads it
-    pthread_rwlock_rdlock(&g_pool_mu); int shadow = 0; for (int i = 0; i < g_npool; i++) shadow |= g_pool[i].shadow != NULL; pthread_rwlock_unlock(&g_pool_mu);
+    pthread_rwlock_rdlock(&g_pool_mu); int shadow = g_nshadow_pool != 0; pthread_rwlock_unlock(&g_pool_mu);
     g_shadow_pools = shadow;
     if (shadow) {
         int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0;
