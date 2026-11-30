@@ -51,7 +51,7 @@ vkdev_t V;
 pthread_mutex_t g_vk_queue_mu = PTHREAD_MUTEX_INITIALIZER;   // VkQueue access is externally synchronized: submissions and presents
 // Existing queue mutex protects both producers and the 600-present snapshot.
 static vk_submit_timing g_replay_submit_timing[2]; // final, early split
-static void replay_submit_report(void) {
+void vk_replay_submit_report(uint64_t source) {
     vk_submit_timing window[2];
     pthread_mutex_lock(&g_vk_queue_mu);
     for (unsigned i=0;i<2;i++) window[i]=vk_submit_timing_take(&g_replay_submit_timing[i]);
@@ -59,8 +59,8 @@ static void replay_submit_report(void) {
     for (unsigned i=0;i<2;i++) {
         vk_submit_timing *p=&window[i];
         if (!p->calls) continue;
-        VKLOG("[perf] REPLAY_SUBMIT_WINDOW kind=%s calls=%llu cbs=%llu lock_ns=%llu driver_ns=%llu max_lock_ns=%llu max_driver_ns=%llu",
-            i?"early":"final",(unsigned long long)p->calls,(unsigned long long)p->cbs,
+        VKLOG("[perf] REPLAY_SUBMIT_WINDOW source=%llu kind=%s calls=%llu cbs=%llu lock_ns=%llu driver_ns=%llu max_lock_ns=%llu max_driver_ns=%llu",
+            (unsigned long long)source,i?"early":"final",(unsigned long long)p->calls,(unsigned long long)p->cbs,
             (unsigned long long)p->lock_ns,(unsigned long long)p->driver_ns,
             (unsigned long long)p->max_lock_ns,(unsigned long long)p->max_driver_ns);
     }
@@ -1693,7 +1693,6 @@ void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws) {
     if (end) { g_pmeta[g_cur][*n] = (pass_meta){w, h, fmt, draws, (uint32_t)(g_fpass < FPASSQ - 1 ? g_fpass : FPASSQ - 1)}; (*n)++; g_fpass++; }
 }
 void vk_pass_report(void) {   // the most expensive passes since the last report, then the counters start again
-    replay_submit_report(); // CPU submit breakdown is independent of expensive GPU pass profiling.
     if (!pass_times_on()) return;
     static int idx[FPASSQ]; int m = g_pmax; for (int i = 0; i < m; i++) idx[i] = i;
     for (int i = 0; i < m; i++) for (int j = i + 1; j < m; j++) if (g_pcnt[idx[j]] && (!g_pcnt[idx[i]] || g_pacc[idx[j]] / g_pcnt[idx[j]] > g_pacc[idx[i]] / g_pcnt[idx[i]])) { int t = idx[i]; idx[i] = idx[j]; idx[j] = t; }
