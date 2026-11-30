@@ -724,6 +724,16 @@ void vk_shader_c1(vkshader_t *s, VkBuffer *buf, VkDeviceSize *off, VkDeviceSize 
 // pipeline layouts by the set layouts of their stages (an empty layout fills the sets of absent stages)
 VkPipelineLayout vk_pipeline_layout(VkDescriptorSetLayout sets[5], int nsets) {
     static VkDescriptorSetLayout empty; static nvn_hmap cache = {.klen = 5 * sizeof(VkDescriptorSetLayout)}; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    // Layouts in the global cache are immutable and retained for the runtime's
+    // lifetime. Single-set lookups (notably compute) can reuse a local result
+    // without contending with background pipeline compilation.
+    static __thread struct { VkDescriptorSetLayout key; VkPipelineLayout layout; } memo[64];
+    unsigned slot = 0;
+    int single = nsets == 1 && sets[0] != VK_NULL_HANDLE;
+    if (single) {
+        slot = (unsigned)(((uint64_t)(uintptr_t)sets[0] * 0x9e3779b97f4a7c15ull) >> 58);
+        if (memo[slot].key == sets[0] && memo[slot].layout) return memo[slot].layout;
+    }
     pthread_mutex_lock(&mu);
     if (!empty) { VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; VKCHK(vkCreateDescriptorSetLayout(V.dev, &li, NULL, &empty)); }
     VkDescriptorSetLayout k[5]; for (int i = 0; i < 5; i++) { k[i] = i < nsets && sets[i] ? sets[i] : (i < nsets ? empty : VK_NULL_HANDLE); if (i < nsets) sets[i] = k[i]; }   // absent stages get the empty layout (the caller allocates their sets from it)
@@ -733,5 +743,6 @@ VkPipelineLayout vk_pipeline_layout(VkDescriptorSetLayout sets[5], int nsets) {
         VKCHK(vkCreatePipelineLayout(V.dev, &ci, NULL, &pl)); nvn_hm_put(&cache, k, pl);
     }
     pthread_mutex_unlock(&mu);
+    if (single && pl) { memo[slot].key = sets[0]; memo[slot].layout = pl; }
     return pl;
 }
