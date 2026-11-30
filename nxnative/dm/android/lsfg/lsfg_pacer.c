@@ -12,9 +12,8 @@
 // measured rate) is judged by the floor alone; a game held by a limiter (every game here) also needs the reference (unloaded_base_rate, the rate without the
 // generation) to say that the generation is the cause.
 //
-// The multiplier mode has no probing, so the judgement sits in the plan itself, and it waits a second before it holds the generation back (then it backs off):
-// the game's rate sits right on the floor when a limiter holds it there, and stopping on the first frame under it made the generation flap on and off. The
-// reference is frozen while the rate is under the floor, or it would follow the game down and release the guard exactly when it is needed.
+// Fixed multipliers never back off to protect the base rate. The target-rate
+// policy below is inherited and is not part of fixed generation.
 #include "lsfg.h"
 #include <math.h>
 #include <string.h>
@@ -161,6 +160,18 @@ lsfg_plan lsfg_pacer_plan(lsfg_pacer *p, size_t capacity, int multiplier, int ta
         p->mode_target = target_rate;
         p->limit = 0; p->output_credit = 0; p->deficit_since = 0; p->probe_failures = 0; p->next_probe = 0; p->below_since = 0;
     }
+    if (!target_rate) {
+        // Fixed generation is an explicit count, not a base-rate controller.
+        // Discard stale adaptive/floor state even after a rejected output.
+        p->base_blocked = 0;
+        p->base_deficit_since = p->base_healthy_since = p->below_since = 0;
+        p->next_probe = p->probe_until = p->deficit_since = 0;
+        p->probe_failures = 0;
+        p->limit = ceiling;
+        p->output_credit = 0;
+        p->issued = ceiling;
+        return (lsfg_plan){ceiling, 1};
+    }
     // An explicit game target is a throughput contract, not the FG output
     // target. Low base rate is not demand for more optional work. Suppress
     // optional work after sustained deficit, or immediately if nothing was
@@ -190,43 +201,6 @@ lsfg_plan lsfg_pacer_plan(lsfg_pacer *p, size_t capacity, int multiplier, int ta
                 p->base_healthy_since = 0;
             }
         }
-    }
-    if (!target_rate) {
-        // The multiplier mode has no probing, so the generation's own cost is judged here: the game must keep the floor (DM_LSFG_MIN_FPS) — its own
-        // rate may not fall under it because of the generation. A decoupled game has the floor alone (its speed follows the rate, so the floor is all
-        // that says it); a game held by a limiter also needs the reference to say the generation is the cause (the rate without the generation).
-        // A second under it holds the generation back (the game keeps its frames) and the back-off keeps it from trying again for a while. The second
-        // of patience is the point: the game's rate sits right on the floor when a limiter holds it there, and stopping on the first frame under it
-        // made the generation flap on and off.
-        float base = 1.0f / p->smoothed_interval;
-        int slowed = p->decoupled ? base < p->min_base
-                                  : (p->min_base > 0 && base < p->min_base && p->unloaded_base_rate > p->min_base);
-        // A suppressed interval cannot prove generation is slowing the
-        // game. Previously the fixed-mode deficit timer kept extending its
-        // own cooldown, even with no generations submitted. Keep a bounded
-        // backoff, then allow a fresh probe under the same floor protection.
-        if (p->next_probe && now < p->next_probe) {
-            p->below_since = 0;
-            p->output_credit = 0;
-            return none;
-        }
-        if (p->next_probe) {
-            p->next_probe = 0;
-            p->below_since = 0;
-        }
-        if (slowed && previous_generations) {
-            if (!p->below_since) p->below_since = now;
-            else if (now - p->below_since >= DEFICIT_DURATION) {
-                p->probe_failures = p->probe_failures + 1 < MAX_PROBE_FAILURES ? p->probe_failures + 1 : MAX_PROBE_FAILURES;
-                p->next_probe = now + probe_backoff(p->probe_failures);
-                p->below_since = 0;
-                p->output_credit = 0;
-                return none;
-            }
-        } else p->below_since = 0;
-        p->limit = zmin((size_t)(multiplier - 1), ceiling);   // Settings::FrameGenGenerations
-        p->output_credit = 0; p->issued = p->limit;
-        return (lsfg_plan){p->limit, p->limit > 0};
     }
     update_limit(p, now, 1.0f / p->smoothed_interval, target, ceiling);
     size_t allowed = zmin(p->limit, ceiling);
