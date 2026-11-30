@@ -60,6 +60,11 @@ tex_dyn_slots	on
 # dynamic driver c2 arrays, including texel-buffer descriptors.
 android_dynamic_slots	on
 
+# Temporary regression-isolation candidate: restore pre-backport Vulkan FP
+# lowering. Requires a fresh shader bundle; NaN and binary16 edge cases must
+# be checked before accepting this candidate into the integration branch.
+android_legacy_fp_lowering	on
+
 # ---- Shader split ----
 # The two shader libraries of the IoStore container FFRS-Switch.utoc / .ucas (no shader code archive in the pak): the engine's global shaders and the game's material shaders. Their tables and
 # shader groups are Oodle-compressed, which the game's own decoder undoes in the Mac host's tool mode (uepak.py Toc / io_archive / OodleHost, no boot). Unreal combines vertex and pixel
