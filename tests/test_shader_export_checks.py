@@ -5,6 +5,8 @@ import gc
 import mmap
 import concurrent.futures as cf
 import contextlib
+import errno
+import shutil
 import hashlib
 import importlib
 import io
@@ -69,12 +71,17 @@ class ExportChecks(unittest.TestCase):
         self.root = Path(self.tmp.name); self.out = self.root / 'out.dmsv'; self.out.write_bytes(b'previous bundle')
         self.report = self.root / 'report.json'; self.stage = 'cs'; self.calls = 0
         self.behavior = 'ok'; self.reflect = True; self.second_shader = False; self.bad_resource = None
-        self.jobs = 1; self.batch_size = 0; self.batch_lengths = []; self.bad_key = None; self.log = io.StringIO(); self.bindings = []
+        self.jobs = 1; self.batch_size = 0; self.batch_lengths = []; self.bad_key = None; self.log = io.StringIO(); self.bindings = []; self.shader_count = None; self.wave_dirs = []; self.live_products = []
         (self.root / 'pkg').mkdir()
 
     def translate(self, argv, **kwargs):
         self.calls += 1; jobs = json.loads(Path(argv[2]).read_text()); dest = Path(argv[3])
         self.batch_lengths.append(len(jobs))
+        if dest not in self.wave_dirs:
+            self.assertTrue(all(not previous.exists() for previous in self.wave_dirs))
+            self.wave_dirs.append(dest)
+        if self.behavior == 'disk-full':
+            return subprocess.CompletedProcess(argv, 1, 'translated: 0 ok, 1 failed\n', 'No space left on device')
         if self.behavior == 'always-killed' or (self.behavior == 'pressure' and len(jobs) > 1):
             key = jobs[0]['key']
             (dest / f'{key}.spv').write_bytes(b'interrupted write')
@@ -91,6 +98,7 @@ class ExportChecks(unittest.TestCase):
             (dest / f'{key}.spv').write_bytes(b'bad module' if broken and self.behavior == 'bad-module' else module(self.stage))
             if broken and self.behavior == 'failed-after-spv': bad += 1; continue
             if self.reflect or not broken: (dest / f'{key}.res.json').write_text(json.dumps(self.bad_resource if broken and self.bad_resource is not None else reflection(key, self.stage)))
+        self.live_products.append(len(list(dest.glob('*.spv'))))
         summary = f'translated: {len(jobs)-bad} ok, {bad} failed\n'
         if affected and self.behavior in ('process-failed', 'crash-after-output'):
             return subprocess.CompletedProcess(argv, 17, '', 'injected translator failure')
@@ -98,13 +106,15 @@ class ExportChecks(unittest.TestCase):
 
     def run_export(self):
         table = self.root / 'shader_map.tsv'
-        table.write_text(f'{self.stage}_test.bin\t0\t0\t0000000000000001\t0\n' +
-                         (f'{self.stage}_test.bin\t0\t0\t0000000000000002\t0\n' if self.second_shader else ''))
+        count = self.shader_count or (2 if self.second_shader else 1)
+        table.write_text(''.join(f'{self.stage}_test.bin\t0\t0\t{k:016x}\t0\n' for k in range(1, count + 1)))
         (self.root / 'pkg' / f'{self.stage}_test.bin').write_bytes(b'fixture')
         game = SimpleNamespace(table=lambda name: self.root / name)
         try: products = importlib.import_module('shader_products')
         except ModuleNotFoundError: products = None
+        self.wave_dirs.clear(); self.live_products.clear()
         env = dict(collections=collections, cf=cf, gc=gc, os=os, json=json, mmap=mmap, struct=struct,
+                   errno=errno, shutil=shutil, contextlib=contextlib,
                    tempfile=tempfile, subprocess=subprocess, dmsv=dmsv, Path=Path, re=re, signal=signal,
                    shader_products=products, spv_half=spv_half, spv_precise=spv_precise,
                    spv_texture_offsets=spv_texture_offsets,
@@ -125,6 +135,26 @@ class ExportChecks(unittest.TestCase):
         with mock.patch.dict(os.environ, {'WORK': str(self.root)}), mock.patch.object(subprocess, 'run', side_effect=self.translate), contextlib.redirect_stdout(self.log):
             with tempfile.TemporaryDirectory(dir=self.root) as work:
                 env['main'](work)
+
+    def test_many_waves_release_translated_products_before_next_wave(self):
+        self.shader_count = 23
+        self.batch_size = 2
+        self.run_export()
+        self.assertGreater(len(self.wave_dirs), 1)
+        self.assertLessEqual(max(self.live_products), 5)
+        self.assertTrue(all(not wave.exists() for wave in self.wave_dirs))
+        with dmsv.Bundle(self.out) as bundle:
+            self.assertEqual([e[0] for e in bundle.entries], list(range(1, 24)))
+        self.assertEqual(json.loads(self.report.read_text())['failed'], [])
+
+    def test_translator_disk_full_is_fatal_not_an_unsupported_shader(self):
+        self.batch_size = 2; self.behavior = 'disk-full'
+        with self.assertRaises(OSError) as cm:
+            self.run_export()
+        self.assertEqual(cm.exception.errno, errno.ENOSPC)
+        self.assertEqual(self.out.read_bytes(), b'previous bundle')
+        self.assertFalse(self.report.exists())
+        self.assertTrue(all(not wave.exists() for wave in self.wave_dirs))
 
     def test_memory_kill_retries_with_smaller_batches(self):
         self.second_shader = True
