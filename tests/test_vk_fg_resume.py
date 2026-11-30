@@ -36,8 +36,11 @@ int main(void){
     assert(p.unloaded_base_rate==60.&&p.probe_failures==2&&p.base_blocked);
     assert(!p.base_healthy_since&&!p.base_deficit_since);
     assert(!lsfg_pacer_plan(&p,3,2,0,110.).generations);
-    for(unsigned i=1;i<300;i++)assert(!lsfg_pacer_plan(&p,3,2,0,110.+i/60.).generations);
-    assert(lsfg_pacer_plan(&p,3,2,0,115.).generations==1);
+    for(unsigned i=1;i<60;i++)assert(!lsfg_pacer_plan(&p,3,2,0,110.+i/60.).generations);
+    // History stabilization remains; stale base-protection cooldown does not.
+    assert(lsfg_pacer_plan(&p,3,2,0,111.).generations==1);
+    assert(!p.base_blocked&&!p.next_probe);
+    for(unsigned i=61;i<300;i++)assert(lsfg_pacer_plan(&p,3,2,0,110.+i/60.).generations==1);
     // An interrupted legacy adaptive-output probe cannot be judged by a pause.
     p=(lsfg_pacer){.last_frame=200.,.probe_until=200.5,.limit=2,
         .probe_previous_limit=1,.probe_failures=1,.mode_target=120};
