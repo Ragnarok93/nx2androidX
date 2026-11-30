@@ -81,7 +81,10 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
     return 0;
 }
 static VkSampler vk_dummy_sampler(void) { return (VkSampler)(uintptr_t)2; }
-static VkSampler vk_samp_by_id(int id) { (void)id; return VK_NULL_HANDLE; }
+// The capacity fixture never enables dynamic slots; registry lookup is an external boundary.
+static VkSampler samp_cached(int id, uint64_t seq, int nearest) {
+    assert(id == 0 && seq == 0 && nearest == 0); return VK_NULL_HANDLE;
+}
 static int vk_tex_by_id(int id, const view_t **v, const tex_t **t) {
     (void)id; (void)v; (void)t; return 0;
 }
@@ -211,7 +214,7 @@ int main(int argc, char **argv) {
         subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', *flags,
                         '-I', str(ROOT), '-I', str(ROOT / 'nxnative/dm/gfx/nvn/include'),
                         '-I', str(ROOT / 'nxnative/dm/third_party/vulkan-headers/include'),
-                        str(src), '-o', str(cls.exe)], check=True, capture_output=True, text=True)
+                        str(src), '-o', str(cls.exe)], check=True)
 
     def run_case(self, case):
         result = subprocess.run([str(self.exe), str(case)], capture_output=True, text=True)

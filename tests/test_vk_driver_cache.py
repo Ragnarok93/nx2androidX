@@ -111,7 +111,7 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n) {
 #undef memcmp
 static void clean(void) {
     memset(g_drvc, 0, sizeof g_drvc);
-    memset(g_c2_memo, 0, sizeof g_c2_memo);
+    memset(g_drv_memo, 0, sizeof g_drv_memo);
     memset(g_bind_gen, 0, sizeof g_bind_gen); g_x_setverify = 0;
     for (size_t i = 0; i < nbuffer; i++) { free(buffers[i]->memory); free(buffers[i]); }
     free(slot.blk); memset(&slot, 0, sizeof slot); nbuffer = metadata_size = 0;
@@ -162,15 +162,15 @@ static void changed(unsigned which) {
     case 17: S.tex[0][255] = 17; word32(after, 0x560, 127); break;
     default: abort();
     }
-    // The fixture writes S directly; production bind_handles_rec advances this revision.
-    if (bank) ++g_bind_gen[st];
+    // The fixture writes S directly; production handle and SSBO binds advance this revision.
+    ++g_bind_gen[st];
     ref second = get(st, bank, dyn);
     assert(!same(first, second));
     assert(used() == allocated + 0x1000 && !memcmp(bytes(second), after, sizeof after));
     assert(!memcmp(bytes(first), before, sizeof before)); /* replacement cannot overwrite an earlier draw's copy */
     assert(same(second, get(st, bank, dyn)) && used() == allocated + 0x1000);
     memset(&S, 0, sizeof S); memset(g_dispatch, 0, sizeof g_dispatch); g_draw_binst = 0;
-    if (bank) ++g_bind_gen[st];
+    ++g_bind_gen[st];
     ref third = get(st, bank, dyn); assert(!same(third, second) && !same(third, first));
     assert(!memcmp(bytes(third), before, sizeof before) && !memcmp(bytes(second), after, sizeof after));
     assert(same(third, get(st, bank, dyn)) && used() == allocated + 0x2000);
@@ -211,7 +211,9 @@ static void disabled(void) {
     forbidden_compare = bytes(next); ref last = get(0, 0, 0);
     assert(!same(last, next) && used() == n + 0x2000 && comparisons == 0);
     forbidden_compare = NULL; g_x_nodrvc = 0;
-    assert(same(last, get(0, 0, 0)) && used() == n + 0x2000);
+    // Re-enabling the cache may reuse either still-live, byte-identical segment.
+    ref resumed = get(0, 0, 0);
+    assert(!memcmp(bytes(last), bytes(resumed), 0x1000) && used() == n + 0x2000);
 }
 static void growth(void) {
     clean(); g_draw_binst = 123; ref first = get(0, 0, 0);

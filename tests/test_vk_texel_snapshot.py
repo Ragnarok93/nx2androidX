@@ -15,8 +15,9 @@ DM = ROOT / "nxnative/dm"
 class TexelSnapshot(unittest.TestCase):
     def test_gpu_copy_order_and_vulkan_13_alignment(self):
         src = (DM / "android/gfx_vk_tex.c").read_text()
-        implementation = src[src.index("static VkDeviceSize texel_alignment("):
-                             src.index("typedef struct { uint64_t mem, pool;")]
+        start = src.index("static VkDeviceSize texel_alignment(")
+        snapshot = src.index("VkBufferView vk_tbuf_snapshot(", start)
+        implementation = src[start:src.index("\n}", snapshot) + 2]
         code = r'''
 #define VK_NO_PROTOTYPES
 #include <assert.h>
