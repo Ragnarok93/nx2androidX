@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from porter import config, resources, toolchain
+from porter import config, profile_identity, resources, toolchain
 from porter.paths import DM
 from porter.revision import PLAYER_API_REVISION
 
@@ -30,9 +30,8 @@ def profile_candidates(title_id):
     yield DM / 'games' / title_id
 
 
-def profile_fingerprint(directory):
-    """sha256 of the game_profile.h the profile in this folder makes (as the host build makes it), or None when the
-    folder holds no usable profile"""
+def profile_header(directory):
+    """Generated game_profile.h bytes, or None for an unusable profile directory."""
     if not (directory / 'game.tsv').is_file() or not (directory / 'android.tsv').is_file(): return None
     with tempfile.TemporaryDirectory(prefix='nx2a_profile_') as t:
         header = Path(t) / 'game_profile.h'
@@ -40,28 +39,34 @@ def profile_fingerprint(directory):
         run = subprocess.run([sys.executable, str(DM / 'games/game.py'), 'header', str(directory), str(header)],
                              capture_output=True, text=True, errors='replace', env=env)
         if run.returncode or not header.is_file(): return None
-        return hashlib.sha256(header.read_bytes()).hexdigest()
+        return header.read_bytes()
+
+
+def profile_fingerprint(directory):
+    header = profile_header(directory)
+    return hashlib.sha256(header).hexdigest() if header is not None else None
 
 
 def find_profile(title_id, expected, allow_drift=False):
-    """(the profile to rebuild with, its fingerprint, whether any candidate was there at all)
+    """Return (candidate, current header SHA-256, any usable candidate).
 
-    A pack that recorded no fingerprint (made before the profiles were fingerprinted) cannot be checked: it gets
-    the first profile there is, and the fingerprint of that one is recorded when the runtime is rebuilt. The player
-    is told to port the game again if it misbehaves afterwards."""
-    found = False
-    first = None
+    Prefer exact historical identity over default-only schema compatibility,
+    and never confuse the current compiled fingerprint with the old one.
+    """
+    first = compatible = None
     for candidate in profile_candidates(title_id):
-        fingerprint = profile_fingerprint(candidate)
-        if fingerprint is None: continue
-        found = True
+        header = profile_header(candidate)
+        if header is None: continue
+        fingerprint = hashlib.sha256(header).hexdigest()
         if first is None: first = (candidate, fingerprint)
         if expected is None or fingerprint == expected: return candidate, fingerprint, True
+        if compatible is None and any(h == expected for _, h in profile_identity.older_hashes(header)):
+            compatible = (candidate, fingerprint)
+    if compatible is not None:
+        return compatible[0], compatible[1], True
     if allow_drift and first is not None:
-        # 没有一份对得上，但玩家让 App 用当前档案继续：这份就是这个游戏现在在用的档案
-        # （完整重新移植用的也是它），重建出来的运行库与重移植是同一个东西。
         return first[0], first[1], True
-    return None, None, found
+    return None, None, first is not None
 
 
 def rebuild(pack, *, no_lsfg=False, jobs=None, allow_profile_drift=False, emit=print):

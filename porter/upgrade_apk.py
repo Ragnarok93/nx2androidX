@@ -288,11 +288,18 @@ def upgrade(apk, output, *, data=None, key=None, jobs=None, no_lsfg=False, debug
     if not host.TITLE_ID.fullmatch(title) or not fingerprint:
         raise BuildError('Original game profile identity is missing.')
     key = signing.original_key(apk, title=title, explicit=key)
-    profile, _, _ = runtime_update.find_profile(title, fingerprint)
-    if profile is None: raise BuildError('The original profile is unavailable; refusing a potentially incompatible runtime.')
+    profile, chosen, found = runtime_update.find_profile(title, fingerprint)
+    if profile is None:
+        if not found:
+            raise BuildError('No usable original game profile is available; restore the original profile or port the game again.')
+        raise BuildError('The available game profiles differ from the original APK in more than compatible inactive defaults; port the game again.')
+    if chosen != fingerprint:
+        print(f'Original profile fingerprint {fingerprint} matches compatible inactive defaults; '
+              f'building runtime profile {chosen}.', flush=True)
     if not record.strip(): raise BuildError('Original guest rewriter fingerprint is missing.')
     stale = host.stale_sources(record, title, modules=modules)
-    if stale: raise BuildError('Guest rewrite inputs changed: ' + ', '.join(stale))
+    if stale: raise BuildError('Guest rewrite inputs changed; a runtime-only upgrade cannot apply recompiler changes. '
+                               'Port the game again from its original files: ' + ', '.join(stale))
     ndk, _ = toolchain.find_ndk(config.load())
     if ndk is None: raise BuildError('Android NDK unavailable; prepare the compiler environment first.')
     root = Path(os.environ.get('NX2A_WORK') or tempfile.gettempdir())/'runtime'
@@ -312,8 +319,11 @@ def upgrade(apk, output, *, data=None, key=None, jobs=None, no_lsfg=False, debug
         if no_lsfg: args.append('--no-lsfg')
         subprocess.run(args, env=env, check=True)
         header = built/'gen'/title/'game_profile.h'
-        if hashlib.sha256(header.read_bytes()).hexdigest() != fingerprint:
-            raise BuildError('Built runtime profile does not match the original APK.')
+        # The old APK/companion manifest remains unchanged. The selected
+        # profile is certified against that original fingerprint above.
+        # Require the compiler to use exactly the certified current header.
+        if hashlib.sha256(header.read_bytes()).hexdigest() != chosen:
+            raise BuildError('Built runtime profile does not match the selected compatible profile.')
         library = built/'libdmhost.so'
         with library.open('rb') as lib:
             check_runtime_abi(lib.read(20))

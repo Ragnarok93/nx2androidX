@@ -14,6 +14,7 @@ from porter import datapack, signing, toolchain
 from porter.adb import AdbError
 from porter.driver import installed_apk
 from porter.paths import DM
+from porter.profile_identity import ADDED_DEFINES, older_hashes
 from porter.upstream import BuildError, say
 
 
@@ -91,22 +92,6 @@ def profile_header(title_id):
 def profile_hash(title_id):
     """sha256 of the game_profile.h the repository's profile of title_id makes"""
     return hashlib.sha256(profile_header(title_id)).hexdigest()
-
-
-# Header defines added to dm/games/game.py after profile_h began to be recorded, in the order they were added, each with its value when the key is off. They change no layout:
-# a port made before one was added and a profile that leaves it off differ only by that line, so check_profile accepts the older hash. A new define that is off by default is appended here.
-ADDED_DEFINES = (('DM_GAME_TEX_CPU_UNCACHED', '0'), ('DM_GAME_FPS_CEILING', '0'))
-
-
-def older_hashes(header):
-    """[(names, sha256)] of header without the k most recently added defines (k = 1, 2, ...), as long as each of those is at its default value in header"""
-    lines, out = header.splitlines(keepends=True), []
-    for k in range(1, len(ADDED_DEFINES) + 1):
-        names = ADDED_DEFINES[-k:]
-        drop = {f'#define {n} {v}'.encode() for n, v in names}
-        if not all(any(ln.strip() == d for ln in lines) for d in drop): break
-        out.append(([n for n, _ in names], hashlib.sha256(b''.join(ln for ln in lines if ln.strip() not in drop)).hexdigest()))
-    return out
 
 
 def check_profile(package, manifest, title_id):
