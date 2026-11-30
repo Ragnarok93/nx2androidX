@@ -2306,22 +2306,36 @@ double vk_gpu_ms_recent(void) {   // the latest finished frame's GPU time among 
     for (uint64_t k = 2; k < 8 && k <= f; k++) { double g = mtl_gpu_ms(f - k); if (g >= 0) return g; }
     return -1;
 }
-// DM_VK_PASS_SPIKE=<ms> (read at start-up, with DM_VK_PASS_TIMES; default 25): a frame whose timed passes and dispatches, or whose submissions, take more than that lists its costliest
-// ones, to find what a one-frame GPU spike drew (Tears of the Kingdom: 25-180 ms frames among 10-13 ms ones while fighting). Completion thread only
-static uint64_t g_sf_frame = ~0ull; static struct { double ms; pass_meta m; } g_sf[PASSQ * 4]; static int g_nsf; static double g_sf_tot;
-static void pass_spike_add(double ms, const pass_meta *m) { g_sf_tot += ms; if (g_nsf < PASSQ * 4) { g_sf[g_nsf].ms = ms; g_sf[g_nsf].m = *m; g_nsf++; } }
+// DM_VK_PASS_SPIKE=<ms> (with DM_VK_PASS_TIMES, default 25). Completion
+// thread only: group by actual replay source ticket, not guest frame counter.
+// Individual timestamp spans can overlap; their sum is not exclusive GPU time.
+static uint64_t g_sf_source, g_sf_guest_first, g_sf_guest_last;
+static struct { double ms; pass_meta m; } g_sf[6];
+static unsigned g_nsf, g_sf_passes, g_sf_submits, g_sf_untimed, g_sf_limit;
+static double g_sf_tot;
+static void pass_spike_add(double ms, const pass_meta *m) {
+    g_sf_tot += ms; g_sf_passes++;
+    unsigned i=0;
+    while(i<g_nsf && g_sf[i].ms>=ms) i++;
+    if(i>=6) return;
+    if(g_nsf<6) g_nsf++;
+    for(unsigned j=g_nsf-1;j>i;j--) g_sf[j]=g_sf[j-1];
+    g_sf[i].ms=ms; g_sf[i].m=*m;
+}
 static void pass_spike_flush(void) {
     static double lim = -1; if (lim < 0) { const char *e = getenv("DM_VK_PASS_SPIKE"); lim = e && atof(e) > 0 ? atof(e) : 25; }
-    double fg = g_sf_frame != ~0ull ? mtl_gpu_ms(g_sf_frame) : -1;   // the frame's submissions end to end: a spike outside the timed passes shows as the difference
-    if (g_sf_frame != ~0ull && (g_sf_tot > lim || fg > lim)) {
-        for (int i = 0; i < g_nsf && i < 6; i++) for (int j = i + 1; j < g_nsf; j++) if (g_sf[j].ms > g_sf[i].ms) { __typeof__(g_sf[0]) x = g_sf[i]; g_sf[i] = g_sf[j]; g_sf[j] = x; }
-        char b[1200]; int o = snprintf(b, sizeof b, "GPU spike: frame %llu, %.2f ms in %d passes and dispatches (frame GPU %.2f ms, %.2f outside them):", (unsigned long long)g_sf_frame, g_sf_tot, g_nsf, fg, fg - g_sf_tot);
-        for (int i = 0; i < g_nsf && i < 6 && o < (int)sizeof b - 100; i++) { const pass_meta *m = &g_sf[i].m;
+    double fg = g_sf_source ? vk_replay_source_ms(g_sf_source) : -1;
+    if (g_sf_source && (g_sf_tot > lim || fg > lim)) {
+        char b[1200]; int o = snprintf(b, sizeof b,
+            "GPU_SOURCE_SPIKE source=%llu guest_first=%llu guest_last=%llu replay_ms=%.2f timed_sum_ms=%.2f timed_passes=%u submissions=%u untimed_submits=%u query_limit_submits=%u:",
+            (unsigned long long)g_sf_source,(unsigned long long)g_sf_guest_first,(unsigned long long)g_sf_guest_last,
+            fg,g_sf_tot,g_sf_passes,g_sf_submits,g_sf_untimed,g_sf_limit);
+        for (unsigned i = 0; i < g_nsf && o < (int)sizeof b - 100; i++) { const pass_meta *m = &g_sf[i].m;
             if (m->fmt == PT_DISPATCH) o += snprintf(b + o, sizeof b - (size_t)o, " #%u %.2f ms (dispatch %ux%ux%u);", m->fidx, g_sf[i].ms, m->w, m->h, m->draws);
             else o += snprintf(b + o, sizeof b - (size_t)o, " #%u %.2f ms (%ux%u fmt %u, %u draws);", m->fidx, g_sf[i].ms, m->w, m->h, m->fmt, m->draws & 0xffff); }
         VKLOG("%s", b);
     }
-    g_nsf = 0; g_sf_tot = 0;
+    g_nsf = g_sf_passes = g_sf_submits = g_sf_untimed = g_sf_limit = 0; g_sf_tot = 0;
 }
 static int budget_read_retired(const cpend *c,uint64_t *ns) {
     if(!g_budget_q||!c->source_timing_valid||c->slot<0||
@@ -2357,14 +2371,27 @@ static void *completion_main(void *a) {
         uint64_t replay_ns=0;
         int replay_timed=budget_read_retired(c,&replay_ns);
         vk_replay_work_complete(&g_replay_work,c->source_ticket,replay_ns,replay_timed);
-        if (g_pq && pass_times_on() && c->slot >= 0) {   // this submission's passes
+        if (g_pq && pass_times_on()) {   // this submission's passes
             int np = c->npass; uint64_t t[PASSQ * 2];
-            if (c->frame != g_sf_frame) { pass_spike_flush(); g_sf_frame = c->frame; }
-            if (np && vkGetQueryPoolResults(V.dev, g_pq, (uint32_t)(c->slot * PASSQ * 2), (uint32_t)np * 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-                pthread_mutex_lock(&g_pass_stats_mu);
-                for (int i = 0; i < np; i++) if (t[2 * i + 1] > t[2 * i]) { pass_spike_add((double)(t[2 * i + 1] - t[2 * i]) * V.props.limits.timestampPeriod / 1e6, &c->pmeta[i]); int f = (int)c->pmeta[i].fidx; g_pacc[f] += (double)(t[2 * i + 1] - t[2 * i]) * V.props.limits.timestampPeriod / 1e6; g_pcnt[f]++; g_plast[f] = c->pmeta[i]; if (f + 1 > g_pmax) g_pmax = f + 1; }
-                pthread_mutex_unlock(&g_pass_stats_mu);
+            if (c->source_ticket != g_sf_source) {
+                pass_spike_flush(); g_sf_source = c->source_ticket; g_sf_guest_first = c->frame;
             }
+            g_sf_guest_last=c->frame; g_sf_submits++;
+            if (np >= PASSQ) g_sf_limit++;
+            int untimed = c->slot < 0 || np < 0 || np > PASSQ;
+            if (!untimed && np) {
+                if (vkGetQueryPoolResults(V.dev, g_pq, (uint32_t)(c->slot * PASSQ * 2), (uint32_t)np * 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                    pthread_mutex_lock(&g_pass_stats_mu);
+                    for (int i = 0; i < np; i++) {
+                        if (t[2*i+1] <= t[2*i]) { untimed=1; continue; }
+                        double ms=(double)(t[2*i+1]-t[2*i])*V.props.limits.timestampPeriod/1e6;
+                        pass_spike_add(ms,&c->pmeta[i]); int f=(int)c->pmeta[i].fidx;
+                        g_pacc[f]+=ms; g_pcnt[f]++; g_plast[f]=c->pmeta[i]; if(f+1>g_pmax)g_pmax=f+1;
+                    }
+                    pthread_mutex_unlock(&g_pass_stats_mu);
+                } else untimed=1;
+            }
+            g_sf_untimed += !!untimed;
         }
         uint64_t now = gpu_ticks(), tend = 0;
         if (g_tsq && c->slot >= 0) { uint64_t t[2]; if (vkGetQueryPoolResults(V.dev, g_tsq, 2 * (uint32_t)c->slot, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) tend = t[1]; }
