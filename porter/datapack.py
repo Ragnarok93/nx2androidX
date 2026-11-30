@@ -35,7 +35,8 @@ def link_or_copy(src, dst, require_links=False):
                 raise OSError(f'cannot hard-link or create a symbolic link for {src} in private APK staging: '
                               f'hard-link: {e}; symbolic link: {symlink_error}') from symlink_error
             return
-        shutil.copy2(src, dst)
+        # Pack assets are byte payloads; removable storage may reject chmod/copystat.
+        shutil.copyfile(src, dst)
 
 
 def link_tree(src, dst, require_links=False):   # (files, bytes)
@@ -211,7 +212,8 @@ def refresh_in_place(dst, staging, payload, generated_files, manifest, progress=
         pending.unlink(missing_ok=True)
         try:
             if direct_copy:
-                shutil.copy2(source, pending)
+                # Match initial packaging: no POSIX metadata is required.
+                shutil.copyfile(source, pending)
             else:
                 link_or_copy(source, pending)
             os.replace(pending, target)
