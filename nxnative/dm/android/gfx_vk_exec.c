@@ -2814,9 +2814,10 @@ static size_t g_set_key_used;
 static struct { uint64_t h, epoch; VkBuffer b; VkDeviceSize o; size_t n; uint8_t data[0x968]; } g_drvc[DRVC];
 static uint64_t g_bind_gen[6];
 // C2 contains only replay-owned handle bindings, not pointed-to guest data.
-// Keep a fast path per stage and encoding, scoped to immutable scratch in
-// the current submission. C0 (including indirect compute) stays unchanged.
-static struct { uint64_t epoch, bind; VkBuffer b; VkDeviceSize o; } g_c2_memo[6][2];
+// Graphics C0 contains immutable SSBO addresses/ranges and base instance.
+// Both are scoped to submission scratch. Compute C0 stays on the content
+// path; indirect compute must retain its separate GPU-written segment.
+static struct { uint64_t epoch, bind; VkBuffer b; VkDeviceSize o; uint32_t binst; } g_drv_memo[6][3];
 uint64_t g_set_key_bypass;   // cacheable misses left uncached because their bucket or the per-submission key arena is full
 uint64_t g_set_hits, g_set_new, g_ns_set_build, g_ns_set_hash, g_ns_set_new;   // descriptor sets: reused, new; time collecting their descriptors, hashing them, allocating and writing new ones
 // content hash of descriptor sets and driver segments: 8 bytes a step (a set with 32-slot texture arrays is several KB, which byte-wise FNV took milliseconds a frame over)
@@ -2844,8 +2845,9 @@ static size_t set_key(uint64_t key[SET_KEY_WORDS], VkDescriptorSetLayout layout,
     return n;
 }
 static void drv_shared(int st, int bank, VkBuffer *buf, VkDeviceSize *off, int dyn) {   // the driver segment: built, then one copy per distinct content in the submission
-    typeof(g_c2_memo[0][0]) *m = bank && !g_x_nodrvc && !g_x_setverify ? &g_c2_memo[st][!!dyn] : NULL;
-    if (m && m->epoch == g_set_epoch && m->bind == g_bind_gen[st] && m->b) {
+    typeof(g_drv_memo[0][0]) *m = (bank || (st >= 0 && st < 3)) && !g_x_nodrvc && !g_x_setverify ? &g_drv_memo[st][bank ? 1 + !!dyn : 0] : NULL;
+    uint32_t binst = bank ? 0 : g_draw_binst;
+    if (m && m->epoch == g_set_epoch && m->bind == g_bind_gen[st] && m->binst == binst && m->b) {
         *buf = m->b; *off = m->o; return;
     }
     uint8_t d[0x1000]; drv_segment(st, bank, d, dyn);
@@ -2861,7 +2863,7 @@ static void drv_shared(int st, int bank, VkBuffer *buf, VkDeviceSize *off, int d
         g_drvc[k].h = h; g_drvc[k].epoch = g_set_epoch; g_drvc[k].b = *buf; g_drvc[k].o = *off; g_drvc[k].n = n;
         memcpy(g_drvc[k].data, d, n); memset(g_drvc[k].data + n, 0, sizeof g_drvc[k].data - n);
     }
-    if (m) *m = (typeof(*m)){g_set_epoch, g_bind_gen[st], *buf, *off};
+    if (m) *m = (typeof(*m)){g_set_epoch, g_bind_gen[st], *buf, *off, binst};
 }
 // A binding that runs past its chunk's end into the pool's next chunk (pools over ZC_CHUNK come in chunks, each its own buffer, and the replay looks a binding up by its first byte):
 // the GPU would read past the buffer, and with robustBufferAccess off it saw zeros. Found with smaller chunks in a fork: Pokemon Pokopia's per-frame constants, a 64 MB ring, crossed
