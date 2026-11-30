@@ -30,8 +30,8 @@ typedef struct {VkExtent2D ext;} limg;
 typedef struct {int stage,kind;} lpass;
 typedef struct { VkDescriptorSet first[HIST],sixth[HIST],sets[8]; } slot_sets;
 typedef struct {limg *t1[3];slot_sets g[LSFG_GENERATION_SLOTS];} refinement;
-typedef struct {refinement gamma[MIPS],delta[DELTA_N]; lpass gamma_pass[GAMMA_STAGES],delta_pass[DELTA_STAGES],gen_pass; VkDescriptorSet gen_sets[LSFG_GENERATION_SLOTS][LSFG_MAX_GENERATIONS][2]; VkExtent2D out_ext;} lsfg_chain;
-static unsigned groups(unsigned x,unsigned n){return (x+n-1)/n;}
+typedef struct {int serial_refinement; refinement gamma[MIPS],delta[DELTA_N]; lpass gamma_pass[GAMMA_STAGES],delta_pass[DELTA_STAGES],gen_pass; VkDescriptorSet gen_sets[LSFG_GENERATION_SLOTS][LSFG_MAX_GENERATIONS][2]; VkExtent2D out_ext;} lsfg_chain;
+static unsigned groups(unsigned x,unsigned shift){return (x+(1u<<shift)-1)>>shift;}
 static size_t gen_slot(size_t n,size_t g){return n*(n-1)/2+g;}
 // Set identities encode level, stage, generation slot and history selector.
 static unsigned ident(unsigned kind,unsigned level,unsigned stage,unsigned slot,unsigned hist){return 1+kind*1000000+level*10000+stage*100+slot*10+hist;}
@@ -82,16 +82,17 @@ int main(void){
         }
     }
     for(unsigned s=0;s<6;s++)for(unsigned g=0;g<3;g++)for(unsigned h=0;h<2;h++)chain.gen_sets[s][g][h]=ident(2,g,0,s,h);
-    for(unsigned n=1;n<=3;n++)for(unsigned g=0;g<n;g++)for(unsigned count=0;count<6;count++)for(unsigned q=0;q<=1;q++){
+    for(unsigned n=1;n<=3;n++)for(unsigned g=0;g<n;g++)for(unsigned count=0;count<6;count++)for(unsigned q=0;q<=1;q++)for(unsigned serial=0;serial<=1;serial++){
+        chain.serial_refinement=serial;
         barrier_count=dispatches=stamps=0;memset(seen,0,sizeof seen);memset(last,0,sizeof last);
         want_slot=gen_slot(n,g);want_history=count%3;want_parity=count%2;want_gen=g;want_query=q;
         lsfg_chain_generate_timed(&chain,1,count,n,g,q?2:0,9);
         assert(dispatches==66&&stamps==q);
         for(unsigned l=0;l<MIPS;l++)for(unsigned k=0;k<5;k++)assert(seen[0][l][k]);
         for(unsigned l=4;l<MIPS;l++)for(unsigned k=0;k<10;k++)assert(seen[1][l][k]);
-        if(barrier_count!=51){printf("dispatches=%u barriers=%u expected=51\n",dispatches,barrier_count);return 6;}
+        if(barrier_count!=(serial?66:51)){printf("serial=%u dispatches=%u barriers=%u expected=%u\n",serial,dispatches,barrier_count,serial?66:51);return 6;}
     }
-    printf("72 cases: 66 dispatches, 51 barriers, dependency and descriptor trace PASS\n");
+    printf("144 cases: 66 dispatches, grouped 51 / serial 66 barriers, dependency and descriptor trace PASS\n");
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:
