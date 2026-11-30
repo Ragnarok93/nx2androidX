@@ -35,6 +35,26 @@ class BuildWorkspacesTest {
     }
 
     @Test
+    fun `diagnostics failure occurs after private intermediates have been reclaimed`() {
+        val workspaces = BuildWorkspaces(temp.newFolder("work"))
+        val workspace = workspaces.prepare(temp.newFile("game.nsp").path)
+        val build = File(workspace, "0000000000000010_build")
+        File(build, "logs/build.log").apply { parentFile!!.mkdirs(); writeText("trace") }
+        val shader = File(build, "shader-run/batch/output.spv").apply {
+            parentFile!!.mkdirs(); writeText("private shader")
+        }
+        // A regular file cannot serve as the destination directory for logs.
+        val invalidDiagnostics = temp.newFile("diagnostics")
+        val warnings = mutableListOf<String>()
+        workspaces.discard(workspace, invalidDiagnostics) {
+            assertFalse(shader.exists())
+            warnings.add(it)
+        }
+        assertTrue(warnings.any { it.contains("Could not preserve stage logs") })
+        assertFalse(workspace.exists())
+    }
+
+    @Test
     fun `resume keeps incomplete data and a prior cleanup request is retried`() {
         val workspaces = BuildWorkspaces(temp.newFolder("work"))
         val keptSource = temp.newFile("interrupted.nsp")
