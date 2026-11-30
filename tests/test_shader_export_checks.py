@@ -72,6 +72,7 @@ class ExportChecks(unittest.TestCase):
         self.report = self.root / 'report.json'; self.stage = 'cs'; self.calls = 0
         self.behavior = 'ok'; self.reflect = True; self.second_shader = False; self.bad_resource = None
         self.jobs = 1; self.batch_size = 0; self.batch_lengths = []; self.bad_key = None; self.log = io.StringIO(); self.bindings = []; self.shader_count = None; self.wave_dirs = []; self.live_products = []; self.retry_keys = None; self.retry_batch_lengths = []
+        self.profile_options = {}
         (self.root / 'pkg').mkdir()
 
     def translate(self, argv, **kwargs):
@@ -116,7 +117,8 @@ class ExportChecks(unittest.TestCase):
         count = self.shader_count or (2 if self.second_shader else 1)
         table.write_text(''.join(f'{self.stage}_test.bin\t0\t0\t{k:016x}\t0\n' for k in range(1, count + 1)))
         (self.root / 'pkg' / f'{self.stage}_test.bin').write_bytes(b'fixture')
-        game = SimpleNamespace(table=lambda name: self.root / name)
+        game = SimpleNamespace(table=lambda name: self.root / name,
+                               get=lambda key, default: self.profile_options.get(key, default))
         try: products = importlib.import_module('shader_products')
         except ModuleNotFoundError: products = None
         self.wave_dirs.clear(); self.live_products.clear(); self.retry_batch_lengths.clear()
@@ -142,6 +144,25 @@ class ExportChecks(unittest.TestCase):
         with mock.patch.dict(os.environ, {'WORK': str(self.root)}), mock.patch.object(subprocess, 'run', side_effect=self.translate), contextlib.redirect_stdout(self.log):
             with tempfile.TemporaryDirectory(dir=self.root) as work:
                 env['main'](work)
+
+    def test_legacy_fp_lowering_opt_out_preserves_texture_offset_pass(self):
+        self.profile_options['android_legacy_fp_lowering'] = 'on'
+        with mock.patch.object(spv_half, 'lower', wraps=spv_half.lower) as half, \
+             mock.patch.object(spv_precise, 'lower', wraps=spv_precise.lower) as precise, \
+             mock.patch.object(spv_texture_offsets, 'lower', wraps=spv_texture_offsets.lower) as offsets:
+            self.run_export()
+            half.assert_not_called()
+            precise.assert_not_called()
+            offsets.assert_called_once()
+        self.assertEqual(json.loads(self.report.read_text())['failed'], [])
+
+    def test_default_fp_lowering_keeps_both_correctness_passes(self):
+        with mock.patch.object(spv_half, 'lower', wraps=spv_half.lower) as half, \
+             mock.patch.object(spv_precise, 'lower', wraps=spv_precise.lower) as precise:
+            self.run_export()
+            half.assert_called_once()
+            precise.assert_called_once()
+        self.assertEqual(json.loads(self.report.read_text())['failed'], [])
 
     def test_many_waves_release_translated_products_before_next_wave(self):
         self.shader_count = 23
