@@ -7,6 +7,7 @@ import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.NoSuchFileException
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.FileVisitResult
 import java.nio.file.attribute.BasicFileAttributes
@@ -35,8 +36,18 @@ class BuildWorkspaces(private val root: File) {
     fun discard(workspace: File, diagnostics: File?, onWarning: (String) -> Unit) {
         if (!workspace.isDirectory || Files.isSymbolicLink(workspace.toPath())) return
         val marker = File(workspace, DISCARD)
-        // Preserve only bounded text logs. A diagnostics failure must not block reclaiming game data.
-        runCatching { marker.createNewFile() }.onFailure { onWarning("Could not record workspace cleanup: ${it.message}") }
+        // At ENOSPC even creating the cleanup marker or copying a short log
+        // can fail. First reclaim the private products, retaining only logs
+        // and the marker. Retry recording the cleanup after space is freed.
+        val recorded = runCatching { marker.createNewFile(); marker.isFile }.getOrDefault(false)
+        if (diagnostics != null || !recorded) {
+            runCatching { deleteWorkspace(workspace, marker, keepLogs = true) }
+                .onFailure { onWarning("Could not reclaim all intermediate build products: ${it.message}") }
+        }
+        if (!recorded && workspace.isDirectory) {
+            runCatching { marker.createNewFile() }
+                .onFailure { onWarning("Could not record workspace cleanup: ${it.message}") }
+        }
         if (diagnostics != null) {
             runCatching { preserveStageLogs(workspace, diagnostics) }
                 .onFailure { onWarning("Could not preserve stage logs: ${it.message}") }
@@ -69,17 +80,36 @@ class BuildWorkspaces(private val root: File) {
         return File(root, key)
     }
 
-    private fun deleteWorkspace(workspace: File, marker: File) {
-        Files.walkFileTree(workspace.toPath(), object : SimpleFileVisitor<Path>() {
-            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                if (file != marker.toPath()) Files.delete(file)
+    private fun deleteWorkspace(workspace: File, marker: File, keepLogs: Boolean = false) {
+        val root = workspace.toPath()
+        if (!Files.exists(root, NOFOLLOW_LINKS)) return
+        // The walker does not follow symlinks. In particular, the published
+        // companion RomFS must never be traversed from a private workspace.
+        Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                val rel = root.relativize(dir)
+                if (keepLogs && rel.nameCount == 2 && rel.fileName.toString() == "logs")
+                    return FileVisitResult.SKIP_SUBTREE
                 return FileVisitResult.CONTINUE
             }
 
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (file != marker.toPath()) Files.deleteIfExists(file)
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFileFailed(file: Path, error: java.io.IOException): FileVisitResult {
+                // The subprocess may already have removed its temporary file.
+                if (error is NoSuchFileException) return FileVisitResult.CONTINUE
+                throw error
+            }
+
             override fun postVisitDirectory(dir: Path, error: java.io.IOException?): FileVisitResult {
-                if (error != null) throw error
-                if (dir == workspace.toPath()) Files.deleteIfExists(marker.toPath())
-                Files.delete(dir)
+                if (error != null && error !is NoSuchFileException) throw error
+                if (keepLogs && (dir == root || Files.isDirectory(dir.resolve("logs"), NOFOLLOW_LINKS)))
+                    return FileVisitResult.CONTINUE
+                if (dir == root) Files.deleteIfExists(marker.toPath())
+                Files.deleteIfExists(dir)
                 return FileVisitResult.CONTINUE
             }
         })
