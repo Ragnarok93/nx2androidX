@@ -491,7 +491,11 @@ def main(w):
             product = shader_products.output(w, k, STAGES[stages[k]])
             if product is None: raise ValueError(batch_errors.get(k) or 'no output')
             spv, res = product
-            spv = spv_precise.lower(spv_half.lower(spv_texture_offsets.lower(spv)))
+            spv = spv_texture_offsets.lower(spv)
+            # Explicit regression-isolation profile only: restore the legacy
+            # floating-point lowering without changing texture-offset fixes.
+            if GAME.get("android_legacy_fp_lowering", "off") != "on":
+                spv = spv_precise.lower(spv_half.lower(spv))
             if k in patches:
                 import spv_post
                 # A required profile patch that cannot be applied is an explicit failed shader.
