@@ -17,6 +17,9 @@ build	v131072	2.0.73	main=7b53433fa04477fc8a540bd80d5ce665	subsdk0=c781dd63daf0d
 build	v327680	2.0.76	main=68edafd68c7bc1a1af50b82aac838018	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
 package	v0
 shader_versions	v0
+# Imported donor evidence can use different source labels or package positions.
+# Require identical shader keys/stages, compute facts and pairs; use private regenerated layout.
+shader_map_reconcile	v0
 version_shaders	v131072	v131072
 version_shaders	v327680	v327680
 

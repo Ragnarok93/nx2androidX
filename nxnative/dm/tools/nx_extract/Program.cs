@@ -426,6 +426,9 @@ static class P {
                 Nca nca;
                 try { nca = new Nca(ks, st); }
                 catch (InvalidDataException x) { throw new NcaOpenException(path, e.Name, x); }
+                catch (HorizonResultException x) when (x.ResultValue.Module == 2 && x.ResultValue.Description == 3005) {
+                    throw new PackageDamaged($"cannot open NCA entry '{e.Name}' in '{path}': header read outside entry bounds ({x.Message}); check that this package is complete");
+                }
                 ncas.Add(nca);
                 if (names != null) names.Add(nca, e.Name);
             } else if (headerOnlyNcz && e.Name.EndsWith(".ncz", StringComparison.OrdinalIgnoreCase)) {

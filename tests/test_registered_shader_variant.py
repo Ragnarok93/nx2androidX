@@ -85,6 +85,20 @@ class RegisteredShaderVariantTests(unittest.TestCase):
         self.assertEqual(self.shaders(self.port), 'result')
         self.assertEqual(self.calls, [False, False])
 
+    def test_opted_in_base_reconciles_against_original_in_private_profile(self):
+        self.port.pkg_ver = 'v0'
+        self.original.values = lambda key: [['v0']] if key == 'shader_map_reconcile' else []
+        def reconcile(local_tables=False, reference=None):
+            self.assertTrue(local_tables)
+            self.assertIs(reference, self.original)
+            self.assertNotEqual(self.port.g.dir, reference.dir)
+            self.assertFalse((self.port.g.dir / 'shader_map.tsv').exists())
+            return 'verified'
+        self.port.build_shaders = reconcile
+        self.assertEqual(self.shaders(self.port), 'verified')
+        self.assertIs(self.port.g, self.original)
+        self.assertEqual((self.original.dir / 'shader_map.tsv').read_text(), 'original table\n')
+
     def test_restores_original_on_failure(self):
         def fail(local_tables=False):
             self.assertTrue(local_tables)

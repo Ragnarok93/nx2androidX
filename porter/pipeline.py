@@ -1599,7 +1599,9 @@ class Port:
         # shared native profile. Generate its tables in the build directory only.
         registered_variant = not self.derived and not self.provisional and any(
             row and row[0] == self.pkg_ver for row in self.g.values('version_shaders'))
-        if not registered_variant:
+        reconcile = not self.derived and not self.provisional and any(
+            row == [self.pkg_ver] for row in self.g.values('shader_map_reconcile'))
+        if not registered_variant and not reconcile:
             return self.build_shaders()
         original, original_env = self.g, self.env
         parent = self.work / 'shader-profiles' / self.pkg_ver
@@ -1612,11 +1614,13 @@ class Port:
         try:
             self.g = game.Game(folder)
             self.env = dict(original_env, DM_GAMES_DIR=str(parent), DM_GAMES_FIRST='1')
+            if reconcile:
+                return self.build_shaders(local_tables=True, reference=original)
             return self.build_shaders(local_tables=True)
         finally:
             self.g, self.env = original, original_env
 
-    def build_shaders(self, local_tables=False):
+    def build_shaders(self, local_tables=False, reference=None):
         self.temporal_shaders = None
         if getattr(self, 'gl', False):   # an OpenGL ES game: the driver compiles its shaders on the device
             self.dmsv = None
@@ -1636,7 +1640,7 @@ class Port:
             split_env.pop('DM_GLSLC_CAPTURE', None)
             nsp.split_shaders(PY, NXNATIVE, [self.dirs[v] / 'RomFS' for v in sv], [self.dirs[v] / 'ExeFS/main' for v in sv], pkg, split_env, self.logs, self.g, bool(self.derived or self.provisional or local_tables),
                                oodle=self.device_ue_inline if getattr(self, 'ue_inline_why', '') else getattr(self, 'oodle_run', None),   # inline UE uses one local streaming decoder
-                               aoc=self.aoc)   # DLC with shaders of its own (Xenoblade Chronicles 3's archives)
+                               aoc=self.aoc, reference=reference)   # DLC with shaders of its own (Xenoblade Chronicles 3's archives)
         finally: self.device_oodle_end()
         receipt = getattr(self, 'glsl_capture_receipt', None)
         if receipt is not None:
