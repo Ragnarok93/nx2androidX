@@ -638,12 +638,24 @@ void lsfg_chain_generate_timed(lsfg_chain *c, VkCommandBuffer cb, uint64_t count
     for (int i = 0; i < MIPS; i++) {
         __typeof__(c->gamma[0]) *g = &c->gamma[i];
         VkExtent2D e = g->t1[0]->ext; uint32_t gx = groups(e.width, 3), gy = groups(e.height, 3);
-        cbar(cb); run(cb, &c->gamma_pass[0], g->g[slot].first[h], gx, gy);
-        for (int k = 1; k < GAMMA_STAGES; k++) { cbar(cb); run(cb, &c->gamma_pass[k], g->g[slot].sets[k - 1], gx, gy); }
-        if (i < FIRST_DELTA_LEVEL) continue;
+        if (i < FIRST_DELTA_LEVEL) {
+            cbar(cb); run(cb, &c->gamma_pass[0], g->g[slot].first[h], gx, gy);
+            for (int k = 1; k < GAMMA_STAGES; k++) { cbar(cb); run(cb, &c->gamma_pass[k], g->g[slot].sets[k - 1], gx, gy); }
+            continue;
+        }
         __typeof__(c->delta[0]) *d = &c->delta[i - FIRST_DELTA_LEVEL];
-        cbar(cb); run(cb, &c->delta_pass[0], d->g[slot].first[h], gx, gy);
-        for (int k = 1; k <= 4; k++) { cbar(cb); run(cb, &c->delta_pass[k], d->g[slot].sets[k - 1], gx, gy); }
+        // At a single level gamma and delta use separate writable images.
+        // Both consume only prior-level refinement and read-only alpha/beta
+        // inputs. Pair their first five stages under the same barrier;
+        // keep the dependency between successive stages of either chain.
+        cbar(cb);
+        run(cb, &c->gamma_pass[0], g->g[slot].first[h], gx, gy);
+        run(cb, &c->delta_pass[0], d->g[slot].first[h], gx, gy);
+        for (int k = 1; k < GAMMA_STAGES; k++) {
+            cbar(cb);
+            run(cb, &c->gamma_pass[k], g->g[slot].sets[k - 1], gx, gy);
+            run(cb, &c->delta_pass[k], d->g[slot].sets[k - 1], gx, gy);
+        }
         cbar(cb); run(cb, &c->delta_pass[5], d->g[slot].sixth[h], gx, gy);
         for (int k = 6; k < DELTA_STAGES; k++) { cbar(cb); run(cb, &c->delta_pass[k], d->g[slot].sets[k - 2], gx, gy); }
     }
