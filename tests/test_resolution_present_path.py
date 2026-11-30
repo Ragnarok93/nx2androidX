@@ -17,7 +17,8 @@ class PresentPath(unittest.TestCase):
 #include <pthread.h>
 typedef uintptr_t VkImage;
 typedef struct {VkImage img;int fmt;} vkimg_t;
-static int g_sfmt=37;
+enum { VK_FORMAT_R8G8B8A8_UNORM=37, VK_FORMAT_R8G8B8A8_SRGB=43, VK_FORMAT_B8G8R8A8_UNORM=44 };
+static int g_sfmt=VK_FORMAT_R8G8B8A8_UNORM;
 static int fail,created,detached,logs;
 static _Atomic int g_present_thread_started;
 static void *present_thread(void *arg){return arg;}
@@ -36,6 +37,14 @@ int main(void){
     assert(!present_exact_copy(&im,1,1920,1080,1920,1080,1));
     assert(!present_exact_copy(&im,1,1280,720,1920,1080,0));
     im.fmt=43;assert(!present_exact_copy(&im,1,1920,1080,1920,1080,0));
+    // Null metadata denotes an LSFG RGBA8 UNORM output, not an unknown image.
+    assert(present_exact_copy(NULL,1,1920,1080,1920,1080,0));
+    assert(!present_exact_copy(NULL,0,1920,1080,1920,1080,0));
+    assert(!present_exact_copy(NULL,1,1280,720,1920,1080,0));
+    assert(!present_exact_copy(NULL,1,1920,1080,1920,1080,1));
+    g_sfmt=VK_FORMAT_R8G8B8A8_SRGB;
+    assert(!present_exact_copy(NULL,1,1920,1080,1920,1080,0));
+    g_sfmt=VK_FORMAT_B8G8R8A8_UNORM;
     assert(!present_exact_copy(NULL,1,1920,1080,1920,1080,0));
     fail=1;present_thread_start();assert(created==1&&!detached&&!g_present_thread_started&&logs==1);
     fail=0;present_thread_start();assert(created==2&&detached==1&&g_present_thread_started);
