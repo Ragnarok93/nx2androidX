@@ -262,12 +262,14 @@ class ShaderCache(unittest.TestCase):
         self.export(); previous = self.p.dmsv.read_bytes()
         source = self.p.work / 'shader/pkg/cs.bin'; source.write_bytes(b'new shader source')
         def omit():
-            report = self.p.aw / 'shaders.dmsv.partial.report.json'
+            report = Path(self.export_args[self.export_args.index('--report') + 1])
+            self.assertTrue(report.is_file())
             data = json.loads(report.read_text()); data['expected'].append(['0000000000000002', 5])
             report.write_text(json.dumps(data))
         self.during_export = omit
         with self.assertRaises(pipeline.BuildError): self.export()
         self.assertEqual(self.p.dmsv.read_bytes(), previous)
+        self.assertFalse(list(self.p.aw.glob('shader-run-*')))
 
     def test_phone_translator_survives_payload_refresh_and_migrates_receipt(self):
         prebuilt = self.root / 'payload'
