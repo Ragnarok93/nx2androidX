@@ -72,7 +72,7 @@ int main(int argc,char **argv) {
     pcache_load(); assert(loaded==sizeof payload);
     if (mode==6) {
         char directory[1024], old[1024];
-        assert(pcache_path(old,sizeof old,argv[1]));
+        snprintf(old,sizeof old,"%s",g_pcache_path);
         snprintf(directory,sizeof directory,"%s/private-cache",argv[1]);
         assert(!mkdir(directory,0700));
         setenv("DM_VK_PCACHE_DIR",directory,1);
@@ -83,6 +83,34 @@ int main(int argc,char **argv) {
         assert(pcache_load()==sizeof payload);
         V.props.driverVersion++;
         assert(pcache_load()==0);  // persistent storage still rejects another driver
+        return 0;
+    }
+    if (mode==7) {
+        // Alternating drivers must retain both warmed caches independently.
+        char first[sizeof g_pcache_path];
+        snprintf(first,sizeof first,"%s",g_pcache_path);
+        V.props.driverVersion++;
+        assert(pcache_load()==0 && strcmp(first,g_pcache_path));
+        payload[63]=71;
+        vk_pipeline_cache_changed(); vk_pipeline_cache_save();
+        assert(pcache_load()==sizeof payload);
+        V.props.driverVersion--;
+        payload[63]=0;
+        assert(pcache_load()==sizeof payload && !strcmp(first,g_pcache_path));
+        V.props.driverVersion++;
+        payload[63]=71;
+        assert(pcache_load()==sizeof payload && strcmp(first,g_pcache_path));
+        return 0;
+    }
+    if (mode==8) {
+        // Historical shared filename migrates only after validating identity.
+        char old[sizeof g_pcache_path];
+        assert(pcache_path(old,sizeof old,argv[1]));
+        assert(!rename(g_pcache_path,old));
+        assert(pcache_load()==sizeof payload && g_pcache_migrate);
+        vk_pipeline_cache_save();
+        assert(!g_pcache_migrate && !access(old,F_OK));
+        assert(pcache_load()==sizeof payload);
         return 0;
     }
     if (mode==1) {
@@ -181,7 +209,10 @@ int main(int argc,char **argv) {
                             '-o',str(path/'test')],check=True)
             subprocess.run([str(path/'test'),tmp,str(mode)],check=True)
             cache_dir = path/'private-cache' if mode == 6 else path
-            self.assertEqual(sorted(p.name for p in cache_dir.glob('vk_pipeline_cache.bin*')), ['vk_pipeline_cache.bin'])
+            keyed = list(cache_dir.glob('vk_pipeline_cache.*.bin'))
+            self.assertEqual(len(keyed), 2 if mode == 7 else 1)
+            self.assertFalse(list(cache_dir.glob('vk_pipeline_cache*.tmp')))
+            self.assertEqual((cache_dir/'vk_pipeline_cache.bin').exists(), mode == 8)
 
     def test_disk_cache_boundary(self): self.check_case(0)
     def test_legacy_cache_migrates_without_new_pipelines(self): self.check_case(1)
@@ -190,6 +221,8 @@ int main(int argc,char **argv) {
     def test_empty_cache_creation_failure_is_logged(self): self.check_case(4)
     def test_burst_of_new_pipelines_saves(self): self.check_case(5)
     def test_standalone_cache_survives_pack_replacement(self): self.check_case(6)
+    def test_switching_drivers_preserves_both_warm_caches(self): self.check_case(7)
+    def test_shared_cache_migrates_without_discarding_old_file(self): self.check_case(8)
 
 
 if __name__ == '__main__': unittest.main()
