@@ -19,6 +19,7 @@ class OutputPresent(unittest.TestCase):
 #include "gfx_vk_flow_budget.h"
 #include "gfx_vk_capture_scale.h"
 #include "gfx_vk_present_admission.h"
+#include "gfx_vk_present_cpu_timing.h"
 #include "gfx_vk_source_budget.h"
 #include "gfx_vk_recon_headroom.h"
 #include "spatial_upscaler.h"
@@ -133,7 +134,11 @@ static int dm_fg_frame(vkimg_t *im,const int *rect,int flip,unsigned encoding,un
     for(int i=0;i<gen_count;i++)gen[i]=33+i;
     *hold=.01;*out_period=.01;*consumer=44;return gen_count;
 }
-int vk_pass_dump_user_active(void){return 1;}
+static vk_present_cpu_timing g_present_cpu[2];
+static unsigned cpu_report_calls;
+static int capture_enabled=1;
+static void present_cpu_report(void){cpu_report_calls++;}
+int vk_pass_dump_user_active(void){return capture_enabled;}
 void vk_capture_scale_present(uint64_t ticket,vk_capture_scale_present_sample sample){assert(ticket);cap=sample;capture_calls++;}
 static int present_one(vkimg_t *im,VkImage src,const int *crop,VkExtent2D picture,int flip,double period,uint64_t ticket,int meta,
                        uint64_t source_ticket,uint64_t deadline,const char **reason,VkFence source_dependency){
@@ -239,6 +244,14 @@ int main(void){
     assert(dm_recon_menu_publish(&empty,1,SP_NATIVE,0,0,1920,1080));
     dm_recon_menu_label(&empty,1,status,sizeof status);assert(!strcmp(status,"Last: 1920x1080 native"));
     assert(!dm_recon_menu_publish(&empty,1,SP_NATIVE,0,0,1920,1080));
+    // Presentation instrumentation runs only at a captured source boundary.
+    assert(!cpu_report_calls);
+    real(600,1);assert(cpu_report_calls==1);
+    unsigned prior_capture=capture_calls;
+    capture_enabled=0;g_present_cpu[0].calls=1;g_present_cpu[1].calls=2;
+    real(601,1);
+    assert(cpu_report_calls==1&&capture_calls==prior_capture);
+    assert(!g_present_cpu[0].calls&&!g_present_cpu[1].calls);
     return 0;
 }
 '''
