@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <fcntl.h>
 #include <time.h>
+#include "gfx_vk_pipeline_cache_path.h"
 
 enum { PCACHE_ABI=1, PCACHE_MAX_BYTES=256<<20 };
 typedef struct {
@@ -81,20 +82,29 @@ static int pcache_path(char *out, size_t size, const char *dir) {
 static size_t pcache_load(void) {
     VkPhysicalDeviceProperties2 props={VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,&g_pcache_ids};
     vkGetPhysicalDeviceProperties2(V.pd,&props);
-    const char *root=getenv("DM_ROOT");
-    int persistent=pcache_path(g_pcache_path,sizeof g_pcache_path,getenv("DM_VK_PCACHE_DIR"));
-    if (!persistent) pcache_path(g_pcache_path,sizeof g_pcache_path,root);
+    const char *root=getenv("DM_ROOT"),*directory=getenv("DM_VK_PCACHE_DIR");
     pcache_header identity=pcache_identity(),header;size_t bytes=0;void *data=NULL;
+    uint8_t identity_digest[32];
+    CC_SHA256(&identity,(CC_LONG)offsetof(pcache_header,bytes),identity_digest);
+    int persistent=pcache_keyed_path(g_pcache_path,sizeof g_pcache_path,directory,identity_digest);
+    if (!persistent) {
+        directory=root;
+        pcache_keyed_path(g_pcache_path,sizeof g_pcache_path,root,identity_digest);
+    }
     int legacy=0;uint8_t digest[32];
     g_pcache_digest_valid=0;g_pcache_migrate=0;
     FILE *file=g_pcache_path[0] && !getenv("DM_VK_NOPCACHE") ? fopen(g_pcache_path,"rb") : NULL;
     int migrate_path=0;
-    if (persistent && !file && !getenv("DM_VK_NOPCACHE")) {
+    if (!file && g_pcache_path[0] && !getenv("DM_VK_NOPCACHE")) {
         char old[sizeof g_pcache_path];
-        if (pcache_path(old,sizeof old,root) && strcmp(old,g_pcache_path)) {
-            file=fopen(old,"rb");
-            migrate_path=file!=NULL;
-        }
+        // Migrate a matching root cache or historical shared cache without
+        // overwriting an incompatible driver's product. The envelope and
+        // Vulkan header below still validate every candidate.
+        if (persistent && pcache_keyed_path(old,sizeof old,root,identity_digest) &&
+            strcmp(old,g_pcache_path)) file=fopen(old,"rb");
+        if (!file && pcache_path(old,sizeof old,directory)) file=fopen(old,"rb");
+        if (!file && persistent && pcache_path(old,sizeof old,root)) file=fopen(old,"rb");
+        migrate_path=file!=NULL;
     }
     if (file) {
         struct stat st;uint8_t prefix[32];size_t payload=0;
