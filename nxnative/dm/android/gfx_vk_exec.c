@@ -4807,31 +4807,13 @@ static void resolution_audit_compute_grid(const vkshader_t *cs,const p_dispatch 
     VKLOG("[resolution-compute-grid] shader=%016llx image=%ux%u local=%ux%u logical_groups=%ux%u half_groups=%ux%u constant_fill_proof=%d audit_only=1",
           (unsigned long long)cs->key,w,h,cs->local[0],cs->local[1],groups[0],groups[1],half[0],half[1],fill_proof);
 }
-static void dispatch(const p_dispatch *d) {
-    g_compute_attempts++;
-    vkshader_t *cs = S.sh[5];
-    if (!cs) { g_compute_failed++; VKRED_ONCE(60, "dispatch with no compute shader in the bundle: skipped"); return; }
-    // Preflight before CPU-decoded descriptors or indirect argument access.
-    if (g_rs_replay && vk_rs_cache_has_scaled() && !resolution_preflight_compute(cs,d))
-        resolution_restore_before_recording();
-    shader_cpu_ready(cs, 5);
-    VkBuffer src[3]; VkBufferCopy spans[3]; int nspans = 0;
-    if (d->ind && !(nspans = dispatch_indirect_spans(d->ind, src, spans))) { g_compute_failed++; VKRED_ONCE(61, "indirect dispatch arguments are not a valid aligned memory pool range: %#llx", (unsigned long long)d->ind); return; }
-    vk_end_pass_land();
-    if (g_rs_audit) resolution_audit_compute_grid(cs,d);
-    texel_snapshots(5, cs);
-    VkCommandBuffer cb = vk_cmd();
-    VkDescriptorSetLayout dsl[5] = {cs->dsl}; VkPipelineLayout layout = vk_pipeline_layout(dsl, 1);
-    // the group counts before the descriptors: the driver segment stage_set builds carries them at c0 + 0x200 (drv_segment), as nvn_mtl.m's does. Set after it, every
-    // dispatch read the previous one's: Link's Awakening's light culling (tile = workgroup y × c0[0x200] + workgroup x) ran after a 2x1x1 dispatch, so of its 30x17
-    // tiles it wrote only 0-61. Indirect counts are copied on the GPU into a fresh c0 segment below
-    g_dispatch[0] = (uint32_t)d->x; g_dispatch[1] = (uint32_t)d->y; g_dispatch[2] = (uint32_t)d->z;
-    VkDescriptorBufferInfo indirect_c0 = {0};
-    if (g_sc.usage) g_sc.storage_count = g_sc.uniform_count = 0;
-    g_compute_image_count = 0;
-    uint32_t dofs[96]; VkDescriptorSet set = stage_set(5, cs, dofs, d->ind ? &indirect_c0 : NULL);
-    if (g_rs_replay && !set) { g_compute_failed++; return; }
+static VkPipeline compute_pipeline_lookup(vkshader_t *cs) {
     uint64_t ck[4] = {cs->key, g_num_um, g_num_im, g_num_r32};
+    // Successful variants are never replaced or destroyed by prewarm.
+    // Keep the exact four-word key; misses retain the shared ownership path.
+    static __thread struct { uint64_t key[4]; VkPipeline p; } memo[64];
+    unsigned slot = (unsigned)(nvn_hm_hash(ck, sizeof ck) >> 58);
+    if (memo[slot].p && !memcmp(memo[slot].key, ck, sizeof ck)) return memo[slot].p;
     pthread_mutex_lock(&g_cpipe_mu);
     if (g_cpipe_warming && !memcmp(g_cpipe_warm_key, ck, sizeof ck)) {
         vk_prewarm_demand_begin(&g_prewarm_admission);
@@ -4872,6 +4854,35 @@ static void dispatch(const p_dispatch *d) {
         pthread_mutex_unlock(&g_cpipe_mu);
         if (p != (void *)1) compute_record(ck, slow);
     }
+    if (p && p != (void *)1) { memcpy(memo[slot].key, ck, sizeof ck); memo[slot].p = p; }
+    return p;
+}
+
+static void dispatch(const p_dispatch *d) {
+    g_compute_attempts++;
+    vkshader_t *cs = S.sh[5];
+    if (!cs) { g_compute_failed++; VKRED_ONCE(60, "dispatch with no compute shader in the bundle: skipped"); return; }
+    // Preflight before CPU-decoded descriptors or indirect argument access.
+    if (g_rs_replay && vk_rs_cache_has_scaled() && !resolution_preflight_compute(cs,d))
+        resolution_restore_before_recording();
+    shader_cpu_ready(cs, 5);
+    VkBuffer src[3]; VkBufferCopy spans[3]; int nspans = 0;
+    if (d->ind && !(nspans = dispatch_indirect_spans(d->ind, src, spans))) { g_compute_failed++; VKRED_ONCE(61, "indirect dispatch arguments are not a valid aligned memory pool range: %#llx", (unsigned long long)d->ind); return; }
+    vk_end_pass_land();
+    if (g_rs_audit) resolution_audit_compute_grid(cs,d);
+    texel_snapshots(5, cs);
+    VkCommandBuffer cb = vk_cmd();
+    VkDescriptorSetLayout dsl[5] = {cs->dsl}; VkPipelineLayout layout = vk_pipeline_layout(dsl, 1);
+    // the group counts before the descriptors: the driver segment stage_set builds carries them at c0 + 0x200 (drv_segment), as nvn_mtl.m's does. Set after it, every
+    // dispatch read the previous one's: Link's Awakening's light culling (tile = workgroup y × c0[0x200] + workgroup x) ran after a 2x1x1 dispatch, so of its 30x17
+    // tiles it wrote only 0-61. Indirect counts are copied on the GPU into a fresh c0 segment below
+    g_dispatch[0] = (uint32_t)d->x; g_dispatch[1] = (uint32_t)d->y; g_dispatch[2] = (uint32_t)d->z;
+    VkDescriptorBufferInfo indirect_c0 = {0};
+    if (g_sc.usage) g_sc.storage_count = g_sc.uniform_count = 0;
+    g_compute_image_count = 0;
+    uint32_t dofs[96]; VkDescriptorSet set = stage_set(5, cs, dofs, d->ind ? &indirect_c0 : NULL);
+    if (g_rs_replay && !set) { g_compute_failed++; return; }
+    VkPipeline p = compute_pipeline_lookup(cs);
     if (p == (void *)1) {
         g_compute_failed++;
         return;
