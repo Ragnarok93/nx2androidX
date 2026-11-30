@@ -509,89 +509,116 @@ def main(w):
         except Exception as e:
             if fatal_io(e): raise
             return key16, None, None, None, None, str(e)
+    # Store only the attribute corrections for deferred vertex retries. The
+    # guest code is regenerated from the mapped package in the retry wave.
+    # Neither the first-pass SPIR-V nor its input file survives its wave.
+    from time import monotonic
+    timings = collections.Counter()
+    retry_attrs = {}
+
     def entries():
         nonlocal w
-        # A wave contains at most one process-sized batch per worker (plus
-        # indivisible geometry siblings). All its files have one owner.
         limit = max(5, (a.batch_size or 512) * a.jobs)
-        done = 0
         packs = {}
+
+        def prepare(k):
+            if k in cap:
+                _, rec = cap[k]
+            else:
+                name, idx = loc[k]
+                if name not in packs:
+                    source = open(Path(a.pkg) / name, 'rb')
+                    try:
+                        mapped = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
+                    except BaseException:
+                        source.close(); raise
+                    packs[name] = (source, mapped, [])
+                    packs[name] = (source, mapped, records(mapped))
+                source, mapped, offsets = packs[name]
+                rec = record_at(mapped, offsets, idx)
+            jobs[k], c1s[k] = job_for(k, stages[k], rec, w)
+
         try:
-            start = 0
-            while start < len(base_keys):
-                check_space(root)
-                end, selected = start, []
-                while end < len(base_keys):
-                    group = groups[base_keys[end]]
-                    if selected and len(selected) + len(group) > limit: break
-                    selected.extend(group)
-                    end += 1
-                with tempfile.TemporaryDirectory(prefix='batch_', dir=root) as w:
-                    jobs.clear(); c1s.clear(); failures.clear(); batch_errors.clear()
-                    for k in base_keys[start:end]:
-                        if k in cap:
-                            _, rec = cap[k]
-                        else:
-                            name, idx = loc[k]
-                            if name not in packs:
-                                source = open(Path(a.pkg) / name, 'rb')
+            for retry in (False, True):
+                work_keys = sorted(retry_attrs) if retry else base_keys
+                total = len(work_keys) if retry else len(keys)
+                if not work_keys:
+                    continue
+                phase = 'retry' if retry else 'primary'
+                if retry:
+                    print(f'translating {total:,} vertex shaders again with their integer inputs (coalesced batches) ...', flush=True)
+                done, start = 0, 0
+                while start < len(work_keys):
+                    check_space(root)
+                    end, selected = start, []
+                    while end < len(work_keys):
+                        k = work_keys[end]
+                        group = [k] if retry else groups[k]
+                        if selected and len(selected) + len(group) > limit: break
+                        selected.extend(group)
+                        end += 1
+                    tick = monotonic()
+                    with tempfile.TemporaryDirectory(prefix='batch_', dir=root) as w:
+                        jobs.clear(); c1s.clear(); failures.clear(); batch_errors.clear()
+                        for k in work_keys[start:end]:
+                            prepare(k)
+                            if retry:
+                                jobs[k]['attr'].update(retry_attrs[k])
+                            else:
+                                for variant in groups[k][1:]:
+                                    jobs[variant] = {**jobs[k], 'key': variant, 'gs_input': int(variant.rsplit('t', 1)[1])}
+                                    c1s[variant] = c1s[k]
+                        check_space(w)
+                        timings['prepare'] += monotonic() - tick
+                        tick = monotonic()
+                        translate(selected, done, total)
+                        timings[phase] += monotonic() - tick
+                        tick = monotonic()
+                        for k in selected:
+                            if not retry and stages[k] == 'vs':
                                 try:
-                                    mapped = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
-                                except BaseException:
-                                    source.close(); raise
-                                packs[name] = (source, mapped, [])
-                                packs[name] = (source, mapped, records(mapped))
-                            source, mapped, offsets = packs[name]
-                            rec = record_at(mapped, offsets, idx)
-                        jobs[k], c1s[k] = job_for(k, stages[k], rec, w)
-                        for variant in groups[k][1:]:
-                            jobs[variant] = {**jobs[k], 'key': variant, 'gs_input': int(variant.rsplit('t', 1)[1])}
-                            c1s[variant] = c1s[k]
-                    check_space(w)
-                    translate(selected, done, len(keys))
-                    # Retry integer vertex attributes before any output is consumed.
-                    again = []
-                    for k in selected:
-                        if stages[k] != 'vs': continue
-                        try:
-                            product = shader_products.output(w, k, STAGES[stages[k]])
-                            if product is None: continue
-                            extra = {l: t for l, t in int_inputs(product[0]).items() if l not in jobs[k]['attr']}
-                            if extra:
-                                jobs[k]['attr'].update(extra)
-                                for suffix in ('.spv', '.res.json'):
-                                    (Path(w) / (k + suffix)).unlink()
-                                again.append(k)
-                        except Exception as e:
-                            if fatal_io(e): raise
-                            failures[k] = str(e)
-                    if again:
-                        print(f'translating {len(again)} vertex shaders again with their integer inputs ...', flush=True)
-                        translate(again)
-                    for k in selected:
-                        key16, stage, spv, refl, kinds, err = finalize(k)
-                        if err is not None:
-                            failed.append([f'{key16:016x}', err])
-                            fails[err] += 1
-                            print(f'[RED] {failed[-1][0]}: {err}', flush=True)
-                        else:
-                            kinds_all.update(kinds)
-                            yield key16, stage, spv, refl
-                        # The writer consumed this shader synchronously. No
-                        # modified SPIR-V copy and no completed wave on disk.
-                        for suffix in ('.spv', '.res.json'):
-                            (Path(w) / (k + suffix)).unlink(missing_ok=True)
-                    done += len(selected)
-                    print(f'Vulkan translation: {done:,}/{len(keys):,} shaders finalized; {shutil.disk_usage(w).free / 2**30:.2f} GiB free', flush=True)
-                start = end
+                                    product = shader_products.output(w, k, STAGES[stages[k]])
+                                    if product is not None:
+                                        extra = {l: t for l, t in int_inputs(product[0]).items() if l not in jobs[k]['attr']}
+                                        if extra:
+                                            retry_attrs[k] = extra
+                                except Exception as e:
+                                    if fatal_io(e): raise
+                                    failures[k] = str(e)
+                                finally:
+                                    product = None
+                            # Never publish the incompatible first-pass shader.
+                            if retry or k not in retry_attrs:
+                                key16, stage, spv, refl, kinds, err = finalize(k)
+                                if err is not None:
+                                    failed.append([f'{key16:016x}', err])
+                                    fails[err] += 1
+                                    print(f'[RED] {failed[-1][0]}: {err}', flush=True)
+                                else:
+                                    kinds_all.update(kinds)
+                                    yield key16, stage, spv, refl
+                                    spv = refl = None
+                            for suffix in ('.spv', '.res.json'):
+                                (Path(w) / (k + suffix)).unlink(missing_ok=True)
+                        done += len(selected)
+                        print(f'Vulkan translation: {phase} {done:,}/{total:,} shaders processed; {len(retry_attrs):,} vertex retries identified; {shutil.disk_usage(w).free / 2**30:.2f} GiB free', flush=True)
+                    timings['finalize_pack_cleanup'] += monotonic() - tick
+                    start = end
         finally:
             for source, mapped, _ in packs.values():
                 mapped.close()
                 source.close()
 
     print(f'translating {len(keys)} shaders with up to {a.jobs} worker(s), streaming bundle output ...', flush=True)
+    tick = monotonic()
     with contextlib.closing(entries()) as stream:
         ver, raw, stored = dmsv.write_stream(a.out, stream, len(expected), level=a.zstd, reserve=reserve)
+    elapsed = monotonic() - tick
+    # Keep the report deterministic even though deferred vertex outputs are
+    # emitted later than their first-pass peers.
+    order = {key: i for i, (key, _) in enumerate(expected)}
+    failed.sort(key=lambda row: order[row[0]])
+    print(f'Vulkan translation timings: prepare {timings["prepare"]:.1f}s, primary {timings["primary"]:.1f}s, retry {timings["retry"]:.1f}s ({len(retry_attrs):,} shaders), finalize/pack/cleanup {timings["finalize_pack_cleanup"]:.1f}s, validation/other {max(0., elapsed - sum(timings.values())):.1f}s, total {elapsed:.1f}s', flush=True)
     if a.report:
         with open(a.report, 'w', encoding='utf-8') as f: json.dump(dict(schema=1, expected=expected, failed=failed), f)
     print(f'{len(expected) - len(failed)} of {len(expected)} shaders → {a.out} ({os.path.getsize(a.out) / 2**20:.1f} MB, version {ver}: SPIR-V {raw / 2**20:.1f} MB'
