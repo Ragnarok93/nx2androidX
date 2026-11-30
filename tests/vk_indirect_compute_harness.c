@@ -121,6 +121,8 @@ VkBuffer vk_zero_buffer(void) { abort(); }
 static void vk_cross(int k, uint64_t a, uint64_t n, const vkpool_t *p) { abort(); }
 static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImageInfo *i, unsigned element, int storage) { abort(); }
 VkSampler vk_samp_by_id(int id) { abort(); }
+VkSampler vk_samp_by_id_nearest(int id) { abort(); }
+VkSampler vk_samp_at(int id, uint64_t seq, int nearest, char *description, size_t size, int *guest_caps) { abort(); }
 VkSampler vk_dummy_sampler(void) { abort(); }
 static tex_t storage_texel;
 vkimg_t *vk_tex_by_id(int id, const view_t **v, const tex_t **t) {
