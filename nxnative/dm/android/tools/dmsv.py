@@ -133,6 +133,70 @@ def write(path, entries, level=LEVEL, jobs=None):
     return ver, raw_total, stored_total
 
 
+
+def write_stream(path, entries, capacity, level=LEVEL, reserve=0):
+    """Consume one shader at a time into a single atomic, indexed bundle.
+
+    Reserve index slots for the expected inventory; omitted shaders leave a
+    small unused gap. Only the table and validation digests stay in memory.
+    The caller may release each source as soon as iteration resumes.
+    """
+    import errno, hashlib, shutil
+    if not 0 <= capacity <= 0xffffffff:
+        raise ValueError('invalid shader inventory capacity')
+    z = zstd_mod() if level else None
+    if level and not z:
+        print('[RED] this Python has no zstd; the shader bundle is written uncompressed (version 1)', flush=True)
+    ver = 2 if z else 1
+    opt = {z.CompressionParameter.compression_level: level,
+           z.CompressionParameter.checksum_flag: 1} if z else None
+    path = os.path.abspath(path)
+    table, digests = {}, {}
+    raw_total = stored_total = 0
+    with tempfile.TemporaryDirectory(prefix='.dmsv-', dir=os.path.dirname(path)) as scratch:
+        tmp = os.path.join(scratch, 'bundle.dmsv')
+        with open(tmp, 'w+b') as f:
+            f.seek(HDR.size + ENT.size * capacity)
+            for key, stage, source, refl in entries:
+                if key in table or len(table) >= capacity:
+                    raise ValueError('duplicate shader or exceeded expected inventory')
+                spv = _spv_bytes(source)
+                packed = z.compress(spv, options=opt) if z else spv
+                compressed = len(packed) < len(spv)
+                data = packed if compressed else spv
+                off = f.tell()
+                if off + len(data) + len(refl) > 0xffffffff:
+                    raise ValueError('shader bundle exceeds 32-bit offset format')
+                if reserve and shutil.disk_usage(scratch).free < reserve + len(data) + len(refl):
+                    raise OSError(errno.ENOSPC, 'shader bundle storage reserve reached', tmp)
+                table[key] = (key, stage, off, len(data), off + len(data), len(refl), len(spv) if compressed else 0)
+                digests[key] = (hashlib.sha256(spv).digest(), hashlib.sha256(refl).digest())
+                f.write(data)
+                f.write(refl)
+                raw_total += len(spv)
+                stored_total += len(data)
+            f.seek(0)
+            f.write(HDR.pack(MAGIC, ver, len(table)))
+            for key in sorted(table):
+                f.write(ENT.pack(*table[key]))
+            f.flush()
+            os.fsync(f.fileno())
+        with Bundle(tmp) as check:
+            if check.version != ver or check.entries != [table[k] for k in sorted(table)]:
+                raise ValueError('shader bundle index did not read back correctly')
+            for e in check.entries:
+                if (hashlib.sha256(check.spv(e)).digest(), hashlib.sha256(check.refl(e)).digest()) != digests[e[0]]:
+                    raise ValueError(f'shader {e[0]:016x} did not read back correctly; previous bundle retained')
+        try:
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+        except FileNotFoundError:
+            pass
+        else:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    return ver, raw_total, stored_total
+
+
 class Bundle:
     """A bundle mapped read-only: version, entries [(key, stage, spv_off, spv_len, refl_off, refl_len, spv_size)], spv(e) and refl(e) of an entry"""
     def __init__(self, path):
