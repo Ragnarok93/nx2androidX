@@ -71,12 +71,15 @@ class ExportChecks(unittest.TestCase):
         self.root = Path(self.tmp.name); self.out = self.root / 'out.dmsv'; self.out.write_bytes(b'previous bundle')
         self.report = self.root / 'report.json'; self.stage = 'cs'; self.calls = 0
         self.behavior = 'ok'; self.reflect = True; self.second_shader = False; self.bad_resource = None
-        self.jobs = 1; self.batch_size = 0; self.batch_lengths = []; self.bad_key = None; self.log = io.StringIO(); self.bindings = []; self.shader_count = None; self.wave_dirs = []; self.live_products = []
+        self.jobs = 1; self.batch_size = 0; self.batch_lengths = []; self.bad_key = None; self.log = io.StringIO(); self.bindings = []; self.shader_count = None; self.wave_dirs = []; self.live_products = []; self.retry_keys = None; self.retry_batch_lengths = []
         (self.root / 'pkg').mkdir()
 
     def translate(self, argv, **kwargs):
         self.calls += 1; jobs = json.loads(Path(argv[2]).read_text()); dest = Path(argv[3])
         self.batch_lengths.append(len(jobs))
+        if any(job['attr'] for job in jobs):
+            self.assertTrue(all(job['attr'] for job in jobs))
+            self.retry_batch_lengths.append(len(jobs))
         if dest not in self.wave_dirs:
             self.assertTrue(all(not previous.exists() for previous in self.wave_dirs))
             self.wave_dirs.append(dest)
@@ -95,7 +98,11 @@ class ExportChecks(unittest.TestCase):
             if broken and self.behavior in ('process-failed', 'crash-after-output'): bad += 1; continue
             if broken and self.behavior == 'second-missing' and job['attr']: bad += 1; continue
             key = job['key']
-            (dest / f'{key}.spv').write_bytes(b'bad module' if broken and self.behavior == 'bad-module' else module(self.stage))
+            data = module(self.stage)
+            if self.retry_keys is not None:
+                # The SPIR-V generator word distinguishes the mock shaders.
+                data = data[:8] + struct.pack('<I', int(key, 16)) + data[12:]
+            (dest / f'{key}.spv').write_bytes(b'bad module' if broken and self.behavior == 'bad-module' else data)
             if broken and self.behavior == 'failed-after-spv': bad += 1; continue
             if self.reflect or not broken: (dest / f'{key}.res.json').write_text(json.dumps(self.bad_resource if broken and self.bad_resource is not None else reflection(key, self.stage)))
         self.live_products.append(len(list(dest.glob('*.spv'))))
@@ -112,7 +119,7 @@ class ExportChecks(unittest.TestCase):
         game = SimpleNamespace(table=lambda name: self.root / name)
         try: products = importlib.import_module('shader_products')
         except ModuleNotFoundError: products = None
-        self.wave_dirs.clear(); self.live_products.clear()
+        self.wave_dirs.clear(); self.live_products.clear(); self.retry_batch_lengths.clear()
         env = dict(collections=collections, cf=cf, gc=gc, os=os, json=json, mmap=mmap, struct=struct,
                    errno=errno, shutil=shutil, contextlib=contextlib,
                    tempfile=tempfile, subprocess=subprocess, dmsv=dmsv, Path=Path, re=re, signal=signal,
@@ -125,7 +132,7 @@ class ExportChecks(unittest.TestCase):
                    captured=lambda _: {}, records=lambda _: [b'fixture'],
                    record_at=lambda mapped, offsets, idx: offsets[idx],
                    job_for=lambda key, stage, rec, w: ({'key': key, 'attr': {}}, b''),
-                   int_inputs=lambda _: {'0': 'uint'},
+                   int_inputs=lambda spv: {'0': 'uint'} if self.retry_keys is None or struct.unpack_from('<I', spv, 8)[0] in self.retry_keys else {},
                    spirv_bindings=lambda _: (self.bindings, [1, 1, 1], {1: [0, 0, 0], 3: [0, 0, 0]}),
                    refl_bin=lambda cl,c1,hdr: struct.pack('<5I', 0, 0, *hdr),
                    classify=lambda *args: None)
@@ -145,6 +152,20 @@ class ExportChecks(unittest.TestCase):
         self.assertTrue(all(not wave.exists() for wave in self.wave_dirs))
         with dmsv.Bundle(self.out) as bundle:
             self.assertEqual([e[0] for e in bundle.entries], list(range(1, 24)))
+        self.assertEqual(json.loads(self.report.read_text())['failed'], [])
+
+    def test_sparse_vertex_retries_are_coalesced_across_primary_waves(self):
+        self.stage = 'vs'; self.shader_count = 80; self.batch_size = 8
+        self.retry_keys = set(range(1, 81, 8))
+        self.run_export()
+        # Ten primary waves and only two retry invocations, rather than
+        # starting another translator for each individual vertex shader.
+        self.assertEqual(self.retry_batch_lengths, [8, 2])
+        self.assertEqual(self.calls, 12)
+        self.assertLessEqual(max(self.live_products), 8)
+        self.assertTrue(all(not wave.exists() for wave in self.wave_dirs))
+        with dmsv.Bundle(self.out) as bundle:
+            self.assertEqual([e[0] for e in bundle.entries], list(range(1, 81)))
         self.assertEqual(json.loads(self.report.read_text())['failed'], [])
 
     def test_translator_disk_full_is_fatal_not_an_unsupported_shader(self):
