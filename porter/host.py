@@ -10,7 +10,7 @@
 import hashlib, json, os, re, shlex, subprocess, sys, tempfile
 from pathlib import Path
 
-from porter import datapack, signing, toolchain
+from porter import datapack, rewrite_compat, signing, toolchain
 from porter.adb import AdbError
 from porter.driver import installed_apk
 from porter.paths import DM
@@ -70,6 +70,16 @@ def stale_sources(record, title_id, tools=DM / 'tools', modules=None):
     own = DM / 'games' / title_id / 'patches.py'
     if own.is_file() and not any(Path(ln.strip().partition('  ')[2]).name == 'patches.py' and title_id.upper() in ln.upper() for ln in record.splitlines()):
         out.append(Path(os.path.relpath(own, tools)).as_posix())   # patches registered for the game since the port: its modules on the device lack them
+    # Source changes do not necessarily change the ABI of already rewritten
+    # guest modules. Permit only a pinned transition with exact registered cuts
+    # and observation gates; never stamp new rewrite hashes on the old modules.
+    if title_id.upper() == '0100606026F12000' and set(out) == {'patch_nso.py', 'nso_asm.py'}:
+        current = {name: hashlib.sha256((tools / name).read_bytes()).hexdigest()
+                   for name in rewrite_compat.FFR_CURRENT if (tools / name).is_file()}
+        if (rewrite_compat.compatible_ffr_legacy(title_id, record, out, modules, current)
+                and sdk_patches_fit(modules, title_id, False, tools)):
+            say('FFR 1.0.1: audited legacy guest rewrite is runtime-compatible; preserving existing modules and their source receipt')
+            return []
     return out
 
 
