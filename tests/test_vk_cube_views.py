@@ -65,6 +65,14 @@ static int vk_tex_trace_alias(vkimg_t *im, uint64_t shader, unsigned stage, unsi
     abort();
 }
 static void vk_tex_mark_written(vkimg_t *im) { im->wseq = ++g_wseq; im->gpu_w = 1; }
+/* No compressed aliases exist in this view fixture. Check the replay
+ * publishes only after the compute producer has been marked written. */
+static unsigned alias_publish_calls;
+static VkCommandBuffer vk_cmd(void) { return (VkCommandBuffer)(uintptr_t)2; }
+static void vk_tex_bc_alias_publish(VkCommandBuffer cb, vkimg_t *im) {
+    assert(cb == vk_cmd() && im && im->gpu_w && im->wseq && !im->novl);
+    alias_publish_calls++;
+}
 static void surface_alias_add(const char *role, const vkimg_t *im, VkImageView v, VkFormat fmt,
                               VkImageSubresourceRange range, int stage, int binding, uint64_t shader) {
     (void)role; (void)im; (void)v; (void)fmt; (void)range; (void)stage; (void)binding; (void)shader;
@@ -180,13 +188,13 @@ int main(int argc, char **argv) {
     assert(tex_desc_for(5,&float_image,1,&info,0,1) == 0 && info.imageView);
     assert(g_compute_image_count == 1 && image.wseq == 0);
     compute_images_written();
-    assert(image.gpu_w && image.wseq != 0);
+    assert(image.gpu_w && image.wseq != 0 && alias_publish_calls == 1);
     uint64_t first_write = image.wseq;
     g_compute_image_count = 0;
     assert(tex_desc_for(5,&float_image,1,&info,0,1) == 0 && lookup_calls == 1);
     assert(g_compute_image_count == 1 && image.wseq == first_write);
     compute_images_written();
-    assert(image.wseq > first_write);
+    assert(image.wseq > first_write && alias_publish_calls == 2);
     g_compute_image_count = sizeof g_compute_images / sizeof g_compute_images[0];
     image.guest_clear_write = 9;
     assert(tex_desc_for(5,&float_image,1,&info,0,1) == 0 && lookup_calls == 1);

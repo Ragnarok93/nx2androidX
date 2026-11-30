@@ -147,6 +147,13 @@ VkImageView vk_dummy_view(int a, int b, int c, int d, int e) { abort(); }
 void vk_end_pass(void) { S.pass_open = 0; }
 int vk_sub_open(void) { return 1; }
 VkCommandBuffer vk_cmd(void) { return (VkCommandBuffer)2; }
+/* No image aliases in this buffer-only fixture. Still enforce that the
+ * production dispatch visits the flush boundary outside rendering. */
+static unsigned alias_flush_calls;
+void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
+    assert(cb == vk_cmd() && !S.pass_open);
+    alias_flush_calls++;
+}
 static void wait_fence(uint64_t fence);
 void img_sub_free_(void *p) { abort(); }
 
@@ -337,6 +344,7 @@ int main(int argc, char **argv) {
         g_pool[1].boff=UINT64_MAX-3; g_pool_gen++; invoke(addr); assert(!ndispatch && !ncopies);
         g_pool[1].boff=128; g_pool[1].end=addr+8; g_pool_gen++; invoke(addr); assert(!ndispatch && !ncopies);
         assert(g_compute_attempts==8 && g_compute_failed==8 && g_vkst.dispatches==0);
+        assert(alias_flush_calls==0);
     } else if (!strcmp(argv[1], "storage-texel")) {
         const dmsv_bind binding = {.binding = 1, .kind = RK_IMG_TBUF, .reg = 0};
         vkshader_t storage = {.key = 9, .nbind = 1, .dsl = (VkDescriptorSetLayout)1, .b = &binding};
@@ -361,5 +369,6 @@ int main(int argc, char **argv) {
         vk_sub_update(addr,a,12); assert(!ncopies); invoke(addr); assert(!S.pass_open && ndispatch==1); run_gpu();
         assert(!memcmp(events[nevent-2].values,a,12)); assert(cpu_args[0]==0);
     } else abort();
+    assert(alias_flush_calls==ndispatch);
     return 0;
 }
