@@ -3,7 +3,7 @@
 # the rewrite for DM_TARGET=android, the Vulkan shader bundle, the host built with the player's NDK, the APK, the data pack and the install.
 # Work files go where upstream's NSP script puts them, <game folder>/<title ID>_build/ (extract/, aoc/, shader/, logs/ are shared with an iOS build of the same folder),
 # with the Android ones in its android/ folder.
-import errno, hashlib, importlib.util, json, mmap, os, re, shutil, socket, struct, subprocess, sys, traceback
+import errno, hashlib, importlib.util, json, mmap, os, re, shutil, socket, struct, subprocess, sys, traceback, tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1671,39 +1671,45 @@ class Port:
                                          legacy_key=legacy_key)) is not None:
             self.index_temporal_shaders(kf)
             PROG.end(f'{note}, reused (inputs unchanged)'); return
-        tmp = self.dmsv.with_name('shaders.dmsv.partial'); nsp.rmtree(tmp)
-        report = Path(str(tmp) + '.report.json'); nsp.rmtree(report)
-        def line(s):
-            if m := re.match(r'(translating|compressing) (\d+) shaders', s): PROG.set(step=f'{m.group(1)} {int(m.group(2)):,} shaders')   # compressing: the bundle's SPIR-V (dmsv.py)
-            elif s.startswith('Vulkan translation: '): PROG.set(step=s)
-            elif s.startswith('[RED] '): say(s)
-        # Upstream rechecks memory at translation start; retain our stricter governor.
-        self.o.jobs = min(self.o.jobs, resources.safe_jobs(self.o.jobs))
-        self.env['J'] = str(self.o.jobs)
-        say(f'shader translation: {self.o.jobs} worker(s) after memory recheck')
-        command = [PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(self.o.jobs),
-                   '--dotnet', self.tools['dotnet'], '--xlate', xlate, '--capture', cap, '--report', report]
-        if resources.is_android():
-            command.extend(['--batch-size', '512'])
-        nsp.run(command, self.logs / 'android_shaders.log', env=self.env, on_line=line)
-        import shader_products
-        try:
-            count, expected, complete = shader_products.check_bundle(tmp, json.loads(report.read_text(encoding='utf-8')))
-            if input_key(xkey) != key: raise ValueError('shader inputs changed during export; port again')
-        except (OSError, ValueError, TypeError, KeyError) as e:
-            raise BuildError(f'invalid shader export: {e} (see {self.logs / "android_shaders.log"})') from e
-        if count == 0: raise BuildError(f'no shader translated (see {self.logs / "android_shaders.log"})')
-        note = f'{count:,} of {expected:,} shaders, {tmp.stat().st_size / 2**20:,.0f} MB'
-        # Unsupported shaders are deterministic for these inputs; retain their report on reuse.
-        if not complete:
-            note += f', {expected - count:,} failed (see shaders.dmsv.report.json)'
-            say('[RED] ' + note)
-        nsp.swap_in(tmp, self.dmsv)
-        report.replace(published_report)
-        product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))
+        # Both translator and DMSV staging belong to this invocation. Once
+        # nsp.run has reaped its process group, failure/cancellation can remove
+        # this entire private scratch tree without touching published products.
+        with tempfile.TemporaryDirectory(prefix='shader-run-', dir=self.aw) as shader_work:
+            tmp = Path(shader_work) / 'shaders.dmsv.partial'
+            report = Path(str(tmp) + '.report.json')
+            def line(s):
+                if m := re.match(r'(translating|compressing) (\d+) shaders', s): PROG.set(step=f'{m.group(1)} {int(m.group(2)):,} shaders')   # compressing: the bundle's SPIR-V (dmsv.py)
+                elif s.startswith('Vulkan translation: '): PROG.set(step=s)
+                elif s.startswith('[RED] '): say(s)
+            # Upstream rechecks memory at translation start; retain our stricter governor.
+            self.o.jobs = min(self.o.jobs, resources.safe_jobs(self.o.jobs))
+            self.env['J'] = str(self.o.jobs)
+            say(f'shader translation: {self.o.jobs} worker(s) after memory recheck')
+            command = [PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(self.o.jobs),
+                       '--dotnet', self.tools['dotnet'], '--xlate', xlate, '--capture', cap, '--report', report]
+            if resources.is_android():
+                command.extend(['--batch-size', '512'])
+            say(f'shader translation storage: {shutil.disk_usage(self.aw).free / 2**30:.2f} GiB free before translation')
+            nsp.run(command, self.logs / 'android_shaders.log', env=dict(self.env, WORK=shader_work), on_line=line)
+            say(f'shader translation storage: {shutil.disk_usage(self.aw).free / 2**30:.2f} GiB free after translation')
+            import shader_products
+            try:
+                count, expected, complete = shader_products.check_bundle(tmp, json.loads(report.read_text(encoding='utf-8')))
+                if input_key(xkey) != key: raise ValueError('shader inputs changed during export; port again')
+            except (OSError, ValueError, TypeError, KeyError) as e:
+                raise BuildError(f'invalid shader export: {e} (see {self.logs / "android_shaders.log"})') from e
+            if count == 0: raise BuildError(f'no shader translated (see {self.logs / "android_shaders.log"})')
+            note = f'{count:,} of {expected:,} shaders, {tmp.stat().st_size / 2**20:,.0f} MB'
+            # Unsupported shaders are deterministic for these inputs; retain their report on reuse.
+            if not complete:
+                note += f', {expected - count:,} failed (see shaders.dmsv.report.json)'
+                say('[RED] ' + note)
+            nsp.swap_in(tmp, self.dmsv)
+            report.replace(published_report)
+            product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))
         self.index_temporal_shaders(kf)
         PROG.end(note)
-        for d in (self.work / 'tmp').glob('shvk_*'): nsp.rmtree(d)   # the translator's work folders
+        for d in (self.work / 'tmp').glob('shvk_*'): nsp.rmtree(d)   # legacy translator work folders
 
     def index_temporal_shaders(self, shader_receipt):
         """Run after either translation or validated DMSV reuse, with an independent receipt."""
