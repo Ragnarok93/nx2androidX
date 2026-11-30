@@ -1401,14 +1401,35 @@ static vkpool_t *pool_lookup_locked(uint64_t addr, uint64_t len, int *across) {
     while (lo < hi) { int m = (lo + hi) / 2; if (g_pool[g_pool_ord[m]].lo <= addr) lo = m + 1; else hi = m; }
     if (lo > 0) { vkpool_t *p = &g_pool[g_pool_ord[lo - 1]]; if (addr + len <= p->hi) r = p; }
     if (r && !__atomic_load_n(&r->has_inner, __ATOMIC_ACQUIRE)) return r;
+    // Cache only exact slow-path ranges, under the pool read lock. A
+    // mutation or lazy backing bumps the generation before releasing the
+    // write lock, invalidating both hits and misses (including moved slots).
+    enum { LOOKUP_CACHE_SIZE = 256 };
+    static __thread struct {
+        uint64_t addr, len;
+        uint32_t generation;
+        int valid, across;
+        vkpool_t *result;
+    } memo[LOOKUP_CACHE_SIZE];
+    uint32_t generation = __atomic_load_n(&g_pool_gen, __ATOMIC_ACQUIRE);
+    unsigned key = (unsigned)(((addr ^ (addr >> 12) ^ (len * 0x9E3779B97F4A7C15ull)) * 0x9E3779B97F4A7C15ull) >> 56);
+    if (memo[key].valid && memo[key].generation == generation &&
+        memo[key].addr == addr && memo[key].len == len) {
+        *across |= memo[key].across;
+        return memo[key].result;
+    }
+    int found_across = 0;
     // The most recent start is not necessarily the smallest logical pool.
     // Keep the binary-search fast path for an unambiguous candidate.
     for (int i = 0; i < g_npool; i++) {
         vkpool_t *p = &g_pool[i];
         if (addr >= p->lo && addr + len <= p->hi) {
             if (!r || p->end-p->base < r->end-r->base) r = p;
-        } else if (addr >= p->lo && addr < p->hi && addr + len <= p->end) *across = 1;
+        } else if (addr >= p->lo && addr < p->hi && addr + len <= p->end) found_across = 1;
     }
+    memo[key].addr = addr; memo[key].len = len; memo[key].generation = generation;
+    memo[key].valid = 1; memo[key].across = found_across; memo[key].result = r;
+    *across |= found_across;
     return r;
 }
 static vkpool_t *pool_find(uint64_t addr, uint64_t len) {
