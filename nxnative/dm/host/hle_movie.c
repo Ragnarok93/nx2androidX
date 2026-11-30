@@ -79,6 +79,7 @@ typedef struct {
     int job; const uint8_t *jp; int jn, jslot, jgot; int64_t jpts, jpts_out; int jflush;
     mavc *avc; int avc_drain;                    // H.264 (hle_movie_avc.c); avc_drain: the end-of-stream packet came with pictures still queued, they leave one per free slot
     vpx_codec_ctx_t vpx; int vpx_on, red_dec, red_img;
+    uint8_t *bgra; size_t bgra_cap; // native texture conversion scratch, owned by this decoder
     // Vorbis: the identification and setup headers from Configure's MediaData ("csd-0", "csd-1", as with Android's MediaCodec), the decoder (opened at the first packet), channels / rate, Ogg page sequence
     uint8_t *vhdr[2]; int vhdr_n[2]; stb_vorbis *vb; int ch, rate; uint32_t ogg_seq; int64_t ogg_gran; int red_vb;
     // AAC (Monster Hunter Rise's movies): AudioToolbox's converter, opened at the first packet from the AudioSpecificConfig (Configure's csd-0, kept in vhdr[0]); the packet being fed
@@ -564,7 +565,7 @@ static void md_free(void **self) {
     pthread_join(d->wk, NULL);
     for (int i = 0; i < MD_NIN; i++) free(d->in[i]);
     for (int k = 0; k < MD_NOUT; k++) free(d->out[k].frm);
-    free(d->vhdr[0]); free(d->vhdr[1]);
+    free(d->bgra); free(d->vhdr[0]); free(d->vhdr[1]);
     pthread_mutex_destroy(&d->mu); pthread_mutex_destroy(&d->dmu); pthread_mutex_destroy(&d->wmu); pthread_cond_destroy(&d->wcv); free(d);
 }
 HLE_FORCE("_ZN5movie7DecoderD2Ev", "movie decoder destructor: frees the host object", void, h_movie_DecD2, void **self) { md_free(self); }
@@ -816,11 +817,30 @@ static int md_out_tex(mdec_t *d, int i, void *buf) {
     if (!p || cap < 8) { LOG("[RED] movie: client buffer in native-texture mode is %zu bytes, needs 8 (a texture object)", cap); return 0x100b; }
     void *tex = p; int tw = 0, th = 0, f = nvn_host_write_texture(tex, NULL, 0, 0, 0, &tw, &th);
     if (f < 0) { LOG("[RED] movie: buffer data %p in native-texture mode is not a texture object", tex); return 0x100b; }
-    if (f != 0x25 && f != 0x38 && f != 0x6d && f != 0x37 && !d->red_img++) LOG("[RED] movie: client texture format %#x is not RGBA8 / RGBX8 (sRGB included), writing in RGBA byte order", f);   // Metroid Dread: RGBX8_SRGB
+    int bgr = f >= 0x99 && f <= 0x9c; // BGRX8/BGRA8, including sRGB (nxnative 261cfc43).
+    if (f != 0x25 && f != 0x38 && f != 0x6d && f != 0x37 && !bgr && !d->red_img++) LOG("[RED] movie: client texture format %#x is not RGBA8 / RGBX8 / BGRA8 / BGRX8 (sRGB included), writing in RGBA byte order", f);
     int w = d->w < tw ? d->w : tw, h = d->h < th ? d->h : th;
     // No picture (an end-of-stream output): nothing is drawn and the texture keeps the last frame, as the SDK's consumer has no frame to draw. A black frame here flashed at the
     // end of every loop of Big Brain Academy: Brain vs. Brain's activity previews, which read the end-of-stream output's buffer
-    if (d->out[i].pic && d->out[i].frm) nvn_host_write_texture(tex, d->out[i].frm, w, h, (size_t)d->w * 4, NULL, NULL);
+    if (d->out[i].pic && d->out[i].frm) {
+        const uint8_t *src = d->out[i].frm;
+        if (w <= 0 || h <= 0 || d->w <= 0 || (size_t)d->w > SIZE_MAX / 4 / (size_t)h) return 0x100b;
+        if (bgr) {
+            // Preserve the decoded slot for repeated GetOutputBuffer calls.
+            size_t n = (size_t)d->w * h * 4;
+            if (d->bgra_cap < n) {
+                uint8_t *next = realloc(d->bgra, n);
+                if (!next) { LOG("[RED] movie: BGRA conversion allocation failed"); return 0x100b; }
+                d->bgra = next; d->bgra_cap = n;
+            }
+            for (size_t k = 0; k < n; k += 4) {
+                d->bgra[k] = src[k + 2]; d->bgra[k + 1] = src[k + 1];
+                d->bgra[k + 2] = src[k]; d->bgra[k + 3] = src[k + 3];
+            }
+            src = d->bgra;
+        }
+        nvn_host_write_texture(tex, src, w, h, (size_t)d->w * 4, NULL, NULL);
+    }
     void *sy = G.nvn_sync ? G.nvn_sync(buf) : NULL; if (sy && nvn_host_signal_sync(sy) && !d->red_dec++) LOG("[RED] movie: the buffer's sync object %p is not an NVNsync", sy);
     MD_TRACE(d, 12, "GetOutputBuffer index %d → texture %p (%d×%d format %#x)%s", i, tex, tw, th, f, d->out[i].pic ? "" : " (no picture: the texture keeps its last frame)");
     return 0;
