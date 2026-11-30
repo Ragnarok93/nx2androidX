@@ -32,6 +32,7 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_source_budget.h"
 #include "gfx_vk_recon_headroom.h"
 #include "gfx_vk_present_gpu_cost.h"
+#include "gfx_vk_present_cpu_timing.h"
 #include "gfx_vk_display_feedback.h"
 #include "gfx_vk_replay_spans.h"
 #include "gfx_vk_replay_work.h"
@@ -1480,6 +1481,27 @@ static void present_acquire_rejected(uint64_t source, int real, uint64_t start,
         (unsigned long long)source, real ? "real" : "generated", attempts,
         (unsigned long long)(mono_ns() - start), result);
 }
+// Serialized by the presentation owner, including synchronous presentation.
+static vk_present_cpu_timing g_present_cpu[2];
+static void present_cpu_report(void) {
+    for(unsigned k=0;k<2;k++) {
+        vk_present_cpu_timing w=vk_present_cpu_timing_take(&g_present_cpu[k]);
+        if(!w.calls) continue;
+        VKLOG("[perf] PRESENT_CPU_WINDOW first=%llu last=%llu kind=%s calls=%llu accepted=%llu "
+              "fence_ns=%llu acquire_ns=%llu record_ns=%llu poll_ns=%llu lock_ns=%llu submit_ns=%llu pace_ns=%llu present_ns=%llu "
+              "max_fence_ns=%llu max_acquire_ns=%llu max_record_ns=%llu max_poll_ns=%llu max_lock_ns=%llu max_submit_ns=%llu max_pace_ns=%llu max_present_ns=%llu",
+              (unsigned long long)w.first,(unsigned long long)w.last,k?"generated":"real",
+              (unsigned long long)w.calls,(unsigned long long)w.accepted,
+              (unsigned long long)w.ns[0],(unsigned long long)w.ns[1],
+              (unsigned long long)w.ns[2],(unsigned long long)w.ns[3],
+              (unsigned long long)w.ns[4],(unsigned long long)w.ns[5],
+              (unsigned long long)w.ns[6],(unsigned long long)w.ns[7],
+              (unsigned long long)w.max_ns[0],(unsigned long long)w.max_ns[1],
+              (unsigned long long)w.max_ns[2],(unsigned long long)w.max_ns[3],
+              (unsigned long long)w.max_ns[4],(unsigned long long)w.max_ns[5],
+              (unsigned long long)w.max_ns[6],(unsigned long long)w.max_ns[7]);
+    }
+}
 static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D picture,
                         int flip_y, double period, uint64_t ticket, int with_meta,
                         uint64_t source_ticket,uint64_t optional_deadline_ns, const char **optional_reason, VkFence source_dependency) {
@@ -1727,6 +1749,13 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         dm_crash_trace_record(DM_TRACE_WSI_RESULT, stall_present, source_ticket,
                               ptm.presentID, (uint64_t)(int64_t)r);
 #endif
+    // Only completed WSI calls; early admission/acquire failures have their own counters.
+    // Reuse existing timestamps rather than issuing queries or waiting on the GPU.
+    if(source_ticket && period>=0 && vk_pass_dump_user_active()) {
+        const uint64_t ts[]={stall_start,stall_fence,stall_acquire,stall_record,
+            stall_poll,stall_lock,stall_submit,stall_pace,stall_present};
+        vk_present_cpu_timing_add(&g_present_cpu[with_meta?0:1],source_ticket,ts,r>=0);
+    }
     // Slow calls are attributed individually; no per-frame log traffic or
     // GPU wait is added for healthy presentation.
     if (stall_present - stall_start >= 50000000ull)
@@ -2080,6 +2109,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     atomic_store(&g_fg_out_ns, out_period > 0 ? (uint64_t)(out_period * 1e9) : 0);
     atomic_store(&g_fg_images, ng > 0 ? ng + 1 : 1);
     const int capture = vk_pass_dump_user_active();
+    if(!capture) { g_present_cpu[0]=(vk_present_cpu_timing){0}; g_present_cpu[1]=(vk_present_cpu_timing){0}; }
     vk_capture_scale_present_sample sample;
     if (capture) {
         dm_fg_decision fd=dm_fg_last_decision();
@@ -2203,6 +2233,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         sample.generated_accepted = accepted_generated;
         sample.fg_present_reason = !ng ? "no generated submission" : accepted_generated==ng ? "all generated accepted" : optional_reason;
         sample.fg_governor=dm_fg_last_decision().governor;
+        if(ticket && ticket%600==0) present_cpu_report();
         vk_capture_scale_present(ticket, sample);
     }
 }
