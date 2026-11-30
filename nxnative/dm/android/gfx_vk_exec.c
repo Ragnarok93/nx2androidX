@@ -3035,7 +3035,8 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                 if (b->kind == RK_SAMPD) {
                     int sid = dynslots ? (int)(S.samp[st][k] >> 20) : 0;
                     if (!sid && dynslots) sid = (int)(S.tex[st][k] >> 20);
-                    di->sampler = sid ? vk_samp_by_id(sid) : VK_NULL_HANDLE;
+                    // Same newest-registration semantics; avoid the registry lock on repeats.
+                    di->sampler = samp_cached(sid, 0, 0);
                     if (!di->sampler) di->sampler = vk_dummy_sampler();
                 } else {
                     uint64_t h = dynslots ? vk_dyn_tex_slot_handle(S.tex[st],(unsigned)k,0) : 0;
