@@ -29,7 +29,7 @@ typedef struct { VkDescriptorSetLayout dsl; VkPipelineLayout pl; VkPipeline pipe
 typedef struct { struct { float ts; int fi, fis; } key; VkDeviceSize off; } lubo;
 
 struct lsfg_chain {
-    int bad;
+    int bad, serial_refinement;
     lsfg_graph_budget budget;
     const atomic_int *cancel;
     VkDescriptorPool pool; VkCommandPool cpool;
@@ -355,6 +355,9 @@ static lsfg_chain *lsfg_chain_build_internal(const lsfg_modules *mods, VkExtent2
     lsfg_chain *c = calloc(1, sizeof *c);
     if (!c) return NULL;
     c->budget.limit=byte_limit;c->cancel=cancel;
+    // Diagnostic A/B: choose once per graph, never based on source FPS.
+    const char *serial=getenv("DM_LSFG_SERIAL_REFINEMENT");
+    c->serial_refinement=serial && atoi(serial)!=0;
     if(byte_limit!=UINT64_MAX) {
         c->budget.heap_limited=1;
         memcpy(c->budget.heap_limit,measured.heap_used,sizeof c->budget.heap_limit);
@@ -638,23 +641,28 @@ void lsfg_chain_generate_timed(lsfg_chain *c, VkCommandBuffer cb, uint64_t count
     for (int i = 0; i < MIPS; i++) {
         __typeof__(c->gamma[0]) *g = &c->gamma[i];
         VkExtent2D e = g->t1[0]->ext; uint32_t gx = groups(e.width, 3), gy = groups(e.height, 3);
-        if (i < FIRST_DELTA_LEVEL) {
+        if (i < FIRST_DELTA_LEVEL || c->serial_refinement) {
             cbar(cb); run(cb, &c->gamma_pass[0], g->g[slot].first[h], gx, gy);
             for (int k = 1; k < GAMMA_STAGES; k++) { cbar(cb); run(cb, &c->gamma_pass[k], g->g[slot].sets[k - 1], gx, gy); }
-            continue;
+            if (i < FIRST_DELTA_LEVEL) continue;
         }
         __typeof__(c->delta[0]) *d = &c->delta[i - FIRST_DELTA_LEVEL];
         // At a single level gamma and delta use separate writable images.
         // Both consume only prior-level refinement and read-only alpha/beta
         // inputs. Pair their first five stages under the same barrier;
         // keep the dependency between successive stages of either chain.
-        cbar(cb);
-        run(cb, &c->gamma_pass[0], g->g[slot].first[h], gx, gy);
-        run(cb, &c->delta_pass[0], d->g[slot].first[h], gx, gy);
-        for (int k = 1; k < GAMMA_STAGES; k++) {
+        if (c->serial_refinement) {
+            cbar(cb); run(cb, &c->delta_pass[0], d->g[slot].first[h], gx, gy);
+            for (int k = 1; k <= 4; k++) { cbar(cb); run(cb, &c->delta_pass[k], d->g[slot].sets[k - 1], gx, gy); }
+        } else {
             cbar(cb);
-            run(cb, &c->gamma_pass[k], g->g[slot].sets[k - 1], gx, gy);
-            run(cb, &c->delta_pass[k], d->g[slot].sets[k - 1], gx, gy);
+            run(cb, &c->gamma_pass[0], g->g[slot].first[h], gx, gy);
+            run(cb, &c->delta_pass[0], d->g[slot].first[h], gx, gy);
+            for (int k = 1; k < GAMMA_STAGES; k++) {
+                cbar(cb);
+                run(cb, &c->gamma_pass[k], g->g[slot].sets[k - 1], gx, gy);
+                run(cb, &c->delta_pass[k], d->g[slot].sets[k - 1], gx, gy);
+            }
         }
         cbar(cb); run(cb, &c->delta_pass[5], d->g[slot].sixth[h], gx, gy);
         for (int k = 6; k < DELTA_STAGES; k++) { cbar(cb); run(cb, &c->delta_pass[k], d->g[slot].sets[k - 2], gx, gy); }
