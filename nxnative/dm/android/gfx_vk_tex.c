@@ -1091,25 +1091,67 @@ static int bc_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
         bc_alias_match(src, dst);
 }
 // Conservative Vulkan subset of upstream uncompressed alias synchronization.
-// GPU-only, native, one-mip 32-bit color layouts; no partial-writer authority.
+// GPU-only, native, one-mip color layouts; no partial-writer authority.
 int vk_tex_plain_alias_enabled(void) {
     static int mode = -1;
     if (mode < 0) { const char *e = getenv("DM_VK_UNCOMPRESSED_ALIAS"); mode = e && atoi(e) != 0; }
     return mode;
 }
+static int plain_alias_bpb(unsigned bpb);
 static void plain_alias_record_layout(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
     if (!vk_tex_plain_alias_enabled() || !t->pool || !t->mem || t->has_layout || t->has_pkg_data ||
         !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
         (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE |
                        NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE | NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT)) ||
-        t->d.stride || t->d.pkg_block_h || f->compressed || f->dec || f->bpb != 4 || f->vk != im->fmt ||
-        t->L.bpb != 4 || t->L.layers != 1 || im->vtype != VK_IMAGE_VIEW_TYPE_2D ||
+        t->d.stride || t->d.pkg_block_h || f->compressed || f->dec || f->bw > 1 || f->bh > 1 || !plain_alias_bpb(f->bpb) || f->vk != im->fmt ||
+        t->L.bpb != f->bpb || t->L.layers != 1 || im->vtype != VK_IMAGE_VIEW_TYPE_2D ||
+        t->d.width != im->w || t->d.height != im->h ||
         im->levels != 1 || im->layers != 1 || im->d != 1 || im->samples != 1) return;
-    // Only ordinary four-byte formats whose guest and Vulkan bit layouts agree.
+    // Ordinary scalar/vector formats and packed 32-bit formats whose guest
+    // and Vulkan bit layouts agree. Exclude converted/scaled/expanded formats.
     int fmt = t->d.format;
-    if (!((fmt >= 0x0a && fmt <= 0x0c) || (fmt >= 0x11 && fmt <= 0x15) ||
-          (fmt >= 0x25 && fmt <= 0x28) || fmt == 0x38)) return;
+    if (!((fmt >= 0x01 && fmt <= 0x18) || (fmt >= 0x25 && fmt <= 0x30) ||
+          fmt == 0x38 || (fmt >= 0x3d && fmt <= 0x40))) return;
     im->plain_alias_layout = t->L;
+}
+static int plain_alias_bpb(unsigned bpb) {
+    return bpb == 1 || bpb == 2 || bpb == 4 || bpb == 8 || bpb == 16;
+}
+// Different texel sizes cannot use VkImageCopy. Preserve tightly packed row
+// bytes through a transfer-only buffer; do not publish a failed allocation.
+static int plain_alias_stage_copy(VkCommandBuffer cb, const vkimg_t *src, const vkimg_t *dst) {
+    VkDeviceSize bytes = (uint64_t)src->w * src->plain_alias_layout.bpb * src->h;
+    VkBuffer b = VK_NULL_HANDLE;
+    VkDeviceMemory m = VK_NULL_HANDLE;
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, bytes,
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+    VkResult res = vkCreateBuffer(V.dev, &bi, NULL, &b);
+    if (res == VK_ERROR_DEVICE_LOST) VKCHK(res);
+    if (res != VK_SUCCESS) return 0;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(V.dev, b, &req);
+    uint32_t mt = vk_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+    if (mt == UINT32_MAX) goto fail;
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, mt};
+    res = vkAllocateMemory(V.dev, &ai, NULL, &m);
+    if (res == VK_ERROR_DEVICE_LOST) VKCHK(res);
+    if (res != VK_SUCCESS) { m = VK_NULL_HANDLE; goto fail; }
+    res = vkBindBufferMemory(V.dev, b, m, 0);
+    if (res == VK_ERROR_DEVICE_LOST) VKCHK(res);
+    if (res != VK_SUCCESS) goto fail;
+    VkBufferImageCopy r = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}, {0,0,0}, {src->w,src->h,1}};
+    vk_img_barrier_all(cb);
+    vkCmdCopyImageToBuffer(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, b, 1, &r);
+    vk_img_barrier_all(cb);
+    r.imageExtent.width = dst->w;
+    vkCmdCopyBufferToImage(cb, b, dst->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+    vk_img_barrier_all(cb);
+    vk_defer_free_buffer(b, m);
+    return 1;
+fail:
+    vkDestroyBuffer(V.dev, b, NULL);
+    if (m) vkFreeMemory(V.dev, m, NULL);
+    return 0;
 }
 static int plain_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
     if (!src || !dst || src == dst || !src->img || !dst->img || src->img == dst->img ||
@@ -1122,13 +1164,15 @@ static int plain_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
         src->levels != 1 || dst->levels != 1 || src->layers != 1 || dst->layers != 1 ||
         src->d != 1 || dst->d != 1 || src->samples != 1 || dst->samples != 1 ||
         src->vtype != VK_IMAGE_VIEW_TYPE_2D || dst->vtype != VK_IMAGE_VIEW_TYPE_2D ||
-        src->w != dst->w || src->h != dst->h || !src->w || !src->h ||
+        src->h != dst->h || !src->w || !dst->w || !src->h ||
         !(src->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(dst->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
         src->layout != VK_IMAGE_LAYOUT_GENERAL || dst->layout != VK_IMAGE_LAYOUT_GENERAL) return 0;
     const nvn_texlayout *a = &src->plain_alias_layout, *b = &dst->plain_alias_layout;
-    if (a->bpb != 4 || b->bpb != 4 || a->layers != 1 || b->layers != 1 ||
+    if (!plain_alias_bpb(a->bpb) || !plain_alias_bpb(b->bpb) || a->layers != 1 || b->layers != 1 ||
         a->size != (uint64_t)src->size || b->size != a->size ||
         a->layer_size != b->layer_size || a->align != b->align || a->tileH != b->tileH || a->tileD != b->tileD) return 0;
+    uint64_t row = (uint64_t)src->w * a->bpb;
+    if (row != (uint64_t)dst->w * b->bpb || row > a->size / src->h) return 0;
     // Only a complete stored clear is an authoritative producer. An independent
     // destination write (including CPU content) cannot be replaced by this path.
     return src->gpu_w && src->plain_alias_write && src->plain_alias_write == src->wseq &&
@@ -1137,11 +1181,19 @@ static int plain_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
 }
 static void plain_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst) {
     if (!plain_alias_stale(src, dst)) return;
-    VkImageCopy reg = {{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},
-                       {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{src->w,src->h,1}};
-    vk_img_barrier_all(cb);
-    vkCmdCopyImage(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, 1, &reg);
-    vk_img_barrier_all(cb);
+    if (src->plain_alias_layout.bpb != dst->plain_alias_layout.bpb) {
+        if (!plain_alias_stage_copy(cb, src, dst)) {
+            static unsigned failures;
+            if (failures++ < 8) VKLOG("[plain-alias] staging allocation failed; destination not published");
+            return;
+        }
+    } else {
+        VkImageCopy reg = {{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},
+                           {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{src->w,src->h,1}};
+        vk_img_barrier_all(cb);
+        vkCmdCopyImage(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, 1, &reg);
+        vk_img_barrier_all(cb);
+    }
     dst->gpu_w = 1; dst->wseq = src->wseq; dst->guest_clear_write = 0; dst->plain_alias_write = 0;
     dst->content_seq = src->content_seq; dst->content_kind = src->content_kind;
     dst->plain_alias_copy_seq = src->content_seq;

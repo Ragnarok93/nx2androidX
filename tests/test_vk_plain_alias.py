@@ -40,6 +40,14 @@ static void vkCmdCopyImage(int cb,unsigned a,int al,unsigned b,int bl,unsigned n
 }
 static uint64_t mtl_last_fence(void){return 99;}
 '''
+        # Equal-size copies should never invoke the staging path.
+        if 'static int plain_alias_bpb(' in src:
+            f = src.index('static int plain_alias_bpb(unsigned bpb) {')
+            fixture += src[f:src.index('\n}',f)+2] + r'''
+static int plain_alias_stage_copy(VkCommandBuffer cb,const vkimg_t *a,const vkimg_t *b){
+    (void)cb;(void)a;(void)b;assert(0);return 0;
+}
+'''
         cases = r'''
 int main(void){
     vkimg_t a={.pool=1,.size=4096,.img=1,.aspect=1,.levels=1,.layers=1,.d=1,.samples=1,.w=32,.h=16,.vtype=1,.usage=3,.layout=1,.gpu_w=1,.novl=1,.plain_alias_layout={4096,4096,512,1,4,1,0},.wseq=5,.content_seq=3,.plain_alias_write=5,.content_kind=1};
