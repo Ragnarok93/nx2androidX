@@ -589,8 +589,15 @@ static const uint8_t *rs_scope_scan_once(const uint8_t *p, rs_scope_group *g, un
             if (b->defer || b->stage<0 || b->stage>=6 || b->first<0 || b->n<0 || b->n>32 ||
                 b->first>limit || b->n>limit-b->first ||
                 (h.op!=OP_BIND_TEX1 && n<offsetof(p_bind_handles,h)+(size_t)b->n*8)) return NULL;
-            if (h.op==OP_BIND_IMG) for (int i=0;i<b->n;i++) look.img[b->stage][b->first+i]=b->h[i];
-            else if (h.op!=OP_BIND_SAMP) for (int i=0;i<b->n;i++) look.tex[b->stage][b->first+i]=b->h[i];
+            for (int i=0;i<b->n;i++) {
+                int st=b->stage, slot=b->first+i;
+                if (h.op==OP_BIND_IMG)
+                    vk_pool_bind_slot(&look.raw_img[st][slot],&look.img[st][slot],b->h[i]&0xfffffu,look.pool_tex_base,0);
+                else if (h.op==OP_BIND_SAMP)
+                    vk_pool_bind_slot(&look.raw_samp[st][slot],&look.samp[st][slot],b->h[i]&0xfff00000u,0,look.pool_samp_base);
+                else
+                    vk_pool_bind_slot(&look.raw_tex[st][slot],&look.tex[st][slot],b->h[i],look.pool_tex_base,look.pool_samp_base);
+            }
             break; }
         case OP_SCISSOR: RS_NEED(p_scissor);look.sc=*(const p_scissor *)a;look.sc_set=1;break;
         case OP_RAST_DISCARD: RS_NEED(p_rast_discard);look.rast_discard=((const p_rast_discard *)a)->on;break;
@@ -632,10 +639,16 @@ static const uint8_t *rs_scope_scan_once(const uint8_t *p, rs_scope_group *g, un
                 return NULL;
             }
             break; }
+        case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: {
+            RS_NEED(p_set_pool);
+            const p_set_pool *sp=(const p_set_pool *)a;
+            int tex=h.op==OP_SET_TEX_POOL;
+            pool_rebase_state(&look,tex,sp->pool?nvn_dpool_base(sp->pool,tex):0);
+            break; }
         // State-only records, no guest data reads or resource accesses.
         case OP_BEGIN: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BIND_STATE:
         case OP_BIND_VSTREAM: case OP_STENCIL: case OP_POLY_OFFSET:
-        case OP_BARRIER: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_BLEND_COLOR:
+        case OP_BARRIER: case OP_BLEND_COLOR:
         case OP_DEPTH_CLAMP: case OP_VP_SWIZZLE: case OP_PRIM_RESTART: case OP_DEPTH_BOUNDS: break;
         default: return NULL;
         }

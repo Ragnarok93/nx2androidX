@@ -25,4 +25,20 @@ static inline void vk_pool_select(int *current, int next, uint64_t gen[6]) {
     *current = next;
     for (unsigned st=0; st<6; ++st) ++gen[st];
 }
+// Keep raw guest bits separately from the resolved host ID so a later pool
+// selection can reinterpret a still-bound handle without compounding bases.
+static inline int vk_pool_bind_slot(uint32_t *raw, uint64_t *resolved,
+                                    uint64_t handle, int tb, int sb) {
+    uint32_t local = (uint32_t)handle;
+    uint64_t host = vk_pool_local_handle(local,tb,sb);
+    if (*raw == local && *resolved == host) return 0;
+    *raw = local;
+    *resolved = host;
+    return 1;
+}
+static inline void vk_pool_rebase_slots(const uint32_t *raw, uint64_t *resolved,
+                                        unsigned n, int tb, int sb) {
+    for (unsigned i=0; i<n; ++i)
+        resolved[i] = raw[i] ? vk_pool_local_handle(raw[i],tb,sb) : 0;
+}
 #endif

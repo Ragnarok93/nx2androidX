@@ -49,6 +49,10 @@ static struct {
     const prog_t *prog; vkshader_t *sh[6]; int prog_ok;
     p_bind_buf ubo[6][16], ssbo[6][16];
     uint64_t tex[6][256], samp[6][128], img[6][32], tex_sseq[6][256], samp_sseq[6][128];   // *_sseq: the sampler registrations made before the bind (gfx_vk_tex.c vk_samp_at)
+    // The executing pools, not the recorder's pools, own the local handle namespace.
+    // Keep resolved host IDs for the descriptor collector and resolution proofs.
+    uint32_t raw_tex[6][256], raw_samp[6][128], raw_img[6][32];
+    int pool_tex_base, pool_samp_base;
     blend_st blend[8]; color_st color; chmask_st chmask; ms_st ms; poly_st poly; ds_st ds;
     uint32_t vattr[16]; vs_st vstream[16]; NVNbufferRange vbuf[16];
     float vp[16][4]; float dnear, dfar; p_scissor sc; int sc_set; uint8_t vp_sw[16][4];   // vp_sw: viewport swizzles XOR the identity (p_vp_swizzle)
@@ -61,6 +65,19 @@ static struct {
     int pass_open; uint32_t pass_w, pass_h; VkFormat cfmt[8], dfmt; VkImageAspectFlags daspect; uint32_t samples; int ncol;
     VkPipeline bound_pipe; int rp_pass;   // rp_pass: the open pass began with vkCmdBeginRenderPass
 } S;
+// Shared by replay and speculative resolution-scope lookahead. The latter
+// updates only its private copy, without modifying replay memo generations.
+static int pool_rebase_state(__typeof__(S) *s, int tex, int base) {
+    int *selected = tex ? &s->pool_tex_base : &s->pool_samp_base;
+    if (*selected == base) return 0;
+    *selected = base;
+    for (unsigned st=0; st<6; ++st) {
+        vk_pool_rebase_slots(s->raw_tex[st],s->tex[st],256,s->pool_tex_base,s->pool_samp_base);
+        if (tex) vk_pool_rebase_slots(s->raw_img[st],s->img[st],32,s->pool_tex_base,0);
+        else vk_pool_rebase_slots(s->raw_samp[st],s->samp[st],128,0,s->pool_samp_base);
+    }
+    return 1;
+}
 static p_tf_bind g_tf[4]; static uint64_t g_tf_off[4]; static int g_tf_on, g_tf_in_pass; static uint32_t g_tf_verts;   // transform feedback: buffers, bytes written into each, capture on, a capture in the open pass (xfb_begin), vertices captured since Begin
 static int g_depth_zero = 1, g_lower_left;
 void mtl_set_depth_zero(int on) { g_depth_zero = on; }
@@ -2549,17 +2566,11 @@ static uint32_t ubo_word(int st, int reg, int off) {
     if (u && u->addr && off >= 0 && (uint64_t)off + 4 <= (u->size ? u->size : 4) && vk_pool_of(u->addr + off, 4)) vk_ubd_read(u->addr + off, 4, (uint8_t *)&v);   // with the deferred updates
     return v;
 }
-// The texture and sampler pools the replayed command buffer last bound, as bases in the host's tables (hle_nvn.c dpool_base; 0 for the first pool of each kind). Handles that bind
-// calls pass were rebased when recorded (hle_nvn.c bind_handles); handles the replay reads from the game's own memory (bindless: a uniform buffer word) are rebased here. DARK SOULS:
-// REMASTERED binds one of 12 sampler pools and reads its scene's texture handles from its uniform buffers: every texture took the sampler of the same ID in the first pool, and its
-// tiled walls and floors (texture coordinates of -3.5 and so on) were clamped into streaks
-static int g_pool_tex_base, g_pool_samp_base;
+// Resolve guest-local handles read from memory using the same executing
+// pool namespace as direct and deferred bindings.
 int nvn_dpool_base(const void *pool, int tex);
 static uint64_t mem_handle(uint64_t h) {
-    uint64_t tid = h & 0xfffff, sid = h >> 20 & 0xfff;
-    if (tid) tid += (uint64_t)g_pool_tex_base;
-    if (sid) sid += (uint64_t)g_pool_samp_base;
-    return tid | sid << 20;
+    return vk_pool_local_handle(h,S.pool_tex_base,S.pool_samp_base);
 }
 static uint64_t texel_handle(int st, const dmsv_bind *b) {
     if (b->kind == RK_TBUF) return vk_tex_slot_handle(S.tex[st], S.img[st], (unsigned)b->reg);
@@ -5364,21 +5375,25 @@ static void bind_handles_rec(uint32_t op, const void *a) {
     if (b->defer && b->src && b->n > 0) {
         if (g_rs_replay && vk_rs_cache_has_scaled() && !vk_rs_preflight_buffer(b->src,8ull*(unsigned)b->n))
             resolution_restore_before_recording();
-        // Refresh pool-local guest handles in scratch, not in the cached command
-        // stream. Resolve against the pools selected by the executing queue.
+        // Refresh raw guest handles in scratch; direct and deferred binds
+        // share the same resolution path below.
         memcpy(deferred, (const void *)(uintptr_t)b->src, 8 * (size_t)b->n);
-        vk_pool_resolve_deferred(deferred, (unsigned)b->n, g_pool_tex_base, g_pool_samp_base);
         handles = deferred;
     }
     int st = b->stage; if (st < 0 || st > 5) return;
     for (int i = 0; i < b->n; i++) {
         int slot = b->first + i;
-        uint64_t *d = NULL;
-        uint64_t *q = NULL;
-        if (op == OP_BIND_TEX || op == OP_BIND_TEX1) { if (slot >= 0 && slot < 256) { d = &S.tex[st][slot]; q = &S.tex_sseq[st][slot]; } }
-        else if (op == OP_BIND_SAMP) { if (slot >= 0 && slot < 128) { d = &S.samp[st][slot]; q = &S.samp_sseq[st][slot]; } }
-        else if (op == OP_BIND_IMG) { if (slot >= 0 && slot < 32) d = &S.img[st][slot]; }
-        if (d && (*d != handles[i] || (q && *q != b->sseq))) { *d = handles[i]; if (q) *q = b->sseq; g_bind_gen[st]++; }   // only a change counts: games bind the same handles again before many draws (stage_set's memo)
+        uint64_t *d = NULL, *q = NULL;
+        uint32_t *raw = NULL;
+        int tb=S.pool_tex_base, sb=S.pool_samp_base;
+        uint64_t handle=handles[i];
+        if (op == OP_BIND_TEX || op == OP_BIND_TEX1) { if (slot < 256) { d = &S.tex[st][slot]; raw = &S.raw_tex[st][slot]; q = &S.tex_sseq[st][slot]; } }
+        else if (op == OP_BIND_SAMP) { if (slot < 128) { d = &S.samp[st][slot]; raw = &S.raw_samp[st][slot]; q = &S.samp_sseq[st][slot]; tb=0; handle &= 0xfff00000u; } }
+        else if (op == OP_BIND_IMG) { if (slot < 32) { d = &S.img[st][slot]; raw = &S.raw_img[st][slot]; sb=0; handle &= 0xfffffu; } }
+        if (d && (vk_pool_bind_slot(raw,d,handle,tb,sb) || (q && *q != b->sseq))) {
+            if (q) *q=b->sseq;
+            g_bind_gen[st]++;
+        }
     }
 }
 uint32_t g_sub_ops[64];   // record ops replayed in the open submission, by op (logged when the driver refuses it)
@@ -5602,9 +5617,11 @@ static void exec_ops(const uint8_t *p) {
             if (g_x_listpasses) VKLOG("    barrier %#x%s", bits, g_order_keep && S.pass_open == 1 && !(bits & ~0x7) ? " (order only: decided at the next draw)" : "");
             if (g_order_keep && S.pass_open == 1 && !(bits & ~0x7)) { g_order_pending = 1; break; }   // (g_order_keep)
             vk_end_pass(); vk_img_barrier_all(vk_cmd()); g_order_pending = 0; break; }
-        case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: {   // bound handles were rebased when recorded (hle_nvn.c bind_handles); handles read from memory are rebased by these (mem_handle)
-            const p_set_pool *sp = (const p_set_pool *)a; int base = sp->pool ? nvn_dpool_base(sp->pool, h.op == OP_SET_TEX_POOL) : 0;
-            vk_pool_select(h.op == OP_SET_TEX_POOL ? &g_pool_tex_base : &g_pool_samp_base, base, g_bind_gen);
+        case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: {
+            const p_set_pool *sp = (const p_set_pool *)a; int tex=h.op==OP_SET_TEX_POOL;
+            int base = sp->pool ? nvn_dpool_base(sp->pool, tex) : 0;
+            if (pool_rebase_state(&S,tex,base))
+                for (unsigned st=0; st<6; ++st) ++g_bind_gen[st];
             break; }
         case OP_COPY_STRIDE: { const p_copy_stride *c = (const p_copy_stride *)a; if (c->image) S.image_stride = c->stride; else S.row_stride = c->stride; break; }
         case OP_COPY_B2T: case OP_COPY_T2B: {
