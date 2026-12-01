@@ -1677,6 +1677,8 @@ class Port:
             # RomFS, not an arbitrary inherited DM_GLSLC_CAPTURE override.
             split_env = dict(self.env)
             split_env.pop('DM_GLSLC_CAPTURE', None)
+            # Version/profile checks and exact-table fallback live in split_shaders.
+            split_env.setdefault('DM_SPLIT_TARGETED', '1')
             nsp.split_shaders(PY, NXNATIVE, [self.dirs[v] / 'RomFS' for v in sv], [self.dirs[v] / 'ExeFS/main' for v in sv], pkg, split_env, self.logs, self.g, bool(self.derived or self.provisional or local_tables),
                                oodle=self.device_ue_inline if getattr(self, 'ue_inline_why', '') else getattr(self, 'oodle_run', None),   # inline UE uses one local streaming decoder
                                aoc=self.aoc, reference=reference, **({'allow_additions': True} if allow_additions else {}))   # DLC with shaders of its own (Xenoblade Chronicles 3's archives)

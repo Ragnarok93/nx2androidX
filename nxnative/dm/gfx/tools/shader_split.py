@@ -2534,7 +2534,16 @@ def main():
     ea_jobs, ea_archives = [], set()
     for i, (romfs, mainnso) in enumerate(zip(romfs_v, main_v)):
         tag = os.path.basename(os.path.dirname(os.path.abspath(romfs))) if i else ''
-        version_files = romfs_sources(romfs, tag + '/' if tag else '')
+        version_files = None
+        if len(romfs_v) == 1 and os.environ.get('DM_SPLIT_TARGETED') == '1' and not os.environ.get('DM_SPLIT_AOC'):
+            from shader_targeted import targeted_sources
+            version_files = targeted_sources(romfs, mainnso, GAME.table('shader_files.tsv'), GAME.id)
+            if version_files is not None:
+                print(f'targeted split: scanning {len(version_files):,} observed RomFS paths', flush=True)
+            else:
+                print('targeted split unavailable; scanning full RomFS', flush=True)
+        if version_files is None:
+            version_files = romfs_sources(romfs, tag + '/' if tag else '')
         files += version_files
         img = nso_image(mainnso)
         try: ej, ep = eabig.jobs(version_files, img)

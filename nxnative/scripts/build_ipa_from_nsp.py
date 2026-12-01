@@ -1573,10 +1573,32 @@ def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, o
     if oodle:   # the packs are decoded by the game's own Oodle in the Mac host (dm/host/hle_oodle.c)
         PROG.set(step="setting up the game's Oodle decoder"); env = dict(env, **oodle())
     if aoc: env = dict(env, DM_SPLIT_AOC=str(aoc))
+    # The Android porter may request a scan hint. Only registered, complete
+    # single-version TotK 1.4.3 inputs can use it; provisional/extension/DLC
+    # paths always scan everything. Acceptance still uses all three tables.
+    env = dict(env)
+    targeted = (env.pop('DM_SPLIT_TARGETED', None) == '1' and
+                not provisional and not ALLOW_DAMAGED and reference is None and
+                not allow_additions and not env.get('DM_SPLIT_AOC') and
+                g.id == '0100F2C0115B6000' and len(roms) == len(mains) == 1 and
+                build_id(mains[0]) == '277178b7dba1b6d4949a84778d4abc58' and
+                g.table('shader_files.tsv').is_file())
+    if targeted: env['DM_SPLIT_TARGETED'] = '1'
     PROG.set(step='splitting')
     tmp = pkg.with_name(pkg.name + '.partial'); rmtree(tmp); (tmp / 'tables').mkdir(parents=True)
-    run([py, repo / 'dm/gfx/tools/shader_split.py', ','.join(map(str, roms)), ','.join(map(str, mains)), tmp / 'pkg'] + [tmp / 'tables' / n for n in names], logs / 'shader_split.log', env=env)
-    m = re.search(r'shaders: (\d+) \(', (logs / 'shader_split.log').read_text(errors='replace'))
+    cmd = [py, repo / 'dm/gfx/tools/shader_split.py', ','.join(map(str, roms)), ','.join(map(str, mains)), tmp / 'pkg'] + [tmp / 'tables' / n for n in names]
+    log = logs / 'shader_split.log'
+    run(cmd, log, env=env)
+    if targeted and 'targeted split: scanning ' in log.read_text(errors='replace'):
+        if any(data_rows((tmp / 'tables' / n).read_bytes()) != data_rows(g.table(n).read_bytes()) for n in names):
+            # Do not publish a partial package or preserve a second spill
+            # tree. The normal full scan is the authority for mismatches.
+            say('targeted shader split differs from registered tables; retrying full scan')
+            log.replace(logs / 'shader_split_targeted.log')
+            rmtree(tmp); (tmp / 'tables').mkdir(parents=True)
+            env.pop('DM_SPLIT_TARGETED', None)
+            run(cmd, log, env=env)
+    m = re.search(r'shaders: (\d+) \(', log.read_text(errors='replace'))
     if m and m.group(1) == '0':   # dmsh_build.py would make no library, and the iOS shader step stop with no word of why
         raise BuildError('the shader split found no shaders in main or the RomFS: the game keeps them in a form shader_split.py does not read; locate them (docs/agents) and add a reader')
     if reference is not None:
