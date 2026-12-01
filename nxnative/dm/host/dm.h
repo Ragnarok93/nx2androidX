@@ -40,6 +40,11 @@ enum { R_AARCH64_ABS64 = 257, R_AARCH64_GLOB_DAT = 1025, R_AARCH64_JUMP_SLOT = 1
 #define ELF64_ST_VISIBILITY(o) ((o) & 3)       // visibility: 0 = STV_DEFAULT
 enum { STB_LOCAL = 0, STB_WEAK = 2, STV_DEFAULT = 0 };
 
+// Verified TotK elapsed clock (loader.c); false for all other builds/hosts.
+int dm_zelda_elapsed_supported(void);
+int dm_zelda_elapsed_rate(int requested);
+void dm_zelda_elapsed_sync(int requested);
+
 // Run-time state of one NSO module
 typedef struct {
     char name[16];

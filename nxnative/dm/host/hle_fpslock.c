@@ -103,7 +103,7 @@ static int sparking_fps_live(void) {
 // executable patch. FPSLocker rows alone cannot be interpolated to 40.
 int dm_fps_lock_supported(void) {
 #if defined(__ANDROID__)
-    if (sparking_fps_live()) return 1;
+    if (dm_zelda_elapsed_supported() || sparking_fps_live()) return 1;
 #endif
     for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main"))
         for (int k = 0; k < NLOCKS; k++)
@@ -363,6 +363,15 @@ static void ue_pool_tick(void) {
 
 void dm_fps_lock_tick(void) {
     ue_pool_tick();
+#if defined(__ANDROID__)
+    if (dm_zelda_elapsed_supported()) {
+        // Raw menu selection, not the temporary movie cap. The guest stub
+        // applies its own movie flag; the host's effective pacing mirrors it.
+        int dm_menu_rate(void);
+        dm_zelda_elapsed_sync(dm_menu_rate());
+        return;
+    }
+#endif
     static int state = -2, rows[NLOCKS], nrow, nlog[NLOCKS], target; static uint8_t *base; static const char *src; static const module_t *fixed, *automatic;
     if (state == -1) return;
     if (state == -2) {

@@ -9,6 +9,7 @@
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #include "hle.h"
+#include "zelda_elapsed_policy.h"
 
 module_t g_mod[MAX_MOD];
 int g_nmod;
@@ -277,25 +278,57 @@ static void read_layout(module_t *m, const char *dir) {
 // target, 0 = the game's own interval logic. The profile's fps_target, overridden by DM_FPS_TARGET (0, 30 or 60); the graphics layer decides the steps and paces presents
 // (hle_nvn.c fstep_tick)
 uint8_t *dm_fps_state;
+static int g_zelda_elapsed, g_zelda_initial;
+int dm_zelda_elapsed_supported(void) { return g_zelda_elapsed; }
+int dm_zelda_elapsed_rate(int requested) {
+    if (!g_zelda_elapsed) return requested;
+    if (!requested) requested = g_zelda_initial;
+    return dm_zelda_elapsed_effective(requested,
+        __atomic_load_n((uint32_t *)(dm_fps_state + 4), __ATOMIC_RELAXED) != 0);
+}
+void dm_zelda_elapsed_sync(int requested) {
+    if (!g_zelda_elapsed) return;
+    if (!requested) requested = g_zelda_initial;
+    float cap = dm_zelda_elapsed_cap(requested);
+    uint32_t bits; memcpy(&bits, &cap, sizeof bits);
+    // State+4 belongs to the guest movie hooks; +8 to its elapsed-time
+    // lead accounting. Never overwrite either from the host.
+    __atomic_store_n((uint32_t *)(dm_fps_state + 0x20), 0, __ATOMIC_RELAXED);
+    __atomic_store_n((uint32_t *)dm_fps_state, bits, __ATOMIC_RELAXED);
+}
 static const char *g_fps_mod;   // the module holding the state page (for the log)
 static void install_fps_state(module_t *m) {
     if (m->fps_state_off + 0x40 > m->size || m->fps_state_off < m->key_page_off + m->key_page_size) die("%s: frame step state page out of range", m->name);
     dm_fps_state = m->base + m->fps_state_off; g_fps_mod = m->name;
+#if defined(__ANDROID__)
+    const char *elapsed = getenv("DM_ZELDA_ELAPSED");
+    g_zelda_elapsed = !strcmp(m->name, "main") &&
+        (!elapsed || strcmp(elapsed, "0")) &&
+        dm_zelda_elapsed_verify(m->build_id, m->base, m->size, m->text_end,
+                                m->patch_off, m->fps_state_off);
+    if (g_zelda_elapsed)
+        LOG("[fps] TOTK 1.4.3: executable elapsed clock, float readers and movie hooks verified; live source FPS available");
+#endif
 }
 // The settings in the state page, written when the game starts (main.c, after host loading): on iOS the loading runs at app launch, before the launcher has set DM_FPS_TARGET and
 // DM_RENDER_SCALE (Launcher.swift), and nothing reads the page before the game runs
 void dm_fps_state_apply(void) {
     if (!dm_fps_state) return;
     const char *e = getenv("DM_FPS_TARGET"); int t = e ? atoi(e) : DM_GAME_FPS_TARGET;
-    if (t != 0 && t != 30 && t != 60) { LOG("[RED] DM_FPS_TARGET=%s: must be 0, 30 or 60; using the game's own frame step", e); t = 0; }
-    float f = (float)t; memcpy(dm_fps_state, &f, sizeof f);
+    if (t != 0 && t != 30 && t != 60 && !(g_zelda_elapsed && (t == 40 || t == -1))) {
+        LOG("[RED] DM_FPS_TARGET=%s: invalid for this executable; using the game's own frame step", e); t = 0;
+    }
+    g_zelda_initial = t;
+    if (g_zelda_elapsed) dm_zelda_elapsed_sync(t);
+    else { float f = (float)t; memcpy(dm_fps_state, &f, sizeof f); }
     // Render scale of the 3D views (the stubs at Tears of the Kingdom's main+0xd5cc0, Breath of the Wild's main+0x1266880): 1.0 keeps the game's own size and dynamic resolution;
     // another factor fixes the size at that fraction (DM_RENDER_SCALE, 0.5 to 1.0). Independent of the frame step: written at target 0 too
     const char *rs = getenv("DM_RENDER_SCALE"); float sc = 1.0f;
     if (rs) { char *end; sc = strtof(rs, &end); if (end == rs || *end || !(sc >= 0.5f && sc <= 1.0f)) { LOG("[RED] DM_RENDER_SCALE=%s: must be 0.5 to 1.0; keeping the game's size", rs); sc = 1.0f; } else LOG("%s: 3D views rendered at %.2f of the game's size (DM_RENDER_SCALE)", g_fps_mod, sc); }
     memcpy(dm_fps_state + 0x10, &sc, sizeof sc);
     char cap[32]; snprintf(cap, sizeof cap, ", capped at %d fps", t);
-    LOG("%s: frame step %s%s (%s)", g_fps_mod, !t ? "as the game sets it" : "in whole vsyncs decided by the host", t ? cap : "", e ? "DM_FPS_TARGET" : "game profile fps_target");
+    if (g_zelda_elapsed) LOG("%s: verified elapsed-time clock; source target %d (-1 unlocked, 0 original)", g_fps_mod, t);
+    else LOG("%s: frame step %s%s (%s)", g_fps_mod, !t ? "as the game sets it" : "in whole vsyncs decided by the host", t ? cap : "", e ? "DM_FPS_TARGET" : "game profile fps_target");
 }
 static void install_key_page(module_t *m) {
     if (m->key_page_off + m->key_page_size > m->size) die("%s: key page out of range", m->name);

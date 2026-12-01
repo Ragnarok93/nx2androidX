@@ -110,7 +110,7 @@ int dm_menu_drs_enabled(void) { return dm_graphics_dynamic_enabled(); }
 int dm_graphics_scale_actual_pct(void);             // hle_nvn: real internal scale, not final presentation size
 int dm_menu_drs_actual(void) { return dm_render_scale_supported() ? dm_graphics_scale_actual_pct() : 100; }
 int dm_menu_drs_min(void) { return dm_menu_rs_live()? (int)nx_rs_live_unpack(dm_rs_live_config()).min : atomic_load(&g_set_dyn_min); }  // host validates known Unreal CVar pairs by exact main build ID
-int dm_graphics_target_fps(void) { return dm_fps_lock_supported() ? atomic_load(&g_set_rate) : 0; }
+int dm_graphics_target_fps(void) { return dm_fps_lock_supported() ? dm_zelda_elapsed_rate(atomic_load(&g_set_rate)) : 0; }
 int dm_menu_rate(void) { return atomic_load(&g_set_rate); }
 int dm_menu_rate_supported(void) { return dm_fps_lock_supported(); }
 static void fg_remember_selected(void) {
