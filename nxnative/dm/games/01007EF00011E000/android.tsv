@@ -61,6 +61,10 @@ requires	bcn
 graphics	nvn
 env	DM_VK_FDZ=0
 env	DM_NVN_ASYNC=1
+# Correctness first: the renderer must not omit first-use draws (zFitness 46893782).
+# BOTW 1.6.0 on Xclipse RADV recorded 2,132 skipped pipeline draws in the first device capture.
+# Keep graphics pipeline history/prewarm enabled; cold-cache compilation can still stall.
+env	DM_VK_ASYNC_PIPE=0
 # Upstream #516: source-work-based replay affinity (restore the original allowed CPU mask).
 env	DM_PIN_REPLAY=need
 env	DM_VK_X_CUTANY=1

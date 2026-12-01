@@ -12,6 +12,7 @@
 #include "radv_test_flags.h"
 #include "dm_input.h"
 #include "overlay_layout.h"
+#include "android_profile.h"
 #include "spatial_upscaler.h"
 #include "gfx_vk_output_target.h"
 #include "gfx_vk_capture_scale.h"
@@ -1964,6 +1965,11 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
         (mkdir(p, 0700) == 0 || errno == EEXIST))
         setenv("DM_VK_PCACHE_DIR", p, 1);
     snprintf(p, sizeof p, "%s/shaders.dmsv", g_root); setenv("DM_VK_SHADERS", p, 0);
+    // A runtime-only update retains the pack; apply the current compiled
+    // profile fallback before loading explicit env.txt overrides.
+#ifdef DM_ANDROID_ASYNC_PIPE_DEFAULT
+    if (!g_play) setenv("DM_VK_ASYNC_PIPE", DM_ANDROID_ASYNC_PIPE_DEFAULT, 0);
+#endif
     snprintf(p, sizeof p, "%s/env.txt", g_root); env_file(p);
     if (!g_play && g_act) apply_fps_update(g_act->assetManager);
     // The per-game private selection wins over the immutable original pack.
