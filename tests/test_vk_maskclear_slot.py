@@ -24,17 +24,13 @@ typedef struct {float x,y,width,height,minDepth,maxDepth;} VkViewport;
 #define VK_PIPELINE_BIND_POINT_GRAPHICS 0
 #define VK_SHADER_STAGE_FRAGMENT_BIT 16
 static struct {int ncol,cfmt[8],bound_pipe;} S;
-static struct {VkRect2D renderArea;} P_ri;
+static struct {VkRect2D renderArea;uint32_t layerCount;} P_ri;
+static struct {int has_vertex_layer,has_gs;} V;
 static struct {int pl;} g_mc;
 static int g_bc_stale, slot=-1, mask, draws;
 static union {float f[4]; uint32_t u[4]; int32_t i[4];} pushed;
 static int fragment_attachment_class(int fmt){return fmt==2 ? 1 : fmt==3 ? 2 : 0;}
-static int pipeline_for(int s,int m){slot=s;mask=m;return 1;}
-/* Both signatures compile, so RED exercises the original dispatch. */
-#define MC_ONE(m) pipeline_for(0,m)
-#define MC_TWO(s,m) pipeline_for(s,m)
-#define MC_SELECT(_1,_2,NAME,...) NAME
-#define mc_pipeline(...) MC_SELECT(__VA_ARGS__,MC_TWO,MC_ONE)(__VA_ARGS__)
+static int mc_pipeline(int s,int m,int l){assert(l==0);slot=s;mask=m;return 1;}
 static int pass_commit(void){return 1;}
 static int vk_cmd(void){return 1;}
 static void vkCmdBindPipeline(int cb,int point,int p){(void)cb;(void)point;(void)p;}

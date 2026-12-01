@@ -100,7 +100,9 @@ for sh in backend_shaders:
     hdr = gen / a.game / f'{sh.stem}_{sh.suffix[1:]}.spv.h'
     if hdr.exists() and hdr.stat().st_mtime >= max([sh.stat().st_mtime] + [h.stat().st_mtime for h in (DM / 'android/shaders/include').glob('*.h')]): continue
     spv = gen / a.game / f'{sh.name}.spv'
-    subprocess.run([str(GLSLC), '--target-env=vulkan1.1', '-O', '-I' + str(DM / 'android/shaders/include'), str(sh), '-o', str(spv)], check=True)
+    # Only the capability-gated vertex-layer variant needs core SPIR-V 1.5.
+    target_env = 'vulkan1.2' if sh.name == 'maskclear_layer.vert' else 'vulkan1.1'
+    subprocess.run([str(GLSLC), '--target-env=' + target_env, '-O', '-I' + str(DM / 'android/shaders/include'), str(sh), '-o', str(spv)], check=True)
     words = spv.read_bytes(); n = len(words) // 4
     import struct as _st
     body = ', '.join(f'{w:#010x}' for w in _st.unpack(f'<{n}I', words))

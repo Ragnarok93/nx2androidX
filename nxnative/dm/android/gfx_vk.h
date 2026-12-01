@@ -60,6 +60,7 @@ typedef struct {
     VkPhysicalDeviceTexelBufferAlignmentProperties texel_alignment;
     int has_depth_bounds;
     int has_independent_blend;
+    int has_vertex_layer; // enabled Vulkan 1.2 shaderOutputLayer feature
     int has_divisor;       // vertexAttributeInstanceRateDivisor (VK_EXT_vertex_attribute_divisor or the KHR one): streams stepping per N instances (build_pipeline)
     float max_aniso;
     // subgroups (vk_init): VkPhysicalDeviceSubgroupProperties' size, stages, operations and quadOperationsInAllStages; VkPhysicalDeviceSubgroupSizeControlProperties'

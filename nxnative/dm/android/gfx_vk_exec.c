@@ -1864,6 +1864,9 @@ static VkRect2D scissor_rect(void) {
 // the colour write mask, cut to the clear's rectangle by the scissor. Paper Mario: The Thousand-Year Door clears alpha alone (mask 0x8) over a rectangle of its scene
 // target when Mario comes out of the water: cleared in full, the floor and water there went black for a frame. One pipeline per pass layout, mask and attachment slot.
 #include "maskclear_vert.spv.h"
+#include "maskclear_layer_vert.spv.h"
+#include "maskclear_layer_gs_vert.spv.h"
+#include "maskclear_layer_geom.spv.h"
 #include "maskclear_frag.spv.h"
 #include "maskclear_uint_frag.spv.h"
 #include "maskclear_sint_frag.spv.h"
@@ -1872,8 +1875,8 @@ static VkRect2D scissor_rect(void) {
 #include "guest_spatial_frag.spv.h"
 #include "guest_temporal_frag.spv.h"
 static int fragment_attachment_class(VkFormat fmt);
-typedef struct { uint32_t ncol, cfmt[8], dfmt, samples, mask, slot; } mckey;
-static struct { VkPipelineLayout pl; VkShaderModule vs, fs[3][8]; uint8_t fs_bad[3][8]; int bad; mckey k[32]; VkPipeline p[32]; int n; } g_mc;
+typedef struct { uint32_t ncol, cfmt[8], dfmt, samples, mask, slot, layer_mode; } mckey;
+static struct { VkPipelineLayout pl; VkShaderModule vs[3], gs, fs[3][8]; uint8_t layer_bad[3], fs_bad[3][8]; int bad; mckey k[32]; VkPipeline p[32]; int n; } g_mc;
 // Oldest entry at index 0, newest at n-1. Cache access is replay-owner only.
 static int mc_cache_lookup(const mckey *k, VkPipeline *out) {
     for (int i = 0; i < g_mc.n; i++) if (!memcmp(&g_mc.k[i], k, sizeof *k)) {
@@ -1900,18 +1903,27 @@ static VkPipeline mc_cache_publish(const mckey *k, VkPipeline p) {
     g_mc.k[g_mc.n] = *k; g_mc.p[g_mc.n++] = p;
     return p;
 }
-static VkPipeline mc_pipeline(unsigned slot, uint32_t mask) {
-    if (slot >= 8 || slot >= (unsigned)S.ncol || !S.cfmt[slot]) return VK_NULL_HANDLE;
+static VkPipeline mc_pipeline(unsigned slot, uint32_t mask, unsigned layer_mode) {
+    if (slot >= 8 || slot >= (unsigned)S.ncol || !S.cfmt[slot] || layer_mode > 2) return VK_NULL_HANDLE;
     int cls = fragment_attachment_class(S.cfmt[slot]);
     mckey k; memset(&k, 0, sizeof k); k.ncol = (uint32_t)S.ncol; for (int i = 0; i < S.ncol && i < 8; i++) k.cfmt[i] = (uint32_t)S.cfmt[i];
-    k.dfmt = (uint32_t)S.dfmt; k.samples = S.samples ? S.samples : 1; k.mask = mask & 15u; k.slot = slot;
+    k.dfmt = (uint32_t)S.dfmt; k.samples = S.samples ? S.samples : 1; k.mask = mask & 15u; k.slot = slot; k.layer_mode = layer_mode;
     VkPipeline cached; if (mc_cache_lookup(&k, &cached)) return cached;
-    if (g_mc.bad || g_mc.fs_bad[cls][slot]) return VK_NULL_HANDLE;
+    if (g_mc.bad || g_mc.layer_bad[layer_mode] || g_mc.fs_bad[cls][slot]) return VK_NULL_HANDLE;
     if (!g_mc.pl) {
         VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
         VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &pr};
-        VkShaderModuleCreateInfo vi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof maskclear_vert_spv, maskclear_vert_spv};
-        if (vkCreatePipelineLayout(V.dev, &li, NULL, &g_mc.pl) || vkCreateShaderModule(V.dev, &vi, NULL, &g_mc.vs)) { g_mc.bad = 1; return VK_NULL_HANDLE; }
+        if (vkCreatePipelineLayout(V.dev, &li, NULL, &g_mc.pl)) { g_mc.bad = 1; return VK_NULL_HANDLE; }
+    }
+    if (!g_mc.vs[layer_mode]) {
+        const uint32_t *src = layer_mode == 1 ? maskclear_layer_vert_spv : layer_mode == 2 ? maskclear_layer_gs_vert_spv : maskclear_vert_spv;
+        size_t bytes = layer_mode == 1 ? sizeof maskclear_layer_vert_spv : layer_mode == 2 ? sizeof maskclear_layer_gs_vert_spv : sizeof maskclear_vert_spv;
+        VkShaderModuleCreateInfo vi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, bytes, src};
+        if (vkCreateShaderModule(V.dev, &vi, NULL, &g_mc.vs[layer_mode])) { g_mc.layer_bad[layer_mode] = 1; return VK_NULL_HANDLE; }
+    }
+    if (layer_mode == 2 && !g_mc.gs) {
+        VkShaderModuleCreateInfo gi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof maskclear_layer_geom_spv, maskclear_layer_geom_spv};
+        if (vkCreateShaderModule(V.dev, &gi, NULL, &g_mc.gs)) { g_mc.layer_bad[2] = 1; return VK_NULL_HANDLE; }
     }
     if (!g_mc.fs[cls][slot]) {
         const uint32_t *src = cls == 1 ? maskclear_uint_frag_spv : cls == 2 ? maskclear_sint_frag_spv : maskclear_frag_spv;
@@ -1926,8 +1938,9 @@ static VkPipeline mc_pipeline(unsigned slot, uint32_t mask) {
             return VK_NULL_HANDLE;
         }
     }
-    VkPipelineShaderStageCreateInfo ss[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, g_mc.vs, "main", NULL},
-                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_mc.fs[cls][slot], "main", NULL}};
+    VkPipelineShaderStageCreateInfo ss[3] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, g_mc.vs[layer_mode], "main", NULL},
+                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_mc.fs[cls][slot], "main", NULL},
+                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_GEOMETRY_BIT, g_mc.gs, "main", NULL}};
     VkPipelineVertexInputStateCreateInfo vin = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0};
     VkPipelineViewportStateCreateInfo vs = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1, NULL};
@@ -1943,7 +1956,7 @@ static VkPipeline mc_pipeline(unsigned slot, uint32_t mask) {
     VkFormat df = (VkFormat)k.dfmt; int has_stencil = df == VK_FORMAT_D24_UNORM_S8_UINT || df == VK_FORMAT_D32_SFLOAT_S8_UINT || df == VK_FORMAT_S8_UINT;
     VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, k.ncol, cf, df == VK_FORMAT_S8_UINT ? VK_FORMAT_UNDEFINED : df, has_stencil ? df : VK_FORMAT_UNDEFINED};
     VkRenderPass prp = rp_on() ? rp_compat(k.ncol, k.cfmt, k.dfmt, k.samples) : VK_NULL_HANDLE;
-    VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, prp ? NULL : &rci, 0, 2, ss, &vin, &ia, NULL, &vs, &rs, &ms, &ds, &cb, &dy, g_mc.pl, prp, 0, VK_NULL_HANDLE, -1};
+    VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, prp ? NULL : &rci, 0, layer_mode == 2 ? 3u : 2u, ss, &vin, &ia, NULL, &vs, &rs, &ms, &ds, &cb, &dy, g_mc.pl, prp, 0, VK_NULL_HANDLE, -1};
     VkPipeline p = VK_NULL_HANDLE;
     if ((!prp && !V.has_dynrender) || vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &p)) { VKRED_ONCE(32, "masked clear pipeline failed: partial clear unavailable"); p = VK_NULL_HANDLE; }
     vk_pipeline_cache_changed();
@@ -1952,7 +1965,14 @@ static VkPipeline mc_pipeline(unsigned slot, uint32_t mask) {
 static int g_bc_stale;
 static int clear_masked(const p_clear_color *c, VkRect2D r) {   // 1 = done
     if (c->index < 0 || c->index >= S.ncol || c->index >= 8 || !S.cfmt[c->index]) return 0;
-    VkPipeline p = mc_pipeline((unsigned)c->index,c->mask); if (!p) return 0;
+    uint32_t layers = P_ri.layerCount ? P_ri.layerCount : 1;
+    VkPipeline p = VK_NULL_HANDLE;
+    if (layers == 1) p = mc_pipeline((unsigned)c->index,c->mask,0);
+    else {
+        if (V.has_vertex_layer) p = mc_pipeline((unsigned)c->index,c->mask,1);
+        if (!p && V.has_gs) p = mc_pipeline((unsigned)c->index,c->mask,2);
+    }
+    if (!p) return 0;
     if (!pass_commit()) return 1;
     VkCommandBuffer cb = vk_cmd();
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); S.bound_pipe = VK_NULL_HANDLE;
@@ -1965,7 +1985,7 @@ static int clear_masked(const p_clear_color *c, VkRect2D r) {   // 1 = done
         else rgba.f[i] = (float)c->rgba[i];
     }
     vkCmdPushConstants(cb, g_mc.pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof rgba, &rgba);
-    vkCmdDraw(cb, 3, 1, 0, 0);
+    vkCmdDraw(cb, 3, layers, 0, 0);
     g_bc_stale = 1;   // the next draw sets its viewport, scissor and bindings again (bc_fresh)
     return 1;
 }
