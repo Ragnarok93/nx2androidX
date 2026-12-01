@@ -396,7 +396,7 @@ def cmd_upgrade_apk(a):
                 touch=a.touch, fps60=a.fps60, mt_replay=a.mt_replay,
                 alias_headroom=a.alias_headroom, shared_font=a.shared_font, **common)
         else:
-            output = upgrade(a.apk, a.out, debug=a.debug, **common)
+            output = upgrade(a.apk, a.out, debug=a.debug, fps60=a.fps60, **common)
         print(output, flush=True)
         return 0
     except KeyboardInterrupt:

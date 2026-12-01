@@ -37,6 +37,7 @@ class UpgradeSelection(
     patch: String = "",
     base: String = "",
     key: String = "",
+    fps60: Boolean = false,
 ) {
     var revision by mutableIntStateOf(0); private set
     var source by mutableStateOf(source)
@@ -46,6 +47,7 @@ class UpgradeSelection(
     // An empty choice uses the base that produced this exact port, if it is still available.
     var base by mutableStateOf(base)
     var signingKey by mutableStateOf(key)
+    var fps60 by mutableStateOf(fps60)
 
     fun select(file: File) {
         revision++
@@ -55,13 +57,14 @@ class UpgradeSelection(
         patch = ""
         base = ""
         signingKey = ""
+        fps60 = false
     }
 
     companion object {
         val Saver = listSaver<UpgradeSelection, String>(
-            save = { listOf(it.source, it.companion, it.gameUpdate.toString(), it.patch, it.base, it.signingKey) },
+            save = { listOf(it.source, it.companion, it.gameUpdate.toString(), it.patch, it.base, it.signingKey, it.fps60.toString()) },
             restore = { UpgradeSelection(it[0], it[1], it.getOrNull(2).toBoolean(), it.getOrElse(3) { "" },
-                it.getOrElse(4) { "" }, it.getOrElse(5) { "" }) },
+                it.getOrElse(4) { "" }, it.getOrElse(5) { "" }, it.getOrNull(6).toBoolean()) },
         )
     }
 }
@@ -170,10 +173,17 @@ fun UpgradeScreen(selection: UpgradeSelection, runtime: RuntimeUpdateState, busy
                 }
                 signingKey?.let { Text(it.name, style = MaterialTheme.typography.bodySmall) }
                 if (!ready) Text(stringResource(R.string.upgrade_prepare_environment), color = MaterialTheme.colorScheme.error)
+                Row {
+                    Checkbox(checked = selection.fps60, enabled = !busy, onCheckedChange = { selection.fps60 = it })
+                    Column(Modifier.padding(top = 10.dp)) {
+                        Text(stringResource(R.string.upgrade_fps60))
+                        Text(stringResource(R.string.upgrade_fps60_hint), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = canStart, onClick = {
                         selection.gameUpdate = false
-                        actions.onUpgradeApk(target, companion, null, signingKey)
+                        actions.onUpgradeApk(target, companion, null, signingKey, selection.fps60)
                     }) { Text(stringResource(R.string.upgrade_runtime)) }
                     OutlinedButton(enabled = !busy, onClick = { selection.gameUpdate = !selection.gameUpdate }) {
                         Text(stringResource(R.string.upgrade_game))
@@ -198,7 +208,7 @@ fun UpgradeScreen(selection: UpgradeSelection, runtime: RuntimeUpdateState, busy
                     }
                     Button(enabled = canStart && keysReady && patch != null && base != null, onClick = {
                         if (patch != null && base != null) {
-                            actions.onUpgradeApk(target, companion, GameUpdateInputs(patch, base), signingKey)
+                            actions.onUpgradeApk(target, companion, GameUpdateInputs(patch, base), signingKey, selection.fps60)
                         }
                     }) { Text(stringResource(R.string.upgrade_build_game)) }
                 }

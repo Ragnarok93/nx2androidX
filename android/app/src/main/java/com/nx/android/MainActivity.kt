@@ -140,7 +140,7 @@ class MainActivity : ComponentActivity() {
         },
         onCancelPort = { PortService.cancel(this) },
         onExportApk = { apk -> exportApk(apk) },
-        onUpgradeApk = { target, companion, game, key ->
+        onUpgradeApk = { target, companion, game, key, fps60 ->
             when {
                 !environmentSetup.ready -> toast(locale.str(R.string.upgrade_prepare_environment))
                 !storageGranted() -> {
@@ -150,7 +150,7 @@ class MainActivity : ComponentActivity() {
                 !target.apk.canRead() -> toast(locale.str(R.string.lib_artifact_missing_state))
                 game != null && prefs.keys.isBlank() -> toast(locale.str(R.string.builds_need_keys))
                 else -> {
-                    val request = upgradeApks.newRequest(target, companion, game, key)
+                    val request = upgradeApks.newRequest(target, companion, game, key, fps60)
                     if (!operations.beginApkUpgrade(request)) toast(locale.str(R.string.runtime_busy))
                     else try {
                         RuntimeUpdateService.start(this)

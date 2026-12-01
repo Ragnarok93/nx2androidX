@@ -3,7 +3,9 @@
     <string name="app_name" translatable="false">nx2androidX</string>
     <string name="app_tab_library">Library</string>
     <string name="app_tab_builds">Builds</string>
-    <string name="app_tab_upgrade">Upgrade</string>
+    <string name="app_tab_upgrade">Update</string>
+    <string name="upgrade_fps60">Apply 60 FPS patch</string>
+    <string name="upgrade_fps60_hint">Use the existing compatible frame-rate path. Some games require rebuilding from the original files.</string>
     <string name="upgrade_pick_installed">Choose installed game</string>
     <string name="upgrade_reading">Inspecting the selected APK…</string>
     <string name="upgrade_no_installed">No standalone nx2android games found.</string>
@@ -11,7 +13,7 @@
     <string name="upgrade_companion_optional">Upgrade metadata is embedded. Existing imported game data can be reused; keep the companion folder for new installations.</string>
     <string name="upgrade_clear_companion">Clear selected folder</string>
     <string name="upgrade_companion_location">Companion data: %1$s</string>
-    <string name="upgrade_action">Upgrade options</string>
+    <string name="upgrade_action">Update options</string>
     <string name="upgrade_runtime">Update runtime</string>
     <string name="upgrade_game">Apply game update</string>
     <string name="upgrade_pick_patch">Choose game update file</string>
@@ -670,7 +672,7 @@
     <string name="builder_existing_port">Select an exported port</string>
     <string name="builder_build_log">Build log</string>
     <string name="builder_app_log">App log</string>
-    <string name="builder_upgrade_log">Upgrade log</string>
+    <string name="builder_upgrade_log">Update log</string>
     <string name="builder_capture">Builder log capture</string>
     <string name="builder_capture_running">Recording builder messages</string>
     <string name="builder_capture_idle">Capture stopped</string>

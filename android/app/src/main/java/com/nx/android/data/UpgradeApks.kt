@@ -38,6 +38,7 @@ data class ApkUpgradeRequest(
     val key: File?,
     val staging: File,
     val cancellation: File,
+    val fps60: Boolean = false,
 )
 
 class UpgradeApks @Inject constructor(@ApplicationContext private val context: Context) {
@@ -50,10 +51,10 @@ class UpgradeApks @Inject constructor(@ApplicationContext private val context: C
     private val stagingRoot: File
         get() = File(downloads, "nx2android/Upgrades")
 
-    fun newRequest(target: UpgradeTarget, data: File?, game: GameUpdateInputs?, key: File?): ApkUpgradeRequest {
+    fun newRequest(target: UpgradeTarget, data: File?, game: GameUpdateInputs?, key: File?, fps60: Boolean = false): ApkUpgradeRequest {
         val id = UUID.randomUUID().toString()
         return ApkUpgradeRequest(target, data, game, key,
-            File(stagingRoot, id), File(context.filesDir, "cancel-upgrade-$id"))
+            File(stagingRoot, id), File(context.filesDir, "cancel-upgrade-$id"), fps60)
     }
 
     fun removeInterruptedStage(path: String) {

@@ -272,7 +272,28 @@ def activity_dex(apk, scratch):
     return out
 
 
-def upgrade(apk, output, *, data=None, key=None, jobs=None, no_lsfg=False, debug=False):
+def runtime_fps_mode(profile, manifest, modules):
+    """Only built-in, already rewritten frame-rate paths may be enabled in place."""
+    rows = [line.split('\t') for line in (Path(profile) / 'game.tsv').read_text().splitlines()
+            if line and not line.startswith('#')]
+    values = {r[0]: r[1] for r in rows if len(r) == 2}
+    version = manifest.get('version')
+    builds = [r for r in rows if len(r) >= 4 and r[0] == 'build' and r[1] == version]
+    ids = {m.get('build_id', '').lower() for m in modules}
+    if len(builds) != 1:
+        raise BuildError('60 FPS update requires a registered executable version; re-port from the original game.')
+    expected = {v.split('=', 1)[1].lower() for v in builds[0][3:] if '=' in v}
+    if not expected or not expected <= ids:
+        raise BuildError('60 FPS update requires matching rewritten module build IDs; re-port from the original game.')
+    if values.get('fps_ceiling', '0') != '0':
+        return 'ceiling'
+    if values.get('fps_target', '0') != '0':
+        # Same presentation contract as the existing porter fps_unlock.
+        return 'target-display' if manifest.get('title_id', '').upper() == '0100606026F12000' else 'target'
+    raise BuildError('No built-in runtime-safe 60 FPS path for this build. FPSLocker/code patches require the original executable; use a game rebuild with 60 FPS enabled.')
+
+
+def upgrade(apk, output, *, data=None, key=None, jobs=None, no_lsfg=False, debug=False, fps60=False):
     apk, output = Path(apk).resolve(), Path(output).resolve()
     if apk == output: raise BuildError('Choose a separate output APK.')
     manifest, record, modules = metadata(apk, data)
@@ -300,6 +321,7 @@ def upgrade(apk, output, *, data=None, key=None, jobs=None, no_lsfg=False, debug
     stale = host.stale_sources(record, title, modules=modules)
     if stale: raise BuildError('Guest rewrite inputs changed; a runtime-only upgrade cannot apply recompiler changes. '
                                'Port the game again from its original files: ' + ', '.join(stale))
+    fps_mode = runtime_fps_mode(profile, manifest, modules) if fps60 else None
     ndk, _ = toolchain.find_ndk(config.load())
     if ndk is None: raise BuildError('Android NDK unavailable; prepare the compiler environment first.')
     root = Path(os.environ.get('NX2A_WORK') or tempfile.gettempdir())/'runtime'
@@ -330,6 +352,11 @@ def upgrade(apk, output, *, data=None, key=None, jobs=None, no_lsfg=False, debug
         from porter.pipeline import ui_font_assets, runtime_shader_license_assets
         runtime_assets = {name: path for name, path in ui_font_assets().items() if path.is_file()}
         runtime_assets.update(runtime_shader_license_assets())
+        if fps_mode:
+            marker = scratch / 'nx2a-fps60'
+            marker.write_text(fps_mode, encoding='ascii')
+            runtime_assets['nx2a-fps60'] = marker
+            print(f'60 FPS runtime update: {fps_mode}; original game data retained.', flush=True)
         # Legacy companion exports with an available verified folder acquire
         # the compatibility record on their next successful runtime update.
         if data is not None:

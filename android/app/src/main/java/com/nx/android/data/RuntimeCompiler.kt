@@ -78,6 +78,7 @@ class RuntimeCompiler @Inject constructor(private val guestLauncher: GuestProces
         val args = apkArgs(target.apk.absolutePath, output.absolutePath,
             data?.absolutePath.orEmpty(), !BuildConfig.NX_LSFG, key?.absolutePath.orEmpty()).toMutableList()
         args += listOf("--cancel-file", cancellation.absolutePath)
+        if (request.fps60) args += "--fps60"
 
         val workspace = game?.let {
             args += listOf("--game-update", it.patch.absolutePath, "--base", it.base.absolutePath,
@@ -87,7 +88,7 @@ class RuntimeCompiler @Inject constructor(private val guestLauncher: GuestProces
             if (firmware.isNotBlank()) args += listOf("--firmware", firmware)
             if (config != null) {
                 if (config.touch) args += "--touch"
-                if (config.fps60) args += "--fps60"
+                if (config.fps60 && !request.fps60) args += "--fps60"
                 if (config.mtReplay) args += "--mt-replay"
                 if (config.aliasHeadroom >= 0) args += listOf("--alias-headroom", config.aliasHeadroom.toString())
                 if (File(config.sharedFont).isFile) args += listOf("--shared-font", config.sharedFont)

@@ -600,7 +600,9 @@
     <string name="drawer_players_note">玩家 1 永远是手机：触屏的虚拟按键与体感都是它的，它再接手柄。默认「自动」——没被指派走的手柄都算玩家 1（单人游戏插两只手柄都能玩）。锁死某一只之后，别的就闲置了（按了没人管）。一只手柄只能属于一个玩家。</string>
     <string name="pad_center_player">玩家 %1$d</string>
     <string name="pad_center_idle">闲置</string>
-    <string name="app_tab_upgrade">升级</string>
+    <string name="app_tab_upgrade">更新</string>
+    <string name="upgrade_fps60">应用 60 FPS 补丁</string>
+    <string name="upgrade_fps60_hint">使用已有的兼容帧率方案。部分游戏需要使用原始文件重新构建。</string>
     <string name="upgrade_pick_installed">选择已安装游戏</string>
     <string name="upgrade_reading">正在检查选中的 APK…</string>
     <string name="upgrade_no_installed">未找到独立安装的 nx2android 游戏。</string>
@@ -608,7 +610,7 @@
     <string name="upgrade_companion_optional">APK 已内置升级兼容性信息，可复用已导入的游戏数据；请保留游戏数据文件夹以便重新安装。</string>
     <string name="upgrade_clear_companion">清除文件夹选择</string>
     <string name="upgrade_companion_location">游戏数据文件夹：%1$s</string>
-    <string name="upgrade_action">升级选项</string>
+    <string name="upgrade_action">更新选项</string>
     <string name="upgrade_runtime">更新运行时</string>
     <string name="upgrade_game">应用游戏更新</string>
     <string name="upgrade_pick_patch">选择游戏更新文件</string>
@@ -668,7 +670,7 @@
     <string name="builder_existing_port">选择已导出的移植版</string>
     <string name="builder_build_log">构建日志</string>
     <string name="builder_app_log">应用日志</string>
-    <string name="builder_upgrade_log">升级日志</string>
+    <string name="builder_upgrade_log">更新日志</string>
     <string name="builder_capture">构建器日志捕获</string>
     <string name="builder_capture_running">正在记录构建器日志</string>
     <string name="builder_capture_idle">日志捕获已停止</string>

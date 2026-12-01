@@ -135,7 +135,7 @@ data class AppActions(
     val isBuildActive: (String) -> Boolean,
     val emptyBuildLogMessage: (String) -> String,
     val titleBuildLog: (String) -> String,
-    val onUpgradeApk: (UpgradeTarget, File?, GameUpdateInputs?, File?) -> Unit = { _, _, _, _ -> },
+    val onUpgradeApk: (UpgradeTarget, File?, GameUpdateInputs?, File?, Boolean) -> Unit = { _, _, _, _, _ -> },
     val onCancelUpgrade: () -> Unit = {},
     val onInstallUpgrade: () -> Unit = {},
     val onExportUpgrade: () -> Unit = {},
