@@ -1427,10 +1427,44 @@ int vk_rs_suspend_discarded_group(void) {
     pthread_mutex_unlock(&g_img_mu);
     return 1;
 }
+// Keep a complete exact-storage producer and its bounded known peers until
+// the new interpretation has been linked. Never pin an incomplete group,
+// a newer potential writer, or a group with no room for another neighbor.
+static vkimg_t *plain_alias_registration_source(uint64_t pool, int64_t off, int64_t size) {
+    if (!vk_tex_plain_alias_enabled() || !pool || off < 0 || size <= 0) return NULL;
+    for (uint32_t i = 0; i < g_by_key.cap; ++i) {
+        vkimg_t *p = g_by_key.vals[i];
+        if (!p || p->pool != pool || p->off != off || p->size != size ||
+            !p->plain_alias_layout.bpb || p->plain_alias_incomplete ||
+            p->novl < 0 || p->novl >= 8 || !p->gpu_w || !p->content_seq ||
+            !p->plain_alias_write || p->plain_alias_write != p->wseq ||
+            p->content_kind != VK_CONTENT_GPU || p->layout != VK_IMAGE_LAYOUT_GENERAL) continue;
+        int safe = 1;
+        for (int j = 0; j < p->novl; ++j) {
+            const vkimg_t *o = p->ovl[j];
+            if (!o || o->pool != pool || o->off != off || o->size != size ||
+                o->plain_alias_incomplete || o->novl < 0 || o->novl >= 8 ||
+                o->wseq > p->wseq || o->content_seq > p->content_seq) { safe = 0; break; }
+        }
+        if (safe) return p;
+    }
+    return NULL;
+}
 static void evict_overlaps(uint64_t pool, int64_t off, int64_t size) {
     akey ks[64]; int n = 0;
+    if (off < 0 || size <= 0) return;
+    vkimg_t *keep = plain_alias_registration_source(pool, off, size);
     for (uint32_t i = 0; i < g_by_key.cap && n < 64; i++) {
-        vkimg_t *o = g_by_key.vals[i]; if (!o || o->pool != pool || o->off >= off + size || off >= o->off + o->size || g_tex_frame - o->used < EVICT_KEEP) continue;
+        vkimg_t *o = g_by_key.vals[i];
+        if (!o || o->pool != pool || o->off < 0 || o->size <= 0 ||
+            (o->off >= off ? (uint64_t)(o->off - off) >= (uint64_t)size :
+                             (uint64_t)(off - o->off) >= (uint64_t)o->size) ||
+            g_tex_frame - o->used < EVICT_KEEP) continue;
+        if (keep) {
+            int retained = o == keep;
+            for (int j = 0; !retained && j < keep->novl; ++j) retained = keep->ovl[j] == o;
+            if (retained) continue;
+        }
         memcpy(&ks[n++], g_by_key.keys + (size_t)i * g_by_key.klen, sizeof(akey));
     }
     for (int j = 0; j < n; j++) { vkimg_t *o = nvn_hm_get(&g_by_key, &ks[j]); if (!o) continue; nvn_hm_del(&g_by_key, &ks[j]); img_drop(o); g_img_evicted++; }

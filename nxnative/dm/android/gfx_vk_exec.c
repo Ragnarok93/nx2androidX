@@ -2895,9 +2895,6 @@ static int img_fmt_cls(uint8_t f) {
 }
 // Compute stores need the same writer sequence as attachment and copy
 // writes. A previously written image may be sampled in this dispatch's set.
-static vkimg_t *g_compute_images[96];
-static unsigned g_compute_image_count;
-static int g_compute_image_overflow;
 // A producer can still be inside the current render pass. Its final
 // certificate is not available until vk_end_pass records the stores.
 static void plain_alias_pending_sample(vkimg_t *im) {
@@ -2911,6 +2908,9 @@ static void plain_alias_pending_sample(vkimg_t *im) {
         return;
     }
 }
+static vkimg_t *g_compute_images[96];
+static unsigned g_compute_image_count;
+static int g_compute_image_overflow;
 static void note_storage_image(int stage, vkimg_t *im) {
     if (!im) return;
     // A descriptor may write after the clear, even when the image was
