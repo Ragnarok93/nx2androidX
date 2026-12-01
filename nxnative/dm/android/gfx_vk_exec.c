@@ -1865,37 +1865,43 @@ static VkRect2D scissor_rect(void) {
 // target when Mario comes out of the water: cleared in full, the floor and water there went black for a frame. One pipeline per pass layout, mask and attachment slot.
 #include "maskclear_vert.spv.h"
 #include "maskclear_frag.spv.h"
+#include "maskclear_uint_frag.spv.h"
+#include "maskclear_sint_frag.spv.h"
 #include "gfx_vk_maskclear_location.h"
 #include "flatdbg_frag.spv.h"
 #include "guest_spatial_frag.spv.h"
 #include "guest_temporal_frag.spv.h"
+static int fragment_attachment_class(VkFormat fmt);
 typedef struct { uint32_t ncol, cfmt[8], dfmt, samples, mask, slot; } mckey;
-static struct { VkPipelineLayout pl; VkShaderModule vs, fs[8]; uint8_t fs_bad[8]; int bad; mckey k[32]; VkPipeline p[32]; int n; } g_mc;
+static struct { VkPipelineLayout pl; VkShaderModule vs, fs[3][8]; uint8_t fs_bad[3][8]; int bad; mckey k[32]; VkPipeline p[32]; int n; } g_mc;
 static VkPipeline mc_pipeline(unsigned slot, uint32_t mask) {
     if (slot >= 8 || slot >= (unsigned)S.ncol || !S.cfmt[slot]) return VK_NULL_HANDLE;
+    int cls = fragment_attachment_class(S.cfmt[slot]);
     mckey k; memset(&k, 0, sizeof k); k.ncol = (uint32_t)S.ncol; for (int i = 0; i < S.ncol && i < 8; i++) k.cfmt[i] = (uint32_t)S.cfmt[i];
     k.dfmt = (uint32_t)S.dfmt; k.samples = S.samples ? S.samples : 1; k.mask = mask & 15u; k.slot = slot;
     for (int i = 0; i < g_mc.n; i++) if (!memcmp(&g_mc.k[i], &k, sizeof k)) return g_mc.p[i];
-    if (g_mc.bad || g_mc.fs_bad[slot] || g_mc.n == 32) return VK_NULL_HANDLE;
+    if (g_mc.bad || g_mc.fs_bad[cls][slot] || g_mc.n == 32) return VK_NULL_HANDLE;
     if (!g_mc.pl) {
         VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
         VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &pr};
         VkShaderModuleCreateInfo vi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof maskclear_vert_spv, maskclear_vert_spv};
         if (vkCreatePipelineLayout(V.dev, &li, NULL, &g_mc.pl) || vkCreateShaderModule(V.dev, &vi, NULL, &g_mc.vs)) { g_mc.bad = 1; return VK_NULL_HANDLE; }
     }
-    if (!g_mc.fs[slot]) {
-        uint32_t code[sizeof maskclear_frag_spv / sizeof(uint32_t)];
-        memcpy(code, maskclear_frag_spv, sizeof code);
-        VkShaderModuleCreateInfo fi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof code, code};
+    if (!g_mc.fs[cls][slot]) {
+        const uint32_t *src = cls == 1 ? maskclear_uint_frag_spv : cls == 2 ? maskclear_sint_frag_spv : maskclear_frag_spv;
+        size_t bytes = cls == 1 ? sizeof maskclear_uint_frag_spv : cls == 2 ? sizeof maskclear_sint_frag_spv : sizeof maskclear_frag_spv;
+        uint32_t code[bytes / sizeof(uint32_t)];
+        memcpy(code, src, bytes);
+        VkShaderModuleCreateInfo fi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, bytes, code};
         if (!vk_maskclear_relocate(code, sizeof code / sizeof *code, slot) ||
-            vkCreateShaderModule(V.dev, &fi, NULL, &g_mc.fs[slot])) {
-            g_mc.fs_bad[slot] = 1;
-            VKRED_ONCE(32, "masked clear fragment output unavailable for slot %u", slot);
+            vkCreateShaderModule(V.dev, &fi, NULL, &g_mc.fs[cls][slot])) {
+            g_mc.fs_bad[cls][slot] = 1;
+            VKRED_ONCE(32, "masked clear fragment output unavailable for slot %u class %d", slot, cls);
             return VK_NULL_HANDLE;
         }
     }
     VkPipelineShaderStageCreateInfo ss[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, g_mc.vs, "main", NULL},
-                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_mc.fs[slot], "main", NULL}};
+                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_mc.fs[cls][slot], "main", NULL}};
     VkPipelineVertexInputStateCreateInfo vin = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0};
     VkPipelineViewportStateCreateInfo vs = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1, NULL};
@@ -1918,16 +1924,21 @@ static VkPipeline mc_pipeline(unsigned slot, uint32_t mask) {
     g_mc.k[g_mc.n] = k; g_mc.p[g_mc.n++] = p; return p;
 }
 static int g_bc_stale;
-static int fragment_attachment_class(VkFormat fmt);
 static int clear_masked(const p_clear_color *c, VkRect2D r) {   // 1 = done
-    if (c->index < 0 || c->index >= S.ncol || c->index >= 8 || !S.cfmt[c->index] || fragment_attachment_class(S.cfmt[c->index])) return 0;
+    if (c->index < 0 || c->index >= S.ncol || c->index >= 8 || !S.cfmt[c->index]) return 0;
     VkPipeline p = mc_pipeline((unsigned)c->index,c->mask); if (!p) return 0;
     if (!pass_commit()) return 1;
     VkCommandBuffer cb = vk_cmd();
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); S.bound_pipe = VK_NULL_HANDLE;
     VkViewport vp = {0, 0, (float)P_ri.renderArea.extent.width, (float)P_ri.renderArea.extent.height, 0, 1}; vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &r);
-    float rgba[4]; for (int i = 0; i < 4; i++) rgba[i] = (float)c->rgba[i];
-    vkCmdPushConstants(cb, g_mc.pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof rgba, rgba);
+    int cls = fragment_attachment_class(S.cfmt[c->index]);
+    union { float f[4]; uint32_t u[4]; int32_t i[4]; } rgba;
+    for (int i = 0; i < 4; i++) {
+        if (cls == 1) rgba.u[i] = nvn_clear_u32(c->rgba[i]);
+        else if (cls == 2) rgba.i[i] = nvn_clear_i32(c->rgba[i]);
+        else rgba.f[i] = (float)c->rgba[i];
+    }
+    vkCmdPushConstants(cb, g_mc.pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof rgba, &rgba);
     vkCmdDraw(cb, 3, 1, 0, 0);
     g_bc_stale = 1;   // the next draw sets its viewport, scissor and bindings again (bc_fresh)
     return 1;
