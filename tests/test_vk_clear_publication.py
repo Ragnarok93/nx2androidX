@@ -35,7 +35,7 @@ typedef struct {VkRect2D rect;uint32_t baseArrayLayer,layerCount;} VkClearRect;
 static int fragment_attachment_class(int f){(void)f;return 0;}
 static struct {int ncol,pass_open,cfmt[8],rp_pass,pass_w,pass_h,bound_pipe;} S;
 static int P_alias[8],g_s0_image,P_cleared;
-static unsigned P_color_cleared;
+static unsigned P_color_cleared,P_color_drawn;
 static struct {int *im;} P_att[8];
 static struct {int loadOp;VkClearValue clearValue;} P_ca[8];
 static struct {uint32_t layerCount;void *pDepthAttachment;} P_ri;
@@ -72,7 +72,7 @@ int setenv(const char *a,const char *b,int c){(void)a;(void)b;(void)c;return 0;}
         else:
             fixture += 'static void bc_draw_back(void){backed=255;}\nstatic void lin_back(void){linear=255;}\n'
         cases = r'''
-static void reset(int open){S.pass_open=open;g_pass_draws=0;P_cleared=0;P_color_cleared=0;published=backed=linear=0;recorded=0;masked_ok=1;commit_ok=1;whole=1;empty=0;}
+static void reset(int open){S.pass_open=open;g_pass_draws=0;P_cleared=0;P_color_cleared=P_color_drawn=0;published=backed=linear=0;recorded=0;masked_ok=1;commit_ok=1;whole=1;empty=0;}
 int main(void){
     S.ncol=8;for(int i=0;i<8;i++){S.cfmt[i]=1;P_alias[i]=i;images[i]=i;P_att[i].im=&images[i];}
     P_ri.layerCount=1;
@@ -83,7 +83,7 @@ int main(void){
     reset(1);masked_ok=0;clear_color(&c);vk_end_pass();assert(!recorded && !published && !backed && !linear);
     reset(1);empty=1;clear_color(&c);vk_end_pass();assert(!recorded && !published && !backed && !linear);
     reset(2);commit_ok=0;clear_color(&c);vk_end_pass();assert(!recorded && !published && !backed && !linear);
-    reset(1);g_pass_draws=1;vk_end_pass();assert(published==255 && backed==255 && linear==255);
+    reset(1);g_pass_draws=1;P_color_drawn=0x24;vk_end_pass();assert(published==0x24 && backed==255 && linear==255);
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:
