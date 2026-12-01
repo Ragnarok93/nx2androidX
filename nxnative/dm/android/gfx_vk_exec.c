@@ -2051,6 +2051,7 @@ typedef struct {
     uint32_t guest_filter;
     uint64_t um[3], im[3], r32[3];   // each stage's sampled bindings given integer views (vk_shader_module)
 } pkey;
+#include "gfx_vk_pkey_normalize.h"
 static nvn_hmap g_pipes = {.klen = sizeof(pkey)}; static pthread_mutex_t g_pipe_mu = PTHREAD_MUTEX_INITIALIZER;   // the replay thread and the prewarm threads
 static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshader_t *const stg[3]);
 static void pipe_record(const pkey *k);
@@ -2232,7 +2233,8 @@ static void *prewarm_thread(void *arg) {
     setpriority(PRIO_PROCESS, 0, 10);   // below the game's threads: prewarm uses idle cores
     for (;;) {
         size_t i = __atomic_fetch_add(&g_pw_next, 1, __ATOMIC_RELAXED); if (i >= g_pw_n) break;
-        const pkey *k = &g_pw[i];
+        pkey *k = &g_pw[i];
+        vk_pkey_normalize(k, V.has_independent_blend);
         pthread_mutex_lock(&g_pipe_mu); int have = nvn_hm_get(&g_pipes, k) != NULL; pthread_mutex_unlock(&g_pipe_mu);
         if (have || k->nattr > 16 || k->nbind > 17 || k->ncol > 8 || k->alt || k->guest_filter > SP_BILINEAR) continue;
         prewarm_wait();
@@ -3984,6 +3986,8 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
         for (uint32_t i = 0; i < k.nattr; i++) VKLOG("  attribute location %u binding %u format %u offset %u", k.attr[i].loc, k.attr[i].binding, k.attr[i].fmt, k.attr[i].off);
         for (uint32_t i = 0; i < k.nbind; i++) VKLOG("  binding %u stride %u rate %u divisor %u", k.bind[i].binding, k.bind[i].stride, k.bind[i].rate, k.bind[i].divisor);
     }
+    // Canonicalize before every demand/async path; prewarm uses the same key.
+    vk_pkey_normalize(&k, V.has_independent_blend);
     crumb_draw(k.key[0], k.key[1], k.key[2]);
     VkDescriptorSet temporal_set = VK_NULL_HANDLE;
     VkPipelineLayout guest_layout = VK_NULL_HANDLE;
