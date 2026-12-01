@@ -71,10 +71,20 @@ static inline int dm_zelda_elapsed_verify(const char *build, const uint8_t *imag
         0xb9005005,0xfd400e13,0x1e672a73,0xfd000e13
     };
     if (!dm_zelda_entry(&i, 0x2db18c, 0x14000000u, &p) || !dm_zelda_adrp(&i, p, 16) ||
-        !dm_zelda_words(&i, p+4, whole, sizeof whole/4)) return 0;
+        !dm_zelda_words(&i,p+4,whole,2) ||
+        !dm_zelda_words(&i,p+16,whole+3,sizeof whole/4-3)) return 0;
+    int variant=dm_zelda_word(&i,p+12,0x540006a0u)?2:dm_zelda_word(&i,p+12,whole[2])?1:0;
+    if(!variant) return 0;
     p += 4 + sizeof whole;
-    if (!dm_zelda_jump(&i, p, 0x2db284) || !dm_zelda_words(&i, p+4, elapsed, sizeof elapsed/4)) return 0;
-    p += 4 + sizeof elapsed;
+    if (!dm_zelda_jump(&i,p,0x2db284) || !dm_zelda_words(&i,p+4,elapsed,8)) return 0;
+    p += 4+8*4;
+    if(variant==2) {
+        static const uint32_t movie_rate[]={0xb9401603,0x34000043,0x1e270063};
+        if(!dm_zelda_words(&i,p,movie_rate,3)) return 0;
+        p+=sizeof movie_rate;
+    }
+    if(!dm_zelda_words(&i,p,elapsed+8,sizeof elapsed/4-8)) return 0;
+    p+=sizeof elapsed-8*4;
     if (!dm_zelda_jump(&i, p, 0x2db284) || !dm_zelda_word(&i, p+4, 0x39416009) ||
         !dm_zelda_jump(&i, p+8, 0x2db190)) return 0;
     static const struct { uint32_t site, cvt, reg; } readers[] = {
@@ -93,14 +103,14 @@ static inline int dm_zelda_elapsed_verify(const char *build, const uint8_t *imag
         0x785fa308,0x7100151f,0x540000a1,0x785f8308,0x7100151f,0x54000041,
         0x1e2e1008,0x1f08040a,0x1e202008,0x14000003,0x1e202008,0x1f08040a};
     static const uint32_t swap[] = {0xb9400210,0x34000070,0x52800021,0x14000002,0x3940a261};
-    return dm_zelda_entry(&i, 0x1fbc80, 0x14000000u, &p) && dm_zelda_word(&i, 0x1fbc84, 0xd503201f) &&
+    return (dm_zelda_entry(&i, 0x1fbc80, 0x14000000u, &p) && dm_zelda_word(&i, 0x1fbc84, 0xd503201f) &&
         dm_zelda_adrp(&i,p,8) && dm_zelda_words(&i,p+4,fade,sizeof fade/4) && dm_zelda_jump(&i,p+4+sizeof fade,0x1fbc88) &&
         dm_zelda_entry(&i,0xbe14a8,0x14000000u,&p) && dm_zelda_adrp(&i,p,16) &&
         dm_zelda_words(&i,p+4,swap,sizeof swap/4) && dm_zelda_jump(&i,p+4+sizeof swap,0xbe14ac) &&
         dm_zelda_entry(&i,0x2b36100,0x94000000u,&p) && dm_zelda_adrp(&i,p,16) &&
         dm_zelda_word(&i,p+4,0x52800031) && dm_zelda_word(&i,p+8,0xb9000611) && dm_zelda_jump(&i,p+12,0x772fd8) &&
         dm_zelda_entry(&i,0x2b33918,0x14000000u,&p) && dm_zelda_adrp(&i,p,16) &&
-        dm_zelda_word(&i,p+4,0xb900061f) && dm_zelda_jump(&i,p+8,0x2bb9890);
+        dm_zelda_word(&i,p+4,0xb900061f) && dm_zelda_jump(&i,p+8,0x2bb9890)) ? variant : 0;
 }
 
 // Uncapped host pacing uses the guest timer's own single-tick minimum step,
@@ -111,6 +121,6 @@ static inline float dm_zelda_elapsed_cap(int requested) {
            requested == 30 || requested == 40 || requested == 60 ? (float)requested : 0.0f;
 }
 static inline int dm_zelda_elapsed_effective(int requested, int movie) {
-    return movie && requested ? 30 : requested;
+    return movie && requested ? (movie==60 ? 60 : 30) : requested;
 }
 #endif

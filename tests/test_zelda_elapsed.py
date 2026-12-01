@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+import os
 
 ROOT = Path(__file__).resolve().parents[1]
 DM = ROOT / 'nxnative/dm'
@@ -48,8 +50,12 @@ class ZeldaElapsed(unittest.TestCase):
             frame_step = runpy.run_path(str(DM / 'games/0100F2C0115B6000/patches.py'))['FRAME_STEP'][BUILD]
         finally:
             sys.path.pop(0)
-        ctx = Context()
-        frame_step(ctx)
+        images = []
+        for target in ("apple","android"):
+            ctx = Context()
+            with patch.dict(os.environ, {"DM_TARGET":target}):
+                frame_step(ctx)
+            images.append(ctx.image)
         code = r'''
 #include <assert.h>
 #include <stdio.h>
@@ -61,20 +67,21 @@ class ZeldaElapsed(unittest.TestCase):
 #define SIZE (PATCH + 0x4000u)
 #define BUILD "277178b7dba1b6d4949a84778d4abc58"
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 3);
+    int variant=atoi(argv[2]);
     unsigned char *image = malloc(SIZE);
     assert(image);
     FILE *f = fopen(argv[1], "rb");
     assert(f && fread(image, 1, SIZE, f) == SIZE);
     fclose(f);
-    assert(dm_zelda_elapsed_verify(BUILD, image, SIZE, TEXT, PATCH, STATE));
+    assert(dm_zelda_elapsed_verify(BUILD, image, SIZE, TEXT, PATCH, STATE)==variant);
     assert(!dm_zelda_elapsed_verify("other", image, SIZE, TEXT, PATCH, STATE));
     assert(!dm_zelda_elapsed_verify(BUILD, image, SIZE, TEXT, PATCH, STATE+4));
     assert(!dm_zelda_elapsed_verify(BUILD, image, PATCH, TEXT, PATCH, STATE));
     assert(!dm_zelda_elapsed_verify(BUILD, image, SIZE, TEXT, -1, STATE));
     // Every word of the first clock stub, and the guest's timing readers
     // and movie hooks, must be verified, not just the module's build ID.
-    for (unsigned i=0; i<4*55; i+=4) {
+    for (unsigned i=0; i<4*(variant==2?58:55); i+=4) {
         image[PATCH+i] ^= 1;
         assert(!dm_zelda_elapsed_verify(BUILD, image, SIZE, TEXT, PATCH, STATE));
         image[PATCH+i] ^= 1;
@@ -99,6 +106,7 @@ int main(int argc, char **argv) {
         if (rate!=-1 && rate!=0 && rate!=30 && rate!=40 && rate!=60) continue;
         assert(dm_zelda_elapsed_effective(rate, 0) == rate);
         assert(dm_zelda_elapsed_effective(rate, 1) == (rate ? 30 : 0));
+        assert(dm_zelda_elapsed_effective(rate, 60) == (rate ? 60 : 0));
     }
     return 0;
 }
@@ -106,10 +114,11 @@ int main(int argc, char **argv) {
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             image = tmp / 'main.bin'
-            image.write_bytes(ctx.image)
             c = tmp / 'case.c'
             c.write_text(code, encoding='utf-8')
             exe = tmp / 'case'
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
                             '-I', str(DM / 'host'), str(c), '-o', str(exe)], check=True)
-            subprocess.run([str(exe), str(image)], check=True, timeout=10)
+            for variant,data in enumerate(images,1):
+                image.write_bytes(data)
+                subprocess.run([str(exe),str(image),str(variant)],check=True,timeout=10)

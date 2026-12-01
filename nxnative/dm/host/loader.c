@@ -305,12 +305,15 @@ static void botw_store_float(uint8_t *addr, float value) {
     __atomic_store_n((uint32_t *)addr, bits, __ATOMIC_RELAXED);
 }
 int dm_zelda_elapsed_supported(void) { return g_zelda_elapsed; }
+static int zelda_movie_rate(int playing,int decoder_cap) {
+    return playing ? (decoder_cap && dm_movie_hz()==60 ? 60 : 30) : 0;
+}
 int dm_zelda_elapsed_rate(int requested) {
     if (!g_zelda_elapsed) return requested;
     if (!requested) requested = g_zelda_initial;
-    if (g_botw_mode) return dm_botw_effective_rate(requested, botw_movie());
-    return dm_zelda_elapsed_effective(requested,
-        __atomic_load_n((uint32_t *)(dm_fps_state + 4), __ATOMIC_RELAXED) != 0);
+    if (g_botw_mode) return dm_botw_effective_rate(requested, zelda_movie_rate(botw_movie(),1));
+    return dm_zelda_elapsed_effective(requested,zelda_movie_rate(
+        __atomic_load_n((uint32_t *)(dm_fps_state + 4), __ATOMIC_RELAXED) != 0,g_zelda_elapsed==2));
 }
 void dm_zelda_elapsed_sync(int requested) {
     if (!g_zelda_elapsed) return;
@@ -319,13 +322,19 @@ void dm_zelda_elapsed_sync(int requested) {
         // Only source presents call sync. Keep the legacy setter disabled;
         // VFR and DRS read the separate fractional state, not render scale.
         dm_botw_sample sample = dm_botw_clock_step(&g_botw_clock, now_ns(),
-                                                    requested, botw_movie(), g_botw_mode);
+                                                    requested, zelda_movie_rate(botw_movie(),1), g_botw_mode);
         __atomic_store_n((uint32_t *)dm_fps_state, 0, __ATOMIC_RELAXED);
         __atomic_store_n((uint32_t *)(dm_fps_state+0x20), 0, __ATOMIC_RELAXED);
         botw_store_float(dm_fps_state+DM_BOTW_AUX, sample.ratio);
         botw_store_float(dm_fps_state+DM_BOTW_AUX+8, sample.budget);
         if (g_botw_mode==190) botw_store_float(g_botw_base+DM_BOTW_INVERSE, sample.inverse);
         return;
+    }
+    if (g_zelda_elapsed==2) {
+        int rate=zelda_movie_rate(__atomic_load_n((uint32_t *)(dm_fps_state+4),__ATOMIC_RELAXED)!=0,1);
+        float movie_cap=rate==60?60.0f:30.0f;
+        uint32_t movie_bits; memcpy(&movie_bits,&movie_cap,4);
+        __atomic_store_n((uint32_t *)(dm_fps_state+0x14),movie_bits,__ATOMIC_RELAXED);
     }
     float cap = dm_zelda_elapsed_cap(requested);
     uint32_t bits; memcpy(&bits, &cap, sizeof bits);
@@ -341,9 +350,9 @@ static void install_fps_state(module_t *m) {
 #if defined(__ANDROID__)
     const char *elapsed = getenv("DM_ZELDA_ELAPSED");
     g_zelda_elapsed = !strcmp(m->name, "main") &&
-        (!elapsed || strcmp(elapsed, "0")) &&
+        (!elapsed || strcmp(elapsed, "0")) ?
         dm_zelda_elapsed_verify(m->build_id, m->base, m->size, m->text_end,
-                                m->patch_off, m->fps_state_off);
+                                m->patch_off, m->fps_state_off) : 0;
     if (!strcmp(m->name, "main")) {
         g_botw_mode = dm_botw_verify(m->build_id, m->base, m->size, m->text_end,
                                      m->patch_off, m->fps_state_off);

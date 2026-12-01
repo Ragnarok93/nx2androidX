@@ -98,7 +98,7 @@ static inline int dm_botw_verify(const char *build, const uint8_t *image,
 typedef struct { uint64_t last; } dm_botw_clock;
 typedef struct { float ratio, budget, inverse; } dm_botw_sample;
 static inline int dm_botw_effective_rate(int requested, int movie) {
-    if (movie) return 30;
+    if (movie) return movie==60 ? 60 : 30;
     return requested==-1 || requested==30 || requested==40 || requested==60 ? requested : 30;
 }
 static inline dm_botw_sample dm_botw_clock_step(dm_botw_clock *c, uint64_t now,

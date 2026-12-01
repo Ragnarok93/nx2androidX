@@ -1,6 +1,6 @@
 # The Legend of Zelda: Tears of the Kingdom (0100F2C0115B6000): the rewriter's patches of this game's own builds. dm/tools/patch_nso.py loads every profile's patches.py and applies those of a module's NSO build ID;
 # CUTS, OBS and FRAME_STEP as described there ("Registered patches"). Patches of Nintendo SDK module builds are in dm/tools/sdk_patches.py
-import struct
+import os, struct
 from nso_asm import ADRP, B, NOP, STP_PRE
 
 # Tears of the Kingdom picks a present interval each frame (main+0x2db174: 2 = 30 fps, 3 under load) and steps its game time by 60 / fps (int fps at timing +0x50, read at main+0x2daa54
@@ -10,12 +10,13 @@ from nso_asm import ADRP, B, NOP, STP_PRE
 # main+0x2b33918), the D-pad menu fade starts at full rate (FPSLocker's fix at main+0x1fbc80) and the swapchain argument at main+0xbe14a8 becomes 1 as in FPSLocker
 def frame_step(ctx):
     here, emit, fs_site, fs_put, FS_STATE_OFF = ctx.here, ctx.emit, ctx.site, ctx.put, ctx.state
+    movie_rate = os.environ.get("DM_TARGET","apple") == "android"
     # frame step (replaces ldrb w9,[x0,#0x58], the first instruction after the prologue)
     fs_site(0x2db18c, '09604139')
     start = here(); emit(ADRP(16, here(), FS_STATE_OFF))
     for w in (0xbd400200,   # ldr s0,[x16]           target fps
               0x1e202008,   # fcmp s0,#0.0
-              0x54000640,   # b.eq off (+50)        target 0: original path
+              0x540006a0 if movie_rate else 0x54000640, # b.eq off; Android has three extra movie-rate words
               0xb9402202,   # ldr w2,[x16,#0x20]     step in vsyncs
               0x340001a2,   # cbz w2,elapsed (+13)   not decided yet: by the measured frame time
               0x1e230041,   # ucvtf s1,w2
@@ -38,9 +39,10 @@ def frame_step(ctx):
               0x1e630062,   # ucvtf d2,w3
               0x1e621821,   # fdiv d1,d1,d2          elapsed seconds
               0xb9400604,   # ldr w4,[x16,#4]        movie flag
-              0x1e27d003,   # fmov s3,#30.0
+              0x1e27d003,   # fmov s3,#30.0 (default, including older runtime)
+              *((0xb9401603, 0x34000043, 0x1e270063) if movie_rate else ()), # ldr w3,[x16,#0x14]; cbz w3,+8; fmov s3,w3
               0x7100009f,   # cmp w4,#0
-              0x1e201c60,   # fcsel s0,s3,s0,ne      cap = movie ? 30 : target
+              0x1e201c60,   # fcsel s0,s3,s0,ne      cap = movie ? decoder cap : target
               0x1e22c000,   # fcvt d0,s0
               0x1e6e1003,   # fmov d3,#1.0
               0x1e601864,   # fdiv d4,d3,d0          shortest step 1 / cap

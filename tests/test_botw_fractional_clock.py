@@ -102,6 +102,7 @@ int main(int argc, char **argv) {
     s = dm_botw_clock_step(&c, 2999999999ull, 40, 0, mode);
     near(s.ratio, .75f);
     assert(dm_botw_effective_rate(-1, 1)==30);
+    assert(dm_botw_effective_rate(-1,60)==60);
     assert(dm_botw_effective_rate(60, 1)==30);
     assert(dm_botw_effective_rate(-1, 0)==-1);
     assert(dm_botw_effective_rate(0, 0)==30);
