@@ -1669,6 +1669,17 @@ class Port:
         try:
             self.g = game.Game(folder)
             self.env = dict(original_env, DM_GAMES_DIR=str(parent), DM_GAMES_FIRST='1')
+            if original.id == '01007EF00011E000' and self.pkg_ver == 'v786432' and registered_variant:
+                from porter import botw_shader_evidence as evidence
+                if self.versions != [evidence.VERSION] or nsp.build_mismatch(self.game, self.pkg_ver, original):
+                    raise BuildError('BOTW 1.6.0 requires exact registered executable identities and only its own update')
+                def validate(folder):
+                    try:
+                        count = evidence.verify(original.dir, original.dir / 'evidence/v786432-union', folder)
+                    except (OSError, ValueError) as exc:
+                        raise BuildError(f'BOTW 1.6.0 shader evidence mismatch: {exc}') from exc
+                    say(f'BOTW 1.6.0: {count:,} full-scan shader keys and union evidence verified')
+                return self.build_shaders(local_tables=True, validate_tables=validate)
             if extension and (reconcile or not registered_variant):
                 return self.build_shaders(local_tables=True, reference=original, allow_additions=True)
             if reconcile:
@@ -1677,7 +1688,7 @@ class Port:
         finally:
             self.g, self.env = original, original_env
 
-    def build_shaders(self, local_tables=False, reference=None, allow_additions=False):
+    def build_shaders(self, local_tables=False, reference=None, allow_additions=False, validate_tables=None):
         self.temporal_shaders = None
         if getattr(self, 'gl', False):   # an OpenGL ES game: the driver compiles its shaders on the device
             self.dmsv = None
@@ -1699,7 +1710,8 @@ class Port:
             split_env.setdefault('DM_SPLIT_TARGETED', '1')
             nsp.split_shaders(PY, NXNATIVE, [self.dirs[v] / 'RomFS' for v in sv], [self.dirs[v] / 'ExeFS/main' for v in sv], pkg, split_env, self.logs, self.g, bool(self.derived or self.provisional or local_tables),
                                oodle=self.device_ue_inline if getattr(self, 'ue_inline_why', '') else getattr(self, 'oodle_run', None),   # inline UE uses one local streaming decoder
-                               aoc=self.aoc, reference=reference, **({'allow_additions': True} if allow_additions else {}))   # DLC with shaders of its own (Xenoblade Chronicles 3's archives)
+                               aoc=self.aoc, reference=reference, **({'allow_additions': True} if allow_additions else {}),
+                               **({'validate_tables': validate_tables} if validate_tables is not None else {}))   # DLC with shaders of its own (Xenoblade Chronicles 3's archives)
         finally: self.device_oodle_end()
         receipt = getattr(self, 'glsl_capture_receipt', None)
         if receipt is not None:

@@ -1556,12 +1556,14 @@ def verify_shader_map_identity(expected, actual, allow_additions=False):
     return len(old)
 
 
-def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, oodle=None, aoc=None, reference=None, allow_additions=False):
+def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, oodle=None, aoc=None, reference=None, allow_additions=False, validate_tables=None):
     """The shader split into pkg, checked against the profile's tables. The package is reused when the tools, the profile and each version's main, RomFS (paths and sizes) and run-time capture
     are as at the last successful split. Returns the package's content key, the iOS shaders' input (None for a provisional profile or damaged files, which never reuse them): a split that runs
     again because a reader of another engine changed writes the same package, and the iOS shaders stay reused.
     oodle: for a game with Trinity packs (Pokémon Legends: Z-A; profile_guess.py shader_sources), a function that builds the Mac host and returns the split's DM_OODLE_HOST / DM_OODLE_MODULES; called only when the split runs
     aoc: the extracted DLC (extract_aoc), scanned too (DM_SPLIT_AOC): Xenoblade Chronicles 3's DLC archives hold shaders of their own"""
+    if validate_tables is not None and (not provisional or reference is not None or allow_additions):
+        raise BuildError('custom shader validation requires private tables and exclusive acceptance policy')
     names = ('shader_map.tsv', 'shader_facts.tsv', 'shader_pairs.tsv')
     PROG.stage('shader split', step='checking the inputs')   # then a spinner: shader_split.py writes the package and the tables only at the end
     kf = pkg.with_name(pkg.name + '.key')
@@ -1620,6 +1622,9 @@ def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, o
         if diff:
             raise BuildError(f'shader reconciliation differs in {", ".join(diff)}')
         say(f'shader reconciliation: {count:,} matching shader keys/stages, facts and pairs; using generated package layout')
+    if validate_tables is not None:
+        # Validate before writing any table or publishing the shader package.
+        validate_tables(tmp / 'tables')
     if provisional:   # a provisional profile takes the tables as they come
         for n in names: shutil.copyfile(tmp / 'tables' / n, g.table(n))
     else:
