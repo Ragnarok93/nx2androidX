@@ -18,6 +18,7 @@ class DynamicSamplerMemo(unittest.TestCase):
 #include <stddef.h>
 #include <assert.h>
 #include <stdio.h>
+#include "gfx_vk_pool_handle.h"
 typedef uintptr_t VkSampler;
 #define VK_NULL_HANDLE 0
 uint64_t g_samp_gen=1;
@@ -38,7 +39,7 @@ static VkSampler slot(int st,int k,int dynslots){
 int main(void){
     (void)samp_cached;
     registered[3]=31;registered[5]=51;S.samp[0][0]=3ull<<20;
-    S.tex[0][0]=5ull<<20;S.tex[0][1]=5ull<<20;
+    S.tex[0][0]=5ull<<20;S.tex[0][1]=vk_pool_local_handle((5u<<20)|1,0x100000,0);
     for(int i=0;i<100;i++){assert(slot(0,0,1)==31);assert(slot(0,1,1)==51);}
     printf("registry lookups=%u\n",calls);fflush(stdout);assert(calls==2);
     registered[3]=32;__atomic_fetch_add(&g_samp_gen,1,__ATOMIC_RELEASE);
@@ -52,5 +53,5 @@ int main(void){
         with tempfile.TemporaryDirectory() as d:
             c=Path(d)/"sampler.c";c.write_text(code);exe=c.with_suffix("")
             subprocess.run(["cc","-std=gnu11","-Wall","-Wextra","-Werror",
-                            str(c),"-o",str(exe)],check=True)
+                            "-I",str(ROOT/"nxnative/dm/android"),str(c),"-o",str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=5)

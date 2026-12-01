@@ -27,7 +27,7 @@ int main(void) {
     vk_pool_resolve_deferred(copy, 3, 512, 8192);
     assert(copy[0] == ((8195ull<<20)|519));
     assert(vk_pool_local_handle(0, 123, 456)==0);
-    assert(vk_pool_local_handle(0xfffff, 1, 0)==0);
+    assert(vk_host_tid(vk_pool_local_handle(0xfffff, 1, 0))==0x100000);
     assert(vk_pool_local_handle(1ull<<20, -1, 0)==0);
     assert(vk_pool_local_handle(1, 0, -1)==0);
     int base=0;

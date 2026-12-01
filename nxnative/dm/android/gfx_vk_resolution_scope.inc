@@ -112,7 +112,7 @@ static int rs_scope_draw_proof(const rs_scope_group *g,const __typeof__(S) *look
             case RK_TEX: {
                 if (b->desc!=RD_SAMPLED || b->reg<0 || b->reg>=256) return 0;
                 uint64_t h=vk_tex_slot_handle(look->tex[st],look->img[st],(unsigned)b->reg);
-                int tid=(int)(h&0xfffff); if (!tid) break;
+                int tid=vk_host_tid(h); if (!tid) break;
                 const tex_t *t=NULL; const view_t *v=NULL;
                 if (!vk_tex_by_id(tid,&v,&t) || !t) return 0;
                 int match=rs_scope_match_access(g,t,v,1);
@@ -243,7 +243,7 @@ static int rs_scope_compute_proof(rs_scope_group *g,const __typeof__(S) *look,co
             int storage=b->kind==RK_IMG;
             if (b->desc!=(storage?RD_STORAGE:RD_SAMPLED) || b->reg<0 || b->reg>=(storage?32:256)) return 0;
             uint64_t handle=storage?look->img[5][b->reg]:vk_tex_slot_handle(look->tex[5],look->img[5],(unsigned)b->reg);
-            int tid=(int)(handle&0xfffff);
+            int tid=vk_host_tid(handle);
             if (!tid) {if (storage) return 0;break;}
             const tex_t *t=NULL;const view_t *v=NULL;
             if (!vk_tex_by_id(tid,&v,&t) || !t || t->d.target==NVN_TEXTURE_TARGET_BUFFER) return 0;

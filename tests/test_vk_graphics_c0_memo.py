@@ -24,9 +24,10 @@ class DriverSegmentMemo(unittest.TestCase):
 #include <string.h>
 #include <assert.h>
 #include <stdio.h>
+#include "gfx_vk_pool_handle.h"
 typedef uintptr_t VkBuffer;
 typedef uint64_t VkDeviceSize;
-static struct {struct {uint64_t addr,size;} ssbo[6][16],ubo[6][16]; uint64_t tex[6][256],img[6][8],samp[6][128];} S;
+static struct {struct {uint64_t addr,size;} ssbo[6][16],ubo[6][16]; uint64_t tex[6][256],img[6][8],samp[6][128]; uint32_t raw_tex[6][256],raw_img[6][8],raw_samp[6][128];} S;
 static uint32_t g_dispatch[3],g_draw_binst;
 static uint64_t g_set_epoch=1,g_bind_gen[6];
 static int g_x_nodrvc,g_x_setverify;
@@ -57,6 +58,17 @@ int main(void){
     S.ubo[5][1].addr++;verify(5,0,0);
     S.tex[0][4]=0x100001;g_bind_gen[0]++;
     verify(0,1,0);verify(0,1,1);verify(0,1,0);
+    S.raw_tex[0][4]=(3u<<20)|7;
+    S.tex[0][4]=vk_pool_local_handle(S.raw_tex[0][4],0x100000,0);
+    S.raw_img[0][0]=9; S.img[0][0]=vk_pool_local_handle(9,0x100000,0);
+    g_bind_gen[0]++;
+    uint8_t c2[4096]; uint64_t word;
+    drv_segment(0,1,c2,0);
+    memcpy(&word,c2+0x20+4*8,8);assert(word==S.raw_tex[0][4]);
+    memcpy(&word,c2+0x120,8);assert(word==9);
+    drv_segment(0,1,c2,1);
+    memcpy(&word,c2+0x20+4*8,8);assert(word==((4u<<20)|4));
+    verify(0,1,0);verify(0,1,1);
     g_set_epoch++;verify(0,0,0);before=builds;
     g_x_setverify=1;verify(0,0,0);assert(builds==before+1);g_x_setverify=0;
     g_x_nodrvc=1;before=builds;verify(0,0,0);assert(builds==before+1);g_x_nodrvc=0;
@@ -66,5 +78,5 @@ int main(void){
         with tempfile.TemporaryDirectory() as d:
             c=Path(d)/"memo.c";c.write_text(harness);exe=c.with_suffix("")
             subprocess.run(["cc","-std=gnu11","-Wall","-Wextra","-Werror",
-                            str(c),"-o",str(exe)],check=True)
+                            "-I",str(ROOT/"nxnative/dm/android"),str(c),"-o",str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=5)

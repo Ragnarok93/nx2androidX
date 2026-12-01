@@ -2,17 +2,28 @@
 #define GFX_VK_POOL_HANDLE_H
 #include <stdint.h>
 
-// Guest handles have a 20-bit texture and a 12-bit sampler field. Host
-// sampler IDs may be wider; host texture IDs must still fit 20 bits in
-// this backend's packed representation. Reject overflow instead of
-// silently aliasing another texture or sampler.
+// Ordinary host handles retain their previous encoding. A host-only tag
+// selects independent 31-bit IDs when a texture exceeds the guest field.
+// The guest command records and shader-visible C2 layout stay unchanged.
+#define VK_HOST_HANDLE_WIDE (UINT64_C(1) << 63)
+static inline int vk_host_tid(uint64_t h) {
+    return (int)(h & ((h & VK_HOST_HANDLE_WIDE) ? UINT64_C(0x7fffffff) : UINT64_C(0xfffff)));
+}
+static inline int vk_host_sid(uint64_t h) {
+    return (int)((h & VK_HOST_HANDLE_WIDE) ? ((h >> 32) & UINT64_C(0x7fffffff)) : (h >> 20));
+}
+static inline uint64_t vk_pool_c2_word(uint64_t h, uint32_t raw) {
+    // Preserve existing words for ordinary host IDs. Wide IDs cannot be
+    // represented there; publish the original guest-local word, not the tag.
+    return h & VK_HOST_HANDLE_WIDE ? raw : h;
+}
 static inline uint64_t vk_pool_local_handle(uint64_t raw, int tb, int sb) {
     if (tb < 0 || sb < 0) return 0;
     uint64_t tid = raw & 0xfffffu, sid = (raw >> 20) & 0xfffu;
     if (tid) tid += (unsigned)tb;
     if (sid) sid += (unsigned)sb;
-    if (tid > 0xfffffu || sid > INT32_MAX) return 0;
-    return tid | (sid << 20);
+    if (tid > INT32_MAX || sid > INT32_MAX) return 0;
+    return tid > 0xfffffu ? VK_HOST_HANDLE_WIDE | (sid << 32) | tid : tid | (sid << 20);
 }
 static inline void vk_pool_resolve_deferred(uint64_t *handles, unsigned n, int tb, int sb) {
     for (unsigned i=0; i<n; ++i) handles[i] = vk_pool_local_handle(handles[i],tb,sb);

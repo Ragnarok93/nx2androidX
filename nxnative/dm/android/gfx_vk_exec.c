@@ -2594,7 +2594,7 @@ static void texel_snapshots(int st, const vkshader_t *s) {
         const dmsv_bind *b = &s->b[i];
         if (b->kind != RK_TBUF && b->kind != RK_TBUF_UBO) continue;
         g_texel_snapshots[st].views[i] = VK_NULL_HANDLE;
-        int tid = (int)(texel_handle(st, b) & 0xfffff);
+        int tid = vk_host_tid(texel_handle(st, b));
         if (!tid) continue;
         uint64_t gen = __atomic_load_n(&g_tex_gen, __ATOMIC_ACQUIRE);
         uint32_t pool = vk_pool_gen();
@@ -2622,14 +2622,25 @@ static void drv_segment(int st, int bank, uint8_t *d, int dyn) {
         if (st != 5) { const float mp = 2047.0f; memcpy(d + 0x610, &mp, 4); memcpy(d + 0x644, &g_draw_binst, 4); }
         else { memcpy(d + 0x200, g_dispatch, 12); for (int r = 0; r < 16; r++) { uint64_t a = S.ubo[5][r].addr; uint32_t n = (uint32_t)S.ubo[5][r].size; memcpy(d + 0x210 + 16 * r, &a, 8); memcpy(d + 0x210 + 16 * r + 8, &n, 4); } }
     } else if (!dyn) {
-        memcpy(d + 0x20, S.tex[st], 32 * sizeof(uint64_t));
-        memcpy(d + 0x120, S.img[st], 8 * sizeof(uint64_t));
-        memcpy(d + 0x168, S.tex[st] + 128, 128 * sizeof(uint64_t));
-        memcpy(d + 0x568, S.samp[st], 128 * sizeof(uint64_t));
+        // Host-only extended IDs must never become shader-visible C2 words.
+        for (int r=0; r<32; ++r) {
+            uint64_t v=vk_pool_c2_word(S.tex[st][r],S.raw_tex[st][r]);
+            memcpy(d+0x20+8*r,&v,8);
+        }
+        for (int r=0; r<8; ++r) {
+            uint64_t v=vk_pool_c2_word(S.img[st][r],S.raw_img[st][r]);
+            memcpy(d+0x120+8*r,&v,8);
+        }
+        for (int r=0; r<128; ++r) {
+            uint64_t v=vk_pool_c2_word(S.tex[st][128+r],S.raw_tex[st][128+r]);
+            memcpy(d+0x168+8*r,&v,8);
+            v=vk_pool_c2_word(S.samp[st][r],S.raw_samp[st][r]);
+            memcpy(d+0x568+8*r,&v,8);
+        }
     } else {
         // Slot-index handles only for profiles declaring tex_dyn_slots.
-        for (int r = 0; r < 8; r++) { uint32_t h = (uint32_t)S.img[st][r]; memcpy(d + 0x120 + 8*r, &h, 4); }
-        for (int r = 0; r < 32; r++) { uint64_t h = S.tex[st][r]; uint32_t v = h ? (uint32_t)r | ((h >> 20) ? (uint32_t)r << 20 : 0) : 0; memcpy(d + 0x20 + 8*r, &v, 4); }
+        for (int r = 0; r < 8; r++) { uint32_t h = (uint32_t)vk_pool_c2_word(S.img[st][r],S.raw_img[st][r]); memcpy(d + 0x120 + 8*r, &h, 4); }
+        for (int r = 0; r < 32; r++) { uint64_t h = S.tex[st][r]; uint32_t v = h ? (uint32_t)r | (vk_host_sid(h) ? (uint32_t)r << 20 : 0) : 0; memcpy(d + 0x20 + 8*r, &v, 4); }
         for (int r = 0; r < 128; r++) {
             uint32_t v = S.tex[st][128+r] ? (uint32_t)r : 0; memcpy(d + 0x168 + 8*r, &v, 4);
             v = S.samp[st][r] ? (uint32_t)r << 20 : 0; memcpy(d + 0x568 + 8*r, &v, 4);
@@ -2657,10 +2668,10 @@ static uint64_t g_tex_sseq;   // stage_set: the bind count of the texture slot b
 static VkSampler samp_for(int st, const dmsv_bind *b, uint64_t texh, int nearest, unsigned element) {   // nearest: its unfiltered twin (integer views)
     int sid = 0; uint64_t seq = 0;
     switch (b->samp) {
-    case RS_TEX: sid = (int)(texh >> 20); seq = g_tex_sseq; break;
-    case RS_SLOT: sid = b->samp_arg >= 0 && b->samp_arg < 128 ? (int)(S.samp[st][b->samp_arg] >> 20) : 0; seq = sid ? S.samp_sseq[st][b->samp_arg] : 0; break;
+    case RS_TEX: sid = vk_host_sid(texh); seq = g_tex_sseq; break;
+    case RS_SLOT: sid = b->samp_arg >= 0 && b->samp_arg < 128 ? vk_host_sid(S.samp[st][b->samp_arg]) : 0; seq = sid ? S.samp_sseq[st][b->samp_arg] : 0; break;
     case RS_ID: sid = b->samp_arg; break;
-    case RS_UBO: sid = (int)(mem_handle(ubo_word(st, b->samp_arg & 0xff, b->samp_arg >> 8) & ~0xfffffull) >> 20); break;
+    case RS_UBO: sid = vk_host_sid(mem_handle(ubo_word(st, b->samp_arg & 0xff, b->samp_arg >> 8) & ~0xfffffull)); break;
     default: break;
     }
     VkSampler vk_samp_by_id_nearest(int sid), vk_samp_at(int sid, uint64_t seq, int nearest, char *description, size_t size, int *guest_caps); uint64_t mtl_samp_seq(void);
@@ -2781,7 +2792,7 @@ static void guest_check_source(const vkimg_t *im, VkImageView view) {
 }
 
 static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImageInfo *ii, unsigned element, int storage) {   // the view's view_num
-    int tid = (int)(h & 0xfffff); const view_t *v = NULL; const tex_t *t = NULL;
+    int tid = vk_host_tid(h); const view_t *v = NULL; const tex_t *t = NULL;
     ii->imageLayout = VK_IMAGE_LAYOUT_GENERAL; ii->sampler = VK_NULL_HANDLE; ii->imageView = VK_NULL_HANDLE;
     int sc = storage ? img_fmt_cls(b->fmt) : 0;   // FINAL FANTASY TACTICS' UI composite declares its window image r32ui over an RGBA8 texture: the view is in the shader's class
     // A float storage binding and a sampled binding both have sc == 0.
@@ -3088,7 +3099,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                 for (int k = 0; k < cnt; k++) {
                     uint64_t h = dynslots ? vk_dyn_tex_slot_handle(S.tex[st],(unsigned)k,1) : 0;
                     const view_t *v = NULL; const tex_t *t = NULL;
-                    int tid = (int)(h & 0xfffff);
+                    int tid = vk_host_tid(h);
                     bv[nbv + k] = tid && vk_tex_by_id(tid, &v, &t) && t && t->d.target == NVN_TEXTURE_TARGET_BUFFER && !view_num(t, NULL) ? vk_tbuf_view(t, 0) : VK_NULL_HANDLE;
                     if (!bv[nbv + k]) bv[nbv + k] = vk_dummy_tbuf(0);
                 }
@@ -3101,15 +3112,15 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             for (int k = 0; k < cnt; k++) {
                 VkDescriptorImageInfo *di = &ii[nii + k]; memset(di, 0, sizeof *di);
                 if (b->kind == RK_SAMPD) {
-                    int sid = dynslots ? (int)(S.samp[st][k] >> 20) : 0;
-                    if (!sid && dynslots) sid = (int)(S.tex[st][k] >> 20);
+                    int sid = dynslots ? vk_host_sid(S.samp[st][k]) : 0;
+                    if (!sid && dynslots) sid = vk_host_sid(S.tex[st][k]);
                     // Same newest-registration semantics; avoid the registry lock on repeats.
                     di->sampler = samp_cached(sid, 0, 0);
                     if (!di->sampler) di->sampler = vk_dummy_sampler();
                 } else {
                     uint64_t h = dynslots ? vk_dyn_tex_slot_handle(S.tex[st],(unsigned)k,0) : 0;
                     const view_t *v = NULL; const tex_t *t = NULL;
-                    int tid = (int)(h & 0xfffff), fits = 0;
+                    int tid = vk_host_tid(h), fits = 0;
                     if (tid && vk_tex_by_id(tid, &v, &t) && t) {
                         int target = v && v->set_target ? v->target : t->d.target;
                         fits = b->dim == 3 ? (t->d.width == t->d.height && (target == 8 || target == 9 || (target == 4 && t->d.depth >= 6))) :
@@ -3134,7 +3145,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         case RK_TBUF: case RK_TBUF_UBO: case RK_IMG_TBUF: {
             if (nbv >= sizeof bv / sizeof *bv) die("[RED] [vk] texel buffer descriptor exceeds capacity");
             uint64_t h = texel_handle(st, b);
-            const view_t *v; const tex_t *t = NULL; int tid = (int)(h & 0xfffff);
+            const view_t *v; const tex_t *t = NULL; int tid = vk_host_tid(h);
             int found = tid && vk_tex_by_id(tid, &v, &t) && t && t->d.target == NVN_TEXTURE_TARGET_BUFFER;
             VkBufferView snapshot = found && b->kind != RK_IMG_TBUF && i < 96 &&
                                     g_texel_snapshots[st].serial[i] == t->serial ?
@@ -3360,7 +3371,7 @@ static void texbind(const pkey *k) {
         int mipped = 0;
         for (int st = 0; st < 3 && !mipped; st++) for (int slot = 0; slot < 256 && !mipped; slot++) {
             uint64_t h = vk_tex_slot_handle(S.tex[st], S.img[st], (unsigned)slot); if (!h) continue;
-            int tid = (int)(h & 0xfffff); const view_t *v = NULL; const tex_t *t = NULL;
+            int tid = vk_host_tid(h); const view_t *v = NULL; const tex_t *t = NULL;
             if (tid && vk_tex_by_id(tid, &v, &t) && t && t->d.levels > 1) mipped = 1;
         }
         if (!mipped) return;
@@ -3373,7 +3384,7 @@ static void texbind(const pkey *k) {
     const char *de = getenv("DM_VK_TEXBIND_DUMP"); int dump_group = de && *de ? atoi(de) : -1, dumped = 0;
     for (int st = 0; st < 3; st++) for (int slot = 0; slot < 256; slot++) {
         uint64_t h = vk_tex_slot_handle(S.tex[st], S.img[st], (unsigned)slot); if (!h) continue;
-        int tid = (int)(h & 0xfffff); const view_t *v = NULL; const tex_t *t = NULL;
+        int tid = vk_host_tid(h); const view_t *v = NULL; const tex_t *t = NULL;
         if (!tid || !vk_tex_by_id(tid, &v, &t) || !t) { VKLOG("texbind %016llx/%016llx stage %d slot %d: handle %#llx, not registered", (unsigned long long)k->key[0], (unsigned long long)k->key[1], st, slot, (unsigned long long)h); continue; }
         VKLOG("texbind %016llx/%016llx stage %d slot %d id %d: %ux%u nvn format %#x target %d levels %u flags %#x stride %u serial %llu pool %p+%#llx size %#llx",
               (unsigned long long)k->key[0], (unsigned long long)k->key[1], st, slot, tid, t->d.width, t->d.height, t->d.format, t->d.target,
@@ -3435,7 +3446,7 @@ static int resolution_native_binding(const dmsv_bind *b,const uint64_t *tex,cons
     for (unsigned i=0;i<count;i++) {
         uint64_t h=array?vk_dyn_tex_slot_handle(tex,i,texel):
             storage?img[b->reg]:vk_tex_slot_handle(tex,img,(unsigned)b->reg);
-        int tid=(int)(h&0xfffff);
+        int tid=vk_host_tid(h);
         if (!tid) { if (storage) return -1; continue; }
         const tex_t *t=NULL; const view_t *v=NULL;
         if (!vk_tex_by_id(tid,&v,&t) || !t || !check(t,v,texel,ctx)) return -1;
@@ -3484,7 +3495,7 @@ static int resolution_preflight_stages(int target_scaled) {
                 // Dynamic handles may themselves read aliased guest bytes.
                 if (b->count!=1 || b->desc!=RD_SAMPLED || b->reg<0 || b->reg>=256) return 0;
                 uint64_t handle=vk_tex_slot_handle(S.tex[st],S.img[st],(unsigned)b->reg);
-                int tid=(int)(handle&0xfffff);
+                int tid=vk_host_tid(handle);
                 const view_t *v=NULL; const tex_t *t=NULL;
                 if (!tid) break;
                 if (!vk_tex_by_id(tid,&v,&t) || !t) return 0;
@@ -4759,7 +4770,7 @@ static int resolution_compute_fill_target(const vkshader_t *cs,const p_dispatch 
     if (b->kind!=RK_IMG || b->desc!=RD_STORAGE || b->count!=1 || b->dim!=1 ||
         (b->flags&3) || b->samp==RS_UBO || !nx_rs_storage_spv_supported(b->fmt) || b->reg<0 || b->reg>=32 ||
         !nx_rs_compute_constant_fill_format(cs->spv,cs->nspv,b->binding,cs->local,b->fmt)) return 0;
-    int tid=(int)(images[b->reg]&0xfffff);
+    int tid=vk_host_tid(images[b->reg]);
     const tex_t *t=NULL; const view_t *v=NULL;
     if (!tid || !vk_tex_by_id(tid,&v,&t) || !t || !t->pool ||
         !(t->pool->flags&NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) ||
@@ -4789,7 +4800,7 @@ static int resolution_compute_transform_targets(const vkshader_t *cs,const p_dis
         !nx_rs_compute_pointwise_format(cs->spv,cs->nspv,bind[0]->binding,bind[1]->binding,cs->local,bind[1]->fmt)) return 0;
     for (unsigned i=0;i<2;i++) {
         uint64_t handle=i?images[bind[i]->reg]:vk_tex_slot_handle(textures,images,(unsigned)bind[i]->reg);
-        int tid=(int)(handle&0xfffff);
+        int tid=vk_host_tid(handle);
         const tex_t *t=NULL;const view_t *v=NULL;
         if (!tid || !vk_tex_by_id(tid,&v,&t) || !t || !t->pool ||
             !(t->pool->flags&NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) ||
@@ -4833,7 +4844,7 @@ static int resolution_preflight_compute(const vkshader_t *cs, const p_dispatch *
         if (storage ? b->desc!=RD_STORAGE : b->desc!=RD_SAMPLED) return 0;
         if (b->reg<0 || b->reg>=(storage?32:256)) return 0;
         uint64_t h=storage?S.img[5][b->reg]:vk_tex_slot_handle(S.tex[5],S.img[5],(unsigned)b->reg);
-        int tid=(int)(h&0xfffff);
+        int tid=vk_host_tid(h);
         if (!tid) continue;
         const view_t *v=NULL; const tex_t *t=NULL;
         if (!vk_tex_by_id(tid,&v,&t) || !t || !t->pool ||
@@ -4867,7 +4878,7 @@ static void resolution_audit_compute_grid(const vkshader_t *cs,const p_dispatch 
         if (output || b->kind!=RK_IMG || b->desc!=RD_STORAGE || b->count!=1 ||
             b->dim!=1 || (b->flags&3) || b->reg<0 || b->reg>=32) return;
         output_binding=b->binding;
-        int tid=(int)(S.img[5][b->reg]&0xfffff);
+        int tid=vk_host_tid(S.img[5][b->reg]);
         const view_t *v=NULL;
         if (!tid || !vk_tex_by_id(tid,&v,&output) || !output || v ||
             output->d.target!=NVN_TEXTURE_TARGET_2D || output->d.levels!=1 ||

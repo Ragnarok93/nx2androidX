@@ -18,11 +18,13 @@ class NativeDescriptorTests(unittest.TestCase):
 #include <stddef.h>
 #include <assert.h>
 #include "gfx_vk_slot.h"
+#include "gfx_vk_pool_handle.h"
 typedef struct {int id;} tex_t;
 typedef struct {int id;} view_t;
 static tex_t t[5]={{0},{1},{2},{3},{4}};
 static unsigned seen,expected_texel;
 static void *vk_tex_by_id(int id,const view_t **v,const tex_t **out) {
+    if(id==0x100004)id=4;
     if(id<1||id>4)return NULL;
     *v=NULL;*out=&t[id];return &t[id];
 }
@@ -43,6 +45,8 @@ int main(void) {
     assert(resolution_native_binding(&b,tex,img,0,1,check,NULL)==-1 && seen==8);
     seen=0;assert(resolution_native_binding(&b,tex,img,0,0,check,NULL)==1 && !seen);
     tex[128]=4;assert(resolution_native_binding(&b,tex,img,0,1,check,NULL)==1 && seen==20);
+    seen=0;tex[128]=vk_pool_local_handle(4,0x100000,0);
+    assert(resolution_native_binding(&b,tex,img,0,1,check,NULL)==1 && seen==20);
     b.count=33;assert(resolution_native_binding(&b,tex,img,0,1,check,NULL)==-1);
     b=(dmsv_bind){.kind=RK_TBUF,.desc=RD_TBUF,.count=1,.reg=32};
     img[0]=3;assert(resolution_native_binding(&b,tex,img,0,1,check,NULL)==-1);

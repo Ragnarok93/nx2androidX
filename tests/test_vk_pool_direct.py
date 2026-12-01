@@ -30,6 +30,8 @@ int main(void) {
     vk_pool_rebase_slots(raw,resolved,4,512,8192);
     assert(memcmp(look,resolved,sizeof look)==0);
     vk_pool_rebase_slots(raw,resolved,4,0xfffff,8192);
+    assert(vk_host_tid(resolved[0])==0x100006 && vk_host_sid(resolved[0])==8195 && raw[0]==((3u<<20)|7));
+    vk_pool_rebase_slots(raw,resolved,4,INT32_MAX,8192);
     assert(resolved[0]==0 && raw[0]==((3u<<20)|7));
     vk_pool_rebase_slots(raw,resolved,4,0,0);
     assert(resolved[0]==raw[0] && resolved[1]==raw[1] && resolved[2]==raw[2]);
