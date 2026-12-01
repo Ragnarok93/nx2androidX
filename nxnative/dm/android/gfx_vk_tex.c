@@ -1091,13 +1091,13 @@ static int bc_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
 }
 // Conservative Vulkan subset of upstream uncompressed alias synchronization.
 // GPU-only, native, one-mip 32-bit color layouts; no partial-writer authority.
-static int plain_alias_mode(void) {
+int vk_tex_plain_alias_enabled(void) {
     static int mode = -1;
     if (mode < 0) { const char *e = getenv("DM_VK_UNCOMPRESSED_ALIAS"); mode = e && atoi(e) != 0; }
     return mode;
 }
 static void plain_alias_record_layout(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
-    if (!plain_alias_mode() || !t->pool || !t->mem || t->has_layout || t->has_pkg_data ||
+    if (!vk_tex_plain_alias_enabled() || !t->pool || !t->mem || t->has_layout || t->has_pkg_data ||
         !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
         (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE |
                        NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE | NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT)) ||
@@ -1200,12 +1200,15 @@ void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
     }
     pthread_mutex_unlock(&g_img_mu);
 }
+// Revisit eligible sampled bindings even on a texture-view cache hit.
+void vk_tex_plain_alias_sample(vkimg_t *im) {
+    if (!im || !im->plain_alias_layout.bpb) return;
+    pthread_mutex_lock(&g_img_mu);
+    if (im->novl == 1 && plain_alias_stale(im->ovl[0], im)) { im->plain_alias_pending = 1; g_bc_alias_pending = 1; }
+    pthread_mutex_unlock(&g_img_mu);
+}
 static void alias_check(vkimg_t *im, int sampled) {   // im is about to be sampled
-    if (sampled && im->plain_alias_layout.bpb) {
-        pthread_mutex_lock(&g_img_mu);
-        if (im->novl == 1 && plain_alias_stale(im->ovl[0], im)) { im->plain_alias_pending = 1; g_bc_alias_pending = 1; }
-        pthread_mutex_unlock(&g_img_mu);
-    }
+    if (sampled) vk_tex_plain_alias_sample(im);
     for (int i = 0; i < im->novl; i++) {
         vkimg_t *o = im->ovl[i]; if (bc_alias_stale(o, im)) g_bc_alias_pending = 1;
         if (o->wseq <= im->wseq || o->wseq <= im->rseen) continue;
