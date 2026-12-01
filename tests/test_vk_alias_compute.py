@@ -23,6 +23,7 @@ static int vk_tex_plain_alias_enabled(void){return 1;}
 static int vk_tex_plain_alias_compute_base(vkimg_t *im){return im->known;}
 static void vk_tex_plain_alias_sample(vkimg_t *im){(void)im;samples++;}
 static void vk_tex_plain_alias_storage_hazard(vkimg_t *im){im->plain_alias_write=0;hazards++;}
+static void plain_alias_note_graphics_storage(vkimg_t *im){im->gpu_w=1;vk_tex_plain_alias_storage_hazard(im);}
 static void vk_tex_mark_written(vkimg_t *im){im->wseq++;im->content_seq++;im->plain_alias_write=0;marks++;}
 static int vk_cmd(void){return 1;}
 static void vk_tex_bc_alias_publish(int cb,vkimg_t *im){(void)cb;(void)im;publishes++;}
