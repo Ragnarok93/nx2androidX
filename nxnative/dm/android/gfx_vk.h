@@ -177,6 +177,9 @@ struct vkimg {
     uint64_t wseq, rseen;             // legacy potential writer and overlap report sequence
     uint64_t content_seq;            // recorded content generation, independent of attachment binding
     unsigned content_kind;           // VK_CONTENT_*; zero means not tracked
+    nvn_texlayout plain_alias_layout; // eligible native GPU-only storage geometry; bpb=0 if unsupported
+    uint64_t plain_alias_copy_seq;
+    uint8_t plain_alias_incomplete, plain_alias_pending;
 };
 // Physical resolution variants are deliberately separate from guest storage keys.
 typedef struct vk_rs_variant {

@@ -1052,10 +1052,11 @@ static void alias_link(vkimg_t *im) {
         // Observe ALL overlaps, even when the legacy eight-neighbor list is full.
         if (vk_rs_tracking()) { vk_rs_note(im,NX_RO_ALIAS); vk_rs_note(o,NX_RO_ALIAS); }
         if (im->novl < 8 && o->novl < 8) { im->ovl[im->novl++] = o; o->ovl[o->novl++] = im; }
+        else im->plain_alias_incomplete = o->plain_alias_incomplete = 1;
     }
 }
 static void alias_unlink(vkimg_t *im) {
-    for (int i = 0; i < im->novl; i++) { vkimg_t *o = im->ovl[i]; for (int j = 0; j < o->novl; j++) if (o->ovl[j] == im) { o->ovl[j] = o->ovl[--o->novl]; break; } }
+    for (int i = 0; i < im->novl; i++) { vkimg_t *o = im->ovl[i]; o->plain_alias_incomplete = 1; for (int j = 0; j < o->novl; j++) if (o->ovl[j] == im) { o->ovl[j] = o->ovl[--o->novl]; break; } }
     im->novl = 0;
 }
 // GPU-written block aliases (Peanuts Native PR #167): only exact storage
@@ -1087,6 +1088,66 @@ static int bc_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
     return src && dst && src->gpu_w && src->wseq > dst->wseq &&
         src->layout == VK_IMAGE_LAYOUT_GENERAL && dst->layout == VK_IMAGE_LAYOUT_GENERAL &&
         bc_alias_match(src, dst);
+}
+// Conservative Vulkan subset of upstream uncompressed alias synchronization.
+// GPU-only, native, one-mip 32-bit color layouts; no partial-writer authority.
+static int plain_alias_mode(void) {
+    static int mode = -1;
+    if (mode < 0) { const char *e = getenv("DM_VK_UNCOMPRESSED_ALIAS"); mode = e && atoi(e) != 0; }
+    return mode;
+}
+static void plain_alias_record_layout(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
+    if (!plain_alias_mode() || !t->pool || !t->mem || t->has_layout || t->has_pkg_data ||
+        !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
+        (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE |
+                       NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE | NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT)) ||
+        t->d.stride || t->d.pkg_block_h || f->compressed || f->dec || f->bpb != 4 || f->vk != im->fmt ||
+        t->L.bpb != 4 || t->L.layers != 1 || im->vtype != VK_IMAGE_VIEW_TYPE_2D ||
+        im->levels != 1 || im->layers != 1 || im->d != 1 || im->samples != 1) return;
+    // Only ordinary four-byte formats whose guest and Vulkan bit layouts agree.
+    int fmt = t->d.format;
+    if (!((fmt >= 0x0a && fmt <= 0x0c) || (fmt >= 0x11 && fmt <= 0x15) ||
+          (fmt >= 0x25 && fmt <= 0x28) || fmt == 0x38)) return;
+    im->plain_alias_layout = t->L;
+}
+static int plain_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
+    if (!src || !dst || src == dst || !src->img || !dst->img || src->img == dst->img ||
+        !src->pool || src->pool != dst->pool || src->off != dst->off || src->size <= 0 || src->size != dst->size ||
+        src->novl != 1 || dst->novl != 1 || src->ovl[0] != dst || dst->ovl[0] != src ||
+        src->plain_alias_incomplete || dst->plain_alias_incomplete ||
+        src->packaged || dst->packaged || src->lin_mem || dst->lin_mem ||
+        src->rs_backing || dst->rs_backing || src->bc_of || dst->bc_of || src->bc_draw || dst->bc_draw ||
+        src->aspect != VK_IMAGE_ASPECT_COLOR_BIT || dst->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
+        src->levels != 1 || dst->levels != 1 || src->layers != 1 || dst->layers != 1 ||
+        src->d != 1 || dst->d != 1 || src->samples != 1 || dst->samples != 1 ||
+        src->vtype != VK_IMAGE_VIEW_TYPE_2D || dst->vtype != VK_IMAGE_VIEW_TYPE_2D ||
+        src->w != dst->w || src->h != dst->h || !src->w || !src->h ||
+        !(src->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(dst->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+        src->layout != VK_IMAGE_LAYOUT_GENERAL || dst->layout != VK_IMAGE_LAYOUT_GENERAL) return 0;
+    const nvn_texlayout *a = &src->plain_alias_layout, *b = &dst->plain_alias_layout;
+    if (a->bpb != 4 || b->bpb != 4 || a->layers != 1 || b->layers != 1 ||
+        a->size != (uint64_t)src->size || b->size != a->size ||
+        a->layer_size != b->layer_size || a->align != b->align || a->tileH != b->tileH || a->tileD != b->tileD) return 0;
+    // Only a complete stored clear is an authoritative producer. An independent
+    // destination write (including CPU content) cannot be replaced by this path.
+    return src->gpu_w && src->guest_clear_write && src->guest_clear_write == src->wseq &&
+        src->content_kind == VK_CONTENT_GPU && src->content_seq > dst->content_seq && src->wseq >= dst->wseq &&
+        ((!dst->gpu_w && !dst->content_seq) || (dst->plain_alias_copy_seq && dst->plain_alias_copy_seq == dst->content_seq));
+}
+static void plain_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst) {
+    if (!plain_alias_stale(src, dst)) return;
+    VkImageCopy reg = {{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},
+                       {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{src->w,src->h,1}};
+    vk_img_barrier_all(cb);
+    vkCmdCopyImage(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, 1, &reg);
+    vk_img_barrier_all(cb);
+    dst->gpu_w = 1; dst->wseq = src->wseq; dst->guest_clear_write = 0;
+    dst->content_seq = src->content_seq; dst->content_kind = src->content_kind;
+    dst->plain_alias_copy_seq = src->content_seq;
+    uint64_t fence = mtl_last_fence() + 1;
+    if (src->last_use < fence) src->last_use = fence;
+    if (dst->last_use < fence) dst->last_use = fence;
+    static unsigned n; if (n++ < 16) VKLOG("[plain-alias] synchronized %ux%u, generation %llu", src->w, src->h, (unsigned long long)src->content_seq);
 }
 // Replay-only flag: no queued image pointers outlive the cache lock.
 static int g_bc_alias_pending;
@@ -1132,10 +1193,19 @@ void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
             if (bc_alias_stale(p, dst) && (!src || p->wseq > src->wseq)) src = p;
         }
         if (src) bc_alias_copy_locked(cb, src, dst);
+        if (dst->plain_alias_pending) {
+            dst->plain_alias_pending = 0;
+            if (dst->novl == 1) plain_alias_copy_locked(cb, dst->ovl[0], dst);
+        }
     }
     pthread_mutex_unlock(&g_img_mu);
 }
-static void alias_check(vkimg_t *im) {   // im is about to be sampled
+static void alias_check(vkimg_t *im, int sampled) {   // im is about to be sampled
+    if (sampled && im->plain_alias_layout.bpb) {
+        pthread_mutex_lock(&g_img_mu);
+        if (im->novl == 1 && plain_alias_stale(im->ovl[0], im)) { im->plain_alias_pending = 1; g_bc_alias_pending = 1; }
+        pthread_mutex_unlock(&g_img_mu);
+    }
     for (int i = 0; i < im->novl; i++) {
         vkimg_t *o = im->ovl[i]; if (bc_alias_stale(o, im)) g_bc_alias_pending = 1;
         if (o->wseq <= im->wseq || o->wseq <= im->rseen) continue;
@@ -1637,6 +1707,7 @@ static vkimg_t *vk_tex_lookup(const tex_t *t, int sampled) {
         im = img_new(t, vk_fmt(k.d.format)); if (!im) { pthread_mutex_unlock(&g_img_mu); return NULL; }
         if (k.family) im->family_formats = texture_family_bit(t->d.format);
         im->pool = k.pool; im->off = t->off; im->size = (int64_t)t->L.size; im->flags = t->d.flags; g_img_n++; g_img_bytes += t->L.size;
+        plain_alias_record_layout(im, t, f);
         if (vk_rs_provenance()) im->rs_guest_addr=rs_guest_address(t);
         if (keyed) { alias_link(im); nvn_hm_put(&g_by_key, &k, im); } else nvn_hm_put(&g_by_serial, &t->serial, im);
     }
@@ -1933,7 +2004,7 @@ static int bc_standin_ok(const vkimg_t *im, const vkfmt_t *cf, const vkfmt_t *vf
 VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arrayed, int as_attachment, vkimg_t **img_out, VkFormat vfmt) {
     vkimg_t *im = vk_tex_get(t, !as_attachment && !vfmt); if (img_out) *img_out = im;
     if (!im) return VK_NULL_HANDLE;
-    if (as_attachment) vk_tex_mark_bound(im); else if (im->novl) alias_check(im);
+    if (as_attachment) vk_tex_mark_bound(im); else if (im->novl) alias_check(im, !vfmt);
     vk_watch(im, as_attachment ? "attachment" : "sampled or image");
     if (!as_attachment) { void vk_texdump_note(vkimg_t *im); vk_texdump_note(im); }
     const vkfmt_t *f = vk_fmt(vw && vw->set_format ? vw->format : t->d.format); if (!f) f = vk_fmt(t->d.format);

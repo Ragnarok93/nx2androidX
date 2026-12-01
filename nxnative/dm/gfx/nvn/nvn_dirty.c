@@ -76,9 +76,22 @@ static int busy_wait(range_t *r, uintptr_t p) {
 static int live_at(int i) { return atomic_load_explicit(&rg(i)->live, memory_order_acquire); }
 // The registered range that holds all of [a, a+len) (used for a texture's tracking / protection / dirty check)
 static range_t *find_span(uintptr_t a, size_t len) {
+    if (len > UINTPTR_MAX - a) return NULL;
     int n = atomic_load(&g_nr);
     for (int i = 0; i < n; i++) { range_t *r = rg(i); if (live_at(i) && a >= r->base && a + len <= r->end) return r; }
     return NULL;
+}
+// Cross-pool fallback: ordinary callers hold g_slot_mu, never the fault handler.
+static range_t *find_prefix_locked(uintptr_t cur, uintptr_t end) {
+    range_t *best = NULL;
+    int n = atomic_load(&g_nr);
+    for (int i = 0; i < n; ++i) {
+        range_t *r = rg(i);
+        if (!live_at(i) || cur < r->base || cur >= r->end) continue;
+        if (r->end >= end) return r;
+        if (!best || r->end > best->end) best = r;
+    }
+    return best;
 }
 static int unprotect_page(range_t *r, uintptr_t p) {   // The caller has already changed the state from PROT to BUSY. 0 = unprotected; else it stays protected
     atomic_fetch_add(&r->nmp, 1);
@@ -356,15 +369,24 @@ void nvn_dirty_remove_range(const void *mem) {
     pthread_mutex_unlock(&g_slot_mu);
 }
 int nvn_dirty_tracked(const void *addr, size_t len) {
-    return find_span((uintptr_t)addr, len) != NULL;
+    uintptr_t a = (uintptr_t)addr;
+    if (find_span(a, len)) return 1;
+    if (!len || len > UINTPTR_MAX - a) return 0;
+    uintptr_t end = a + len, cur = a;
+    pthread_mutex_lock(&g_slot_mu);
+    while (cur < end) {
+        range_t *r = find_prefix_locked(cur, end);
+        if (!r) break;
+        cur = r->end < end ? r->end : end;
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+    return cur == end;
 }
 // The tracked range holding [addr, addr+len), as a handle a caller keeps (packaged textures: the scan over every range ran twice per texture lookup). NULL = untracked
 const void *nvn_dirty_span(const void *addr, size_t len) { return len ? find_span((uintptr_t)addr, len) : NULL; }
 // Set read-only: mark the pages BUSY first and mark them PROT only after mprotect has landed (for the order and the invariant see the state notes at the top of the file)
-void nvn_dirty_protect(const void *addr, size_t len) {
-    range_t *r = len ? find_span((uintptr_t)addr, len) : NULL;
-    if (!r) return;
-    uintptr_t a = (uintptr_t)addr, p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift;
+static void protect_range_locked(range_t *r, uintptr_t lo, uintptr_t hi) {
+    uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift;
     // Consecutive pages are merged into one mprotect (per-page calls reach thousands per frame on the first upload of large textures; character select page startup frame 5: 4888 calls).
     // Pages already PROT / BUSY break the consecutive run: do not protect again, and do not touch pages another thread is changing
     uintptr_t run = 0; int open = 0;
@@ -375,16 +397,57 @@ void nvn_dirty_protect(const void *addr, size_t len) {
         if (!took && open) { atomic_fetch_add(&r->nmp, 1); mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ); for (uintptr_t k = run; k < i; k++) { atomic_store(&r->span[k], (uint32_t)p + 1); atomic_store(&r->state[k], PG_PROT); } open = 0; }
     }
 }
+void nvn_dirty_protect(const void *addr, size_t len) {
+    uintptr_t a = (uintptr_t)addr;
+    if (!len || len > UINTPTR_MAX - a) return;
+    uintptr_t end = a + len;
+    pthread_mutex_lock(&g_slot_mu);
+    range_t *r = find_span(a, len);
+    if (r) protect_range_locked(r, a, end);
+    else for (uintptr_t cur = a; cur < end;) {
+        r = find_prefix_locked(cur, end);
+        if (!r) {
+            uintptr_t next = end;
+            int n = atomic_load(&g_nr);
+            for (int i = 0; i < n; ++i) {
+                range_t *c = rg(i);
+                if (live_at(i) && c->base > cur && c->base < next) next = c->base;
+            }
+            cur = next;
+            continue;
+        }
+        uintptr_t next = r->end < end ? r->end : end;
+        protect_range_locked(r, cur, next);
+        cur = next;
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+}
 uint64_t nvn_dirty_now(void) { return atomic_load(&g_now); }
+static int range_dirty(const range_t *r, uintptr_t lo, uintptr_t hi, uint64_t stamp) {
+    if (atomic_load(&r->last) <= stamp) return 0;
+    uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift;
+    for (uintptr_t i = p; i <= q; ++i) if (atomic_load(&r->gen[i]) > stamp) return 1;
+    return 0;
+}
 int nvn_dirty_since_span(const void *span, const void *addr, size_t len, uint64_t stamp) {
     if (!len) return 0;
-    range_t *r = (range_t *)span; uintptr_t a0 = (uintptr_t)addr;   // the kept handle still holds the span (a slot reused by another pool over the same memory is as good): no scan
-    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a0 < r->base || a0 + len > r->end) r = find_span(a0, len);
-    if (!r) return 1;   // When untracked, conservatively treat as dirty: better to upload more than to show stale content
-    if (atomic_load(&r->last) <= stamp) return 0;
-    uintptr_t a = (uintptr_t)addr, p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift;
-    for (uintptr_t i = p; i <= q; i++) if (atomic_load(&r->gen[i]) > stamp) return 1;   // The generation of the last write before upload is <= the stamp; any later write must be > the stamp
-    return 0;
+    uintptr_t a = (uintptr_t)addr;
+    if (len > UINTPTR_MAX - a) return 1;
+    uintptr_t end = a + len;
+    range_t *r = (range_t *)span;
+    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || end > r->end) r = find_span(a, len);
+    if (r) return range_dirty(r, a, end, stamp);
+    pthread_mutex_lock(&g_slot_mu);
+    int dirty = 0;
+    for (uintptr_t cur = a; cur < end;) {
+        r = find_prefix_locked(cur, end);
+        if (!r) { dirty = 1; break; }
+        uintptr_t next = r->end < end ? r->end : end;
+        if (range_dirty(r, cur, next, stamp)) { dirty = 1; break; }
+        cur = next;
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+    return dirty;
 }
 int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) { return nvn_dirty_since_span(NULL, addr, len, stamp); }
 void nvn_dirty_slot_stats(int *live, int *used_slots, uint64_t *adds_total) {
