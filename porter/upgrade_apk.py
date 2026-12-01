@@ -197,7 +197,7 @@ def read_embedded(stream, read_pack, shader):
 
 def upgrade_game(apk, output, *, package, version_floor, patch, base, keys, data=None,
                  key=None, jobs=None, no_lsfg=False, firmware=None, touch=False,
-                 fps60=False, mt_replay=False, alias_headroom=None, shared_font=None):
+                 fps60=False, mt_replay=False, alias_headroom=None, shared_font=None, dlc=()):
     from porter import dumps
     from porter.pipeline import GameUpdate, Options, Port
     apk, output = Path(apk).resolve(), Path(output).resolve()
@@ -210,12 +210,18 @@ def upgrade_game(apk, output, *, package, version_floor, patch, base, keys, data
     if package != manifest.get('package'):
         raise BuildError('The selected APK package does not match its game manifest.')
     key = signing.original_key(apk, title=title, explicit=key)
-    patch, base = Path(patch).resolve(), Path(base).resolve()
-    for path in (base, patch):
+    patch, base = (Path(patch).resolve() if patch else None), Path(base).resolve()
+    dlc = tuple(dict.fromkeys(Path(p).resolve() for p in dlc))
+    if not patch and not dlc:
+        raise BuildError('Choose a game update or at least one DLC file.')
+    for path in (base, *([patch] if patch else []), *dlc):
         if not path.is_file() or path.suffix.lower().lstrip('.') not in dumps.EXTS:
             raise BuildError(f'Unsupported or unavailable game dump: {path.name}')
-    if patch == base:
-        raise BuildError('Choose separate original base and game update dumps.')
+    if patch == base or base in dlc or patch in dlc:
+        raise BuildError('Choose separate original base, game update and DLC dumps.')
+    old_dlc = manifest.get('dlc', [])
+    if not isinstance(old_dlc, list) or any(type(i) is not int or not 1 <= i < 4096 for i in old_dlc) or len(set(old_dlc)) != len(old_dlc):
+        raise BuildError('Invalid installed DLC inventory.')
     with zipfile.ZipFile(apk) as archive:
         embedded = 'assets/nx2a-data.zip' in archive.namelist()
         previous = None
@@ -226,12 +232,20 @@ def upgrade_game(apk, output, *, package, version_floor, patch, base, keys, data
             if not old_path or not Path(old_path).is_dir():
                 old_path = str(Path(data).resolve()) if data is not None else ''
             previous = (old_path, descriptor['manifest_sha256'])
+            if old_dlc and data is None and old_path:
+                data = Path(old_path)
+            if old_dlc and (data is None or not Path(data).is_dir() or
+                            hashlib.sha256((Path(data) / 'nx2a-data.json').read_bytes()).hexdigest() != descriptor['manifest_sha256']):
+                raise BuildError('Choose the original matching companion data folder to preserve installed DLC.')
+        # Preserve an explicit runtime FPS update when rebuilding content.
+        fps60 = fps60 or 'assets/nx2a-fps60' in archive.namelist()
     result = Port(Options(
         folder=base, out=output, keys=Path(keys) if keys else None, package=package,
         self_contained=embedded, language=manifest.get('language') or '', no_lsfg=no_lsfg,
         firmware=firmware, jobs=resources.safe_jobs(jobs), touch=touch, fps60=fps60,
         mt_replay=mt_replay, alias_headroom=alias_headroom, shared_font=shared_font,
-        game_update=GameUpdate(patch, title, current, version_floor, key, previous),
+        game_update=GameUpdate(patch, title, current, version_floor, key, previous, dlc,
+                               tuple(old_dlc), apk, Path(data).resolve() if data else None),
     )).run()
     built = Path(result['apk'])
     with zipfile.ZipFile(apk) as source, zipfile.ZipFile(built) as candidate:

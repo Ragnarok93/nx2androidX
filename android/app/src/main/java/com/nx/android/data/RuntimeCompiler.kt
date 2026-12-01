@@ -81,7 +81,9 @@ class RuntimeCompiler @Inject constructor(private val guestLauncher: GuestProces
         if (request.fps60) args += "--fps60"
 
         val workspace = game?.let {
-            args += listOf("--game-update", it.patch.absolutePath, "--base", it.base.absolutePath,
+            it.patch?.let { patch -> args += listOf("--game-update", patch.absolutePath) }
+            it.dlc.forEach { file -> args += listOf("--dlc", file.absolutePath) }
+            args += listOf("--base", it.base.absolutePath,
                 "--package", target.identity.packageName, "--version-floor",
                 maxOf(target.identity.versionCode + 1, installed ?: 0).toString())
             if (keys.isNotBlank()) args += listOf("--keys", keys)
@@ -93,7 +95,8 @@ class RuntimeCompiler @Inject constructor(private val guestLauncher: GuestProces
                 if (config.aliasHeadroom >= 0) args += listOf("--alias-headroom", config.aliasHeadroom.toString())
                 if (File(config.sharedFont).isFile) args += listOf("--shared-font", config.sharedFont)
             }
-            workspaces.prepare(it.base.absolutePath, "game-update:${it.patch.canonicalPath}")
+            val contentKey = listOfNotNull(it.patch?.canonicalPath) + it.dlc.map(File::getCanonicalPath).sorted()
+            workspaces.prepare(it.base.absolutePath, "game-update:${contentKey.joinToString("|")}")
         }
         var code: Int? = null
         try {

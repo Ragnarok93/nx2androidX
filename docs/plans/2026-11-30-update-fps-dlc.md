@@ -7,3 +7,9 @@ Starting checkpoint: 9d8963f011971c15bf54976acb448349850ab8fe, existing rollback
 - External FPSLocker configs with unknown code cuts are deliberately not applied in place without the original NSO.
 - DLC: use a verified content update with exact installed version and add-on inventory; never silently remove existing content. Shader-bearing content must use the normal shader pipeline.
 - Validation: focused Python tests, full Android CI, embedded/companion installation and gameplay on device. CI/device verification pending at this checkpoint.
+
+## Content checkpoint
+- Add repeatable --dlc paths, standalone verified AddOnContent CNMT metadata (parent title and minimum application version), same-version rebuild when no update is selected, and original add-on retention via a separate staged merge tree.
+- The normal shader/rewrite pipeline handles shader-bearing DLC. Source dumps for the installed version are still required, and shader/guest cache reuse is conditional. An asset-only no-recompile DLC path and missing-shader-only translation are not claimed.
+- Existing add-on IDs cannot be replaced via Add DLC; this prevents an unverified downgrade. Retain the old companion folder if required.
+- No device verification or full CI result yet.

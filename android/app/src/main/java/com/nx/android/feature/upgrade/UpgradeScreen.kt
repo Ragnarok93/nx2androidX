@@ -38,6 +38,7 @@ class UpgradeSelection(
     base: String = "",
     key: String = "",
     fps60: Boolean = false,
+    dlc: List<String> = emptyList(),
 ) {
     var revision by mutableIntStateOf(0); private set
     var source by mutableStateOf(source)
@@ -48,6 +49,7 @@ class UpgradeSelection(
     var base by mutableStateOf(base)
     var signingKey by mutableStateOf(key)
     var fps60 by mutableStateOf(fps60)
+    var dlc by mutableStateOf(dlc)
 
     fun select(file: File) {
         revision++
@@ -58,13 +60,14 @@ class UpgradeSelection(
         base = ""
         signingKey = ""
         fps60 = false
+        dlc = emptyList()
     }
 
     companion object {
         val Saver = listSaver<UpgradeSelection, String>(
-            save = { listOf(it.source, it.companion, it.gameUpdate.toString(), it.patch, it.base, it.signingKey, it.fps60.toString()) },
+            save = { listOf(it.source, it.companion, it.gameUpdate.toString(), it.patch, it.base, it.signingKey, it.fps60.toString()) + it.dlc },
             restore = { UpgradeSelection(it[0], it[1], it.getOrNull(2).toBoolean(), it.getOrElse(3) { "" },
-                it.getOrElse(4) { "" }, it.getOrElse(5) { "" }, it.getOrNull(6).toBoolean()) },
+                it.getOrElse(4) { "" }, it.getOrElse(5) { "" }, it.getOrNull(6).toBoolean(), it.drop(7)) },
         )
     }
 }
@@ -111,6 +114,7 @@ fun UpgradeScreen(selection: UpgradeSelection, runtime: RuntimeUpdateState, busy
     val companion = selection.companion.pickedFile() ?: target?.companion
     val base = selection.base.pickedFile() ?: discoveredBase
     val patch = selection.patch.pickedFile()
+    val dlc = selection.dlc.map(::File)
     val pickApk = stringResource(R.string.upgrade_pick_apk)
     val pickData = stringResource(R.string.upgrade_pick_data)
     val pickPatch = stringResource(R.string.upgrade_pick_patch)
@@ -193,7 +197,8 @@ fun UpgradeScreen(selection: UpgradeSelection, runtime: RuntimeUpdateState, busy
                     patch?.let { Text(it.name, style = MaterialTheme.typography.bodyMedium) }
                     base?.let { Text(stringResource(R.string.upgrade_using_base, it.name),
                         style = MaterialTheme.typography.bodyMedium) }
-                    if (patch != null && base == null) Text(stringResource(R.string.upgrade_base_required))
+                    if (base == null) Text(stringResource(R.string.upgrade_base_required))
+                    if (dlc.isNotEmpty()) Text(stringResource(R.string.upgrade_dlc_rebuild_hint), style = MaterialTheme.typography.bodySmall)
                     val keysReady = actions.keys().isNotBlank()
                     if (!keysReady) Text(stringResource(R.string.builds_need_keys), color = MaterialTheme.colorScheme.error)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -201,14 +206,29 @@ fun UpgradeScreen(selection: UpgradeSelection, runtime: RuntimeUpdateState, busy
                             onRequest(PickerRequest(PickerMode.FILE, GAME_FILE_EXTENSIONS, patch ?: base, pickPatch,
                                 onPicked = { selection.patch = it.absolutePath }))
                         }) { Text(pickPatch) }
+                        if (patch != null) TextButton(enabled = !busy, onClick = { selection.patch = "" }) {
+                            Text(stringResource(R.string.upgrade_clear_patch))
+                        }
+                        OutlinedButton(enabled = !busy, onClick = {
+                            onRequest(PickerRequest(PickerMode.FILE, GAME_FILE_EXTENSIONS, dlc.lastOrNull() ?: base, stringResource(R.string.upgrade_add_dlc),
+                                onPicked = { file -> selection.dlc = (selection.dlc + file.absolutePath).distinct() }))
+                        }) { Text(stringResource(R.string.upgrade_add_dlc)) }
                         OutlinedButton(enabled = !busy, onClick = {
                             onRequest(PickerRequest(PickerMode.FILE, GAME_FILE_EXTENSIONS, base ?: patch, pickBase,
                                 onPicked = { selection.base = it.absolutePath }))
                         }) { Text(pickBase) }
                     }
-                    Button(enabled = canStart && keysReady && patch != null && base != null, onClick = {
-                        if (patch != null && base != null) {
-                            actions.onUpgradeApk(target, companion, GameUpdateInputs(patch, base), signingKey, selection.fps60)
+                    dlc.forEach { file ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(file.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(enabled = !busy, onClick = { selection.dlc = selection.dlc - file.absolutePath }) {
+                                Text(stringResource(R.string.upgrade_remove_dlc))
+                            }
+                        }
+                    }
+                    Button(enabled = canStart && keysReady && (patch != null || dlc.isNotEmpty()) && base != null, onClick = {
+                        if (base != null && (patch != null || dlc.isNotEmpty())) {
+                            actions.onUpgradeApk(target, companion, GameUpdateInputs(patch, base, dlc), signingKey, selection.fps60)
                         }
                     }) { Text(stringResource(R.string.upgrade_build_game)) }
                 }

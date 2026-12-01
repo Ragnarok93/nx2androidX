@@ -29,7 +29,7 @@ data class UpgradeTarget(
     val compatibilityEmbedded: Boolean = false,
 )
 
-data class GameUpdateInputs(val patch: File, val base: File)
+data class GameUpdateInputs(val patch: File?, val base: File, val dlc: List<File> = emptyList())
 
 data class ApkUpgradeRequest(
     val target: UpgradeTarget,

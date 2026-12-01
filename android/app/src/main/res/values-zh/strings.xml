@@ -612,7 +612,11 @@
     <string name="upgrade_companion_location">游戏数据文件夹：%1$s</string>
     <string name="upgrade_action">更新选项</string>
     <string name="upgrade_runtime">更新运行时</string>
-    <string name="upgrade_game">应用游戏更新</string>
+    <string name="upgrade_game">游戏更新 / DLC</string>
+    <string name="upgrade_add_dlc">添加 DLC 文件</string>
+    <string name="upgrade_remove_dlc">移除</string>
+    <string name="upgrade_clear_patch">清除更新</string>
+    <string name="upgrade_dlc_rebuild_hint">DLC 可能包含着色器。请选择原始本体，并在需要时提供已安装版本的更新文件；编译器会复用兼容的缓存。</string>
     <string name="upgrade_pick_patch">选择游戏更新文件</string>
     <string name="upgrade_pick_base">选择原始游戏本体</string>
     <string name="upgrade_base_required">需要原始游戏本体才能合并更新并重新构建。</string>

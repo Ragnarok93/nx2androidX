@@ -122,6 +122,8 @@ static class P {
     static int Extract(string[] a) {
         if (a.Length == 3 && a[1] == "--patch-meta")
             return PatchMetadata(ExternalKeyReader.ReadKeyFile(a[0]), a[2]);
+        if (a.Length == 3 && a[1] == "--aoc-meta")
+            return AocMetadata(ExternalKeyReader.ReadKeyFile(a[0]), a[2]);
         if (a.Length == 3 && a[1] == "--merged-meta")
             return Merged(ExternalKeyReader.ReadKeyFile(a[0]), a[2], null, null, false, null, null);
         if (a.Length == 3 && a[1] == "--program-meta")
@@ -350,6 +352,47 @@ static class P {
         }
         var item = records[0];
         Console.WriteLine($"patch {item.Title:X16} {item.Version} {item.Application:X16}");
+        return 0;
+    }
+
+    // A standalone add-on dump may contain multiple AOC records. Read the
+    // authenticated extended header (application ID, required application
+    // version), rather than guessing from a filename or granting entitlement.
+    static int AocMetadata(KeySet keys, string path) {
+        var records = new Dictionary<ulong, (uint Version, ulong Application, uint Required)>();
+        foreach (Nca nca in OpenNsp(keys, path)) {
+            if (nca.Header.ContentType != NcaContentType.Meta) continue;
+            IFileSystem fs = nca.OpenFileSystem(NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid);
+            foreach (DirectoryEntryEx entry in fs.EnumerateEntries("*", SearchOptions.Default)) {
+                if (!entry.Name.EndsWith(".cnmt", StringComparison.OrdinalIgnoreCase)) continue;
+                using var file = new UniqueRef<IFile>();
+                fs.OpenFile(ref file.Ref, entry.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+                file.Get.GetSize(out long size).ThrowIfFailure();
+                if (size < 0x30) throw new PackageDamaged("truncated AddOnContent CNMT header");
+                byte[] prefix = new byte[0x30];
+                file.Get.Read(out long read, 0, prefix, ReadOption.None).ThrowIfFailure();
+                if (read != prefix.Length || prefix[0xC] != 0x82)
+                    throw new PackageDamaged("Select separate DLC dumps, not a base game or game update.");
+                int extended = BinaryPrimitives.ReadUInt16LittleEndian(prefix.AsSpan(0xE));
+                int contentCount = BinaryPrimitives.ReadUInt16LittleEndian(prefix.AsSpan(0x10));
+                int metaCount = BinaryPrimitives.ReadUInt16LittleEndian(prefix.AsSpan(0x12));
+                long minimum = 0x20L + extended + 0x38L * contentCount + 0x10L * metaCount + 0x20;
+                if (extended < 0x10 || minimum > size)
+                    throw new PackageDamaged("AddOnContent CNMT declared tables exceed its size");
+                ulong title = BinaryPrimitives.ReadUInt64LittleEndian(prefix);
+                uint version = BinaryPrimitives.ReadUInt32LittleEndian(prefix.AsSpan(8));
+                ulong application = BinaryPrimitives.ReadUInt64LittleEndian(prefix.AsSpan(0x20));
+                uint required = BinaryPrimitives.ReadUInt32LittleEndian(prefix.AsSpan(0x28));
+                if (title != nca.Header.TitleId || application == 0 || (application & 0xfffUL) != 0 ||
+                    title <= application || title - application <= 0x1000UL || title - application >= 0x2000UL ||
+                    records.ContainsKey(title))
+                    throw new PackageDamaged("invalid or duplicate AddOnContent identity");
+                records.Add(title, (version, application, required));
+            }
+        }
+        if (records.Count == 0) throw new PackageDamaged("no readable AddOnContent CNMT");
+        foreach (var item in records)
+            Console.WriteLine($"aoc {item.Key:X16} {item.Value.Version} {item.Value.Application:X16} {item.Value.Required}");
         return 0;
     }
 

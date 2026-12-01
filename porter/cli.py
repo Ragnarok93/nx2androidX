@@ -87,7 +87,8 @@ def _parser():
     up.add_argument('--no-lsfg', action='store_true')
     up.add_argument('--debug', action='store_true')
     up.add_argument('--game-update', help='game update dump to apply through the port pipeline')
-    up.add_argument('--base', help='original base dump for --game-update')
+    up.add_argument('--base', help='original base dump for a game or DLC update')
+    up.add_argument('--dlc', action='append', default=[], help='add a user-owned DLC dump (repeat for multiple files)')
     up.add_argument('--package', help='package ID of the selected APK for --game-update')
     up.add_argument('--version-floor', type=int, default=0)
     up.add_argument('--keys')
@@ -385,7 +386,7 @@ def cmd_upgrade_apk(a):
             signal.signal(signal.SIGTERM, interrupt)
             threading.Thread(target=cancel_when_requested, daemon=True).start()
         common = dict(data=a.data, key=a.key, jobs=a.jobs, no_lsfg=a.no_lsfg)
-        if a.game_update:
+        if a.game_update or a.dlc:
             if not (a.base and a.package):
                 raise BuildError('Choose the original base game dump and target APK package.')
             PROG.mode = 'lines'
@@ -394,7 +395,7 @@ def cmd_upgrade_apk(a):
             output = upgrade_game(a.apk, a.out, package=a.package, version_floor=a.version_floor,
                 patch=a.game_update, base=a.base, keys=a.keys, firmware=a.firmware,
                 touch=a.touch, fps60=a.fps60, mt_replay=a.mt_replay,
-                alias_headroom=a.alias_headroom, shared_font=a.shared_font, **common)
+                alias_headroom=a.alias_headroom, shared_font=a.shared_font, dlc=a.dlc, **common)
         else:
             output = upgrade(a.apk, a.out, debug=a.debug, fps60=a.fps60, **common)
         print(output, flush=True)

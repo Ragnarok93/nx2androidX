@@ -58,12 +58,16 @@ def public_split_export_dir(path):
 
 @dataclass(frozen=True)
 class GameUpdate:
-    patch: Path
+    patch: Path | None
     title: str
     old_version: str
     version_floor: int
     key: Path
     previous_companion: tuple[str, str] | None = None
+    dlc: tuple[Path, ...] = ()
+    old_dlc: tuple[int, ...] = ()
+    old_apk: Path | None = None
+    old_data: Path | None = None
 
 
 @dataclass
@@ -816,32 +820,40 @@ class Port:
         if not header_key:
             raise BuildError('The selected prod.keys needs header_key to identify the original base dump.')
         base_titles = nsp.meta_titles(o.game, header_key)
-        if int(title, 16) not in base_titles or (int(title, 16) | 0x800) in base_titles:
+        if int(title, 16) not in base_titles or (request.patch is not None and (int(title, 16) | 0x800) in base_titles):
             raise BuildError(f'Choose an original base dump for {title} without an update merged into it.')
         self.fam['base'] = o.game
-        self.fam.pop('merged', None)
+        if request.patch is not None:
+            self.fam.pop('merged', None)
 
         # Scope cached extraction to exact source files. An interrupted update may
         # be resumed, but a normal build or another update cannot supply its results.
-        paths = {o.game, request.patch, *(p for _, p in self.fam['updates']),
-                 *(p for _, _, p in self.fam['dlc'])}
+        paths = {o.game, *(p for _, p in self.fam['updates']),
+                 *(p for _, _, p in self.fam['dlc']), *request.dlc}
+        if request.patch is not None: paths.add(request.patch)
+        if request.old_apk is not None: paths.add(request.old_apk)
         identity = [(str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in sorted(paths)]
         suffix = hashlib.sha256(repr(identity).encode()).hexdigest()[:24]
         self.work = self.work.with_name(f'{title}_update_{suffix}')
         logs = self.work / 'logs'
         nx = nsp.build_nx_extract(NXNATIVE, self.work, logs, self.env)
         self.update_extractor = nx
-        output = logs / 'update_metadata.log'
-        nsp.run([nx, o.keys, '--patch-meta', request.patch], output, env=self.env)
-        match = re.search(r'^patch ([0-9A-F]{16}) (\d+) ([0-9A-F]{16})$', output.read_text(), re.M)
-        if not match:
-            raise BuildError('Could not read the update title and version from its content meta.')
-        patch_title, number, application = match.groups()
-        if application != title or int(patch_title, 16) != (int(title, 16) | 0x800):
-            raise BuildError(f'This game update belongs to title {application}. The selected port is {title}.')
-        version = f'v{number}'
-        if nsp.vnum(version) <= nsp.vnum(request.old_version):
-            raise BuildError(f'Game update {version} must be newer than the selected port ({request.old_version}).')
+        if request.patch is not None:
+            output = logs / 'update_metadata.log'
+            nsp.run([nx, o.keys, '--patch-meta', request.patch], output, env=self.env)
+            match = re.search(r'^patch ([0-9A-F]{16}) (\d+) ([0-9A-F]{16})$', output.read_text(), re.M)
+            if not match:
+                raise BuildError('Could not read the update title and version from its content meta.')
+            patch_title, number, application = match.groups()
+            if application != title or int(patch_title, 16) != (int(title, 16) | 0x800):
+                raise BuildError(f'This game update belongs to title {application}. The selected port is {title}.')
+            version = f'v{number}'
+            if nsp.vnum(version) <= nsp.vnum(request.old_version):
+                raise BuildError(f'Game update {version} must be newer than the selected port ({request.old_version}).')
+        else:
+            if not request.dlc:
+                raise BuildError('Choose a game update or at least one DLC file.')
+            version = request.old_version
         game, android = profiles.by_title(self.app)
         if not (game and android and version in game.builds()):
             raise BuildError(f'Game update {version} has no supported Android build for title {title}.')
@@ -850,11 +862,32 @@ class Port:
         floor = max(request.version_floor, signing.saved_version_floor(request.key, o.package))
         if code > ceiling or floor > ceiling:
             raise BuildError(f'Game update {version} cannot meet Android version code {floor} without exceeding {ceiling}.')
+        # Explicit DLC selections replace auto-discovery, not installed DLC.
+        # Validate their CNMT parent and minimum version before extraction.
+        if request.dlc:
+            from porter.update_content import parse_aoc_metadata
+            selected, seen = [], set()
+            for i, path in enumerate(request.dlc):
+                output = logs / f'aoc_metadata_{i}.log'
+                nsp.run([nx, o.keys, '--aoc-meta', path], output, env=self.env)
+                for tid, ver in parse_aoc_metadata(output.read_text(), self.app, nsp.vnum(version)):
+                    index = tid - self.app - 0x1000
+                    if index in request.old_dlc or tid in seen:
+                        raise BuildError(f'DLC {tid:016X} is already installed or selected; add only new content.')
+                    seen.add(tid)
+                    selected.append((tid, ver, path))
+            self.fam['dlc'] = selected
+        elif request.old_dlc:
+            # Retain the old DLC byte-for-byte rather than guessing its version
+            # from sibling filenames. Ordinary game updates may add new siblings.
+            self.fam['dlc'] = [(t,v,p) for t,v,p in self.fam['dlc']
+                               if t - self.app - 0x1000 not in request.old_dlc]
         o.vercode_offset = max(0, floor - code)
         o.version = version
-        self.fam['updates'] = [(v, p) for v, p in self.fam['updates']
-                               if p != request.patch and v != int(number)]
-        self.fam['updates'].append((int(number), request.patch))
+        if request.patch is not None:
+            self.fam['updates'] = [(v, p) for v, p in self.fam['updates']
+                                   if p != request.patch and v != int(number)]
+            self.fam['updates'].append((int(number), request.patch))
 
     def find_previous_companion(self):
         """Recognize a completed companion of the exact title/package/version.
@@ -1184,6 +1217,9 @@ class Port:
             self.aoc = nsp.extract_aoc(nx, o.keys, NXNATIVE, self.work, self.app, dict(self.fam, dlc=[(t, v, m.get(p, p)) for t, v, p in self.fam['dlc']]), self.logs)
             if zdlc: dkf.write_text(f'{dkey}\n')
             else: nsp.rmtree(dkf)
+        if o.game_update and o.game_update.old_dlc:
+            from porter.update_content import merge_previous_aoc
+            self.aoc = merge_previous_aoc(o.game_update, self.aoc, self.work / 'aoc-update')
         self.sysdata = self.extract_sysdata(nx)
         self.drop_unpacked()   # everything that reads them has run, and the shader stages that follow need the room
         self.base = next((self.dirs[v] for v in self.versions if picks[v][1] is None or v == 'v0'), self.dirs[self.versions[0]])

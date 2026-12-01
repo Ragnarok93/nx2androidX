@@ -15,7 +15,11 @@
     <string name="upgrade_companion_location">Companion data: %1$s</string>
     <string name="upgrade_action">Update options</string>
     <string name="upgrade_runtime">Update runtime</string>
-    <string name="upgrade_game">Apply game update</string>
+    <string name="upgrade_game">Game update / DLC</string>
+    <string name="upgrade_add_dlc">Add DLC file</string>
+    <string name="upgrade_remove_dlc">Remove</string>
+    <string name="upgrade_clear_patch">Clear update</string>
+    <string name="upgrade_dlc_rebuild_hint">DLC can add shaders. Use the original base and the installed version’s update files if needed; the compiler reuses compatible products when available.</string>
     <string name="upgrade_pick_patch">Choose game update file</string>
     <string name="upgrade_pick_base">Choose original base dump</string>
     <string name="upgrade_base_required">The original base dump is needed to merge this update and rebuild the port.</string>
