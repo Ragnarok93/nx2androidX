@@ -279,15 +279,15 @@ static void rc_note(uint64_t a, int kind) {
 static int rc_value(uint64_t a, uint64_t *v) {   // 0 = unknown at replay time
     if (rc_occ_has(a)) return 0;
     for (int i = g_rc_npend - 1; i >= 0; i--) if (g_rc_pend[i].addr == a) { if (g_rc_pend[i].kind != 1) return 0; *v = 0; return 1; }
-    *v = *(const volatile uint64_t *)(uintptr_t)a; return 1;
+    return vk_rc_operand(a, v);
 }
 static void render_cond(const p_render_cond *rc) {
     if (rc->mode >= 2) { g_rc_skip = rc->mode == 3; return; }
-    uint64_t x = 0, y = 0; int known = rc_value(rc->addr, &x) & rc_value(rc->addr + 16, &y);
+    uint64_t x = 0, y = 0; int known = rc->addr <= UINT64_MAX - 24 && (rc_value(rc->addr, &x) & rc_value(rc->addr + 16, &y));
     g_rc_skip = known && (rc->mode ? x == y : x != y);
     if (g_x_tracepass == -2) { int k0 = -1, k1 = -1; for (int i = 0; i < g_rc_npend; i++) { if (g_rc_pend[i].addr == rc->addr) k0 = g_rc_pend[i].kind; if (g_rc_pend[i].addr == rc->addr + 16) k1 = g_rc_pend[i].kind; }
         VKLOG("--- render condition mode %d at %#llx: %s (%s), memory %llu / %llu, occlusion-written %d / %d, pending kind %d / %d", rc->mode, (unsigned long long)rc->addr, g_rc_skip ? "skip" : "draw", known ? "known" : "unknown",
-            (unsigned long long)*(const volatile uint64_t *)(uintptr_t)rc->addr, (unsigned long long)*(const volatile uint64_t *)(uintptr_t)(rc->addr + 16), rc_occ_has(rc->addr), rc_occ_has(rc->addr + 16), k0, k1); }
+            (unsigned long long)x, (unsigned long long)y, rc_occ_has(rc->addr), rc_occ_has(rc->addr + 16), k0, k1); }
 }
 
 // Startup-only diagnostic switches; the native path bypasses the classifier.

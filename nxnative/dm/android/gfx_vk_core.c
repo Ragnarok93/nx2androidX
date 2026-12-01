@@ -2227,6 +2227,35 @@ int vk_gpu_pending(uint64_t a, uint64_t n) {
     for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence > done;) if (g_gw[i].lo < a + n && a < g_gw[i].hi) return 1;
     return 0;
 }
+extern int nvn_host_readable(uint64_t addr, uint64_t size);
+int vk_rc_operand(uint64_t a, uint64_t *v) {
+    if (!a || a > UINT64_MAX - 8) return 0;
+    uint8_t bytes[8]; unsigned known = 0;
+    // Deferred updates are newer than landed GPU buffer writes. Take the
+    // newest deferred byte, without reading pending guest memory at all.
+    for (int i = g_nubd - 1; i >= 0 && known != 255; --i) {
+        if (g_ubd[i].lo >= a + 8 || g_ubd[i].hi <= a) continue;
+        for (unsigned j = 0; j < 8; ++j)
+            if (!(known & (1u << j)) && a + j >= g_ubd[i].lo && a + j < g_ubd[i].hi) {
+                bytes[j] = g_ubd[i].p[a + j - g_ubd[i].lo]; known |= 1u << j;
+            }
+    }
+    if (known != 255) {
+        // In-flight inline copies do not carry ordering relative to every
+        // other GPU producer. Leave such operands unknown rather than wait.
+        if (vk_gpu_pending(a, 8)) return 0;
+        if (g_ninfl) {
+            uint64_t done = vk_fence_done();
+            for (int i = g_ninfl - 1; i >= 0; --i)
+                if (g_infl[i].fence > done && g_infl[i].lo < a + 8 && a < g_infl[i].hi) return 0;
+        }
+        if (!nvn_host_readable(a, 8)) return 0;
+        uint8_t base[8]; memcpy(base, (const void *)(uintptr_t)a, 8);
+        for (unsigned j = 0; j < 8; ++j) if (!(known & (1u << j))) bytes[j] = base[j];
+    }
+    memcpy(v, bytes, 8);
+    return 1;
+}
 // Port of nxnative 26c898e4e / 1f01e28c cpu_access_ready and gw_wait_prior.
 // Called only by replay, before this command allocates descriptors or scratch.
 // Target inline updates are already visible through vk_ubd_read. Any updates
