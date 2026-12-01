@@ -25,11 +25,13 @@ class DriverUniformCache(unittest.TestCase):
 #include <stdint.h>
 #include <string.h>
 #include <stddef.h>
+#include "gfx_vk_pool_handle.h"
 typedef uintptr_t VkBuffer;
 typedef uint64_t VkDeviceSize;
 static struct { struct { struct { uint64_t minUniformBufferOffsetAlignment; } limits; } props; } V;
 static struct {
     uint64_t tex[6][256], img[6][32], samp[6][128];
+    uint32_t raw_tex[6][256], raw_img[6][32], raw_samp[6][128];
     struct { uint64_t addr,size; } ssbo[6][16],ubo[6][16];
 } S;
 static uint64_t g_set_epoch=1;
@@ -62,6 +64,13 @@ int main(void) {
     assert(hashes==h && allocs==1); // old path hashes every request
     ++g_bind_gen[0]; S.tex[0][129]=123;
     assert(check(0,2,0)!=a && hashes==h+1);
+    // Wide host IDs are resolved by c2_handle but not emitted to shaders.
+    ++g_bind_gen[0]; S.raw_tex[0][129]=7;
+    S.tex[0][129]=vk_pool_local_handle(7,0x100000,0);
+    assert(vk_host_tid(c2_handle(0,0x170))==0x100007);
+    uint8_t wide[4096]; uint64_t word;
+    drv_segment(0,2,wide,0); memcpy(&word,wide+0x170,8);assert(word==7);
+    ++g_bind_gen[0]; S.tex[0][129]=123;
     a=check(0,2,1); h=hashes;
     assert(check(0,2,1)==a && hashes==h);
     check(1,2,0); assert(hashes==h+1); // no cross-stage memo
@@ -78,5 +87,5 @@ int main(void) {
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'test.c'; p.write_text(code)
             exe = p.with_suffix('')
-            subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror',str(p),'-o',str(exe)],check=True)
+            subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-I',str(ROOT/'nxnative/dm/android'),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True)
