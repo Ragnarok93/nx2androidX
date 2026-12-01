@@ -66,6 +66,16 @@ def frame_step(ctx):
         emit(w)
     emit(B(here(), 0x151d3d4))
     fs_put(0x151d3d0, [B(0x151d3d0, start)], 'VFR::updateInterval: its own override published for the host (state page target fps; 0 = original)')
+    # Held buttons: sead::ControllerBase::updateDerivativeParams_ counts frames
+    # instead of game time. Use the VFR ratio, retaining the original constant
+    # while VFR is absent or its ratio is nonpositive. Donor Peanuts Native.
+    fs_site(0xeb0f80, '08f144f9'); fs_site(0xeb0f88, '080140bd')
+    start = here(); emit(0xbd400108)   # ldr s8,[x8] (original 1.0)
+    emit(ADRP(8, here(), 0x1e93890)); emit(LDRX(8, 8, 0x890 // 8))
+    for w in (0xb40000a8, 0xbd403d00, 0x1e202008, 0x5400004d, 0x1e204008):
+        emit(w)
+    emit(B(here(), 0xeb0f8c))
+    fs_put(0xeb0f88, [B(0xeb0f88, start)], 'held-button counts step by VFR ratio')
     # Render scale (state +0x10, float written by the loader: DM_RENDER_SCALE, 1.0 by default; independent of the frame step). The dynamic-resolution method (main+0x12666e4) keeps a
     # scale in 0.8–1.0 rounded to 0.05 steps (+0x1218, main+0x1266818), or the game's forced 0.75 / 0.5 (+0x284 & 0x1800), in s8; from main+0x1266880 it applies s8: each view's
     # scale (+0x28a0 / +0x28a4 = s8 × base width (+0x1214: 1600 docked, 1280 handheld) / output width), from which the scene buffers are sized each frame (main+0x106340c), the
