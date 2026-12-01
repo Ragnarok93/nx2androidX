@@ -1926,7 +1926,8 @@ static int clear_masked(const p_clear_color *c, VkRect2D r) {   // 1 = done
     VkCommandBuffer cb = vk_cmd();
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); S.bound_pipe = VK_NULL_HANDLE;
     VkViewport vp = {0, 0, (float)P_ri.renderArea.extent.width, (float)P_ri.renderArea.extent.height, 0, 1}; vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &r);
-    vkCmdPushConstants(cb, g_mc.pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, c->rgba);
+    float rgba[4]; for (int i = 0; i < 4; i++) rgba[i] = (float)c->rgba[i];
+    vkCmdPushConstants(cb, g_mc.pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof rgba, rgba);
     vkCmdDraw(cb, 3, 1, 0, 0);
     g_bc_stale = 1;   // the next draw sets its viewport, scissor and bindings again (bc_fresh)
     return 1;
@@ -1941,7 +1942,7 @@ static void clear_color(const p_clear_color *c) {
         VKRED_ONCE(31, "unsupported partial channel clear mask %#x slot %d format %d: skipped to preserve other channels", c->mask, c->index, S.cfmt[c->index]); return; }
     VkClearAttachment a = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)c->index, {{{c->rgba[0], c->rgba[1], c->rgba[2], c->rgba[3]}}}};
     int cls = fragment_attachment_class(S.cfmt[c->index]);
-    if (cls) for (int i = 0; i < 4; i++) { if (cls == 2) a.clearValue.color.int32[i] = (int32_t)c->rgba[i]; else a.clearValue.color.uint32[i] = c->rgba[i] > 0 ? (uint32_t)c->rgba[i] : 0; }
+    if (cls) for (int i = 0; i < 4; i++) { if (cls == 2) a.clearValue.color.int32[i] = nvn_clear_i32(c->rgba[i]); else a.clearValue.color.uint32[i] = nvn_clear_u32(c->rgba[i]); }
     // every layer of the pass: NVN clears the whole bound target, and a layered pass (a 3D texture drawn slice by slice, the layer from a geometry shader) cleared
     // only its layer 0 here. FINAL FANTASY RESONANCE adds its lights into 32x32x32 volumes (vertex shader f701ff79cec258e6, 32 instances, additive blend): slices 1-31
     // kept what earlier frames added, and the pass of fog boxes that reads them (vertex shader 1300ca45ddca3566) came out different every frame on its first road

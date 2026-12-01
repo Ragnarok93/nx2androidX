@@ -19,7 +19,9 @@ class ColorClear(unittest.TestCase):
 #define VK_IMAGE_ASPECT_COLOR_BIT 1
 #define VK_ATTACHMENT_LOAD_OP_CLEAR 2
 #define VKRED_ONCE(...) ((void)0)
-typedef struct {int32_t index,mask;float rgba[4];} p_clear_color;
+#define __ANDROID__ 1
+#include "nvn_clear_color.h"
+#include <math.h>
 typedef struct {struct {uint32_t width,height;} extent;} VkRect2D;
 typedef union {float float32[4];int32_t int32[4];uint32_t uint32[4];} VkClearColorValue;
 typedef union {VkClearColorValue color;} VkClearValue;
@@ -55,6 +57,11 @@ int main(void){
     S.cfmt[1]=1;S.rt_col[1].d.format=2;clear_color(&c);assert(calls==3 && last.clearValue.color.float32[0]==-2);
     P_alias[0]=1;c.index=0;c.mask=8;clear_color(&c);assert(masked==3 && last_index==1 && calls==3);
     c.mask=15;S.pass_open=2;clear_color(&c);assert(calls==3 && P_cleared && g_vkst.folded==1 && P_ca[1].clearValue.color.float32[0]==-2);
+    S.pass_open=1; P_alias[0]=0; S.cfmt[0]=2; c.index=0; c.mask=15;
+    c.rgba[0]=4294967295.0; c.rgba[1]=16777217.0; c.rgba[2]=INFINITY; c.rgba[3]=NAN;
+    clear_color(&c); assert(last.clearValue.color.uint32[0]==UINT32_MAX && last.clearValue.color.uint32[1]==16777217u && last.clearValue.color.uint32[2]==UINT32_MAX && last.clearValue.color.uint32[3]==0);
+    S.cfmt[0]=3; c.rgba[0]=2147483647.0; c.rgba[1]=-16777217.0; c.rgba[2]=-INFINITY;
+    clear_color(&c); assert(last.clearValue.color.int32[0]==INT32_MAX && last.clearValue.color.int32[1]==-16777217 && last.clearValue.color.int32[2]==INT32_MIN && last.clearValue.color.int32[3]==0);
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:
@@ -62,5 +69,5 @@ int main(void){
             p.write_text(fixture+fn+cases)
             exe = p.with_suffix('')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function',
-                            '-fsanitize=undefined',str(p),'-o',str(exe)],check=True)
+                            '-fsanitize=undefined,float-cast-overflow','-I',str(ROOT/'nxnative/dm/gfx/nvn'),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)
