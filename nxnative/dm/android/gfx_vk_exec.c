@@ -414,6 +414,7 @@ static VkRenderingAttachmentInfo P_ca[8], P_da, P_sa; static VkRenderingInfo P_r
 static unsigned P_color_cleared;
 // Potential color writers from commands actually recorded, not merely prepared.
 static unsigned P_color_drawn, g_draw_color_candidates;
+static unsigned P_plain_alias_loaded, P_plain_alias_active;
 static unsigned color_draw_candidates(const uint32_t masks[8], unsigned ncol, int discard) {
     unsigned slots = 0;
     if (!discard) for (unsigned i = 0; i < ncol && i < 8; ++i)
@@ -667,9 +668,28 @@ static void lrz_touch(vkimg_t *im, int write) {
 // GPU +1 ms), as did writing back only the one a pass switches away from (0 genuine drops in about 140 frames, GPU +0.6-0.8 ms of 13-18)
 static vkimg_t *g_lrz_prev;
 void vk_lrz_forget(vkimg_t *im) { if (g_lrz_prev == im) g_lrz_prev = NULL; }   // an image dropped (gfx_vk_tex.c img_drop)
+// A LOAD may preserve only part of its old contents. Establish the latest
+// compatible bytes before the Vulkan pass opens and before marking a writer.
+static void plain_alias_prepare_loads(VkCommandBuffer cb) {
+    P_plain_alias_loaded = 0;
+    if (!vk_tex_plain_alias_enabled()) return;
+    for (unsigned i = 0; i < P_ri.colorAttachmentCount && i < 8; ++i) {
+        vkimg_t *im = P_att[i].im;
+        if (!im || !im->plain_alias_layout.bpb || !P_ca[i].imageView) continue;
+        if (P_ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) {
+            vk_tex_plain_alias_sync(cb, im);
+            if (vk_tex_plain_alias_compute_base(im)) P_plain_alias_loaded |= 1u << i;
+        }
+    }
+    // Mark only after all LOADs have consumed the pre-pass contents. The
+    // legacy sequence still names the potential writer until pass end.
+    for (unsigned i = 0; i < P_ri.colorAttachmentCount && i < 8; ++i)
+        if (P_ca[i].imageView) vk_tex_plain_alias_bind_attachment(P_att[i].im);
+}
 // 0: no pass could be begun (no render pass or framebuffer, and no dynamic rendering to fall back on): the caller records nothing that needs one
 static int pass_commit(void) {
     if (S.pass_open != 2) return S.pass_open == 1;
+    plain_alias_prepare_loads(vk_cmd());
     vkimg_t *dim = S.daspect ? P_att[8].im : NULL;
     if ((g_lrz_touch & LRZ_SWITCH) && dim && g_lrz_prev && g_lrz_prev != dim) lrz_touch(g_lrz_prev, 1);
     if (dim) g_lrz_prev = dim;
@@ -1614,8 +1634,10 @@ static void plain_alias_store_clear(void) {
         const VkImageSubresourceRange *r = &P_att[i].range;
         if (!im || !im->plain_alias_layout.bpb || !im->pool || im->off < 0 || im->size <= 0 ||
             !im->wseq || !im->content_seq || im->content_kind != VK_CONTENT_GPU ||
-            !(P_color_cleared & (1u << i)) || !P_ca[i].imageView ||
-            P_ca[i].loadOp != VK_ATTACHMENT_LOAD_OP_CLEAR || P_ca[i].storeOp != VK_ATTACHMENT_STORE_OP_STORE ||
+            !((P_color_cleared | P_color_drawn) & (1u << i)) || !P_ca[i].imageView ||
+            !((P_ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR && (P_color_cleared & (1u << i))) ||
+              (P_ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && (P_plain_alias_loaded & (1u << i)))) ||
+            P_ca[i].storeOp != VK_ATTACHMENT_STORE_OP_STORE ||
             P_ca[i].resolveImageView || im->rs_backing || im->bc_of ||
             im->levels != 1 || im->layers != 1 || im->d != 1 || im->samples != 1 ||
             r->aspectMask != VK_IMAGE_ASPECT_COLOR_BIT || r->baseMipLevel || r->levelCount != 1 ||
@@ -1889,7 +1911,8 @@ static int begin_pass(void) {
     if (cut_touch) lrz_touch(dim, (g_lrz_touch & LRZ_CUT) != 0);   // (after the barrier: the earlier command buffer's depth writes come first)
     if (g_x_depth) { da.loadOp = sa.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; da.storeOp = sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; }
     if (g_x_color) for (int i = 0; i < ncol; i++) ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    P_da = da; P_sa = sa; P_cleared = 0; P_color_cleared = 0; P_color_drawn = 0;
+    P_da = da; P_sa = sa; P_cleared = 0; P_color_cleared = 0; P_color_drawn = 0; P_plain_alias_loaded = P_plain_alias_active = 0;
+    for (int i = 0; i < ncol; ++i) if (P_att[i].im && P_att[i].im->plain_alias_layout.bpb && ca[i].imageView) P_plain_alias_active |= 1u << i;
     P_ri = (VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {w, h}}, layers, 0, (uint32_t)ncol, P_ca,
                              (S.daspect & VK_IMAGE_ASPECT_DEPTH_BIT) ? &P_da : NULL, (S.daspect & VK_IMAGE_ASPECT_STENCIL_BIT) ? &P_sa : NULL};
     if (g_rs_replay && vk_rs_cache_has_scaled() && !resolution_configure_pass()) { VKLOG("[resolution] incompatible physical attachment group; replay refused"); return 0; }
@@ -2875,6 +2898,19 @@ static int img_fmt_cls(uint8_t f) {
 static vkimg_t *g_compute_images[96];
 static unsigned g_compute_image_count;
 static int g_compute_image_overflow;
+// A producer can still be inside the current render pass. Its final
+// certificate is not available until vk_end_pass records the stores.
+static void plain_alias_pending_sample(vkimg_t *im) {
+    if (!im || !im->plain_alias_layout.bpb || !im->pool || im->size <= 0 || !S.pass_open) return;
+    unsigned written = P_color_cleared | (S.pass_open == 1 ? P_color_drawn : 0);
+    for (unsigned i = 0; i < P_ri.colorAttachmentCount && i < 8; ++i) {
+        vkimg_t *p = P_att[i].im;
+        if (!(written & (1u << i)) || !P_ca[i].imageView || !p || p == im ||
+            !p->plain_alias_layout.bpb || p->pool != im->pool || p->off != im->off || p->size != im->size) continue;
+        vk_tex_plain_alias_request(im);
+        return;
+    }
+}
 static void note_storage_image(int stage, vkimg_t *im) {
     if (!im) return;
     // A descriptor may write after the clear, even when the image was
@@ -3012,6 +3048,7 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         ii->imageView = g_tvc[ck].v; if (g_tvc[ck].im) g_tvc[ck].im->last_use = mtl_last_fence() + 1; vk_texdump_note(g_tvc[ck].im);
         if (storage) note_storage_image(st, g_tvc[ck].im);
         else vk_tex_plain_alias_sample(g_tvc[ck].im);
+        if (!storage) plain_alias_pending_sample(g_tvc[ck].im);
         if (vk_rs_tracking()) resolution_note_binding(st,b,g_tvc[ck].im,storage);
         if (g_rs_collect) resolution_collect_sample(st,b,g_tvc[ck].im,storage);
         if (!storage) ii->sampler = samp_for(st, b, h, g_tvc[ck].num != 0, element);
@@ -3027,6 +3064,7 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         VkFormat vf = 0; const vkfmt_t *tf = sc && !view_num(t, v) ? vk_fmt(v && v->set_format ? v->format : t->d.format) : NULL;
         if (tf && !tf->compressed && !tf->dec && !tf->depth && !tf->stencil) vf = vk_int_fmt(tf->bpb, sc == 2);
         ii->imageView = vf ? vk_tex_view_as(t, v, b->dim, b->flags & 1, 0, &im, vf) : vk_tex_view(t, v, b->dim, b->flags & 1, 0, &im); if (storage && ii->imageView) note_storage_image(st, im);
+        if (!storage && ii->imageView) plain_alias_pending_sample(im);
         if (trace_alias && ii->imageView && im && S.sh[st]) {
             vkimg_t producer;
             uint64_t key = S.sh[st]->key;
@@ -3223,7 +3261,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     unsigned traits=vk_descriptor_traits_get(&s->desc_traits,s->b,s->nbind);
     // Check before descriptor memo hits: storage/unknown descriptors can write beyond tracked transfer ranges.
     if(vk_readback_ranges()&&(traits&VK_DESC_WRITE_UNKNOWN))vk_readback_unknown();
-    int memo = !g_guest_filter_check && !(g_rs_replay && vk_rs_cache_has_scaled()) && !vk_rs_tracking() && st < 3 && !g_texel_snapshots[st].have_snapshot && !(g_pd_state == 1 && (g_pd_effects || g_pd_full)) && !g_x_nosetmemo && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && !g_ubolog_key && g_td_off < 0 && set_memo_ok(s), verify = 0;
+    int memo = !(S.pass_open && (P_plain_alias_active & (P_color_cleared | P_color_drawn))) && !g_guest_filter_check && !(g_rs_replay && vk_rs_cache_has_scaled()) && !vk_rs_tracking() && st < 3 && !g_texel_snapshots[st].have_snapshot && !(g_pd_state == 1 && (g_pd_effects || g_pd_full)) && !g_x_nosetmemo && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && !g_ubolog_key && g_td_off < 0 && set_memo_ok(s), verify = 0;
     uint32_t vd[96]; uint64_t vum = 0, vim = 0;   // verify: what the memo gave
     if (memo && set_memo_get(st, s, dofs)) { static unsigned nv; if (!g_x_setverify || ++nv % 64) { g_set_memo++; return g_smemo[st].set; }
         verify = 1; memcpy(vd, dofs, sizeof *dofs * (size_t)s->ndyn); vum = g_num_um; vim = g_num_im; }

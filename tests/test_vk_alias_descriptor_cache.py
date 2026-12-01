@@ -21,6 +21,7 @@ static uint64_t g_guest_clear_revision=7;
 static int enabled, writes, samples;
 static int vk_tex_plain_alias_enabled(void){return enabled;}
 static void vk_tex_plain_alias_sample(int im){assert(im==42);if(enabled)samples++;}
+static void plain_alias_pending_sample(int im){assert(im==42);}
 static void note_storage_image(int st,int im){assert(st==1 && im==42);writes++;}
 static void cache_hit(int storage){int st=1,ck=0;
 '''

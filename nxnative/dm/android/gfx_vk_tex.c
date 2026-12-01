@@ -1267,6 +1267,15 @@ void vk_tex_plain_alias_sync(VkCommandBuffer cb, vkimg_t *im) {
 // Replay-only flag: no queued image pointers outlive the cache lock.
 static int g_bc_alias_pending;
 int vk_tex_bc_alias_pending(void) { return g_bc_alias_pending; }
+void vk_tex_plain_alias_bind_attachment(vkimg_t *im) {
+    if (im && im->plain_alias_layout.bpb) vk_tex_mark_bound(im);
+}
+void vk_tex_plain_alias_request(vkimg_t *im) {
+    if (!im || !im->plain_alias_layout.bpb) return;
+    pthread_mutex_lock(&g_img_mu);
+    im->plain_alias_pending = 1; g_bc_alias_pending = 1;
+    pthread_mutex_unlock(&g_img_mu);
+}
 static void bc_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst) {
     if (!bc_alias_stale(src, dst)) return;
     VkImageCopy reg[16];
@@ -2122,7 +2131,8 @@ static int bc_standin_ok(const vkimg_t *im, const vkfmt_t *cf, const vkfmt_t *vf
 VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arrayed, int as_attachment, vkimg_t **img_out, VkFormat vfmt) {
     vkimg_t *im = vk_tex_get(t, !as_attachment && !vfmt); if (img_out) *img_out = im;
     if (!im) return VK_NULL_HANDLE;
-    if (as_attachment) vk_tex_mark_bound(im); else if (im->novl) alias_check(im, !vfmt);
+    if (as_attachment) { if (!im->plain_alias_layout.bpb) vk_tex_mark_bound(im); }
+    else if (im->novl) alias_check(im, !vfmt);
     vk_watch(im, as_attachment ? "attachment" : "sampled or image");
     if (!as_attachment) { void vk_texdump_note(vkimg_t *im); vk_texdump_note(im); }
     const vkfmt_t *f = vk_fmt(vw && vw->set_format ? vw->format : t->d.format); if (!f) f = vk_fmt(t->d.format);
