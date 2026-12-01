@@ -2032,10 +2032,11 @@ uint64_t g_samp_gen = 1;  // changes whenever a sampler ID is registered with ot
 // sampler that was then registered again as LOD 1..1 to 3..3, and read the chain's previous upsampled level. The bloom came out 2.7 times too strong for that frame:
 // the glow around the moon flashed while the camera turned, in about 1% of frames (3 of 332 first passes; issue #42). Every registration that changes an ID's
 // parameters counts (g_sregs), each bind records the count when it was made (mtl_samp_seq, hle_nvn.c), and a bind resolves its sampler to the newest version
-// registered before it (vk_samp_at): SREG_OLD earlier versions are kept per ID. DM_NVN_SAMP_SNAP=0 (live, gfx_vk_exec.c): the newest, as before
+// registered before it (vk_samp_at): retain all historical bind-visible versions for rewritten IDs. DM_NVN_SAMP_SNAP=0 (live, gfx_vk_exec.c): the newest, as before
 #include "gfx_vk_sampler_registry.h"
 static vk_sparse_registry g_sreg={.stride=sizeof(sreg_entry)};
 static uint64_t g_sregs;
+static uint64_t g_sreg_history_bytes; // allocated historical parameters, under g_rmu
 uint64_t mtl_samp_seq(void) { return __atomic_load_n(&g_sregs, __ATOMIC_ACQUIRE); }
 static pthread_mutex_t g_rmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_rs_sync_cv=PTHREAD_COND_INITIALIZER;
@@ -2185,7 +2186,15 @@ void mtl_reg_samp(int sid, const samp_par *sp) {
         die("[vk] sparse sampler registry allocation failed for ID %d",sid);
         return;
     }
-    if(vk_sreg_update(entry,sp)) {
+    size_t oldcap=entry->cap;
+    int changed=vk_sreg_update(entry,sp);
+    if(changed<0) {
+        pthread_mutex_unlock(&g_rmu);
+        die("[vk] sampler registration history could not preserve ID %d",sid);
+        return;
+    }
+    if(changed) {
+        g_sreg_history_bytes+=(entry->cap-oldcap)*sizeof(*entry->old);
         entry->cur.seq=__atomic_add_fetch(&g_sregs,1,__ATOMIC_RELEASE);
         __atomic_fetch_add(&g_samp_gen,1,__ATOMIC_RELEASE);
     }
@@ -2203,11 +2212,11 @@ static void registry_report(void) {
     pthread_mutex_lock(&g_rmu);
     unsigned tp=g_treg.pages.n, sp=g_sreg.pages.n, samplers=g_samp_cache.n;
     uint64_t tb=vk_sparse_registry_bytes(&g_treg), sb=vk_sparse_registry_bytes(&g_sreg);
-    uint64_t history=g_treg_history_bytes, cache=vk_sparse_hash_bytes(&g_samp_cache);
+    uint64_t history=g_treg_history_bytes, cache=vk_sparse_hash_bytes(&g_samp_cache), samp_history=g_sreg_history_bytes;
     pthread_mutex_unlock(&g_rmu);
-    VKLOG("[descriptor-registry] present=%llu texture_pages=%u texture_bytes=%llu texture_history_bytes=%llu sampler_pages=%u sampler_bytes=%llu sampler_cache_entries=%u sampler_cache_host_bytes=%llu",
+    VKLOG("[descriptor-registry] present=%llu texture_pages=%u texture_bytes=%llu texture_history_bytes=%llu sampler_pages=%u sampler_bytes=%llu sampler_cache_entries=%u sampler_cache_host_bytes=%llu sampler_history_bytes=%llu",
         (unsigned long long)g_tex_frame,tp,(unsigned long long)tb,(unsigned long long)history,
-        sp,(unsigned long long)sb,samplers,(unsigned long long)cache);
+        sp,(unsigned long long)sb,samplers,(unsigned long long)cache,(unsigned long long)samp_history);
 }
 static const samp_par *samp_at(int sid, uint64_t seq);
 void vk_samp_describe_at(int sid, uint64_t seq, char *out, size_t n) {   // the registered parameters a bind made after seq registrations sees (traces; 0: the newest)

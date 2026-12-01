@@ -2676,8 +2676,8 @@ static VkSampler samp_for(int st, const dmsv_bind *b, uint64_t texh, int nearest
     case RS_UBO: sid = vk_host_sid(mem_handle(ubo_word(st, b->samp_arg & 0xff, b->samp_arg >> 8) & ~0xfffffull)); break;
     default: break;
     }
-    VkSampler vk_samp_by_id_nearest(int sid), vk_samp_at(int sid, uint64_t seq, int nearest, char *description, size_t size, int *guest_caps); uint64_t mtl_samp_seq(void);
-    if (!g_samp_snap || seq >= mtl_samp_seq()) seq = 0;   // no registration since the bind: the newest (the cached lookups)
+    VkSampler vk_samp_by_id_nearest(int sid), vk_samp_at(int sid, uint64_t seq, int nearest, char *description, size_t size, int *guest_caps);
+    if (!g_samp_snap) seq = 0;   // keep exact bind sequence: a registration can race a live lookup
     VkSampler s;
     int guest = st == 1 && b->binding == 1 && !element && g_guest_filter_check;
     int collect = st < 3 && g_input_collect_descriptors;
