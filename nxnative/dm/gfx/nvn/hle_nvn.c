@@ -12,6 +12,9 @@
 #include "nvn_protos.h"
 #include "nvn_count.h"
 #include "nvn_record_bounds.h"
+#ifdef __ANDROID__
+#include "nvn_pool_bounds.h"
+#endif
 #include "nvn_tex.h"
 #include "nvn_mtl.h"
 #include "nvn_pace.h"
@@ -584,6 +587,18 @@ int nvn_flushed(const void *p, uint64_t n) {   // whether the CPU flushed any of
 }
 NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b) {
     const tex_builder_t *s = (const tex_builder_t *)b; tex_t *o = TX(t);
+#ifdef __ANDROID__
+    nvn_texlayout checked_layout;
+    nvn_tex_layout(&s->d, &checked_layout);
+    if (s->pool && !nvn_pool_range_fits(s->off, checked_layout.size, s->pool->size)) {
+        LOG("[RED] TextureInitialize: rejecting invalid storage (pool %p offset %#llx size %#llx pool_size %#llx)", (const void *)s->pool, (unsigned long long)s->off, (unsigned long long)checked_layout.size, (unsigned long long)s->pool->size);
+        static _Atomic unsigned traces;
+        if (atomic_fetch_add_explicit(&traces, 1, memory_order_relaxed) < 8) {
+            void dm_backtrace(uint64_t fp); dm_backtrace((uint64_t)__builtin_frame_address(0));
+        }
+        return 0;
+    }
+#endif
     // Re-initializing a texture object that is still live (without a Finalize first): release the host texture of the old serial first. SMBW re-initializes its transient render targets on the same object every frame and never Finalizes them;
     //   previously every init created a new private MTLTexture and the old one stayed in the serial table forever, so GPU memory grew about 13 MB per frame (killed by the memory watchdog at 24 GB)
     //   The old serial also leaves the first-touch list (ft_del, as Finalize does): kept, every such re-initialization added an entry that only a write to its pages removed, and the per-submission poll walked them all
@@ -591,7 +606,11 @@ NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b)
     memset(o, 0, sizeof *o);
     o->magic = MAGIC('T', 'E', 'X', 0); o->d = s->d; o->pool = s->pool; o->off = s->off;
     o->has_layout = s->has_layout; o->has_pkg_data = s->pkg_data != NULL; memcpy(o->layout, s->layout, 8); o->set_swz = s->set_swz; o->stencil = s->stencil; o->swz = s->swz;
+#ifdef __ANDROID__
+    o->L = checked_layout;
+#else
     nvn_tex_layout(&o->d, &o->L);
+#endif
     o->mem = s->pool && s->pool->mem ? s->pool->mem + s->off : NULL;
     o->serial = nvn_new_serial(); mtl_tex_init(o);
     {   // DM_NVN_TEXINFO=WxH also logs every texture of that size as it is initialized (render targets included): which ones share storage, and how their descriptions differ
@@ -2790,7 +2809,6 @@ NVN(nvnCommandBufferSetDebugLabel, void, NVNcommandBuffer *c, const char *s) { (
 typedef struct { NVNmemoryPool *phys; int64_t poff, voff; uint64_t size; int32_t storage_class, _pad; } map_req;
 _Static_assert(sizeof(map_req) == 0x28, "NVNmappingRequest");
 #ifdef __ANDROID__
-#include "nvn_pool_bounds.h"
 // Validate the entire range batch before changing reservation mode or page tables.
 static int vpool_preflight(const pool_t *o, int n, const map_req *r) {
     if (!o || n < 0 || (n && !r)) return 0;
