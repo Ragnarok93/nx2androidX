@@ -5,7 +5,7 @@
 // All operations are under the registration mutex. A version registered at
 // queued sequence S is first visible to job S+1. Old versions are ascending.
 typedef struct { tex_t t; view_t v; uint8_t ok, has_v; uint64_t seq; } treg_ver;
-typedef struct { treg_ver cur; treg_ver *old; size_t nold, cap; int initialized; } treg_t;
+typedef struct treg_t { treg_ver cur; treg_ver *old; size_t nold, cap; int initialized; struct treg_t *next; } treg_t;
 static inline int treg_replace(treg_t *r, const tex_t *t, const view_t *v,
                                uint64_t seq, uint64_t done, uint64_t *bytes) {
     if (r->initialized && seq < r->cur.seq) return 0;
@@ -47,4 +47,30 @@ static inline const treg_ver *treg_resolve(const treg_t *r, uint64_t job) {
     for (size_t i=r->nold; i; --i)
         if (r->old[i-1].seq < job) return &r->old[i-1];
     return NULL; // never substitute a version registered after the job
+}
+// Only entries with allocated history are queued. Sparse registry pages are
+// stable for the process lifetime, and all queue operations hold g_rmu.
+static inline void treg_track(treg_t **tail, treg_t *r) {
+    if (!r->cap || r->next) return;
+    r->next = *tail ? (*tail)->next : r;
+    if (*tail) (*tail)->next = r;
+    *tail = r;
+}
+static inline void treg_sweep(treg_t **tail, uint64_t done, unsigned budget, uint64_t *bytes) {
+    treg_t *last = *tail;
+    while (*tail && budget--) {
+        treg_t *r = (*tail)->next;
+        int stop = r == last;
+        if (r == *tail) *tail = NULL;
+        else (*tail)->next = r->next;
+        r->next = NULL;
+        // All old intervals end at or before the current registration's
+        // sequence. Pending jobs still need them until that sequence retires.
+        if (r->cap && (!r->nold || r->cur.seq <= done)) {
+            *bytes -= r->cap * sizeof *r->old;
+            free(r->old); r->old = NULL; r->nold = r->cap = 0;
+        }
+        treg_track(tail,r);
+        if (stop) break; // at most one pass, even if nothing can retire
+    }
 }
