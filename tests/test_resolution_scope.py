@@ -137,6 +137,7 @@ int main(void) {
         cc=shutil.which("cc") or shutil.which("clang")
         if not cc:self.skipTest("C compiler required")
         source=(ROOT/"nxnative/dm/android/gfx_vk_resolution_scope.inc").read_text()
+        replay=(ROOT/"nxnative/dm/android/gfx_vk_exec.c").read_text()
         def part(a,b):return source[source.index(a):source.index(b,source.index(a))]
         code=r"""
 #include <assert.h>
@@ -148,6 +149,7 @@ int main(void) {
 #include "gfx_vk_resolution_preflight.h"
 #include "gfx_vk_resolution_transfer.h"
 #include "gfx_vk_resolution_view.h"
+#include "gfx_vk_pool_handle.h"
 static int resolution_display_copy_format(const p_copy_t2t *c) {return nx_rs_display_copy_shape(c); }
 static const uint64_t *g_rs_scope_rest;
 static unsigned g_rs_scope_rest_n,g_rs_scope_crossed,g_rs_scope_program_count;
@@ -155,8 +157,14 @@ static int g_rs_scope_overwrite;
 static struct {
     p_scissor sc; int sc_set,rast_discard;
     p_bind_buf ubo[6][16],ssbo[6][16]; NVNbufferRange vbuf[16]; uint32_t vattr[16];
-    uint64_t tex[6][256],img[6][32];
+    uint64_t tex[6][256],samp[6][128],img[6][32];
+    uint32_t raw_tex[6][256],raw_samp[6][128],raw_img[6][32];
+    int pool_tex_base,pool_samp_base;
 } S;
+static int nvn_dpool_base(const void *p,int tex) {
+    (void)tex;
+    return (int)((const dpool_t *)p)->off;
+}
 typedef struct { const tex_t *target[NX_RS_SCOPE_OWNER_MAX]; uint64_t addr[NX_RS_SCOPE_OWNER_MAX]; unsigned mask; uint32_t w,h,pw,ph,ax,ay; } rs_scope_group;
 typedef struct {int depth,stencil,compressed,dec,is_int;} vkfmt_t;
 static const vkfmt_t *vk_fmt(int fmt) {static const vkfmt_t f={.depth=1,.stencil=1},color={0};return fmt==NVN_FORMAT_BGRA8?&color:&f;}
@@ -198,6 +206,10 @@ static int rs_scope_compute_proof(const rs_scope_group *g,const __typeof__(S) *s
         (!b->addr || rs_scope_raw(g,b->addr,b->size,0));
 }
 """
+        # Compile the actual production pool transition, rather than a
+        # second implementation that can drift from exec_ops().
+        begin=replay.index("static int pool_rebase_state(")
+        code+=replay[begin:replay.index("static p_tf_bind",begin)]
         code+=part("enum { RS_SCOPE_PROGRAM_MAX=", "typedef struct { const uint8_t *record;")
         code+=part("static uint64_t rs_scope_addr(","static int rs_scope_raw(")
         code+=part("static int rs_scope_full_scissor(","static void rs_scope_reject(")
@@ -238,6 +250,11 @@ static void mrt(unsigned first,unsigned n) {
 }
 static void draw(void) {p_draw d={.count=3,.instances=1};append(OP_DRAW,&d,sizeof d);}
 static void bind(unsigned id,int deferred) {p_bind_handles b={.stage=1,.first=0,.n=1,.defer=deferred,.h={id}};append(OP_BIND_TEX,&b,offsetof(p_bind_handles,h)+8);}
+static dpool_t descriptor_pool4={.off=4},descriptor_pool8={.off=8};
+static void select_pool(const dpool_t *p) {
+    p_set_pool r={.pool=p};
+    append(OP_SET_TEX_POOL,&r,sizeof r);
+}
 static void compute(int aliased,uint64_t indirect) {p_bind_handles b={.stage=5,.first=0,.n=1,.h={7}};append(OP_BIND_TEX,&b,offsetof(p_bind_handles,h)+8);b.h[0]=aliased?7:8;append(OP_BIND_IMG,&b,offsetof(p_bind_handles,h)+8);p_dispatch d={.x=8,.y=8,.z=1,.ind=indirect};append(OP_DISPATCH,&d,sizeof d);}
 static uint8_t *discard_slot(int slot) {p_rs_discard d={.index=slot};return append(OP_RS_DISCARD,&d,sizeof d);}
 static uint8_t *discard(void) {return discard_slot(0);}
@@ -261,6 +278,21 @@ static void consumer_two(void) {rt(&t[2]);bind(7,0);draw();}
 int main(void) {
     reset();clear(15);rt(&t[0]);draw();consumer();rt(&t[2]);draw();rt(&t[0]);uint8_t *end=discard();assert(scan()==end);
     reset();producer();consumer();rt(&t[0]);end=discard();assert(scan()==end);
+    // The proof must resolve local ID 3 against the executing pool, even
+    // when the pool changes after binding or in another immutable handle.
+    reset();producer();rt(&t[1]);select_pool(&descriptor_pool4);bind(3,0);draw();
+    rt(&t[0]);end=discard();assert(scan()==end);
+    assert(S.pool_tex_base==0 && S.raw_tex[1][0]==0 && S.tex[1][0]==0);
+    reset();producer();rt(&t[1]);select_pool(&descriptor_pool8);bind(3,0);
+    select_pool(&descriptor_pool4);draw();rt(&t[0]);end=discard();assert(scan()==end);
+    reset();producer();rt(&t[1]);select_pool(&descriptor_pool4);bind(3,0);
+    select_pool(&descriptor_pool8);draw();rt(&t[0]);discard();assert(!scan());
+    reset();producer();select_pool(&descriptor_pool4);append(OP_END,NULL,0);
+    uint64_t pool_rest[]={(uintptr_t)(commands+at)};
+    rt(&t[1]);bind(3,0);draw();rt(&t[0]);end=discard();append(OP_END,NULL,0);
+    g_rs_scope_rest=pool_rest;g_rs_scope_rest_n=1;
+    assert(scan()==end && g_rs_scope_crossed==1);
+    assert(S.pool_tex_base==0 && S.tex[1][0]==0);
     // Attribute state must follow immutable binds, not stale live state.
     reset();S.vbuf[0].address=(uintptr_t)storage;S.vbuf[1].address=(uintptr_t)storage+8192;
     va_st attr={.fmt=1,.stream=0};memcpy(S.vattr,&attr,4);
@@ -522,7 +554,7 @@ int main(void) {
             c=Path(d)/"scan.c";exe=Path(d)/"scan"
             c.write_text(code)
             inc=ROOT/"nxnative/dm/gfx/nvn"
-            subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-misleading-indentation","-I",str(inc),"-I",str(inc/"include"),"-I",str(ROOT/"nxnative/dm/gfx/tex"),str(c),"-o",str(exe)],check=True)
+            subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-misleading-indentation","-I",str(inc),"-I",str(inc/"include"),"-I",str(ROOT/"nxnative/dm/gfx/tex"),"-I",str(ROOT/"nxnative/dm/android"),str(c),"-o",str(exe)],check=True)
             subprocess.run([str(exe)],check=True)
 
     def test_scope_does_not_require_diagnostic_graph(self):
