@@ -11,6 +11,7 @@
 #include "../../host/hle.h"
 #include "nvn_protos.h"
 #include "nvn_count.h"
+#include "nvn_record_bounds.h"
 #include "nvn_tex.h"
 #include "nvn_mtl.h"
 #include "nvn_pace.h"
@@ -897,7 +898,7 @@ static void cmd_new_segment(cmd_t *o, uint8_t *mem, size_t n) {
 // Without either kind of guest storage the lifetime remains unknown; keep that conservative fallback rather than recycling cached handles by age. Its size follows the request, HOSTSEG_MIN up to HOSTSEG_SZ.
 #define HOSTSEG_SZ (256u << 10)
 #define HOSTSEG_MIN (4u << 10)
-#define HOSTSEG_CAP (1u << 30)
+#define HOSTSEG_CAP NVN_RECORD_CAP
 uint64_t dm_nvn_frame_count(void);
 typedef struct { uint8_t *mem; uint64_t frame; int busy; uintptr_t org_lo, org_hi; uint32_t sz; } hostseg_t;   // org: the guest range of the recording it hangs off (0 = unknown, never reclaimed)
 static hostseg_t *g_hostseg; static int g_nhostseg, g_caphostseg; static uint64_t g_hostseg_bytes;
@@ -914,9 +915,15 @@ static uint8_t *hostseg_take(const cmd_t *o, uint32_t sz) {
     for (int i = 0; i < g_nhostseg && !m; i++)
         if (!g_hostseg[i].busy && g_hostseg[i].sz == sz) { g_hostseg[i] = (hostseg_t){ g_hostseg[i].mem, f, 1, lo, hi, sz }; m = g_hostseg[i].mem; }
     if (!m && g_hostseg_bytes + sz <= HOSTSEG_CAP) {
-        if (g_nhostseg == g_caphostseg) { g_caphostseg = g_caphostseg ? g_caphostseg * 2 : 64; g_hostseg = realloc(g_hostseg, sizeof *g_hostseg * (size_t)g_caphostseg); }
-        m = malloc(sz); g_hostseg_bytes += sz;
-        g_hostseg[g_nhostseg++] = (hostseg_t){ m, f, 1, lo, hi, sz };
+        if (g_nhostseg == g_caphostseg) {
+            int capacity = g_caphostseg ? g_caphostseg * 2 : 64;
+            hostseg_t *next = realloc(g_hostseg, sizeof *g_hostseg * (size_t)capacity);
+            if (next) { g_hostseg = next; g_caphostseg = capacity; }
+        }
+        if (g_nhostseg < g_caphostseg && (m = malloc(sz))) {
+            g_hostseg_bytes += sz;
+            g_hostseg[g_nhostseg++] = (hostseg_t){ m, f, 1, lo, hi, sz };
+        }
     }
     unsigned t = ++total; int n = g_nhostseg; unsigned mb = (unsigned)(g_hostseg_bytes >> 20);
     pthread_mutex_unlock(&g_hostseg_mu);
@@ -969,16 +976,19 @@ static void cmd_host_anchor(cmd_t *o) {
 }
 // Get space for one record and keep `keep` bytes after it (OP_RESERVE, 0 for the END); if not enough, call back into the game per the NVN convention to add command memory
 static uint8_t *cmd_alloc_keep(cmd_t *o, uint32_t size, uint32_t keep) {
-    size = (size + 7) & ~7u;
+    uint32_t need;
+    if (!nvn_record_size(size, keep, &size, &need))
+        die("NVN command memory: record size or reserve exceeds host segment cap");
     if (o->host_control && o->recording == 2 && !o->cur) {
-        cmd_host_anchor(o); uint32_t sz = o->host_sz ? o->host_sz : HOSTSEG_MIN; while (sz < size + keep && sz < HOSTSEG_SZ) sz <<= 1;
+        cmd_host_anchor(o);
+        uint32_t sz = nvn_record_segment(o->host_sz ? o->host_sz : HOSTSEG_MIN, need);
         cmd_new_segment(o, hostseg_take(o, sz), sz);
     }
-    for (int tries = 0; !o->cur || o->cur + size + keep > o->end; tries++) {
+    for (int tries = 0; !nvn_record_fits(o->cur, o->end, need); tries++) {
         // The game's callback cannot supply enough (newer-SDK games hand out small chunks sized for real-device commands, or disable the callback and manage memory themselves): continue recording in a host segment instead of aborting
         if (!o->cb || tries == 2) {
             static int once; if (!once++) LOG("[nvn] command memory: the game's callback did not add enough (cb=%p, need %u bytes), using a host-lent segment", (void *)o->cb, size + keep);
-            uint32_t sz = o->host_control ? HOSTSEG_MIN : HOSTSEG_SZ; while (sz < size + keep && sz < HOSTSEG_SZ) sz <<= 1;
+            uint32_t sz = nvn_record_segment(o->host_control ? HOSTSEG_MIN : HOSTSEG_SZ, need);
             cmd_new_segment(o, hostseg_take(o, sz), sz); break;
         }
         if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.cbs++; pthread_mutex_unlock(&g_cs_mu); }
@@ -986,6 +996,8 @@ static uint8_t *cmd_alloc_keep(cmd_t *o, uint32_t size, uint32_t keep) {
           if (cblog && (++ncb <= 40 || ncb % 1000 == 0)) LOG("[nvn] command memory callback #%llu cmd=%p need %u (used in this segment %ld)", (unsigned long long)ncb, (void *)o, size + keep, o->cur && o->end ? (long)(o->cur - (o->end - 1)) : -1L); }
         o->cb((NVNcommandBuffer *)o, NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_COMMAND_MEMORY, size + keep, o->cb_data);
     }
+    if (!nvn_record_fits(o->cur, o->end, need))
+        die("NVN command memory: host segment cannot hold record and reserve");
     if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.bytes += size; g_cs.recs++; pthread_mutex_unlock(&g_cs_mu); }
     uint8_t *p = o->cur; o->cur += size; o->used += size; put_hdr(p, 0, size);
     if (o->recording == 2) { o->begin = p; o->recording = 1; }   // The recording's first record is its handle

@@ -50,6 +50,7 @@ def harness():
 #include <stdarg.h>
 #include <pthread.h>
 #include "nvn_obj.h"
+#include "nvn_record_bounds.h"
 #define NVN(name, ret, ...) ret h_##name(__VA_ARGS__)
 #define CB(c) ((cmd_t *)(c))
 #define LOG(...) ((void)0)
@@ -253,6 +254,21 @@ int main(int argc,char **argv) {
     assert(argc==4); size_t grant=(size_t)strtoul(argv[2],NULL,10); int n=atoi(argv[3]);
     NVNcommandBuffer cb={0}; uint8_t *control=calloc((size_t)n,16), *unrelated=calloc(1,32);
     NVNcommandHandle *handles=calloc((size_t)n,sizeof *handles); assert(control&&unrelated&&handles);
+    if(!strcmp(argv[1],"oversize")) {
+        h_nvnCommandBufferInitialize(&cb,NULL);
+        h_nvnCommandBufferAddControlMemory(&cb,control,16);
+        h_nvnCommandBufferAddCommandMemory(&cb,NULL,0,0);
+        h_nvnCommandBufferBeginRecording(&cb);
+        uint8_t *p=cmd_alloc(CB(&cb),HOSTSEG_SZ+64);
+        memset(p+8,0x51,HOSTSEG_SZ+56);
+        assert(h_nvnCommandBufferEndRecording(&cb)==(uintptr_t)p);
+        assert(g_nhostseg==1 && g_hostseg_bytes==HOSTSEG_SZ+4096);
+        assert(p[HOSTSEG_SZ+63]==0x51);
+        assert(((op_hdr *)(p+HOSTSEG_SZ+64))->op==OP_END);
+        assert(h_nvnCommandBufferGetControlMemoryUsed(&cb)==16);
+        puts("oversized record and END fit retained control-backed segment: PASS");
+        return 0;
+    }
     if(!strcmp(argv[1],"grow")) {
         h_nvnCommandBufferInitialize(&cb,NULL); h_nvnCommandBufferAddControlMemory(&cb,control,16);
         h_nvnCommandBufferAddCommandMemory(&cb,NULL,0,0); h_nvnCommandBufferBeginRecording(&cb);
@@ -319,6 +335,9 @@ class ControlMemoryCapacity(unittest.TestCase):
 
     def test_large_first_record_grows_as_needed(self):
         self.run_capacity('grow',0,1)
+
+    def test_record_larger_than_default_segment(self):
+        self.run_capacity('oversize',0,1)
 
     def test_mainline_size_queries_with_control_owned_recordings(self):
         result = subprocess.run([str(self.accounting)],capture_output=True,text=True)
