@@ -35,6 +35,15 @@ class ZeldaTargetedSplit(unittest.TestCase):
         self.main.write_bytes(b'NSO0' + bytes(76))
         self.assertIsNone(self.select())
 
+    def test_botw_190_uses_inventory_but_160_is_not_registered(self):
+        self.main.write_bytes(b'NSO0' + bytes(60) + bytes.fromhex('cd57b23fa4bbad65803d9788c01821ee'))
+        self.assertEqual(self.select('01007EF00011E000'),
+                         [(str(self.rom / 'Shader/A.zs'), 'Shader/A.zs'),
+                          (str(self.rom / 'Shader/b.zs'), 'Shader/b.zs')])
+        self.assertIsNone(self.select())
+        self.main.write_bytes(b'NSO0' + bytes(60) + bytes.fromhex('8e9978d50bdd20b4c8395a106c27ffde'))
+        self.assertIsNone(self.select('01007EF00011E000'))
+
     def test_missing_file_falls_back(self):
         (self.rom / 'Shader/b.zs').unlink()
         self.assertIsNone(self.select())

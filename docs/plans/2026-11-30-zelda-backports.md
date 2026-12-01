@@ -39,3 +39,7 @@ Reuse the existing elapsed clock, rather than importing a second FPS system or c
 Test: local isolated python3 -m unittest discover -s tests -p test_zelda_elapsed.py -v, RED missing header, GREEN 1 test OK (0.144 s). Local fixture reproduces the fetched profile's timing instruction emission, not a full checkout or actual game image; CI test imports the real repository profile/assembler and mutates 55 clock words and all ten original sites. Strict C11 compile and exact tested header/test hashes 19dc1996df488b463e4aa3b4656dbb12fa055545 / 4ba3b785bac5de5f644bd53b5410828751096485. Full Android integration and physical source/clock/movie/LSFG acceptance still open; BOTW FPSLocker plan remains a separate task.
 
 CI #708 (46560550185) and #709 (46560815518) SUCCESS. #710 (46562113580) was still running at last check. 
+
+## Z6b — BOTW 1.9.0 targeted split
+
+Extend the existing Android-only exact-build shader scan hint to BOTW 1.9.0. Byte-identical donor inventory (17980c405b29269ffcf657b905d6131da226b4a2), 978 unique paths, donor reports exact archived tables for 1.9.0 and 1.6.0. Only 1.9.0 is currently registered locally; 1.6.0 is explicitly rejected by the hint until full shader/version compatibility is established. Existing full-scan fallback and all three exact-table checks remain unchanged. Local RED: one new BOTW test failed against the old selector; GREEN: all 6 tests passed in 0.009s. Tested helper/test hashes 23ac31a507a58a82a86267f42ea5ae1983358d9b / 7dd8e3f0a0e5570b4fd5747741cd6b3810ec0036. CI/device real game extraction pending.

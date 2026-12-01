@@ -1574,14 +1574,17 @@ def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, o
         PROG.set(step="setting up the game's Oodle decoder"); env = dict(env, **oodle())
     if aoc: env = dict(env, DM_SPLIT_AOC=str(aoc))
     # The Android porter may request a scan hint. Only registered, complete
-    # single-version TotK 1.4.3 inputs can use it; provisional/extension/DLC
+    # single-version Zelda inputs with verified source inventories can use it; provisional/extension/DLC
     # paths always scan everything. Acceptance still uses all three tables.
     env = dict(env)
     targeted = (env.pop('DM_SPLIT_TARGETED', None) == '1' and
                 not provisional and not ALLOW_DAMAGED and reference is None and
                 not allow_additions and not env.get('DM_SPLIT_AOC') and
-                g.id == '0100F2C0115B6000' and len(roms) == len(mains) == 1 and
-                build_id(mains[0]) == '277178b7dba1b6d4949a84778d4abc58' and
+                len(roms) == len(mains) == 1 and
+                (g.id, build_id(mains[0])) in {
+                    ('0100F2C0115B6000', '277178b7dba1b6d4949a84778d4abc58'),
+                    ('01007EF00011E000', 'cd57b23fa4bbad65803d9788c01821ee'),
+                } and
                 g.table('shader_files.tsv').is_file())
     if targeted: env['DM_SPLIT_TARGETED'] = '1'
     PROG.set(step='splitting')

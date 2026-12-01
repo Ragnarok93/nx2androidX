@@ -1,18 +1,21 @@
 """Version-scoped RomFS scan hints, never a substitute for shader-table validation."""
 from pathlib import Path
 
-TOTK_TITLE = '0100F2C0115B6000'
-TOTK_BUILD = bytes.fromhex('277178b7dba1b6d4949a84778d4abc58')
+SUPPORTED_BUILDS = {
+    '0100F2C0115B6000': bytes.fromhex('277178b7dba1b6d4949a84778d4abc58'),
+    '01007EF00011E000': bytes.fromhex('cd57b23fa4bbad65803d9788c01821ee'),
+}
 
 
 def targeted_sources(root, main, evidence, title):
     """Return canonical ordered (path, label) pairs or None for a full scan."""
-    if title != TOTK_TITLE:
+    build = SUPPORTED_BUILDS.get(title)
+    if build is None:
         return None
     try:
         with open(main, 'rb') as f:
             head = f.read(0x50)
-        if head[:4] != b'NSO0' or head[0x40:0x50] != TOTK_BUILD:
+        if head[:4] != b'NSO0' or head[0x40:0x50] != build:
             return None
         root = Path(root)
         base = root.resolve(strict=True)
