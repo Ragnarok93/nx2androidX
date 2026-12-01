@@ -1688,6 +1688,7 @@ enum { PKG_IDLE = 1800, PKG_KEEP = 60, PKG_RUNS = 8000 };   // about 60 s and 2 
 uint64_t g_tex_frame;
 typedef struct { uint64_t used; vkimg_t *im; } pkg_age;
 static int pkg_age_cmp(const void *a, const void *b) { uint64_t x = ((const pkg_age *)a)->used, y = ((const pkg_age *)b)->used; return x < y ? -1 : x > y; }
+static void registry_report(void);
 void vk_tex_sweep(void) {
     if (++g_tex_frame % 300) return;
     if (vk_rs_tracking()) ro_report();
@@ -1718,7 +1719,10 @@ void vk_tex_sweep(void) {
     pthread_mutex_unlock(&g_img_mu);
     free(v);
     static uint64_t total; total += idle + lru;
-    if (g_tex_frame % 3000 == 0) VKLOG("images: %llu live, %.0f MB of textures, %llu evicted so far (a newer texture over their memory)", (unsigned long long)g_img_n, g_img_bytes / 1048576.0, (unsigned long long)g_img_evicted);
+    if (g_tex_frame % 3000 == 0) {
+        VKLOG("images: %llu live, %.0f MB of textures, %llu evicted so far (a newer texture over their memory)", (unsigned long long)g_img_n, g_img_bytes / 1048576.0, (unsigned long long)g_img_evicted);
+        registry_report();
+    }
     if ((idle || lru) && (g_tex_frame % 3000 == 0 || lru)) VKLOG("packaged textures: %llu not drawn for %d presents and %llu least recently drawn released their write protection (%llu pages; %llu so far); %d protected runs",
                     (unsigned long long)idle, PKG_IDLE, (unsigned long long)lru, (unsigned long long)(nvn_dirty_released() - before), (unsigned long long)total, runs);
 }
@@ -2017,6 +2021,7 @@ enum { TREG_OLD = 3 };
 typedef struct { tex_t t; view_t v; uint8_t ok, has_v; uint64_t seq; } treg_ver;
 typedef struct { treg_ver cur; treg_ver *old; } treg_t;   // old: TREG_OLD earlier versions, newest first (allocated at the first rewrite)
 static vk_sparse_registry g_treg = {.stride=sizeof(treg_t)};
+static uint64_t g_treg_history_bytes; // separately allocated older versions, under g_rmu
 uint64_t g_tex_gen = 1;   // changes whenever a texture ID is registered again or views go (gfx_vk_exec.c's per-submission view cache)
 uint64_t g_samp_gen = 1;  // changes whenever a sampler ID is registered with other parameters (gfx_vk_exec.c samp_cached and the descriptor set memo)
 
@@ -2049,7 +2054,10 @@ void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     }
     g_tex_gen++;
     if (r->cur.ok && seq) {   // keep the one replaced for the jobs queued before this registration
-        if (!r->old) r->old = calloc(TREG_OLD, sizeof *r->old);
+        if (!r->old) {
+            r->old = calloc(TREG_OLD, sizeof *r->old);
+            if (r->old) g_treg_history_bytes += TREG_OLD * sizeof *r->old;
+        }
         if (r->old) { memmove(r->old + 1, r->old, sizeof *r->old * (TREG_OLD - 1)); r->old[0] = r->cur; }
     }
     r->cur.ok = t != NULL; if (t) r->cur.t = *t; r->cur.has_v = v != NULL; if (v) r->cur.v = *v; r->cur.seq = seq;
@@ -2184,6 +2192,18 @@ void mtl_reg_samp(int sid, const samp_par *sp) {
     pthread_mutex_unlock(&g_rmu);
 }
 static nvn_hmap g_samp_cache = {.klen = sizeof(samp_par)};   // samp_par → VkSampler (VkSamplers are never destroyed: few distinct parameter sets)
+// Report alongside the existing image sweep, after its image mutex is
+// released. Copy under the registry lock; never log while holding it.
+static void registry_report(void) {
+    pthread_mutex_lock(&g_rmu);
+    unsigned tp=g_treg.pages.n, sp=g_sreg.pages.n, samplers=g_samp_cache.n;
+    uint64_t tb=vk_sparse_registry_bytes(&g_treg), sb=vk_sparse_registry_bytes(&g_sreg);
+    uint64_t history=g_treg_history_bytes, cache=vk_sparse_hash_bytes(&g_samp_cache);
+    pthread_mutex_unlock(&g_rmu);
+    VKLOG("[descriptor-registry] present=%llu texture_pages=%u texture_bytes=%llu texture_history_bytes=%llu sampler_pages=%u sampler_bytes=%llu sampler_cache_entries=%u sampler_cache_host_bytes=%llu",
+        (unsigned long long)g_tex_frame,tp,(unsigned long long)tb,(unsigned long long)history,
+        sp,(unsigned long long)sb,samplers,(unsigned long long)cache);
+}
 static const samp_par *samp_at(int sid, uint64_t seq);
 void vk_samp_describe_at(int sid, uint64_t seq, char *out, size_t n) {   // the registered parameters a bind made after seq registrations sees (traces; 0: the newest)
     pthread_mutex_lock(&g_rmu);
