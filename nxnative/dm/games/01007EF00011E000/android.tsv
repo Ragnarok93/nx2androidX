@@ -63,7 +63,9 @@ env	DM_VK_FDZ=0
 env	DM_NVN_ASYNC=1
 env	DM_PIN_REPLAY=prime
 env	DM_VK_X_CUTANY=1
-env	DM_VK_CB_DRAWS=32
+# Upstream e05da34 (#515): 128 draws reduced GPU frame time on S25 Ultra/Turnip 26.2.3.
+# Local Xclipse 940 and Adreno 650 acceptance remains open; retain the existing cut policy.
+env	DM_VK_CB_DRAWS=128
 env	DM_VK_WINDOW_GAME_RATE=1
 env	DM_VK_BC_DRAW=1
 env	DM_GPU_TURBO=1
