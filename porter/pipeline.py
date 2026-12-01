@@ -848,7 +848,7 @@ class Port:
             if application != title or int(patch_title, 16) != (int(title, 16) | 0x800):
                 raise BuildError(f'This game update belongs to title {application}. The selected port is {title}.')
             version = f'v{number}'
-            if nsp.vnum(version) <= nsp.vnum(request.old_version):
+            if nsp.vnum(version) < nsp.vnum(request.old_version) or (version == request.old_version and not request.dlc):
                 raise BuildError(f'Game update {version} must be newer than the selected port ({request.old_version}).')
         else:
             if not request.dlc:
@@ -1637,7 +1637,8 @@ class Port:
             row and row[0] == self.pkg_ver for row in self.g.values('version_shaders'))
         reconcile = not self.derived and not self.provisional and any(
             row == [self.pkg_ver] for row in self.g.values('shader_map_reconcile'))
-        if not registered_variant and not reconcile:
+        extension = bool(self.o.game_update and self.o.game_update.dlc)
+        if not registered_variant and not reconcile and not extension:
             return self.build_shaders()
         original, original_env = self.g, self.env
         parent = self.work / 'shader-profiles' / self.pkg_ver
@@ -1650,13 +1651,13 @@ class Port:
         try:
             self.g = game.Game(folder)
             self.env = dict(original_env, DM_GAMES_DIR=str(parent), DM_GAMES_FIRST='1')
-            if reconcile:
-                return self.build_shaders(local_tables=True, reference=original)
+            if reconcile or (extension and not registered_variant):
+                return self.build_shaders(local_tables=True, reference=original, allow_additions=extension)
             return self.build_shaders(local_tables=True)
         finally:
             self.g, self.env = original, original_env
 
-    def build_shaders(self, local_tables=False, reference=None):
+    def build_shaders(self, local_tables=False, reference=None, allow_additions=False):
         self.temporal_shaders = None
         if getattr(self, 'gl', False):   # an OpenGL ES game: the driver compiles its shaders on the device
             self.dmsv = None
@@ -1676,7 +1677,7 @@ class Port:
             split_env.pop('DM_GLSLC_CAPTURE', None)
             nsp.split_shaders(PY, NXNATIVE, [self.dirs[v] / 'RomFS' for v in sv], [self.dirs[v] / 'ExeFS/main' for v in sv], pkg, split_env, self.logs, self.g, bool(self.derived or self.provisional or local_tables),
                                oodle=self.device_ue_inline if getattr(self, 'ue_inline_why', '') else getattr(self, 'oodle_run', None),   # inline UE uses one local streaming decoder
-                               aoc=self.aoc, reference=reference)   # DLC with shaders of its own (Xenoblade Chronicles 3's archives)
+                               aoc=self.aoc, reference=reference, **({'allow_additions': True} if allow_additions else {}))   # DLC with shaders of its own (Xenoblade Chronicles 3's archives)
         finally: self.device_oodle_end()
         receipt = getattr(self, 'glsl_capture_receipt', None)
         if receipt is not None:

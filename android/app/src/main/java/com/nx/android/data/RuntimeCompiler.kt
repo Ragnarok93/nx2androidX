@@ -95,7 +95,7 @@ class RuntimeCompiler @Inject constructor(private val guestLauncher: GuestProces
                 if (config.aliasHeadroom >= 0) args += listOf("--alias-headroom", config.aliasHeadroom.toString())
                 if (File(config.sharedFont).isFile) args += listOf("--shared-font", config.sharedFont)
             }
-            val contentKey = listOfNotNull(it.patch?.canonicalPath) + it.dlc.map(File::getCanonicalPath).sorted()
+            val contentKey = listOfNotNull(it.patch?.canonicalPath) + it.dlc.map { file -> file.canonicalPath }.sorted()
             workspaces.prepare(it.base.absolutePath, "game-update:${contentKey.joinToString("|")}")
         }
         var code: Int? = null

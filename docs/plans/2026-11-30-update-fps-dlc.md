@@ -13,3 +13,8 @@ Starting checkpoint: 9d8963f011971c15bf54976acb448349850ab8fe, existing rollback
 - The normal shader/rewrite pipeline handles shader-bearing DLC. Source dumps for the installed version are still required, and shader/guest cache reuse is conditional. An asset-only no-recompile DLC path and missing-shader-only translation are not claimed.
 - Existing add-on IDs cannot be replaced via Add DLC; this prevents an unverified downgrade. Retain the old companion folder if required.
 - No device verification or full CI result yet.
+
+## Retention hardening
+- Staged add-on trees use hard links or physical copies, never relative symlinks across directory moves.
+- Preserve empty DLC directories in exported packs and ZIPs. Permit explicitly selecting the current update version when adding DLC.
+- Allow additional shader keys/facts/pairs in a private build profile while requiring existing reference entries to remain intact. Strict normal shader reconciliation remains unchanged.

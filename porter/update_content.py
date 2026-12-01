@@ -1,5 +1,6 @@
 """Verified add-on inventory and previous content retention for standalone updates."""
 import contextlib
+import os
 import re
 import shutil
 import tempfile
@@ -33,6 +34,25 @@ def parse_aoc_metadata(log, application, version):
     return records
 
 
+def stage_tree(source, destination):
+    """Stable across a directory rename: never use relative symlinks in staging."""
+    source, destination = Path(source), Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    for path in source.iterdir():
+        target = destination / path.name
+        if path.is_symlink():
+            raise BuildError('Unexpected symbolic link in DLC tree.')
+        if path.is_dir():
+            stage_tree(path, target)
+        elif path.is_file():
+            try:
+                os.link(path, target)
+            except OSError:
+                shutil.copyfile(path, target)
+        else:
+            raise BuildError('Unexpected file type in DLC tree.')
+
+
 def merge_previous_aoc(request, new, destination):
     """Copy only retained add-ons from the original signed APK/verified companion.
 
@@ -40,7 +60,6 @@ def merge_previous_aoc(request, new, destination):
     separate, so its key still describes only the newly selected source dumps.
     """
     from porter.upgrade_apk import StoredAsset
-    from porter.datapack import link_tree
     from porter.upstream import nsp
 
     destination = Path(destination)
@@ -53,7 +72,7 @@ def merge_previous_aoc(request, new, destination):
             for path in Path(new).iterdir():
                 if not path.is_dir() or not path.name.isdecimal() or path.name in wanted:
                     raise BuildError('New DLC conflicts with installed content.')
-            link_tree(Path(new), stage, require_links=True)
+            stage_tree(new, stage)
         with contextlib.ExitStack() as stack:
             archive = stack.enter_context(zipfile.ZipFile(request.old_apk))
             if 'assets/nx2a-data.zip' in archive.namelist():
@@ -70,7 +89,7 @@ def merge_previous_aoc(request, new, destination):
                         continue
                     if parts[1] not in wanted:
                         continue
-                    if (any(x in ('.', '..') for x in parts) or '\\' in info.filename or
+                    if (any(x in ('.', '..', '') for x in info.filename.rstrip('/').split('/')) or '\\' in info.filename or
                             info.filename.startswith('/') or info.filename in seen or
                             (info.external_attr >> 16) & 0o170000 == 0o120000):
                         raise BuildError('Unsafe or duplicate path in original DLC archive.')
@@ -94,7 +113,7 @@ def merge_previous_aoc(request, new, destination):
                     old = Path(request.old_data) / 'aoc' / index
                     if not old.is_dir() or old.is_symlink() or any(x.is_symlink() for x in old.rglob('*')):
                         raise BuildError(f'Original companion DLC {index} is missing or unsafe.')
-                    link_tree(old, stage / index, require_links=True)
+                    stage_tree(old, stage / index)
         # Empty entitlement-only directories are represented in the old manifest.
         for index in wanted:
             (stage / index).mkdir(exist_ok=True)

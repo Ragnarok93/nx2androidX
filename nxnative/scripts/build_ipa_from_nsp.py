@@ -1547,16 +1547,16 @@ def shader_map_identity(data):
     return keys
 
 
-def verify_shader_map_identity(expected, actual):
+def verify_shader_map_identity(expected, actual, allow_additions=False):
     old, new = shader_map_identity(expected), shader_map_identity(actual)
     missing, extra = old.keys() - new.keys(), new.keys() - old.keys()
     changed = {k for k in old.keys() & new.keys() if old[k] != new[k]}
-    if missing or extra or changed:
+    if missing or (extra and not allow_additions) or changed:
         raise BuildError(f'shader map identity mismatch: {len(missing)} missing, {len(extra)} extra, {len(changed)} changed stages')
     return len(old)
 
 
-def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, oodle=None, aoc=None, reference=None):
+def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, oodle=None, aoc=None, reference=None, allow_additions=False):
     """The shader split into pkg, checked against the profile's tables. The package is reused when the tools, the profile and each version's main, RomFS (paths and sizes) and run-time capture
     are as at the last successful split. Returns the package's content key, the iOS shaders' input (None for a provisional profile or damaged files, which never reuse them): a split that runs
     again because a reader of another engine changed writes the same package, and the iOS shaders stay reused.
@@ -1585,8 +1585,13 @@ def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, o
         if not provisional or g.dir.resolve() == reference.dir.resolve():
             raise BuildError('shader reconciliation requires a private build profile')
         count = verify_shader_map_identity(reference.table(names[0]).read_bytes(),
-                                           (tmp / 'tables' / names[0]).read_bytes())
-        diff = [n for n in names[1:] if data_rows((tmp / 'tables' / n).read_bytes()) != data_rows(reference.table(n).read_bytes())]
+                                           (tmp / 'tables' / names[0]).read_bytes(), allow_additions=allow_additions)
+        if allow_additions:
+            # Existing keys, stages, compute facts and pairs must survive.
+            # Additional DLC shaders live only in the private build profile.
+            diff = [n for n in names[1:] if not set(data_rows(reference.table(n).read_bytes())) <= set(data_rows((tmp / 'tables' / n).read_bytes()))]
+        else:
+            diff = [n for n in names[1:] if data_rows((tmp / 'tables' / n).read_bytes()) != data_rows(reference.table(n).read_bytes())]
         if diff:
             raise BuildError(f'shader reconciliation differs in {", ".join(diff)}')
         say(f'shader reconciliation: {count:,} matching shader keys/stages, facts and pairs; using generated package layout')
