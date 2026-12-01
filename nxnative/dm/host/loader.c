@@ -10,6 +10,7 @@
 #include <mach-o/ldsyms.h>
 #include "hle.h"
 #include "zelda_elapsed_policy.h"
+#include "botw_fractional_clock.h"
 
 module_t g_mod[MAX_MOD];
 int g_nmod;
@@ -279,16 +280,41 @@ static void read_layout(module_t *m, const char *dir) {
 // (hle_nvn.c fstep_tick)
 uint8_t *dm_fps_state;
 static int g_zelda_elapsed, g_zelda_initial;
+static int g_botw_mode;
+static uint8_t *g_botw_base;
+static dm_botw_clock g_botw_clock;
+static int botw_movie(void) {
+    return !__atomic_load_n(dm_fps_state+DM_BOTW_AUX+0x10, __ATOMIC_RELAXED);
+}
+static void botw_store_float(uint8_t *addr, float value) {
+    uint32_t bits; memcpy(&bits, &value, sizeof bits);
+    if (__atomic_load_n((uint32_t *)addr, __ATOMIC_RELAXED)==bits) return;
+    dm_guest_write_prepare(addr, sizeof bits);
+    __atomic_store_n((uint32_t *)addr, bits, __ATOMIC_RELAXED);
+}
 int dm_zelda_elapsed_supported(void) { return g_zelda_elapsed; }
 int dm_zelda_elapsed_rate(int requested) {
     if (!g_zelda_elapsed) return requested;
     if (!requested) requested = g_zelda_initial;
+    if (g_botw_mode) return dm_botw_effective_rate(requested, botw_movie());
     return dm_zelda_elapsed_effective(requested,
         __atomic_load_n((uint32_t *)(dm_fps_state + 4), __ATOMIC_RELAXED) != 0);
 }
 void dm_zelda_elapsed_sync(int requested) {
     if (!g_zelda_elapsed) return;
     if (!requested) requested = g_zelda_initial;
+    if (g_botw_mode) {
+        // Only source presents call sync. Keep the legacy setter disabled;
+        // VFR and DRS read the separate fractional state, not render scale.
+        dm_botw_sample sample = dm_botw_clock_step(&g_botw_clock, now_ns(),
+                                                    requested, botw_movie(), g_botw_mode);
+        __atomic_store_n((uint32_t *)dm_fps_state, 0, __ATOMIC_RELAXED);
+        __atomic_store_n((uint32_t *)(dm_fps_state+0x20), 0, __ATOMIC_RELAXED);
+        botw_store_float(dm_fps_state+DM_BOTW_AUX, sample.ratio);
+        botw_store_float(dm_fps_state+DM_BOTW_AUX+8, sample.budget);
+        if (g_botw_mode==190) botw_store_float(g_botw_base+DM_BOTW_INVERSE, sample.inverse);
+        return;
+    }
     float cap = dm_zelda_elapsed_cap(requested);
     uint32_t bits; memcpy(&bits, &cap, sizeof bits);
     // State+4 belongs to the guest movie hooks; +8 to its elapsed-time
@@ -306,7 +332,16 @@ static void install_fps_state(module_t *m) {
         (!elapsed || strcmp(elapsed, "0")) &&
         dm_zelda_elapsed_verify(m->build_id, m->base, m->size, m->text_end,
                                 m->patch_off, m->fps_state_off);
-    if (g_zelda_elapsed)
+    if (!strcmp(m->name, "main")) {
+        g_botw_mode = dm_botw_verify(m->build_id, m->base, m->size, m->text_end,
+                                     m->patch_off, m->fps_state_off);
+        if (g_botw_mode) {
+            g_botw_base = m->base;
+            g_zelda_elapsed = 1;
+            LOG("[fps] BOTW %s: complete fractional instruction plan verified", g_botw_mode==190 ? "1.9.0" : "1.6.0");
+        }
+    }
+    if (g_zelda_elapsed && !g_botw_mode)
         LOG("[fps] TOTK 1.4.3: executable elapsed clock, float readers and movie hooks verified; live source FPS available");
 #endif
 }
@@ -317,6 +352,13 @@ void dm_fps_state_apply(void) {
     const char *e = getenv("DM_FPS_TARGET"); int t = e ? atoi(e) : DM_GAME_FPS_TARGET;
     if (t != 0 && t != 30 && t != 60 && !(g_zelda_elapsed && (t == 40 || t == -1))) {
         LOG("[RED] DM_FPS_TARGET=%s: invalid for this executable; using the game's own frame step", e); t = 0;
+    }
+    if (g_botw_mode) {
+        // The fractional executable has no game-owned clock toggle; the
+        // original rate is the safe default when a user requested zero.
+        if (!t) t = 30;
+        g_botw_clock = (dm_botw_clock){0};
+        __atomic_store_n(dm_fps_state+DM_BOTW_AUX+0x10, 1, __ATOMIC_RELAXED);
     }
     g_zelda_initial = t;
     if (g_zelda_elapsed) dm_zelda_elapsed_sync(t);
