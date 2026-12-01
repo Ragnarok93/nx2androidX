@@ -932,6 +932,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
     int linear = (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) != 0;
     unsigned bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1, bpb = f->bpb;
     if (!bpb) { free(copy); VKRED_ONCE(12, "packaged texture format %#x has no block size", t->d.format); return; }
+    int recorded_upload = 0;
     for (unsigned lv = 0; lv < im->levels; lv++) {
         uint32_t w = im->w >> lv ? im->w >> lv : 1, h = im->h >> lv ? im->h >> lv : 1, z = im->d >> lv ? im->d >> lv : 1;
         uint32_t bx = (w + bw - 1) / bw, by = (h + bh - 1) / bh; size_t pitch = (size_t)bx * bpb, slab = pitch * by * z;
@@ -954,6 +955,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
                 vkCmdCopyBufferToImage(cb, stencil_buffer, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &sr);
             }
             vkCmdCopyBufferToImage(cb, sb, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+            if (!recorded_upload) { vk_tex_note_content_write(im, VK_CONTENT_CPU); recorded_upload = 1; }
         }
     }
     free(copy);
@@ -1030,10 +1032,19 @@ static void vk_tex_view_drop_all(vkimg_t *im);
 // Images over the same memory with different descriptions (the storage key differs) are separate Vulkan images: on the Switch a texture sees what another
 // one over its memory rendered, here it does not. They are linked both ways at creation (up to 8 each), and a sampled image older than an overlapping
 // image's last rendering is logged ([alias] stale read), to find what a game reinterprets
-static uint64_t g_wseq;
-void vk_tex_mark_written(vkimg_t *im) {
+static uint64_t g_wseq, g_content_seq;
+void vk_tex_note_content_write(vkimg_t *im, unsigned kind) {
+    if (!im) return;
+    im->content_seq = ++g_content_seq;
+    im->content_kind = kind;
+}
+static void vk_tex_mark_bound(vkimg_t *im) {
     im->gpu_w = 1;
     im->wseq = ++g_wseq;
+}
+void vk_tex_mark_written(vkimg_t *im) {
+    vk_tex_mark_bound(im);
+    vk_tex_note_content_write(im, VK_CONTENT_GPU);
 }
 static void alias_link(vkimg_t *im) {
     for (uint32_t i = 0; i < g_by_key.cap; i++) {
@@ -1093,6 +1104,7 @@ static void bc_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst)
     vkCmdCopyImage(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, src->levels, reg);
     vk_img_barrier_all(cb);
     dst->gpu_w = 1; dst->wseq = src->wseq; dst->guest_clear_write = 0;
+    dst->content_seq = src->content_seq; dst->content_kind = src->content_kind;
     uint64_t fence = mtl_last_fence() + 1;
     if (src->last_use < fence) src->last_use = fence;
     if (dst->last_use < fence) dst->last_use = fence;
@@ -1158,11 +1170,12 @@ int vk_tex_trace_alias(vkimg_t *im, uint64_t shader, unsigned stage, unsigned bi
             if (producer) *producer = *writer;
             discovered = 1;
             seen[n++] = (typeof(seen[0])){im->pool, shader, im->off, stage, binding};
-            VKLOG("[alias-consumer] submission %llu pass %d shader %016llx stage %u binding %u pool %#llx: sampled fmt %#x +%lld size %lld uploads %d, overlaps GPU writer fmt %#x +%lld size %lld sequence %llu",
+            VKLOG("[alias-consumer] submission %llu pass %d shader %016llx stage %u binding %u pool %#llx: sampled fmt %#x +%lld size %lld uploads %d, overlaps GPU writer fmt %#x +%lld size %lld sequence %llu, recorded generations %llu/%llu kind %u/%u",
                   (unsigned long long)submission, pass, (unsigned long long)shader, stage, binding,
                   (unsigned long long)im->pool, im->nvn_format, (long long)im->off, (long long)im->size,
                   im->packaged, writer->nvn_format, (long long)writer->off, (long long)writer->size,
-                  (unsigned long long)writer->wseq);
+                  (unsigned long long)writer->wseq, (unsigned long long)im->content_seq,
+                  (unsigned long long)writer->content_seq, im->content_kind, writer->content_kind);
         }
     }
     pthread_mutex_unlock(&g_img_mu);
@@ -1775,6 +1788,7 @@ static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {   // 1 = th
     if (im->layout != VK_IMAGE_LAYOUT_GENERAL) vk_tex_prepare(cb, im);
     VkBufferImageCopy r = {o, (uint32_t)(stride / f->bpb), 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {im->w, im->h, 1}};
     vkCmdCopyBufferToImage(cb, b, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+    vk_tex_note_content_write(im, VK_CONTENT_CPU);
     return 1;
 }
 // A texture the CPU filled before its first use, as nxnative's tex_cpu_content (nvn_mtl.m) takes it: a sampled block-compressed texture (BC and ASTC are not colour-renderable, so
@@ -1919,7 +1933,7 @@ static int bc_standin_ok(const vkimg_t *im, const vkfmt_t *cf, const vkfmt_t *vf
 VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arrayed, int as_attachment, vkimg_t **img_out, VkFormat vfmt) {
     vkimg_t *im = vk_tex_get(t, !as_attachment && !vfmt); if (img_out) *img_out = im;
     if (!im) return VK_NULL_HANDLE;
-    if (as_attachment) vk_tex_mark_written(im); else if (im->novl) alias_check(im);
+    if (as_attachment) vk_tex_mark_bound(im); else if (im->novl) alias_check(im);
     vk_watch(im, as_attachment ? "attachment" : "sampled or image");
     if (!as_attachment) { void vk_texdump_note(vkimg_t *im); vk_texdump_note(im); }
     const vkfmt_t *f = vk_fmt(vw && vw->set_format ? vw->format : t->d.format); if (!f) f = vk_fmt(t->d.format);

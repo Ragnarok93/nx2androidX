@@ -14,7 +14,7 @@ class ColorWriterMask(unittest.TestCase):
         end = src.index('\n', src.index('vk_tex_bc_alias_publish(vk_cmd(), P_att[a].im);', start))
         fixture = r'''#include <stdint.h>
 #include <assert.h>
-static unsigned written,g_pass_draws,P_color_cleared,P_color_drawn,published,backed;
+static unsigned written,g_pass_draws,P_color_cleared,P_color_drawn,published,backed,noted;
 static struct {int rp_pass;} S;
 static int g_input_pending;
 static struct {unsigned im;} P_att[8];
@@ -24,6 +24,8 @@ static void vkCmdEndRendering(int cb){(void)cb;}
 static void input_capture_end_pass(void){}
 static void bc_draw_back(unsigned mask){backed=mask;}
 static void vk_tex_bc_alias_publish(int cb,unsigned slot){(void)cb;published|=1u<<slot;}
+enum { VK_CONTENT_GPU = 1 };
+static void vk_tex_note_content_write(unsigned slot,unsigned kind){assert(kind==VK_CONTENT_GPU);noted|=1u<<slot;}
 static void publish(void){
 '''
         cases = r'''
@@ -31,16 +33,16 @@ static void publish(void){
 int main(void){
     for(unsigned i=0;i<8;i++)P_att[i].im=i;
     g_pass_draws=1;P_color_drawn=0x12;P_color_cleared=0x80;
-    publish();assert(published==0x92 && backed==255);
-    published=0;P_color_drawn=0;P_color_cleared=0;
-    publish();assert(!published && backed==255);
-    published=0;g_pass_draws=0;P_color_cleared=4;
-    publish();assert(published==4 && backed==4);
+    publish();assert(published==0x92 && backed==255 && noted==0x92);
+    published=noted=0;P_color_drawn=0;P_color_cleared=0;
+    publish();assert(!published && backed==255 && !noted);
+    published=noted=0;g_pass_draws=0;P_color_cleared=4;
+    publish();assert(published==4 && backed==4 && noted==4);
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'test.c';p.write_text(fixture+src[start:end]+cases);exe=p.with_suffix('')
-            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',str(p),'-o',str(exe)],check=True)
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=undefined',str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)
 
     def test_final_pipeline_mask_and_recording(self):
@@ -65,5 +67,5 @@ int main(void){
 }'''
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'test.c';p.write_text(fixture+src[start:end]+cases);exe=p.with_suffix('')
-            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',str(p),'-o',str(exe)],check=True)
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=undefined',str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)

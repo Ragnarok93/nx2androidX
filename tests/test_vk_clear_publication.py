@@ -59,6 +59,8 @@ static void vkCmdClearAttachments(int cb,int n,const VkClearAttachment *a,int nr
 static void vkCmdEndRenderPass(int cb){(void)cb;}
 static void vkCmdEndRendering(int cb){(void)cb;}
 static void input_capture_end_pass(void){}
+enum { VK_CONTENT_GPU = 1 };
+static void vk_tex_note_content_write(int *im,unsigned kind){(void)im;(void)kind;}
 static void vk_tex_bc_alias_publish(int cb,int *im){(void)cb;if(im)published|=1u<<*im;}
 static void vk_pass_ts(int end,uint32_t w,uint32_t h,uint32_t fmt,uint32_t draws){(void)end;(void)w;(void)h;(void)fmt;(void)draws;}
 static void pass_dump(void){}

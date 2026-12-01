@@ -1599,7 +1599,8 @@ static void bc_draw_back(unsigned written) {
         VkCommandBuffer cb = vk_cmd(); vk_tex_prepare(cb, p); vk_img_barrier_all(cb);
         vkCmdCopyImageToBuffer(cb, d->img, VK_IMAGE_LAYOUT_GENERAL, sb, 1, &rd); vk_img_barrier_all(cb);
         vkCmdCopyBufferToImage(cb, sb, p->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rp); vk_img_barrier_all(cb);
-        p->gpu_w = 1; }
+        p->gpu_w = 1;
+        if ((P_color_cleared | P_color_drawn) & (1u << i)) vk_tex_note_content_write(p, VK_CONTENT_GPU); }
 }
 int vk_rs_pass_idle(void) { return S.pass_open==0; }
 static void guest_store_clear(void) {
@@ -1627,7 +1628,9 @@ void vk_end_pass(void) {
     unsigned written = 0;
     if (S.pass_open == 1) {
         written = g_pass_draws ? 0xffu : P_color_cleared;
-        if (S.rp_pass) vkCmdEndRenderPass(vk_cmd()); else vkCmdEndRendering(vk_cmd()); if (g_input_pending) input_capture_end_pass(); bc_draw_back(written);
+        if (S.rp_pass) vkCmdEndRenderPass(vk_cmd()); else vkCmdEndRendering(vk_cmd()); if (g_input_pending) input_capture_end_pass();
+        for (int a = 0; a < 8; ++a) if ((P_color_cleared | P_color_drawn) & (1u << a)) vk_tex_note_content_write(P_att[a].im, VK_CONTENT_GPU);
+        bc_draw_back(written);
         for (int a = 0; a < 8; ++a) if ((P_color_cleared | P_color_drawn) & (1u << a)) vk_tex_bc_alias_publish(vk_cmd(), P_att[a].im);
         void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws); vk_pass_ts(1, S.pass_w, S.pass_h, (uint32_t)S.cfmt[0], (uint32_t)g_pass_draws | (g_pass_draws ? (uint32_t)((g_pass_bb[2] - g_pass_bb[0]) & 0xffff) << 16 : 0));  pass_dump(); if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) { setenv("DM_VK_TRACE_PASS", "-1", 1); g_x_tracepass = -1; } }
     if (S.pass_open == 1) guest_store_clear();

@@ -174,7 +174,9 @@ struct vkimg {
     uint64_t rs_guest_addr; // captured direct guest address; zero means not proven
     uint8_t rs_presented; // asynchronous presentation may retain this owner
     uint64_t guest_clear_frame, guest_clear_write, guest_clear_submit; // last complete stored color clear
-    uint64_t wseq, rseen;             // when it was last rendered to (gfx_vk_tex.c g_wseq); the newest overlapping write already reported
+    uint64_t wseq, rseen;             // legacy potential writer and overlap report sequence
+    uint64_t content_seq;            // recorded content generation, independent of attachment binding
+    unsigned content_kind;           // VK_CONTENT_*; zero means not tracked
 };
 // Physical resolution variants are deliberately separate from guest storage keys.
 typedef struct vk_rs_variant {
@@ -253,6 +255,8 @@ void vk_lrz_forget(vkimg_t *im);                                 // an image is 
 int vk_window_bottom_up(void);                                   // the game draws in lower-left origin mode: its window image is stored bottom-up (gfx_vk_exec.c)
 int vk_tex_trace_alias(vkimg_t *im, uint64_t shader, unsigned stage, unsigned binding,
                        uint64_t submission, int pass, uint64_t capture, vkimg_t *producer);
+enum { VK_CONTENT_GPU = 1, VK_CONTENT_CPU = 2 };
+void vk_tex_note_content_write(vkimg_t *im, unsigned kind);
 void vk_tex_mark_written(vkimg_t *im);
 int vk_tex_bc_alias_pending(void);
 void vk_tex_bc_alias_flush(VkCommandBuffer cb);
