@@ -409,6 +409,8 @@ void vk_exec_resume(void) { exec_begin(1); }
 // Until then a clear of a whole attachment becomes that attachment's load op, so a tiler clears in tile memory instead of loading the
 // attachment from memory and clearing it with a draw; a pass that is set up and never used is dropped.
 static VkRenderingAttachmentInfo P_ca[8], P_da, P_sa; static VkRenderingInfo P_ri; static int P_cleared;
+// Actual color-clear destinations (after alias routing); P_cleared remains the pending load-op flag.
+static unsigned P_color_cleared;
 // NVN may bind one subresource in multiple colour slots while masking all but
 // one writer. Separate Vulkan attachments would load/store the same image twice
 // (MK8's full-resolution normals in slots 3/4), which can lose the writer's contents.
@@ -1511,8 +1513,9 @@ void vk_prof_end(void) {
 // 128x128 RGBA16F linear target that the fog's vertex shader samples, and a 256x128 R32F one) is such a target. So a pass that drew into one copies each such colour
 // target back to its storage, at its stride, marked as written by the GPU (the pools' copy-back carries it to the CPU). DM_VK_LIN_BACK=0 (live, A/B): not
 static vkimg_t g_s0_image;   // slot 0's scratch target (DM_VK_SLOT0_FILL, below): where P_att[0].im is this, S.rt_col[0] is not the pass's target (the game's earlier one, or an alias's)
-static void lin_back(void) {
+static void lin_back(unsigned written) {
     for (int i = 0; i < S.ncol && i < 8; i++) {
+        if (!(written & (1u << i))) continue;
         vkimg_t *im = P_att[i].im; const tex_t *t = S.rt_has_col[i] ? &S.rt_col[i] : NULL; const vkfmt_t *f = t ? vk_fmt(t->d.format) : NULL;
         if (!im || im == &g_s0_image || !t || !t->mem || !(t->d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET) || !f || !f->bpb || f->bw > 1 || im->levels != 1 || im->layers != 1 || im->d != 1) continue;
         size_t stride = t->d.stride ? t->d.stride : (size_t)im->w * f->bpb, len = stride * (im->h - 1) + (size_t)im->w * f->bpb; VkBuffer b; VkDeviceSize o;
@@ -1546,8 +1549,8 @@ static void bc_fill(vkimg_t *d, uint32_t lv, uint32_t ly, uint32_t n) {
 }
 // After a pass that drew into a stand-in: the level and layers it drew, copied into the image as blocks through scratch memory (stand-in → buffer → image, the
 // second copy as an upload's)
-static void bc_draw_back(void) {
-    for (int i = 0; i < 8; i++) { vkimg_t *d = P_att[i].im; if (!d || !d->bc_of) continue;
+static void bc_draw_back(unsigned written) {
+    for (int i = 0; i < 8; i++) { if (!(written & (1u << i))) continue; vkimg_t *d = P_att[i].im; if (!d || !d->bc_of) continue;
         vkimg_t *p = d->bc_of; VkBufferImageCopy rd, rp; VkDeviceSize bytes; VkBuffer sb; VkDeviceSize so;
         if (!bc_region(d, P_att[i].bc_lv, P_att[i].bc_ly, P_att[i].bc_nly, &rd, &rp, &bytes) || !vk_scratch(bytes, 16, &sb, &so)) continue;
         rd.bufferOffset = rp.bufferOffset = so;
@@ -1579,11 +1582,14 @@ void vk_end_pass(void) {
         capture_level_timeline(atomic_load_explicit(&g_pd_user_pending, memory_order_relaxed)))
         g_pd_frame_has_scene = 1;
     if (S.pass_open == 2 && P_cleared) (void)pass_commit();   // only clears: the pass still runs, for its load ops
-    if (S.pass_open == 1) { if (S.rp_pass) vkCmdEndRenderPass(vk_cmd()); else vkCmdEndRendering(vk_cmd()); if (g_input_pending) input_capture_end_pass(); bc_draw_back();
-        if (g_pass_draws || P_cleared) for (int a = 0; a < 8; ++a) vk_tex_bc_alias_publish(vk_cmd(), P_att[a].im);
+    unsigned written = 0;
+    if (S.pass_open == 1) {
+        written = g_pass_draws ? 0xffu : P_color_cleared;
+        if (S.rp_pass) vkCmdEndRenderPass(vk_cmd()); else vkCmdEndRendering(vk_cmd()); if (g_input_pending) input_capture_end_pass(); bc_draw_back(written);
+        for (int a = 0; a < 8; ++a) if (written & (1u << a)) vk_tex_bc_alias_publish(vk_cmd(), P_att[a].im);
         void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws); vk_pass_ts(1, S.pass_w, S.pass_h, (uint32_t)S.cfmt[0], (uint32_t)g_pass_draws | (g_pass_draws ? (uint32_t)((g_pass_bb[2] - g_pass_bb[0]) & 0xffff) << 16 : 0));  pass_dump(); if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) { setenv("DM_VK_TRACE_PASS", "-1", 1); g_x_tracepass = -1; } }
     if (S.pass_open == 1) guest_store_clear();
-    if (S.pass_open == 1 && g_lin_back && g_pass_draws) lin_back();
+    if (S.pass_open == 1 && g_lin_back && written) lin_back(written);
     if (S.pass_open == 1) crumb_mark(0);
     if (g_rs_pass_scaled && S.pass_open==1 && g_pass_draws && g_rs_recorded_passes<(UINT32_MAX>>7)) {
         g_rs_recorded_passes++;
@@ -1802,7 +1808,7 @@ static int begin_pass(void) {
     if (cut_touch) lrz_touch(dim, (g_lrz_touch & LRZ_CUT) != 0);   // (after the barrier: the earlier command buffer's depth writes come first)
     if (g_x_depth) { da.loadOp = sa.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; da.storeOp = sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; }
     if (g_x_color) for (int i = 0; i < ncol; i++) ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    P_da = da; P_sa = sa; P_cleared = 0;
+    P_da = da; P_sa = sa; P_cleared = 0; P_color_cleared = 0;
     P_ri = (VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {w, h}}, layers, 0, (uint32_t)ncol, P_ca,
                              (S.daspect & VK_IMAGE_ASPECT_DEPTH_BIT) ? &P_da : NULL, (S.daspect & VK_IMAGE_ASPECT_STENCIL_BIT) ? &P_sa : NULL};
     if (g_rs_replay && vk_rs_cache_has_scaled() && !resolution_configure_pass()) { VKLOG("[resolution] incompatible physical attachment group; replay refused"); return 0; }
@@ -1973,7 +1979,7 @@ static int clear_masked(const p_clear_color *c, VkRect2D r) {   // 1 = done
         if (!p && V.has_gs) p = mc_pipeline((unsigned)c->index,c->mask,2);
     }
     if (!p) return 0;
-    if (!pass_commit()) return 1;
+    if (!pass_commit()) return 0;
     VkCommandBuffer cb = vk_cmd();
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); S.bound_pipe = VK_NULL_HANDLE;
     VkViewport vp = {0, 0, (float)P_ri.renderArea.extent.width, (float)P_ri.renderArea.extent.height, 0, 1}; vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &r);
@@ -1995,7 +2001,7 @@ static void clear_color(const p_clear_color *c) {
     p_clear_color mapped=*c;mapped.index=P_alias[c->index];c=&mapped;
     if (S.cfmt[c->index] == VK_FORMAT_UNDEFINED || P_att[c->index].im == &g_s0_image || !(c->mask & 0xf)) return;   // (slot 0's scratch is the game's empty slot: nothing to clear)
     if ((c->mask & 0xf) != 0xf) { VkRect2D r = scissor_rect(); if (!r.extent.width || !r.extent.height) return;
-        if (clear_masked(c, r)) return;
+        if (clear_masked(c, r)) { P_color_cleared |= 1u << c->index; return; }
         VKRED_ONCE(31, "unsupported partial channel clear mask %#x slot %d format %d: skipped to preserve other channels", c->mask, c->index, S.cfmt[c->index]); return; }
     VkClearAttachment a = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)c->index, {{{c->rgba[0], c->rgba[1], c->rgba[2], c->rgba[3]}}}};
     int cls = fragment_attachment_class(S.cfmt[c->index]);
@@ -2006,10 +2012,13 @@ static void clear_color(const p_clear_color *c) {
     // (pass dumps over 4 frames, centre of the road: 29.6, 40.7, 31.7, 39.7; with every layer cleared 30.4 in each, the passes before it the same either way)
     VkClearRect r = {scissor_rect(), 0, P_ri.layerCount ? P_ri.layerCount : 1};
     if (S.pass_open == 2 && (c->mask & 0xf) == 0xf && pass_whole(r.rect)) {   // the whole attachment before any draw: its load op
-        P_ca[c->index].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; P_ca[c->index].clearValue.color = a.clearValue.color; P_cleared = 1; g_vkst.folded++; return;
+        P_ca[c->index].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; P_ca[c->index].clearValue.color = a.clearValue.color; P_cleared = 1; P_color_cleared |= 1u << c->index; g_vkst.folded++; return;
     }
     if (!pass_commit()) return;
-    if (r.rect.extent.width && r.rect.extent.height) vkCmdClearAttachments(vk_cmd(), 1, &a, 1, &r);
+    if (r.rect.extent.width && r.rect.extent.height) {
+        vkCmdClearAttachments(vk_cmd(), 1, &a, 1, &r);
+        P_color_cleared |= 1u << c->index;
+    }
 }
 static void clear_ds(const p_clear_ds *c) {
     if (!begin_pass() || !S.daspect) return;
@@ -2599,7 +2608,7 @@ static uint64_t c2_handle(int st, int off) {   // the driver's handle table c2, 
 // dependencies before this command can allocate scratch or descriptor sets.
 static void cpu_ready(uint64_t addr, uint64_t size) {
     if (!g_vk_cpu_ready || !size || addr > UINT64_MAX - size) return;
-    for (int i = 0; S.pass_open && g_lin_back && (g_pass_draws || P_cleared) && i < S.ncol && i < 8; i++) {
+    for (int i = 0; S.pass_open && g_lin_back && (g_pass_draws || P_cleared || P_color_cleared) && i < S.ncol && i < 8; i++) {
         const tex_t *t = S.rt_has_col[i] ? &S.rt_col[i] : NULL;
         if (!t || !t->mem || !(t->d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) continue;
         uint64_t base = (uintptr_t)t->mem;

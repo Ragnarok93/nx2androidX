@@ -32,6 +32,7 @@ static const vkfmt_t *vk_fmt(int f) {static const vkfmt_t fmt[3]={{0,0},{1,0},{1
 static int fragment_attachment_class(int f) {return f==2?1:f==3?2:0;}
 static struct {int ncol,pass_open,cfmt[8];struct {struct {int format;} d;} rt_col[8];} S;
 static int P_alias[8],g_s0_image,P_cleared;
+static unsigned P_color_cleared;
 static struct {void *im;} P_att[8];
 static struct {int loadOp;VkClearValue clearValue;} P_ca[8];
 static struct {uint32_t layerCount;} P_ri;

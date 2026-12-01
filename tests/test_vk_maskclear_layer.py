@@ -34,7 +34,8 @@ static int pipeline_for(unsigned slot,int mask,int m){assert(slot==0 && mask==8)
 #define MC_THREE(s,m,l) pipeline_for(s,m,l)
 #define MC_SELECT(_1,_2,_3,NAME,...) NAME
 #define mc_pipeline(...) MC_SELECT(__VA_ARGS__,MC_THREE,MC_TWO)(__VA_ARGS__)
-static int pass_commit(void){return 1;}
+static int commit_ok=1;
+static int pass_commit(void){return commit_ok;}
 static int vk_cmd(void){return 1;}
 static void vkCmdBindPipeline(int cb,int point,int p){(void)cb;(void)point;(void)p;}
 static void vkCmdSetViewport(int cb,int first,int n,const VkViewport *v){(void)cb;(void)first;(void)n;(void)v;}
@@ -55,6 +56,7 @@ int main(void){
     V.has_gs=0;assert(!clear_masked(&c,r));assert(draws==4);
     V.has_vertex_layer=1;assert(!clear_masked(&c,r));assert(draws==4);
     P_ri.layerCount=0;assert(clear_masked(&c,r));assert(mode==0 && instances==1 && draws==5);
+    commit_ok=0;assert(!clear_masked(&c,r));assert(draws==5);
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:
