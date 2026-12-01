@@ -828,7 +828,7 @@ static void menu_close(void) {
 }
 static void menu_rate_step(int direction) {
     if (!dm_menu_rate_supported()) {
-        LOG("[graphics] cannot select live FPS: this game build has no validated Unreal frame-limit hooks");
+        LOG("[graphics] cannot select live FPS: this game build has no validated live frame-rate mechanism");
         return;
     }
     int previous = atomic_load(&g_set_rate), next;
@@ -1913,6 +1913,28 @@ static void app_notice_keep(JNIEnv *E, JavaVM *vm, jobject act) {   // the start
     }
 }
 
+// Standalone APK's signed FPS preference, applied before loading settings.
+// A player's previously selected live rate remains authoritative.
+static void apply_fps_update(AAssetManager *mgr) {
+    if (!mgr) return;
+    AAsset *asset = AAssetManager_open(mgr, "nx2a-fps60", AASSET_MODE_BUFFER);
+    if (!asset) return;
+    char mode[32] = {0};
+    off_t len = AAsset_getLength(asset);
+    int valid = len > 0 && len < (off_t)sizeof mode &&
+        AAsset_read(asset, mode, (size_t)len) == len && strlen(mode) == (size_t)len;
+    AAsset_close(asset);
+    if (valid && !strcmp(mode, "ceiling")) {
+        setenv("DM_FPS_CEILING", "0", 1); setenv("DM_ADAPTIVE_FPS", "0", 1);
+    } else if (valid && (!strcmp(mode, "target") || !strcmp(mode, "target-display"))) {
+        setenv("DM_FPS_TARGET", "60", 1); setenv("DM_ADAPTIVE_FPS", "0", 1);
+        if (!strcmp(mode, "target-display")) setenv("DM_PRESENT_INTERVAL", "display", 1);
+    } else {
+        LOG("[RED] [fps] invalid FPS update asset ignored");
+        return;
+    }
+    LOG("FPS update asset: %s", mode);
+}
 static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char *internal) {
     if (g_host_up) return;   // the dialog's thread and the resume can both get here
     crash_install();   // the signal handlers: the Android host has no main.c to install them, so a crash here used to kill the game silently
@@ -1943,6 +1965,7 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
         setenv("DM_VK_PCACHE_DIR", p, 1);
     snprintf(p, sizeof p, "%s/shaders.dmsv", g_root); setenv("DM_VK_SHADERS", p, 0);
     snprintf(p, sizeof p, "%s/env.txt", g_root); env_file(p);
+    if (!g_play && g_act) apply_fps_update(g_act->assetManager);
     // The per-game private selection wins over the immutable original pack.
     // Never apply it to the shared in-app player or change a live VkDevice.
     if (!sub[0] && !g_play) {

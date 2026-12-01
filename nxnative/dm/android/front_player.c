@@ -35,7 +35,6 @@
 #include <math.h>
 #include <time.h>
 #include <android/configuration.h>
-#include <android/asset_manager_jni.h>
 #include <android/input.h>
 #include <android/log.h>
 #include <android/looper.h>
@@ -725,32 +724,6 @@ static void env_file(const char *path) {   // KEY=VALUE per line (# comments): s
     }
     fclose(f);
 }
-// A signed, narrowly typed APK asset enables the existing FPS path without
-// changing env.txt, the original game manifest, or the embedded archive hash.
-static void apply_fps_update(JNIEnv *E, jobject ctx) {
-    if (!E || !ctx) return;
-    jclass cls = (*E)->GetObjectClass(E, ctx);
-    jmethodID get = cls ? (*E)->GetMethodID(E, cls, "getAssets", "()Landroid/content/res/AssetManager;") : NULL;
-    if (jexc(E) || !get) { if (cls) (*E)->DeleteLocalRef(E, cls); return; }
-    jobject obj = (*E)->CallObjectMethod(E, ctx, get);
-    if (jexc(E) || !obj) { (*E)->DeleteLocalRef(E, cls); return; }
-    AAssetManager *mgr = AAssetManager_fromJava(E, obj);
-    AAsset *asset = mgr ? AAssetManager_open(mgr, "nx2a-fps60", AASSET_MODE_BUFFER) : NULL;
-    if (asset) {
-        char mode[32] = {0};
-        off_t len = AAsset_getLength(asset);
-        if (len > 0 && len < (off_t)sizeof mode && AAsset_read(asset, mode, (size_t)len) == len) {
-            if (!strcmp(mode, "ceiling")) { setenv("DM_FPS_CEILING", "0", 1); setenv("DM_ADAPTIVE_FPS", "0", 1); }
-            else if (!strcmp(mode, "target") || !strcmp(mode, "target-display")) {
-                setenv("DM_FPS_TARGET", "60", 1); setenv("DM_ADAPTIVE_FPS", "0", 1);
-                if (!strcmp(mode, "target-display")) setenv("DM_PRESENT_INTERVAL", "display", 1);
-            }
-            LOG("FPS update asset: %s", mode);
-        }
-        AAsset_close(asset);
-    }
-    (*E)->DeleteLocalRef(E, obj); (*E)->DeleteLocalRef(E, cls);
-}
 static int g_host_up;   // the host is running (the setup is over)
 static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char *internal) {
     if (g_host_up) return;
@@ -769,7 +742,6 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
     snprintf(p, sizeof p, "%s/temp", internal); mkdir(p, 0700); snprintf(q, sizeof q, "%s%s", p, sub); mkdir(q, 0700); setenv("DM_TEMP", q, 0);
     snprintf(p, sizeof p, "%s/shaders.dmsv", g_root); setenv("DM_VK_SHADERS", p, 0);
     snprintf(p, sizeof p, "%s/env.txt", g_root); env_file(p);
-    apply_fps_update(E, actctx);
     tune_ffrs_s25fe_radv();
     (void)radv_test_apply(g_root);
     // the save manager's requests (saves_android.c), before the host mounts the save: an import the player asked for in the drawer, an export porter asks for

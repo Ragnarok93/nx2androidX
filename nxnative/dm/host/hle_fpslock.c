@@ -7,6 +7,10 @@
 #include "ue_pool_policy.h"
 #include <mach/mach.h>
 #include <sys/mman.h>
+#if defined(__ANDROID__)
+#include <stdatomic.h>
+#include "sparking_fps_policy.h"
+#endif
 
 // What a field holds: the frame rate as a float or int32, vsyncs per frame (60 / frame rate) as an int32, or the frame time in milliseconds or seconds as a float. Copies: consecutive copies of the value
 // (Unreal keeps one for the game thread, one for the render thread). A row with no pointer (ptr_off 0) has its field at main + field: a constant in main's read-only data, which the loader
@@ -73,9 +77,34 @@ static const struct { const char *build, *what; uint64_t ptr_off; uint32_t field
     { "320a17744aefd67fec5738ca0c629795", "Unity render frame interval", 0x481b2f8, 0, VSYNCS_I32, 1, 0xb8 },
 };
 #define NLOCKS ((int)(sizeof k_locks / sizeof k_locks[0]))
-// Live frame-rate selection is supported only by validated Unreal CVar
-// pairs. FPSLocker rows are built for 30/60 and cannot be interpolated to 40.
+#if defined(__ANDROID__)
+// The main module is immutable after loader.c seals its executable mapping.
+// Cache the result only after the exact main has been mapped and activated.
+static int sparking_fps_live(void) {
+    static _Atomic int checked;
+    int status = atomic_load(&checked);
+    if (status) return status > 0;
+    for (int i = 0; i < g_nmod; ++i) {
+        const module_t *m = &g_mod[i];
+        if (strcmp(m->name,"main") || strcmp(m->build_id,DM_SPARKING_FPS_BUILD) ||
+            !m->loaded || !m->base) continue;
+        int valid = dm_sparking_fps_verify(m->build_id,m->base,m->size,m->text_end);
+        int expected = 0;
+        if (atomic_compare_exchange_strong(&checked,&expected,valid ? 1 : -1)) {
+            if (valid) LOG("[fps] Sparking ZERO: 11/11 executable timing cuts verified; live 30/40/60/uncapped host pacing; 60 Hz battle substeps retained");
+            else LOG("[RED] [fps] Sparking ZERO: missing or mismatched executable timing cuts; live FPS unavailable; recompile the game");
+        }
+        return atomic_load(&checked) > 0;
+    }
+    return 0;
+}
+#endif
+// Live selection requires validated CVar pairs or a verified variable-time
+// executable patch. FPSLocker rows alone cannot be interpolated to 40.
 int dm_fps_lock_supported(void) {
+#if defined(__ANDROID__)
+    if (sparking_fps_live()) return 1;
+#endif
     for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main"))
         for (int k = 0; k < NLOCKS; k++)
             if (k_locks[k].kind == FPS_F32 && strstr(k_locks[k].what, "Unreal") &&
@@ -338,6 +367,11 @@ void dm_fps_lock_tick(void) {
     if (state == -1) return;
     if (state == -2) {
         state = -1;
+#if defined(__ANDROID__)
+        // The verified variable-time patch owns simulation. Never write
+        // FixedFrameRate or change the battle step to the display target.
+        if (sparking_fps_live()) return;
+#endif
         for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) {
             for (int k = 0; k < NLOCKS; k++) if (!strcmp(g_mod[i].build_id, k_locks[k].build)) { rows[nrow++] = k; base = g_mod[i].base; }
             if (nrow && getenv("DM_FPS_LOCKS")) LOG("main: the host's own frame limit rows for this build; %s not used", getenv("DM_FPS_LOCKS"));

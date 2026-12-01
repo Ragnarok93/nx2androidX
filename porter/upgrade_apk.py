@@ -299,6 +299,22 @@ def runtime_fps_mode(profile, manifest, modules):
     expected = {v.split('=', 1)[1].lower() for v in builds[0][3:] if '=' in v}
     if not expected or not expected <= ids:
         raise BuildError('60 FPS update requires matching rewritten module build IDs; re-port from the original game.')
+    if manifest.get('title_id', '').upper() == '010035F022078000':
+        build = '764daf48e0d3500e369c1baffa5159d6'
+        if version != 'v0':
+            raise BuildError('Sparking ZERO live FPS is verified only for the base v0 executable; this revision needs its own timing patch.')
+        # All eleven timing cuts must already exist in the rewrite receipt;
+        # the Android host independently checks the loaded executable words.
+        registered = host._tables(Path(profile) / 'patches.py')['CUTS'].get(build, [])
+        timing = {(off, old.lower(), new.lower()) for off, old, new, _ in registered
+                  if off != 0x1db9b10}
+        if len(timing) != 11 or not any(
+                m.get('build_id', '').lower() == build and
+                timing <= set(m.get('cuts', ())) for m in modules):
+            raise BuildError('Sparking ZERO requires all eleven executable timing cuts; re-port from the original game.')
+        # No unconditional interval override: the verified runtime capability
+        # selects host pacing. If executable verification fails, game owns it.
+        return 'target'
     if values.get('fps_ceiling', '0') != '0':
         return 'ceiling'
     if values.get('fps_target', '0') != '0':
