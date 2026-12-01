@@ -1455,6 +1455,8 @@ static vkpool_t *pool_lookup_locked(uint64_t addr, uint64_t len, int *across) {
     return r;
 }
 static vkpool_t *pool_find(uint64_t addr, uint64_t len) {
+    // Reject overflow before either the unlocked cache or the locked lookup.
+    if (len > UINT64_MAX - addr) return NULL;
     // the pools this thread found, while none was added or removed: the replay looks up every buffer binding of every draw, and the read lock alone was ~6% of it.
     // One slot per hash of the address's 4 KB page (a hit is checked against the pool's range, so a slot shared by two pages only costs a miss). The last four
     // pools found, tried in turn, were too few for Breath of the Wild: it keeps over 4,096 pools live and a frame's draws bind buffers in hundreds of them, so

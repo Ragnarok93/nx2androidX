@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BufferBounds(unittest.TestCase):
-    def test_constructor_rejects_invalid_storage(self):
+    def test_constructor_preserves_oversized_metadata_but_rejects_bad_addresses(self):
         src = (ROOT / 'nxnative/dm/gfx/nvn/hle_nvn.c').read_text()
         start = src.index('NVN(nvnBufferInitialize,')
         end = src.index('\n}', start) + 2
@@ -32,17 +32,22 @@ static void dm_backtrace(uint64_t fp) { (void)fp; }
 '''
         cases = r'''
 int main(void) {
-    unsigned char backing[1];
-    pool_t pool={123,0,backing,0x24000};
+    unsigned char backing[0x24000];
+    pool_t pool={123,0,backing,sizeof backing};
     buf_builder_t b={0,&pool,0,0x40000};
     buf_t out={0};
-    assert(!nvnBufferInitialize(&out,&b));
-    assert(!out.magic);
+    /* Metadata only: do not access beyond the declared pool. */
+    assert(nvnBufferInitialize(&out,&b));
+    assert(out.pool==&pool && out.off==0 && out.size==0x40000);
+    out.magic=0;
     b.off=-1; b.size=1;
     assert(!nvnBufferInitialize(&out,&b));
+    assert(!out.magic);
     b.off=1; b.size=UINT64_MAX;
     assert(!nvnBufferInitialize(&out,&b));
     b.off=0x24001; b.size=0;
+    assert(!nvnBufferInitialize(&out,&b));
+    b.off=0x24000; b.size=1;
     assert(!nvnBufferInitialize(&out,&b));
     b.off=0x20000; b.size=0x4000;
     assert(nvnBufferInitialize(&out,&b));
@@ -51,6 +56,8 @@ int main(void) {
     assert(nvnBufferInitialize(&out,&b));
     b.off=0x24000; b.size=0;
     assert(nvnBufferInitialize(&out,&b));
+    b.off=0; b.size=UINT64_MAX-(uintptr_t)backing+1;
+    assert(!nvnBufferInitialize(&out,&b));
     b.pool=0;
     assert(!nvnBufferInitialize(&out,&b));
     b.pool=&pool; pool.mem=0;

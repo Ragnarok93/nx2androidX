@@ -2767,14 +2767,23 @@ NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *buf, const NVNbufferBuilder *b) 
     const buf_builder_t *bb = (const buf_builder_t *)b;
     if (!bb->pool || !bb->pool->mem) { LOG("[RED] BufferInitialize: pool has no storage (pool %p flags %#x offset %#llx size %#llx)", (const void *)bb->pool, bb->pool ? bb->pool->flags : 0, (unsigned long long)bb->off, (unsigned long long)bb->size); return 0; }
 #ifdef __ANDROID__
-    // Use subtraction after checking the signed offset; addition can wrap.
-    if (bb->off < 0 || (uint64_t)bb->off > bb->pool->size || bb->size > bb->pool->size - (uint64_t)bb->off) {
+    // This constructor records metadata, not a GPU access. Keep a valid
+    // starting address even when the declared buffer is larger than its pool.
+    uint64_t base = (uintptr_t)bb->pool->mem;
+    if (bb->off < 0 || (uint64_t)bb->off > bb->pool->size ||
+        ((uint64_t)bb->off == bb->pool->size && bb->size) ||
+        (uint64_t)bb->off > UINT64_MAX - base ||
+        bb->size > UINT64_MAX - base - (uint64_t)bb->off) {
         LOG("[RED] BufferInitialize: rejecting invalid range (pool %p flags %#x offset %#llx size %#llx pool_size %#llx)", (const void *)bb->pool, bb->pool->flags, (unsigned long long)bb->off, (unsigned long long)bb->size, (unsigned long long)bb->pool->size);
         static _Atomic unsigned traces;
         if (atomic_fetch_add_explicit(&traces, 1, memory_order_relaxed) < 8) {
             void dm_backtrace(uint64_t fp); dm_backtrace((uint64_t)__builtin_frame_address(0));
         }
         return 0;
+    }
+    if (bb->size > bb->pool->size - (uint64_t)bb->off) {
+        // Do not enlarge the pool or clamp the guest-visible buffer size.
+        LOG("[RED] BufferInitialize: past the end of the pool (offset %#llx size %#llx pool %#llx)", (unsigned long long)bb->off, (unsigned long long)bb->size, (unsigned long long)bb->pool->size);
     }
 #else
     if ((uint64_t)bb->off + bb->size > bb->pool->size) LOG("[RED] BufferInitialize: past the end of the pool (offset %#llx size %#llx pool %#llx)", (unsigned long long)bb->off, (unsigned long long)bb->size, (unsigned long long)bb->pool->size);
