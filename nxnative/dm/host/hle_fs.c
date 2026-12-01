@@ -14,6 +14,9 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <stdatomic.h>
+#ifdef __ANDROID__
+#include "fs_read_guard.h"
+#endif
 #include <sys/clonefile.h>
 #include <sys/xattr.h>
 
@@ -685,6 +688,22 @@ HLE_FORCE("_ZN2nn2fs14CommitSaveDataEPKc", "fsp-srv; same as Commit (SDK 11's ol
 HLE_FORCE("_ZN2nn2fs7UnmountEPKc", "fsp-srv; the mount table is permanent, unmounting is a no-op", void, h_fs_Unmount, const char *name) { (void)name; }
 
 // ---------- Files ----------
+#ifdef __ANDROID__
+// Only transactional save reads; never log file names or data here.
+// Preserve errno across logging, and sample each outcome independently.
+static void fs_note_save_read(uint64_t h, int64_t off, size_t want, size_t got, int error) {
+    if (!h || h >= sizeof g_fsave || !g_fsave[h]) return;
+    static _Atomic uint64_t counts[3];
+    unsigned kind = error ? 2 : got < want ? 1 : 0;
+    uint64_t n = atomic_fetch_add_explicit(&counts[kind],1,memory_order_relaxed)+1;
+    if (!fs_save_read_report(n)) return;
+    int saved_errno = errno;
+    LOG("[save-read] t_ns=%llu kind=%s count=%llu fd=%llu offset=%lld wanted=%zu got=%zu errno=%d",
+        (unsigned long long)now_ns(), kind==2?"error":kind==1?"short":"ok",
+        (unsigned long long)n,(unsigned long long)h,(long long)off,want,got,error);
+    errno = saved_errno;
+}
+#endif
 HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Result, h_fs_OpenFile, uint64_t *out, const char *path, int mode) {
     HP(path);
     if (mode & (MODE_WRITE | MODE_APPEND)) RW();
@@ -709,6 +728,14 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Re
 }
 HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", "fsp-srv → pread(2)", Result, h_fs_ReadFile, size_t *out, uint64_t h, int64_t off, void *buf, size_t sz) {
     if (!h) { *out = 0; return RES_FAIL; }   // a file handle is an fd; 0 is stdin and never a file the game opened: the null handle the game keeps using after a failed open
+#ifdef __ANDROID__
+    if (!fs_read_args_valid(h,off,sz,sizeof g_fmode) || (sz && !buf)) {
+        fs_note_save_read(h,off,sz,0,EINVAL);
+        *out = 0;
+        return RES_FAIL;
+    }
+    const size_t requested = sz;
+#endif
     size_t got = 0; int reprep = 0;
     dm_guest_write_prepare(buf, sz);   // The destination may be a texture pool page write-protected by the graphics layer: a kernel write to a read-only page returns EFAULT instead of page-faulting, so unprotect and mark dirty first
 #if defined(__ANDROID__)
@@ -731,11 +758,17 @@ HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", "fsp-srv → pread(2)", 
                 kern_return_t kr = vm_region_64(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&vi, &cnt, &obj);
                 LOG("[RED] fs ReadFile into %p+%#zx failed at +%#zx (EFAULT): VM region %#lx+%#lx protection %d%s", buf, sz, got, (unsigned long)ra, (unsigned long)rs, kr == KERN_SUCCESS ? vi.protection : -1, kr == KERN_SUCCESS ? "" : " (none)");
                 errno = e; }
+#ifdef __ANDROID__
+            fs_note_save_read(h,off,requested,got,errno);
+#endif
             return err_res("pread", "fd"); }
         if (r == 0) break;
         got += r;
     }
     *out = got;
+#ifdef __ANDROID__
+    fs_note_save_read(h,off,requested,got,0);
+#endif
     if (g_fslog) { pthread_mutex_lock(&g_fslog_lock);
         static int hash_on = -1; if (hash_on < 0) hash_on = getenv("DM_FSLOG_HASH") != NULL;   // DM_FSLOG_HASH=1: append a column with the FNV-1a 64 of the content read (to compare whether the bytes read from two resource packs match)
         uint64_t fh = 0xcbf29ce484222325ull; if (hash_on) for (size_t i = 0; i < got; i++) fh = (fh ^ ((uint8_t *)buf)[i]) * 0x100000001b3ull;
