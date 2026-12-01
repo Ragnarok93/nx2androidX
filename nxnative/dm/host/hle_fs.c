@@ -709,9 +709,24 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Re
     if (mode & (MODE_WRITE | MODE_APPEND)) RW();
     int fd = open(hp, (mode & (MODE_WRITE | MODE_APPEND)) ? ((mode & MODE_READ) ? O_RDWR : O_WRONLY) : O_RDONLY);
     if (fd < 0) return err_res("open", hp);
-    struct stat st; fstat(fd, &st);
+    struct stat st;
+#ifdef __ANDROID__
+    if (fstat(fd, &st)) { int e = errno; close(fd); errno = e; return err_res("fstat", hp); }
+#else
+    fstat(fd, &st);
+#endif
     if (S_ISDIR(st.st_mode)) { close(fd); return RES_PATH_NOT_FOUND; }
+#ifdef __ANDROID__
+    // Guest handle zero is reserved even when the process has no stdin.
+    if (fd == 0) {
+        int next = fcntl(fd, F_DUPFD_CLOEXEC, 1), e = errno;
+        close(fd); fd = next;
+        if (fd < 0) { errno = e; return err_res("dup file handle", hp); }
+    }
+    if (fd >= (int)sizeof g_fmode) { close(fd); errno = EMFILE; return err_res("open handle table", hp); }
+#else
     if (fd >= (int)sizeof g_fmode) die("fd beyond the table");
+#endif
     g_fmode[fd] = (uint8_t)mode; *out = (uint64_t)fd;
     int ro_mnt = 0;
     { const char *c = strchr(path, ':'); size_t ln = c ? (size_t)(c - path) : 0; g_fsave[fd] = 0;
@@ -807,6 +822,9 @@ HLE_FORCE("_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE", "fsp
 }
 HLE_FORCE("_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", "fsp-srv → fstat(2)", Result, h_fs_GetFileSize, int64_t *out, uint64_t h) {
     if (!h) return RES_FAIL;
+#ifdef __ANDROID__
+    if (!fs_handle_valid(h,sizeof g_fmode)) return RES_FAIL;
+#endif
 #if defined(__ANDROID__)
     if (zon() && ZF(h)) { *out = (int64_t)ZF(h)->raw; return RES_OK; }   // a packed RomFS file: the original's size
 #endif
@@ -815,16 +833,31 @@ HLE_FORCE("_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", "fsp-srv → fstat(2)", 
 }
 HLE_FORCE("_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl", "fsp-srv → ftruncate(2)", Result, h_fs_SetFileSize, uint64_t h, int64_t sz) {
     if (!h) return RES_FAIL;
+#ifdef __ANDROID__
+    if (!fs_handle_valid(h,sizeof g_fmode)) return RES_FAIL;
+#endif
     if (!ftruncate((int)h, sz)) return RES_OK;
     if (g_fsave[(int)h & 0xffff]) save_poison(errno);
     return err_res("ftruncate", "fd");
 }
-HLE_FORCE("_ZN2nn2fs9FlushFileENS0_10FileHandleE", "fsp-srv; host writes are already in the page cache, flushing is a no-op", Result, h_fs_FlushFile, uint64_t h) { (void)h; return RES_OK; }
+HLE_FORCE("_ZN2nn2fs9FlushFileENS0_10FileHandleE", "fsp-srv; host writes are already in the page cache, flushing is a no-op", Result, h_fs_FlushFile, uint64_t h) {
+#ifdef __ANDROID__
+    if (!fs_handle_valid(h,sizeof g_fmode)) return RES_FAIL;
+#endif
+    (void)h; return RES_OK; }
 HLE_FORCE("_ZN2nn2fs9CloseFileENS0_10FileHandleE", "fsp-srv → close(2)", void, h_fs_CloseFile, uint64_t h) {
     if (!h) return;   // the null handle after a failed open (see ReadFile): do not touch fd 0
+
+#ifdef __ANDROID__
+    if (!fs_handle_valid(h,sizeof g_fmode)) return;
+#endif
     g_fmode[(int)h & 0xffff] = 0; g_fsave[(int)h & 0xffff] = 0; if (zon()) zf_close((int)h);
     close((int)h); }
-HLE_FORCE("_ZN2nn2fs15GetFileOpenModeENS0_10FileHandleE", "fsp-srv; the open mode is recorded by the host", int, h_fs_GetFileOpenMode, uint64_t h) { return g_fmode[(int)h & 0xffff]; }
+HLE_FORCE("_ZN2nn2fs15GetFileOpenModeENS0_10FileHandleE", "fsp-srv; the open mode is recorded by the host", int, h_fs_GetFileOpenMode, uint64_t h) {
+#ifdef __ANDROID__
+    if (!fs_handle_valid(h,sizeof g_fmode)) return 0;
+#endif
+    return g_fmode[(int)h & 0xffff]; }
 
 // ---------- Path operations ----------
 HLE_FORCE("_ZN2nn2fs10CreateFileEPKcl", "fsp-srv → open(O_CREAT|O_EXCL)+ftruncate", Result, h_fs_CreateFile, const char *path, int64_t sz) {
