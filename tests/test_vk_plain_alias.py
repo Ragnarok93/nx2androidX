@@ -32,7 +32,7 @@ typedef struct vkimg {uint64_t pool;int64_t off,size;unsigned img,aspect,levels,
     int gpu_w,packaged;void *lin_mem,*rs_backing,*bc_of,*bc_draw;
     struct vkimg *ovl[8];int novl;unsigned plain_alias_incomplete;
     nvn_texlayout plain_alias_layout;
-    uint64_t wseq,content_seq,plain_alias_copy_seq,guest_clear_write,last_use;unsigned content_kind;} vkimg_t;
+    uint64_t wseq,content_seq,plain_alias_copy_seq,guest_clear_write,plain_alias_write,last_use;unsigned content_kind;} vkimg_t;
 static unsigned copies,barriers;
 static void vk_img_barrier_all(int cb){(void)cb;barriers++;}
 static void vkCmdCopyImage(int cb,unsigned a,int al,unsigned b,int bl,unsigned n,const VkImageCopy *r){
@@ -42,14 +42,14 @@ static uint64_t mtl_last_fence(void){return 99;}
 '''
         cases = r'''
 int main(void){
-    vkimg_t a={.pool=1,.size=4096,.img=1,.aspect=1,.levels=1,.layers=1,.d=1,.samples=1,.w=32,.h=16,.vtype=1,.usage=3,.layout=1,.gpu_w=1,.novl=1,.plain_alias_layout={4096,4096,512,1,4,1,0},.wseq=5,.content_seq=3,.guest_clear_write=5,.content_kind=1};
-    vkimg_t b=a;b.img=2;b.wseq=b.content_seq=b.guest_clear_write=0;b.gpu_w=b.content_kind=0;
+    vkimg_t a={.pool=1,.size=4096,.img=1,.aspect=1,.levels=1,.layers=1,.d=1,.samples=1,.w=32,.h=16,.vtype=1,.usage=3,.layout=1,.gpu_w=1,.novl=1,.plain_alias_layout={4096,4096,512,1,4,1,0},.wseq=5,.content_seq=3,.plain_alias_write=5,.content_kind=1};
+    vkimg_t b=a;b.img=2;b.wseq=b.content_seq=b.plain_alias_write=0;b.gpu_w=b.content_kind=0;
     a.ovl[0]=&b;b.ovl[0]=&a;
     assert(plain_alias_stale(&a,&b));plain_alias_copy_locked(1,&a,&b);
     assert(copies==1 && barriers==2 && b.content_seq==3 && b.plain_alias_copy_seq==3 && b.wseq==5 && b.gpu_w && a.last_use==100 && b.last_use==100);
     assert(!plain_alias_stale(&a,&b));
     a.wseq=6;a.content_seq=4;assert(!plain_alias_stale(&a,&b)); /* binding/partial write invalidates clear proof */
-    a.guest_clear_write=6;assert(plain_alias_stale(&a,&b));
+    a.plain_alias_write=6;assert(plain_alias_stale(&a,&b));
     b.plain_alias_layout.tileH=2;assert(!plain_alias_stale(&a,&b));b.plain_alias_layout.tileH=1;
     b.plain_alias_incomplete=1;assert(!plain_alias_stale(&a,&b));b.plain_alias_incomplete=0;
     b.novl=2;assert(!plain_alias_stale(&a,&b));b.novl=1;

@@ -1603,7 +1603,40 @@ static void bc_draw_back(unsigned written) {
         if ((P_color_cleared | P_color_drawn) & (1u << i)) vk_tex_note_content_write(p, VK_CONTENT_GPU); }
 }
 int vk_rs_pass_idle(void) { return S.pass_open==0; }
+static void plain_alias_store_clear(void) {
+    VkRect2D area = P_ri.renderArea;
+    if (P_ri.layerCount != 1 || area.offset.x || area.offset.y) return;
+    unsigned certified = 0;
+    for (unsigned i = 0; i < P_ri.colorAttachmentCount && i < 8; ++i) {
+        vkimg_t *im = P_att[i].im;
+        const VkImageSubresourceRange *r = &P_att[i].range;
+        if (!im || !im->plain_alias_layout.bpb || !im->pool || im->off < 0 || im->size <= 0 ||
+            !im->wseq || !im->content_seq || im->content_kind != VK_CONTENT_GPU ||
+            !(P_color_cleared & (1u << i)) || !P_ca[i].imageView ||
+            P_ca[i].loadOp != VK_ATTACHMENT_LOAD_OP_CLEAR || P_ca[i].storeOp != VK_ATTACHMENT_STORE_OP_STORE ||
+            P_ca[i].resolveImageView || im->rs_backing || im->bc_of ||
+            im->levels != 1 || im->layers != 1 || im->d != 1 || im->samples != 1 ||
+            r->aspectMask != VK_IMAGE_ASPECT_COLOR_BIT || r->baseMipLevel || r->levelCount != 1 ||
+            r->baseArrayLayer || r->layerCount != 1 || area.extent.width != im->w || area.extent.height != im->h) continue;
+        // Reject any simultaneous attachment backed by overlapping guest bytes.
+        int conflict = 0;
+        for (unsigned j = 0; j < 9; ++j) {
+            if (j == i || (j < 8 && (j >= P_ri.colorAttachmentCount || !P_ca[j].imageView)) ||
+                (j == 8 && !P_ri.pDepthAttachment && !P_ri.pStencilAttachment)) continue;
+            const vkimg_t *o = P_att[j].im;
+            if (!o || o->pool != im->pool) continue;
+            if (o->off < 0 || o->size <= 0 ||
+                (o->off >= im->off ? (uint64_t)(o->off - im->off) < (uint64_t)im->size :
+                                      (uint64_t)(im->off - o->off) < (uint64_t)o->size)) { conflict = 1; break; }
+        }
+        if (conflict) continue;
+        im->plain_alias_write = im->wseq;
+        certified = 1;
+    }
+    if (certified) ++g_guest_clear_revision;
+}
 static void guest_store_clear(void) {
+    plain_alias_store_clear();
     vkimg_t *im = P_att[0].im;
     VkRect2D area = P_ri.renderArea;
     if (!im || im->fmt != VK_FORMAT_R8G8B8A8_UNORM || im->levels != 1 ||

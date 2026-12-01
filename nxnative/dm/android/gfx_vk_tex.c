@@ -1035,6 +1035,7 @@ static void vk_tex_view_drop_all(vkimg_t *im);
 static uint64_t g_wseq, g_content_seq;
 void vk_tex_note_content_write(vkimg_t *im, unsigned kind) {
     if (!im) return;
+    im->plain_alias_write = 0;
     im->content_seq = ++g_content_seq;
     im->content_kind = kind;
 }
@@ -1130,7 +1131,7 @@ static int plain_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
         a->layer_size != b->layer_size || a->align != b->align || a->tileH != b->tileH || a->tileD != b->tileD) return 0;
     // Only a complete stored clear is an authoritative producer. An independent
     // destination write (including CPU content) cannot be replaced by this path.
-    return src->gpu_w && src->guest_clear_write && src->guest_clear_write == src->wseq &&
+    return src->gpu_w && src->plain_alias_write && src->plain_alias_write == src->wseq &&
         src->content_kind == VK_CONTENT_GPU && src->content_seq > dst->content_seq && src->wseq >= dst->wseq &&
         ((!dst->gpu_w && !dst->content_seq) || (dst->plain_alias_copy_seq && dst->plain_alias_copy_seq == dst->content_seq));
 }
@@ -1141,7 +1142,7 @@ static void plain_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *d
     vk_img_barrier_all(cb);
     vkCmdCopyImage(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, 1, &reg);
     vk_img_barrier_all(cb);
-    dst->gpu_w = 1; dst->wseq = src->wseq; dst->guest_clear_write = 0;
+    dst->gpu_w = 1; dst->wseq = src->wseq; dst->guest_clear_write = 0; dst->plain_alias_write = 0;
     dst->content_seq = src->content_seq; dst->content_kind = src->content_kind;
     dst->plain_alias_copy_seq = src->content_seq;
     uint64_t fence = mtl_last_fence() + 1;

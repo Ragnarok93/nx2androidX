@@ -16,7 +16,7 @@ class ContentProvenance(unittest.TestCase):
 #include <assert.h>
 #include <stddef.h>
 enum { VK_CONTENT_GPU = 1, VK_CONTENT_CPU = 2 };
-typedef struct {int gpu_w;uint64_t wseq,content_seq;unsigned content_kind;} vkimg_t;
+typedef struct {int gpu_w;uint64_t wseq,content_seq,plain_alias_write;unsigned content_kind;} vkimg_t;
 '''
         if 'static void vk_tex_mark_bound(' not in src:
             fixture += '#define vk_tex_mark_bound vk_tex_mark_written\n'
@@ -27,8 +27,10 @@ int main(void){
     vk_tex_mark_written(&b);assert(b.gpu_w && b.wseq==2 && b.content_seq==1 && b.content_kind==VK_CONTENT_GPU);
     vk_tex_mark_bound(&b);assert(b.wseq==3 && b.content_seq==1);
 #ifdef HAS_CONTENT
-    vk_tex_note_content_write(&a,VK_CONTENT_CPU);assert(a.content_seq==2 && a.content_kind==VK_CONTENT_CPU && a.wseq==1);
-    vk_tex_note_content_write(&a,VK_CONTENT_GPU);assert(a.content_seq==3 && a.content_kind==VK_CONTENT_GPU && a.wseq==1);
+    a.plain_alias_write=1;
+    vk_tex_note_content_write(&a,VK_CONTENT_CPU);assert(a.content_seq==2 && a.content_kind==VK_CONTENT_CPU && a.wseq==1 && !a.plain_alias_write);
+    a.plain_alias_write=1;
+    vk_tex_note_content_write(&a,VK_CONTENT_GPU);assert(a.content_seq==3 && a.content_kind==VK_CONTENT_GPU && a.wseq==1 && !a.plain_alias_write);
     vk_tex_note_content_write(NULL,VK_CONTENT_GPU);
     vk_tex_mark_written(&b);assert(b.content_seq==4 && b.wseq==4);
 #endif
