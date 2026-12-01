@@ -487,6 +487,36 @@ static VkFramebuffer fb_get(const fbkey *k) {
 // the attachments begin_pass found, for the render pass begin: each colour slot's (and the depth's) image, view, view format and layers, size at the view's level
 static struct { vkimg_t *im; VkImageView v; uint32_t fmt, layers, w, h, bc_lv, bc_ly, bc_nly; VkImageSubresourceRange range; } P_att[9];   // (bc_*: a block-compressed image's stand-in, the level and layers this pass draws)
 
+// Distinct views may bind overlapping subresources of one image. Do not
+// merge them by storage identity: their formats and clear ranges may differ.
+static int attachment_span_overlap(uint32_t a, uint32_t an, uint32_t b, uint32_t bn) {
+    return an && bn && (a <= b ? b - a < an : a - b < bn);
+}
+static int attachment_views_overlap(VkImage a, const VkImageSubresourceRange *ar,
+                                    VkImage b, const VkImageSubresourceRange *br) {
+    return a && a == b && (ar->aspectMask & br->aspectMask) &&
+        attachment_span_overlap(ar->baseMipLevel, ar->levelCount, br->baseMipLevel, br->levelCount) &&
+        attachment_span_overlap(ar->baseArrayLayer, ar->layerCount, br->baseArrayLayer, br->layerCount);
+}
+static void note_color_attachment_overlap(int ncol) {
+    static unsigned reports;
+    if (reports >= 16) return;
+    for (int i = 0; i < ncol && i < 8; ++i) {
+        if (!P_ca[i].imageView || !P_att[i].im) continue;
+        for (int j = i+1; j < ncol && j < 8; ++j) {
+            if (!P_ca[j].imageView || !P_att[j].im) continue;
+            const VkImageSubresourceRange *a = &P_att[i].range, *b = &P_att[j].range;
+            if (!attachment_views_overlap(P_att[i].im->img, a, P_att[j].im->img, b)) continue;
+            VKLOG("[attachment-overlap] present=%llu slots=%d,%d same_view=%d formats=%u,%u masks=%x,%x mip=%u+%u,%u+%u layer=%u+%u,%u+%u",
+                  (unsigned long long)g_tex_frame, i, j, P_ca[i].imageView == P_ca[j].imageView,
+                  P_att[i].fmt, P_att[j].fmt, (S.chmask.mask >> (4*i)) & 15u, (S.chmask.mask >> (4*j)) & 15u,
+                  a->baseMipLevel, a->levelCount, b->baseMipLevel, b->levelCount,
+                  a->baseArrayLayer, a->layerCount, b->baseArrayLayer, b->layerCount);
+            if (++reports >= 16) return;
+        }
+    }
+}
+
 // Phase 0: inspect attachment groups without changing image sizes or GPU work.
 // A candidate is NOT a proven scalable pass; shader and later resource consumers
 // must also be classified before allocating any physical-size variant.
@@ -1711,7 +1741,7 @@ static int begin_pass(void) {
     VkRenderingAttachmentInfo *ca = P_ca; memset(ca, 0, sizeof P_ca);
     for (int i = 0; i < 9; i++) {
         P_att[i].im = NULL;
-        if (g_pd_full) P_att[i].range = (VkImageSubresourceRange){0};
+        P_att[i].range = (VkImageSubresourceRange){0};
     }
     VkRenderingAttachmentInfo da = {0}, sa = {0};
     uint32_t w = UINT32_MAX, h = UINT32_MAX, layers = UINT32_MAX, samples = 1; int ncol = 0, have = 0;
@@ -1732,7 +1762,7 @@ static int begin_pass(void) {
         if (iw < w) w = iw; if (ih < h) h = ih; samples = im->samples; have = 1;
         ca[i].imageView = v; S.cfmt[i] = vk_view_fmt; ncol = i + 1; P_att[i].im = im;   // (the view's format: a render pass's attachment and its pipelines take it)
         P_att[i].fmt = vk_view_fmt; P_att[i].layers = vk_view_layers ? vk_view_layers : 1; P_att[i].w = iw; P_att[i].h = ih;
-        if (g_pd_full) P_att[i].range = vk_view_range;
+        P_att[i].range = vk_view_range;
         P_att[i].bc_lv = im->bc_lv; P_att[i].bc_ly = im->bc_ly; P_att[i].bc_nly = im->bc_nly;
         if (im->bc_of) bc_fill(im, im->bc_lv, im->bc_ly, im->bc_nly);   // (before the pass begins: what it does not cover keeps the image's blocks)
         if (P_att[i].layers < layers) layers = P_att[i].layers;
@@ -1744,6 +1774,7 @@ static int begin_pass(void) {
         S.cfmt[i]=VK_FORMAT_UNDEFINED;P_att[i].im=NULL;
         static int said;if (!said++) VKLOG("inactive colour attachment alias: slot %d uses slot %u (one image load/store)",i,(unsigned)P_alias[i]);
     }
+    note_color_attachment_overlap(ncol);
     S.dfmt = VK_FORMAT_UNDEFINED; S.daspect = 0;
     if (S.rt_has_dep) {
         vkimg_t *im; VkImageView v = vk_tex_view(&S.rt_dep, S.rt_has_dview ? &S.rt_dview : NULL, 0xff, 0, 1, &im);
@@ -1754,7 +1785,7 @@ static int begin_pass(void) {
             if (iw < w) w = iw; if (ih < h) h = ih; samples = im->samples; have = 1;
             da = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, v, VK_IMAGE_LAYOUT_GENERAL, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE};
             S.dfmt = im->fmt; S.daspect = im->aspect; P_att[8].im = im; P_att[8].fmt = vk_view_fmt; P_att[8].layers = vk_view_layers ? vk_view_layers : 1; P_att[8].w = iw; P_att[8].h = ih;
-            if (g_pd_full) P_att[8].range = vk_view_range;
+            P_att[8].range = vk_view_range;
             if (P_att[8].layers < layers) layers = P_att[8].layers;
             if (im->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) sa = da;
         }
@@ -1779,7 +1810,7 @@ static int begin_pass(void) {
         ca[0] = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, g_s0_view, VK_IMAGE_LAYOUT_GENERAL, 0, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED,
                                             VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE};
         S.cfmt[0] = VK_FORMAT_R8G8B8A8_UNORM; P_att[0].im = &g_s0_image; P_att[0].fmt = VK_FORMAT_R8G8B8A8_UNORM; P_att[0].layers = 1; P_att[0].w = g_s0_image.w; P_att[0].h = g_s0_image.h;
-        if (g_pd_full) P_att[0].range = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        P_att[0].range = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         if (g_s0_passes++ < 4) VKLOG("empty colour slot 0: scratch target for a %ux%u pass with %d colour slots (DM_VK_SLOT0_FILL; %llu so far)", w, h, ncol, (unsigned long long)g_s0_passes);
     }
     // The cut (DM_VK_CB_DRAWS): only before a pass whose depth attachment no earlier pass of this submission drew with. Adreno keeps a low-resolution copy of a depth
@@ -1793,7 +1824,7 @@ static int begin_pass(void) {
     // in 6-22 of 60 frames with it, 0 of 60 with only a read at the cut (DM_VK_LRZ_TOUCH bit 16 without bit 8) or with no cuts; the texel at the far corner instead
     // of the first kept the band at the top. That profile runs uncut (DM_VK_CB_DRAWS=0, also 2.4 ms less GPU); the default here stays the write Hades II was checked with
     static uint64_t g_cuts; int cut_touch = 0;
-    vkimg_t *dim = NULL; if (da.imageView) vk_tex_view(&S.rt_dep, S.rt_has_dview ? &S.rt_dview : NULL, 0xff, 0, 1, &dim);
+    vkimg_t *dim = da.imageView ? P_att[8].im : NULL;
     if (psplit || (g_x_cbdraws > 0 && g_cb_draws >= g_x_cbdraws && (!dim || dim->depth_sub != g_set_epoch || g_x_cutany))) {   // (a pass split: prepare_draw checked the depth rule and the part budget)
         void vk_cmd_split(void); if (g_x_landcut) vk_ubd_land(vk_cmd());
         if (psplit) vk_cmd_split(); else if (g_ord_parts < 15) { vk_cmd_split(); g_ord_parts++; }   // ordinary cuts as before MAIN_CBS 32 (refused past 15; g_cuts still counts, as it did)
@@ -1801,8 +1832,8 @@ static int begin_pass(void) {
     }
     if (dim) { cut_touch = (g_lrz_touch & (LRZ_CUT | LRZ_CUT_RD)) && dim->depth_sub == g_set_epoch && dim->depth_cut != g_cuts; dim->depth_sub = g_set_epoch; dim->depth_cut = g_cuts; }
     { static int n; uint32_t cs[9] = {0}; int any = 0, mis = 0; uint32_t s0 = 0;   // multisampled passes: every attachment's sample count (they must agree)
-      for (int i = 0; i < ncol; i++) if (ca[i].imageView && P_att[i].im != &g_s0_image) { vkimg_t *im2; vk_tex_view(&S.rt_col[i], S.rt_has_cview[i] ? &S.rt_cview[i] : NULL, 0xff, 0, 1, &im2); cs[i] = im2 ? im2->samples : 0; if (cs[i] > 1) any = 1; if (!s0) s0 = cs[i]; else if (cs[i] != s0) mis = 1; }
-      if (da.imageView) { vkimg_t *im2; vk_tex_view(&S.rt_dep, S.rt_has_dview ? &S.rt_dview : NULL, 0xff, 0, 1, &im2); cs[8] = im2 ? im2->samples : 0; if (cs[8] > 1) any = 1; if (s0 && cs[8] != s0) mis = 1; }
+      for (int i = 0; i < ncol; i++) if (ca[i].imageView && P_att[i].im != &g_s0_image) { const vkimg_t *im2 = P_att[i].im; cs[i] = im2 ? im2->samples : 0; if (cs[i] > 1) any = 1; if (!s0) s0 = cs[i]; else if (cs[i] != s0) mis = 1; }
+      if (da.imageView) { const vkimg_t *im2 = P_att[8].im; cs[8] = im2 ? im2->samples : 0; if (cs[8] > 1) any = 1; if (s0 && cs[8] != s0) mis = 1; }
       if ((any || mis) && n < 10) { n++; VKLOG("pass %ux%u samples: colour %u %u %u %u, depth %u%s", w, h, cs[0], cs[1], cs[2], cs[3], cs[8], mis ? " MISMATCH" : ""); } }
     if (!g_x_nobar) vk_img_barrier_all(cb);
     if (cut_touch) lrz_touch(dim, (g_lrz_touch & LRZ_CUT) != 0);   // (after the barrier: the earlier command buffer's depth writes come first)
