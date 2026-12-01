@@ -226,7 +226,14 @@ static class P {
             return Damaged();
         }
         IStorage romfs = updProg != null ? baseProg.OpenStorageWithPatch(updProg, NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid) : baseProg.OpenStorage(NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid);
-        g_retry = () => new RomFsFileSystem(updProg != null ? baseProg.OpenStorageWithPatch(updProg, NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid) : baseProg.OpenStorage(NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid));
+        g_retry = resources => {
+            var freshBase = ReopenNca(baseProg, resources);
+            var freshUpdate = updProg == null ? null : ReferenceEquals(baseProg, updProg)
+                ? freshBase : ReopenNca(updProg, resources);
+            return new RomFsFileSystem(freshUpdate != null
+                ? freshBase.OpenStorageWithPatch(freshUpdate, NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid)
+                : freshBase.OpenStorage(NcaSectionType.Data, IntegrityCheckLevel.ErrorOnInvalid));
+        };
         // the same RomFS without hash checks, used only on explicit recovery requests
         g_lenient = () => new RomFsFileSystem(updProg != null ? baseProg.OpenStorageWithPatch(updProg, NcaSectionType.Data, IntegrityCheckLevel.IgnoreOnInvalid) : baseProg.OpenStorage(NcaSectionType.Data, IntegrityCheckLevel.IgnoreOnInvalid));
         if (verifyRomfs != null) VerifyRomFS(new RomFsFileSystem(romfs), verifyRomfs);
@@ -241,7 +248,10 @@ static class P {
     static readonly List<string> g_damaged = new List<string>();
     static readonly List<string> g_mediaWarnings = new List<string>();
     static bool g_allow, g_allowMedia, g_unrecovered;
-    static Func<IFileSystem> g_lenient, g_retry; static IFileSystem g_lenientFs;
+    static Func<IFileSystem> g_lenient; static IFileSystem g_lenientFs;
+    static Func<List<IDisposable>, IFileSystem> g_retry;
+    // Remember the exact package entry selected by the normal or CNMT path.
+    static readonly Dictionary<Nca, (KeySet Keys, string Path, string Entry)> g_ncaSources = new();
     static bool IsRecoverableMedia(string path) {
         string ext = Path.GetExtension(path);
         return (path.StartsWith("/Movie/", StringComparison.OrdinalIgnoreCase) && ext.Equals(".webm", StringComparison.OrdinalIgnoreCase)) ||
@@ -430,8 +440,8 @@ static class P {
 
     // Open an NSP (PFS0) or the secure partition of an XCI, import the common tickets, list all NCAs
     static List<Nca> OpenNsp(KeySet ks, string path) => OpenNamedNsp(ks, path, null);
-    static List<Nca> OpenNamedNsp(KeySet ks, string path, Dictionary<Nca, string> names, bool headerOnlyNcz = false) {
-        IFileSystem pfs; var st0 = new LocalStorage(path, FileAccess.Read);
+    static IFileSystem OpenPackage(KeySet ks, string path, LocalStorage st0) {
+        IFileSystem pfs;
         st0.GetSize(out long size).ThrowIfFailure(); long card = -1;
         if (size < 4) throw new PackageDamaged($"{Path.GetFileName(path)}: truncated package header");
         byte[] magic = new byte[4]; st0.Read(0, magic).ThrowIfFailure();
@@ -456,6 +466,28 @@ static class P {
             }
             var p = new PartitionFileSystem(); p.Initialize(storage).ThrowIfFailure(); pfs = p;
         }
+        return pfs;
+    }
+
+    // A fresh filesystem over an old NCA still borrows the original package handle.
+    // Reopen the selected entry itself, without reselecting programs or importing tickets.
+    static Nca ReopenNca(Nca original, List<IDisposable> resources) {
+        if (!g_ncaSources.TryGetValue(original, out var source))
+            throw new InvalidDataException("verified retry has no source package for selected NCA");
+        var storage = new LocalStorage(source.Path, FileAccess.Read);
+        resources.Add(storage);
+        var package = OpenPackage(source.Keys, source.Path, storage);
+        resources.Add(package);
+        using var file = new UniqueRef<IFile>();
+        package.OpenFile(ref file.Ref, source.Entry.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+        var entry = file.Release().AsStorage();
+        resources.Add(entry);
+        return new Nca(source.Keys, entry);
+    }
+
+    static List<Nca> OpenNamedNsp(KeySet ks, string path, Dictionary<Nca, string> names, bool headerOnlyNcz = false) {
+        var st0 = new LocalStorage(path, FileAccess.Read);
+        var pfs = OpenPackage(ks, path, st0);
         var ncas = new List<Nca>();
         foreach (DirectoryEntryEx e in pfs.EnumerateEntries("*", SearchOptions.Default)) {
             using var f = new UniqueRef<IFile>();
@@ -473,6 +505,7 @@ static class P {
                     throw new PackageDamaged($"cannot open NCA entry '{e.Name}' in '{path}': header read outside entry bounds ({x.Message}); check that this package is complete");
                 }
                 ncas.Add(nca);
+                g_ncaSources.Add(nca, (ks, path, e.FullPath));
                 if (names != null) names.Add(nca, e.Name);
             } else if (headerOnlyNcz && e.Name.EndsWith(".ncz", StringComparison.OrdinalIgnoreCase)) {
                 // NCZ keeps the original 0x4000-byte NCA header region.
@@ -920,18 +953,21 @@ static class P {
                 Console.WriteLine($"[WARN] integrity read failed: {e.FullPath}: {x.Message}");
                 bool retried = false;
                 if (g_retry != null) {
-                    using var retryFs = g_retry();
-                    using var rf = new UniqueRef<IFile>();
-                    retryFs.OpenFile(ref rf.Ref, e.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
-                    rf.Get.GetSize(out long retrySize).ThrowIfFailure();
-                    if (retrySize != e.Size) throw new InvalidDataException($"retry size changed: {e.FullPath}");
+                    var resources = new List<IDisposable>();
                     try {
+                        using var retryFs = g_retry(resources);
+                        using var rf = new UniqueRef<IFile>();
+                        retryFs.OpenFile(ref rf.Ref, e.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+                        rf.Get.GetSize(out long retrySize).ThrowIfFailure();
+                        if (retrySize != e.Size) throw new InvalidDataException($"retry size changed: {e.FullPath}");
                         Write(rf.Get, op, e.Size, new byte[64 << 10]);
                         retried = true;
                         Console.WriteLine($"[INFO] integrity verified on retry: {e.FullPath}");
                     } catch (HorizonResultException again) when (HashError(again)) {
                         File.Delete(op);
                         Console.WriteLine($"[WARN] verified retry failed: {e.FullPath}: {again.Message}");
+                    } finally {
+                        for (int i = resources.Count - 1; i >= 0; i--) resources[i].Dispose();
                     }
                 }
                 if (!retried) {

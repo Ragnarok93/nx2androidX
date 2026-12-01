@@ -245,7 +245,7 @@ class ExtractIntegrity(unittest.TestCase):
                 self.assertFalse(out.exists())
 
     def test_pfs0_missing_name_terminator_preserves_source_and_payload(self):
-        for mode in ('pfs-normal', 'pfs-no-nul'):
+        for mode in ('pfs-normal', 'pfs-no-nul', 'pfs-fresh-retry'):
             with self.subTest(mode=mode):
                 r, _ = self.run_case(mode)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

@@ -42,8 +42,8 @@ static class IntegrityFixture {
         if (mode != "copy") raw[BitConverter.ToInt64(raw, 0x48) + 4096] ^= 1; // file data only; header and directory tables remain verified
         Set("g_allow", mode == "copy-allow");
         Set("g_allowMedia", mode == "copy-media" || mode == "copy-nonmedia");
-        if (mode == "copy-retry") Set("g_retry", (Func<LibHac.Fs.Fsa.IFileSystem>)(() => new RomFsFileSystem(new CachedStorage(Checked(clean, hashes), 4, true))));
-        if (mode == "copy-media" || mode == "copy-nonmedia") Set("g_retry", (Func<LibHac.Fs.Fsa.IFileSystem>)(() => new RomFsFileSystem(new CachedStorage(Checked(raw, hashes), 4, true))));
+        if (mode == "copy-retry") Set("g_retry", (Func<System.Collections.Generic.List<IDisposable>, LibHac.Fs.Fsa.IFileSystem>)(_ => new RomFsFileSystem(new CachedStorage(Checked(clean, hashes), 4, true))));
+        if (mode == "copy-media" || mode == "copy-nonmedia") Set("g_retry", (Func<System.Collections.Generic.List<IDisposable>, LibHac.Fs.Fsa.IFileSystem>)(_ => new RomFsFileSystem(new CachedStorage(Checked(raw, hashes), 4, true))));
         Set("g_lenient", (Func<LibHac.Fs.Fsa.IFileSystem>)(() => new RomFsFileSystem(new MemoryStorage(raw))));
         using var storage = Checked(raw, hashes); using var cache = new CachedStorage(storage, 4, true);
         using var fs = new RomFsFileSystem(cache);
@@ -109,6 +109,18 @@ static class IntegrityFixture {
         Set("g_allow", true); // structural corruption must never be excused
         var ncas = (System.Collections.Generic.List<Nca>)Call("OpenNsp", new KeySet(), input);
         if (ncas.Count != 1) return 92;
+        if (mode == "pfs-fresh-retry") {
+            var resources = new System.Collections.Generic.List<IDisposable>();
+            try {
+                var reopened = (Nca)Call("ReopenNca", ncas[0], resources);
+                if (ReferenceEquals(reopened, ncas[0]) || ReferenceEquals(reopened.BaseStorage, ncas[0].BaseStorage)) return 95;
+                byte[] retryBytes = new byte[payload.Length];
+                reopened.BaseStorage.Read(0xc00, retryBytes).ThrowIfFailure();
+                if (!retryBytes.AsSpan().SequenceEqual(payload)) return 96;
+            } finally {
+                for (int i = resources.Count - 1; i >= 0; i--) resources[i].Dispose();
+            }
+        }
         GC.Collect(); GC.WaitForPendingFinalizers();
         byte[] got = new byte[payload.Length]; ncas[0].BaseStorage.Read(0xc00, got).ThrowIfFailure();
         return got.AsSpan().SequenceEqual(payload) && File.ReadAllBytes(input).AsSpan().SequenceEqual(bytes) ? 0 : 93;
