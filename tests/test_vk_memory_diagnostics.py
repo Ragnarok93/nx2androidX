@@ -176,6 +176,7 @@ static void *mock_mremap(void *old, size_t n, size_t n2, int flags, void *to) { 
 #define mremap mock_mremap
 #define die(...) abort()
 #include "gfx_vk_pool_restore.h"
+int64_t dm_alias_unmapped(uint64_t a, size_t n) { (void)a; (void)n; return 0; }
 static uint32_t vk_mem_type(uint32_t bits, uint32_t want, uint32_t avoid) { (void)bits; (void)want; (void)avoid; return 0; }
 static VkResult vkGetAndroidHardwareBufferPropertiesANDROID(VkDevice d, AHardwareBuffer *a, VkAndroidHardwareBufferPropertiesANDROID *out) {
     (void)d; assert(a); out->allocationSize = 64; out->memoryTypeBits = 1; return failure == 7 ? VK_ERROR_UNKNOWN : VK_SUCCESS;

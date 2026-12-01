@@ -122,6 +122,19 @@ static int64_t alias_unmapped(uint64_t off, uint64_t n) {
 }
 static _Atomic uint64_t g_alias_high_water;
 uint64_t svc_alias_high_water(void) { return atomic_load(&g_alias_high_water); }
+// Pool copyback can span a hole or cross the alias reservation boundary.
+// The caller owns the guest range; this does not pin concurrent mappings.
+int64_t dm_alias_unmapped(uint64_t a, size_t n) {
+    if (!n) return 0;
+    if (a > UINT64_MAX - n) return -1;
+    mem_init();
+    uint64_t lo = (uintptr_t)g_alias, hi = lo + g_alias_cap;
+    uint64_t end = a + n;
+    if (end <= lo || a >= hi) return 0;
+    if (a < lo) a = lo;
+    if (end > hi) end = hi;
+    return alias_unmapped(a - lo, end - a);
+}
 static _Atomic int64_t g_alias_mapped;   // bytes mapped in the alias region (page bitmap)
 static pthread_mutex_t g_phys_mu = PTHREAD_MUTEX_INITIALIZER;   // mem_map_limit: the pool check and the map it allows are one step
 // The alias region and the bytes mapped in it (hle_os.c's address region counts)

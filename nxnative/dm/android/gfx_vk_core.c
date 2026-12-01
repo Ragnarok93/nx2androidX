@@ -877,6 +877,7 @@ static void zc_next_in(const zcin_t *in, uint64_t a, uint64_t e, uint64_t *lo, u
     for (int i = 0; in && i < in->n; i++) if (in->r[2 * i + 1] > a && in->r[2 * i] < e) { *lo = in->r[2 * i] > a ? in->r[2 * i] : a; *hi = in->r[2 * i + 1] < e ? in->r[2 * i + 1] : e; return; }
 }
 static int zc_anon_fill(void *at, size_t n, size_t off, void *ctx);
+extern int64_t dm_alias_unmapped(uint64_t addr, size_t n);
 static void copy_back(uint8_t *mem,uint64_t size);
 // Eager placement owns the guest pages and restores writable anonymous
 // mappings; unlike a lazy dirty-tracker swap it must not leave them read-only.
@@ -917,7 +918,7 @@ static int zc_place(void *mem, size_t len, zcfill_t *f, int lazy, size_t *done) 
 // Pages that were a hardware buffer's put back on anonymous memory with their contents, before the buffer is dropped (a lazy pool's swap that failed part way, or an import
 // that failed after the copy): left on the dropped buffer, they would stay pinned and, on a Retroid Pocket 5, uncached for the CPU while the game goes on using the memory
 static void copy_back(uint8_t *mem, uint64_t size) {   // no game write under it: a pool being made, or one the game has removed
-    if (vk_pool_restore_anon(mem, size))
+    if (vk_pool_restore_anon_checked(mem, size, dm_alias_unmapped))
         die("[RED] [vk] guest pool restoration failed (%llu bytes, errno %d)",
             (unsigned long long)size, errno);
 }
@@ -928,7 +929,7 @@ static int zc_anon_fill(void *at, size_t n, size_t off, void *ctx) {
         zc_next_in(ctx, a, e, &lo, &hi); if (lo == a) continue;
         size_t m = lo - a; void *to = (void *)(uintptr_t)a; uint8_t *tmp = mmap(NULL, m, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (tmp == MAP_FAILED) return -5;
-        memcpy(tmp, to, m);
+        vk_pool_copy_guest(tmp, to, m, dm_alias_unmapped);
         if (mprotect(tmp, m, PROT_READ) || mremap(tmp, m, m, MREMAP_MAYMOVE | MREMAP_FIXED, to) != to) { munmap(tmp, m); return -6; }
     }
     return 0;
@@ -1089,7 +1090,7 @@ static void pool_copy_back(vkpool_t *p) {
         uint64_t n = e - a; int ok = 0;
         if (fd >= 0) {
             uint8_t *tmp = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, fd, off);
-            if (tmp != MAP_FAILED) { memcpy(tmp, mem, n); munmap(tmp, n); ok = mmap(mem, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, off) == mem; }
+            if (tmp != MAP_FAILED) { vk_pool_copy_guest(tmp, mem, n, dm_alias_unmapped); munmap(tmp, n); ok = mmap(mem, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, off) == mem; }
             if (own) close(fd);
             if (!ok) { static int said; if (!said++) VKLOG("[RED] memory pool %p +%#llx inside another pool: its pages could not go back to that pool's buffer (errno %d): anonymous memory, which the outer pool's next remap replaces", (void *)mem, (unsigned long long)n, errno); }
         }
