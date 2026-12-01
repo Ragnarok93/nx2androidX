@@ -25,6 +25,7 @@
 #include "gfx_vk_perf_work.h"
 #include "gfx_vk_adpf_source.h"
 #include "gfx_vk_turbo_need.h"
+#include "gfx_vk_replay_need.h"
 
 // Headless and legacy player fronts retain gap-based continuity.
 __attribute__((weak)) uint64_t dm_front_lifecycle_epoch(void) { return 0; }
@@ -199,7 +200,50 @@ static void hint_threads_scan(int32_t self) {
 // start of 3 of about 30 runs of Breath of the Wild, and those runs stayed slower; all eight cores were online and allowed to the app when read during a run,
 // so the refusal seems to come while the app is still being moved into its foreground core group (a guess, not seen directly). So a refusal is tried again,
 // every 120 presents for up to 60 tries, and the log says which try held
+// Demand policy uses real NVN source replay cost, never generated frames.
+// Save the thread's actual affinity before narrowing it; unlike the donor,
+// restore that mask, not every configured CPU (Android cpusets can restrict it).
+static _Atomic int64_t g_replay_mean;
+static void replay_need(void) {
+    static _Thread_local dm_replay_need_state policy;
+    static _Thread_local cpu_set_t original;
+    static _Thread_local unsigned calls, refused;
+    if (++calls % 60) return;
+    int64_t mean = atomic_load_explicit(&g_replay_mean, memory_order_relaxed);
+    int action = dm_replay_need_step(&policy, perf_now(), mean);
+    if (!action) return;
+    cpu_set_t target;
+    if (action > 0) {
+        if (sched_getaffinity(0, sizeof original, &original)) return;
+        CPU_ZERO(&target);
+        long n = sysconf(_SC_NPROCESSORS_CONF), top = 0, low = 0;
+        if (n <= 0 || n > CPU_SETSIZE) return;
+        long clocks[CPU_SETSIZE] = {0};
+        for (long c = 0; c < n; ++c) if (CPU_ISSET(c, &original)) {
+            char path[96]; snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", c);
+            FILE *f = fopen(path, "r");
+            if (!f) return;
+            int ok = fscanf(f, "%ld", &clocks[c]); fclose(f);
+            if (ok != 1 || clocks[c] <= 0) return;
+            if (clocks[c] > top) top = clocks[c];
+            if (!low || clocks[c] < low) low = clocks[c];
+        }
+        if (!top || top == low) return;
+        for (long c = 0; c < n; ++c)
+            if (CPU_ISSET(c, &original) && clocks[c] == top) CPU_SET(c, &target);
+    } else target = original;
+    if (sched_setaffinity(0, sizeof target, &target)) {
+        if (!(refused++ % 60)) LOG("[perf] DM_PIN_REPLAY=need: affinity change refused (%s)", strerror(errno));
+        return;
+    }
+    dm_replay_need_commit(&policy, action);
+    refused = 0;
+    LOG("[perf] DM_PIN_REPLAY=need: %s (source replay mean %.1f ms)", action > 0 ? "prime cores" : "original affinity restored", mean / 1e6);
+}
 void dm_perf_replay_thread(void) {
+    static _Thread_local int need = -1;
+    if (need < 0) { const char *e = getenv("DM_PIN_REPLAY"); need = e && !strcmp(e, "need"); }
+    if (need) { replay_need(); return; }
     static int state, tries, calls;   // state: 0 not asked yet, 1 settled (pinned, not wanted or given up), 2 refused so far
     if (state == 1 || (state == 2 && ++calls % 120)) return;
     const char *e = getenv("DM_PIN_REPLAY"); if (!e || !*e || !strcmp(e, "0")) { state = 1; return; }
@@ -322,8 +366,11 @@ static int fps_pin(void) { return g_fps_pin; }   // the presenting thread refres
 // replay on a thread of its own (DM_NVN_ASYNC) Xenoblade Chronicles 3's presenting thread worked ~8 ms a frame, the rate stepped up to 40 fps for frames
 // of ~24 ms GPU time, and the display's switch to 120 Hz and the missed frames made 80-550 ms frames
 static int64_t g_frame_cost, g_frame_gpu;
+static _Atomic int64_t g_replay_mean;   // also above for replay_need; source-extraction fixtures start here
 static int64_t g_gpu_mean;   // (also above, for turbo_auto; tests/test_perf_adaptive.py compiles only this part)
 void dm_perf_frame_cost(int64_t replay_ns, int64_t gpu_ns) { g_frame_cost = replay_ns > gpu_ns ? replay_ns : gpu_ns; g_frame_gpu = gpu_ns;
+    int64_t mean = atomic_load_explicit(&g_replay_mean, memory_order_relaxed);
+    atomic_store_explicit(&g_replay_mean, replay_ns <= 0 ? 0 : mean > 0 ? mean + (replay_ns - mean) / 16 : replay_ns, memory_order_relaxed);
     if (gpu_ns > 0) g_gpu_mean = g_gpu_mean ? g_gpu_mean + (gpu_ns - g_gpu_mean) / 16 : gpu_ns; }
 // The frame's work to the CPU hint: with the GPU's time where Android 15 takes it, and a load increase signalled (Android 16) when 3 frames in a row run over
 // the period, at most every 0.5 s: the clocks then follow the whole frame and not only its CPU half. (Super Mario Odyssey on the Red Magic Astra fell from 60
