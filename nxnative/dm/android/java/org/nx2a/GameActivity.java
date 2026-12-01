@@ -68,6 +68,7 @@ public class GameActivity extends NativeActivity {
         super.onSaveInstanceState(state);
     }
     static native String saveArchiveRoot();
+    static native String saveTitleId();
     static native String saveExportSnapshot();
     static native void saveExportStatus(boolean success, String message);
     static native boolean saveImportStage(String name);

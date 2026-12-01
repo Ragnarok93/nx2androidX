@@ -2086,6 +2086,11 @@ Java_org_nx2a_GameActivity_saveArchiveRoot(JNIEnv *E, jclass cls) {
     return (*E)->NewStringUTF(E, root ? root : "");
 }
 __attribute__((visibility("default"))) JNIEXPORT jstring JNICALL
+Java_org_nx2a_GameActivity_saveTitleId(JNIEnv *E, jclass cls) {
+    (void)cls;
+    return (*E)->NewStringUTF(E, DM_GAME_ID);
+}
+__attribute__((visibility("default"))) JNIEXPORT jstring JNICALL
 Java_org_nx2a_GameActivity_saveExportSnapshot(JNIEnv *E, jclass cls) {
     (void)cls;
     char name[64] = "", err[600] = "";

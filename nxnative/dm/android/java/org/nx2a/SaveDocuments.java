@@ -153,6 +153,7 @@ final class SaveDocuments {
                         if (path.isEmpty() || path.startsWith("/") || path.contains("\\")
                                 || path.indexOf('\0') >= 0 || path.matches("^[A-Za-z]:.*"))
                             throw new IOException("Unsafe ZIP path");
+                        if (path.split("/", -1).length > 64) throw new IOException("Save ZIP directory nesting is too deep");
                         File f = new File(temp, path);
                         String base = temp.getCanonicalPath() + File.separator;
                         if (!f.getCanonicalPath().startsWith(base) || !seen.add(f.getCanonicalPath()))
@@ -177,22 +178,10 @@ final class SaveDocuments {
                 }
             }
             if (total == 0) throw new IOException("The selected ZIP contains no save files");
-            // Our own exports contain one named save root and optionally its paired .device root.
-            // Archives of raw console save files can instead contain their files at ZIP root.
-            File content = temp, devContent = null;
-            File[] top = temp.listFiles();
-            if (top != null && top.length >= 1 && top.length <= 2) {
-                File candidate = null, paired = null;
-                for (File f : top) {
-                    if (f.isDirectory() && f.getName().endsWith(".device")) paired = f;
-                    else if (f.isDirectory()) candidate = f;
-                }
-                if (candidate != null && (top.length == 1 || (paired != null
-                        && paired.getName().equals(candidate.getName() + ".device")))) {
-                    content = candidate;
-                    devContent = paired;
-                }
-            }
+            // Eden exports may contain multiple titles or the NAND/profile wrappers.
+            // Stage only the current title, preserving the game's own nested payload.
+            SaveArchiveLayout.Layout layout = SaveArchiveLayout.resolve(temp, GameActivity.saveTitleId());
+            File content = layout.primary, devContent = layout.device;
             primary = new File(root, name);
             device = new File(root, name + ".device");
             if (devContent != null && !devContent.renameTo(device))
