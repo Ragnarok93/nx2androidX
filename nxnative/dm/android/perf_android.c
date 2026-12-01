@@ -24,6 +24,7 @@
 #include "gfx_vk_source_continuity.h"
 #include "gfx_vk_perf_work.h"
 #include "gfx_vk_adpf_source.h"
+#include "gfx_vk_turbo_need.h"
 
 // Headless and legacy player fronts retain gap-based continuity.
 __attribute__((weak)) uint64_t dm_front_lifecycle_epoch(void) { return 0; }
@@ -80,6 +81,9 @@ static int turbo_auto(int on) {
 // on_pause, on_destroy, host_thread when the game ends itself); the next presents set it again. A device without KGSL (Mali, Xclipse) or one that refuses the ioctl is tried once and then left alone.
 static pthread_mutex_t g_turbo_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_turbo_on, g_turbo_dead;   // what was last set; the property could not be set
+static dm_turbo_need_state g_turbo_need;
+static int g_turbo_need_mode;
+static int turbo_frame_held(void);
 static int turbo_set(int want) {
     struct { unsigned type; void *value; size_t size; } prop; uint32_t enable = !want;   // (kgsl.h kgsl_device_getproperty; KGSL_PROP_PWRCTRL 0xE: 0 = power control off)
     prop.type = 0xE; prop.value = &enable; prop.size = sizeof enable;
@@ -91,7 +95,18 @@ static int turbo_set(int want) {
 static void gpu_turbo(void) {
     pthread_mutex_lock(&g_turbo_mu);
     if (g_turbo_dead) { pthread_mutex_unlock(&g_turbo_mu); return; }
-    const char *e = getenv("DM_GPU_TURBO"); int want = e && !strcmp(e, "auto") ? turbo_auto(g_turbo_on) : e && atoi(e) > 0;
+    const char *e = getenv("DM_GPU_TURBO");
+    int need = e && !strcmp(e, "need");
+    if (need != g_turbo_need_mode) {
+        memset(&g_turbo_need, 0, sizeof g_turbo_need);
+        if (need && g_turbo_on) g_turbo_need.since = perf_now();
+        g_turbo_need_mode = need;
+    }
+    // Upstream #516: a held source frame can be on time at the longer
+    // interval, so late-display observations alone cannot request recovery.
+    int want = need ? dm_turbo_need_step(&g_turbo_need, g_turbo_on, perf_now(),
+                                         shown_late(), turbo_frame_held(), g_gpu_mean)
+                    : e && !strcmp(e, "auto") ? turbo_auto(g_turbo_on) : e && atoi(e) > 0;
     if (want != g_turbo_on) {
         if (turbo_set(want)) {
             g_turbo_dead = 1;
@@ -105,6 +120,7 @@ static void gpu_turbo(void) {
 void dm_perf_gpu_release(void) {
     pthread_mutex_lock(&g_turbo_mu);
     if (g_turbo_on && !turbo_set(0)) { g_turbo_on = 0; LOG("[perf] DM_GPU_TURBO: the GPU's own clock control again (the app paused or ended)"); }
+    if (!g_turbo_on) { memset(&g_turbo_need, 0, sizeof g_turbo_need); g_turbo_need_mode = 0; }
     pthread_mutex_unlock(&g_turbo_mu);
 }
 
@@ -530,6 +546,16 @@ void dm_perf_frame(double period) {
     g_prev_present = t;
     g_prev_epoch = epoch;
     static unsigned frames; if (frames++ % 300 == 0) hint_threads_scan((int32_t)gettid());
+}
+
+// Source hold, not generated output cadence. Explicit user caps/pins and
+// ordinary game-requested intervals are not an adaptive slowdown.
+__attribute__((weak)) int dm_nvn_frame_held(void) { return 0; }
+static int turbo_frame_held(void) {
+    if (dm_graphics_target_fps() || fps_pin() >= 0) return 0;
+    return dm_nvn_frame_held() ||
+           (adaptive_enabled() && g_step > fps_cap_step() && g_game_period &&
+            (uint64_t)STEPS[g_step] > g_game_period);
 }
 
 // The window's frame rate: the game's rate, so the display can pick a mode it divides (60 / 120 Hz rather than 144 Hz for a 60 fps game).

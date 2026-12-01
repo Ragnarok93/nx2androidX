@@ -2133,6 +2133,13 @@ static int fstep_on(void) { return fps_step_cap() != 0; }   // the host decides 
 static nvn_fstep g_fs;   // present thread only
 static nvn_fgpu g_fg;   // the GPU time at kmin and at the current hold (nvn_fstep_gpu_slowed)
 static _Atomic int g_fs_k;   // the hold presentation follows (0 = not decided yet)
+// A deliberate VFR/movie hold or user FPS choice is not a missed target.
+int dm_nvn_frame_held(void) {
+    int c = fps_step_cap();
+    if (!c || dm_graphics_target_fps() ||
+        __atomic_load_n((uint32_t *)(dm_fps_state + 0x24), __ATOMIC_RELAXED)) return 0;
+    return atomic_load(&g_fs_k) > 60 / c;
+}
 // The display link runs at 30 Hz at a 30 cap, except while the game fixes its own step at 1 (BotW's VFR override)
 int nvn_game_fps(void) { int fixed = dm_graphics_target_fps(); if (fixed == 30 || fixed == 40 || fixed == 60) return fixed; int c = fps_step_cap(); if (c) return c == 30 && atomic_load(&g_fs_k) == 1 && fstep_on() ? 60 : c; uint64_t s = atomic_load(&g_itv2_since); return g_hz > 0 && !g_display_mode && s && now_ns() - s >= 1000000000ull ? 30 : 60; }
 static void present_cfg(const win_t *o) {

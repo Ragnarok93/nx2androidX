@@ -68,4 +68,6 @@ env	DM_VK_X_CUTANY=1
 env	DM_VK_CB_DRAWS=128
 env	DM_VK_WINDOW_GAME_RATE=1
 env	DM_VK_BC_DRAW=1
-env	DM_GPU_TURBO=1
+# Upstream cb9d38f: demand-based KGSL turbo; explicit env.txt overrides remain valid.
+# The existing KGSL path leaves unsupported GPUs alone. Replay affinity stays prime until separately validated.
+env	DM_GPU_TURBO=need
