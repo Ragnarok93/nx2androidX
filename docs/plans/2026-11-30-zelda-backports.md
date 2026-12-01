@@ -17,3 +17,7 @@ Local full checkout unavailable (github.com DNS failure). This checkpoint change
 ## Z3a — KGSL turbo demand policy
 
 Adapted the donor GPU hold/backoff thresholds into a pure helper. The existing KGSL mutex, ioctl, failure handling and explicit off/auto/on modes are preserved; a separate NVN source-hold query excludes deliberate game VFR overrides and manual target settings. BOTW selects need, not always-on turbo. No new Exynos GPU controls, no LSFG or ADPF scheduling changes, and no other profile changes. CPU affinity remains prime pending its own implementation. Focused local test: missing helper caused the expected initial compile failure; after adding helper, 1 test passed (0.074s, cc -std=c11 -Wall -Wextra -Werror). The test covers startup, demand, minimum on time, unknown GPU cost, and bounded rapid-reentry backoff. Full native integration/CI and physical device tests are not yet verified. 
+
+## Z3a CI repair
+
+#706 (46558494843) SUCCESS. #707 (46558938641) both Vulkan jobs SUCCESS, APK tests FAILED: 1259 tests, 3 errors, 13 skips. The three errors are test_vk_adpf_target, test_vk_perf_lifecycle, and test_vk_perf_work_handoff: their production-source slices include the new turbo hold helper but not its adaptive-controller dependencies. Move the helper after the existing source-work/window boundaries, preserving its implementation and all test assertions. Verified slice exclusion for both starting anchors; full CI rerun required. No changes to pacing or the turbo policy.

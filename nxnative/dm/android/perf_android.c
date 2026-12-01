@@ -548,16 +548,6 @@ void dm_perf_frame(double period) {
     static unsigned frames; if (frames++ % 300 == 0) hint_threads_scan((int32_t)gettid());
 }
 
-// Source hold, not generated output cadence. Explicit user caps/pins and
-// ordinary game-requested intervals are not an adaptive slowdown.
-__attribute__((weak)) int dm_nvn_frame_held(void) { return 0; }
-static int turbo_frame_held(void) {
-    if (dm_graphics_target_fps() || fps_pin() >= 0) return 0;
-    return dm_nvn_frame_held() ||
-           (adaptive_enabled() && g_step > fps_cap_step() && g_game_period &&
-            (uint64_t)STEPS[g_step] > g_game_period);
-}
-
 // The window's frame rate: the game's rate, so the display can pick a mode it divides (60 / 120 Hz rather than 144 Hz for a 60 fps game).
 void dm_perf_window(ANativeWindow *w, double fps) {
     if (!w || fps < 0) return;
@@ -574,4 +564,14 @@ void dm_perf_frame_source(double period,uint64_t ticket,uint64_t cpu_ns,int cpu_
     dm_perf_frame(period);
     g_bound_hint_report=NULL;
     hint_source_drain(ticket,dm_front_lifecycle_epoch());
+}
+
+// Source hold, not generated output cadence. Explicit user caps/pins and
+// ordinary game-requested intervals are not an adaptive slowdown.
+__attribute__((weak)) int dm_nvn_frame_held(void) { return 0; }
+static int turbo_frame_held(void) {
+    if (dm_graphics_target_fps() || fps_pin() >= 0) return 0;
+    return dm_nvn_frame_held() ||
+           (adaptive_enabled() && g_step > fps_cap_step() && g_game_period &&
+            (uint64_t)STEPS[g_step] > g_game_period);
 }
