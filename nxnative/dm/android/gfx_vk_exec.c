@@ -6,6 +6,7 @@
 #include "gfx_vk.h"
 #include "spatial_upscaler.h"
 #include "gfx_vk_slot.h"
+#include "gfx_vk_pool_handle.h"
 #include "gfx_vk_gsr2.h"
 #include "gfx_vk_reconstruction_limits.h"
 #include "gfx_vk_flow_budget.h"
@@ -5358,10 +5359,16 @@ static void set_rt(const p_set_rt *r) {
 }
 static void bind_handles_rec(uint32_t op, const void *a) {
     p_bind_handles tmp; const p_bind_handles *b = bind_rec(op, a, &tmp);
-    if (b->defer && b->src && b->n > 0 && b->n <= 32) {
+    if (b->n < 0 || b->n > 32 || b->first < 0 || b->first >= 256) return;
+    uint64_t deferred[32]; const uint64_t *handles = b->h;
+    if (b->defer && b->src && b->n > 0) {
         if (g_rs_replay && vk_rs_cache_has_scaled() && !vk_rs_preflight_buffer(b->src,8ull*(unsigned)b->n))
             resolution_restore_before_recording();
-        memcpy((void *)b->h, (const void *)(uintptr_t)b->src, 8 * (size_t)b->n);
+        // Refresh pool-local guest handles in scratch, not in the cached command
+        // stream. Resolve against the pools selected by the executing queue.
+        memcpy(deferred, (const void *)(uintptr_t)b->src, 8 * (size_t)b->n);
+        vk_pool_resolve_deferred(deferred, (unsigned)b->n, g_pool_tex_base, g_pool_samp_base);
+        handles = deferred;
     }
     int st = b->stage; if (st < 0 || st > 5) return;
     for (int i = 0; i < b->n; i++) {
@@ -5371,7 +5378,7 @@ static void bind_handles_rec(uint32_t op, const void *a) {
         if (op == OP_BIND_TEX || op == OP_BIND_TEX1) { if (slot >= 0 && slot < 256) { d = &S.tex[st][slot]; q = &S.tex_sseq[st][slot]; } }
         else if (op == OP_BIND_SAMP) { if (slot >= 0 && slot < 128) { d = &S.samp[st][slot]; q = &S.samp_sseq[st][slot]; } }
         else if (op == OP_BIND_IMG) { if (slot >= 0 && slot < 32) d = &S.img[st][slot]; }
-        if (d && (*d != b->h[i] || (q && *q != b->sseq))) { *d = b->h[i]; if (q) *q = b->sseq; g_bind_gen[st]++; }   // only a change counts: games bind the same handles again before many draws (stage_set's memo)
+        if (d && (*d != handles[i] || (q && *q != b->sseq))) { *d = handles[i]; if (q) *q = b->sseq; g_bind_gen[st]++; }   // only a change counts: games bind the same handles again before many draws (stage_set's memo)
     }
 }
 uint32_t g_sub_ops[64];   // record ops replayed in the open submission, by op (logged when the driver refuses it)
@@ -5597,7 +5604,7 @@ static void exec_ops(const uint8_t *p) {
             vk_end_pass(); vk_img_barrier_all(vk_cmd()); g_order_pending = 0; break; }
         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: {   // bound handles were rebased when recorded (hle_nvn.c bind_handles); handles read from memory are rebased by these (mem_handle)
             const p_set_pool *sp = (const p_set_pool *)a; int base = sp->pool ? nvn_dpool_base(sp->pool, h.op == OP_SET_TEX_POOL) : 0;
-            if (h.op == OP_SET_TEX_POOL) g_pool_tex_base = base; else g_pool_samp_base = base;
+            vk_pool_select(h.op == OP_SET_TEX_POOL ? &g_pool_tex_base : &g_pool_samp_base, base, g_bind_gen);
             break; }
         case OP_COPY_STRIDE: { const p_copy_stride *c = (const p_copy_stride *)a; if (c->image) S.image_stride = c->stride; else S.row_stride = c->stride; break; }
         case OP_COPY_B2T: case OP_COPY_T2B: {
