@@ -5630,7 +5630,7 @@ static void exec_ops(const uint8_t *p) {
             vk_end_pass(); vk_img_barrier_all(vk_cmd()); g_order_pending = 0; break; }
         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: {
             const p_set_pool *sp = (const p_set_pool *)a; int tex=h.op==OP_SET_TEX_POOL;
-            int base = sp->pool ? nvn_dpool_base(sp->pool, tex) : 0;
+            int base = nvn_pool_record_base(sp,tex,nvn_dpool_base);
             if (pool_rebase_state(&S,tex,base))
                 for (unsigned st=0; st<6; ++st) ++g_bind_gen[st];
             break; }

@@ -6,6 +6,7 @@
 #include <string.h>
 #include "nvn.h"
 #include "nvn_tex.h"
+#include "nvn_dpool_namespace.h"
 
 #define MAGIC(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 #define FITS(T, H) _Static_assert(sizeof(T) <= sizeof(H), #T " exceeds the reserved size of " #H)
@@ -161,6 +162,17 @@ static inline const p_draw *draw_rec(const void *a, uint32_t size, p_draw *t) { 
 static inline const p_draw_idx *draw_idx_rec(const void *a, uint32_t size, p_draw_idx *t) { if (size - 8 >= sizeof *t) return a; memset(t, 0, sizeof *t); memcpy(t, a, size - 8); return t; }
 typedef struct { int32_t x, y, z; uint64_t caller, ind; } p_dispatch;   // caller: return address of the game call site (to locate the dispatcher); ind != 0: DispatchComputeIndirect, the group counts are read by the GPU from that address
 typedef struct { const dpool_t *pool; } p_set_pool;
+_Static_assert(sizeof(p_set_pool)==sizeof(uint64_t), "pool record word");
+static inline void nvn_pool_record_set(p_set_pool *r,int base) {
+    uint64_t word=nvn_dpool_token(base);
+    memcpy(r,&word,sizeof word);
+}
+static inline int nvn_pool_record_base(const p_set_pool *r,int tex,int (*lookup)(const void *,int)) {
+    uint64_t word;
+    memcpy(&word,r,sizeof word);
+    if(word&NVN_DPOOL_TOKEN) return nvn_dpool_token_base(word);
+    return r->pool?lookup(r->pool,tex):0;
+}
 typedef struct { uint64_t src; const tex_t *tex; view_t view; uint8_t has_view; NVNcopyRegion r; int32_t flags; } p_copy_b2t;
 // A host-only bit in flags: DM_COPY_RESOLVE = this is a Downsample (multisample resolve), recorded as a texture copy so everything else treats it as one (reads the source, writes the destination)
 #define DM_COPY_RESOLVE 0x40000000

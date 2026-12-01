@@ -643,7 +643,7 @@ static const uint8_t *rs_scope_scan_once(const uint8_t *p, rs_scope_group *g, un
             RS_NEED(p_set_pool);
             const p_set_pool *sp=(const p_set_pool *)a;
             int tex=h.op==OP_SET_TEX_POOL;
-            pool_rebase_state(&look,tex,sp->pool?nvn_dpool_base(sp->pool,tex):0);
+            pool_rebase_state(&look,tex,nvn_pool_record_base(sp,tex,nvn_dpool_base));
             break; }
         // State-only records, no guest data reads or resource accesses.
         case OP_BEGIN: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BIND_STATE:

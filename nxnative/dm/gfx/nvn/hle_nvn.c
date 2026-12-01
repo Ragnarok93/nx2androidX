@@ -269,6 +269,35 @@ NVN(nvnMemoryPoolGetBufferAddress, NVNbufferAddress, const NVNmemoryPool *p) { r
 // Fire Emblem: Three Houses: a 12,544-entry texture pool and a 3,856-entry sampler pool for the scene, and 4,096-entry ones its 2D UI command buffer binds. Both fill IDs from 256 up; the scene's
 // default 8×8 white texture overwrote the UI's textures, and the title menu's labels, the name entry and other menus drew as plain bars or not at all. The scene also registers each draw's
 // textures into fresh IDs of a ring in its large pool (8,729 and up a few seconds in); with the table's capacity taken from the last pool alone, those all read as empty slots and the screen was black
+#ifdef __ANDROID__
+static nvn_dpool_namespace g_tex_ns,g_samp_ns;
+static pthread_mutex_t g_dpool_mu=PTHREAD_MUTEX_INITIALIZER;
+static int dpool_init_android(const void *pool,int n,int tex) {
+    pthread_mutex_lock(&g_dpool_mu);
+    int base=nvn_dpool_ns_init(tex?&g_tex_ns:&g_samp_ns,pool,n);
+    pthread_mutex_unlock(&g_dpool_mu);
+    if(base<0) LOG("[RED] descriptor pool namespace allocation failed (%d entries)",n);
+    return base;
+}
+static void dpool_finish_android(const void *pool,int tex) {
+    pthread_mutex_lock(&g_dpool_mu);
+    nvn_dpool_ns_finish(tex?&g_tex_ns:&g_samp_ns,pool);
+    pthread_mutex_unlock(&g_dpool_mu);
+}
+static int dpool_id_android(const void *pool,int id,int tex) {
+    pthread_mutex_lock(&g_dpool_mu);
+    int result=nvn_dpool_ns_id(tex?&g_tex_ns:&g_samp_ns,pool,id);
+    pthread_mutex_unlock(&g_dpool_mu);
+    return result;
+}
+int nvn_dpool_base(const void *pool,int tex) {
+    if(!pool) return 0;
+    pthread_mutex_lock(&g_dpool_mu);
+    int base=nvn_dpool_ns_base(tex?&g_tex_ns:&g_samp_ns,pool);
+    pthread_mutex_unlock(&g_dpool_mu);
+    return base;
+}
+#else
 enum { NDPOOL = 16 };
 static struct dpool_base { const void *pool; int base; } g_tpb[NDPOOL], g_spb[NDPOOL];
 static int g_ntpb, g_nspb, g_tnext, g_snext;
@@ -285,29 +314,74 @@ static int dpool_add(struct dpool_base *t, int *nt, int *next, const void *pool,
 }
 static int dpool_base(const struct dpool_base *t, int nt, const void *pool) { for (int i = 0; i < nt; i++) if (t[i].pool == pool) return t[i].base; return 0; }
 int nvn_dpool_base(const void *pool, int tex) { return tex ? dpool_base(g_tpb, g_ntpb, pool) : dpool_base(g_spb, g_nspb, pool); }   // the replay's bound pools (nvn_mtl.m state_op)
+#endif
 // The pools each command buffer last bound are kept in its own host state (cmd_t tex_base / samp_base). They used to be a 64-entry list of command buffers that was never cleared:
 // Dark Souls Remastered binds one of 12 sampler pools in more than 64 command buffers, and every later one read its samplers through the first pool's numbering
 NVN(nvnTexturePoolInitialize, NVNboolean, NVNtexturePool *tp, const NVNmemoryPool *p, ptrdiff_t off, int n) {
+#ifdef __ANDROID__
+    if(dpool_init_android(tp,n,1)<0) return 0;
+#endif
     *(dpool_t *)tp = (dpool_t){(const pool_t *)p, off, n}; OLOG("TexturePool n=%d", n);
+#ifndef __ANDROID__
     dpool_add(g_tpb, &g_ntpb, &g_tnext, tp, n, "texture"); mtl_set_tex_pool_n(g_tnext);
+#endif
     return 1;
 }
-NVN(nvnTexturePoolFinalize, void, NVNtexturePool *tp) { (void)tp; }
+NVN(nvnTexturePoolFinalize, void, NVNtexturePool *tp) {
+#ifdef __ANDROID__
+    dpool_finish_android(tp,1);
+#else
+    (void)tp;
+#endif
+}
 NVN(nvnTexturePoolRegisterTexture, void, const NVNtexturePool *tp, int id, const NVNtexture *t, const NVNtextureView *v) {
+#ifdef __ANDROID__
+    mtl_reg_tex(dpool_id_android(tp,id,1), (const tex_t *)t, (const view_t *)v);
+#else
     mtl_reg_tex(dpool_base(g_tpb, g_ntpb, tp) + id, (const tex_t *)t, (const view_t *)v);
+#endif
 }
 // Image descriptors live in the same pool index space as texture descriptors, and image handles are pool indices (nvnDeviceGetImageHandle; BindImages below), so an image
 // registers into the same table. Hyrule Warriors: Age of Calamity registers the images its compute shaders write in the first battle (earlier games registered only textures)
 NVN(nvnTexturePoolRegisterImage, void, const NVNtexturePool *tp, int id, const NVNtexture *t, const NVNtextureView *v) {
+#ifdef __ANDROID__
+    mtl_reg_tex(dpool_id_android(tp,id,1), (const tex_t *)t, (const view_t *)v);
+#else
     mtl_reg_tex(dpool_base(g_tpb, g_ntpb, tp) + id, (const tex_t *)t, (const view_t *)v);
+#endif
 }
 NVN(nvnSamplerPoolInitialize, NVNboolean, NVNsamplerPool *sp, const NVNmemoryPool *p, ptrdiff_t off, int n) {
-    *(dpool_t *)sp = (dpool_t){(const pool_t *)p, off, n}; OLOG("SamplerPool n=%d", n); dpool_add(g_spb, &g_nspb, &g_snext, sp, n, "sampler"); return 1;
+#ifdef __ANDROID__
+    if(dpool_init_android(sp,n,0)<0) return 0;
+#endif
+    *(dpool_t *)sp = (dpool_t){(const pool_t *)p, off, n}; OLOG("SamplerPool n=%d", n);
+#ifndef __ANDROID__
+    dpool_add(g_spb, &g_nspb, &g_snext, sp, n, "sampler");
+#endif
+    return 1;
 }
-NVN(nvnSamplerPoolFinalize, void, NVNsamplerPool *sp) { (void)sp; }
-NVN(nvnSamplerPoolRegisterSampler, void, const NVNsamplerPool *sp, int id, const NVNsampler *s) { mtl_reg_samp(dpool_base(g_spb, g_nspb, sp) + id, &((const samp_t *)s)->p); }
+NVN(nvnSamplerPoolFinalize, void, NVNsamplerPool *sp) {
+#ifdef __ANDROID__
+    dpool_finish_android(sp,0);
+#else
+    (void)sp;
+#endif
+}
+NVN(nvnSamplerPoolRegisterSampler, void, const NVNsamplerPool *sp, int id, const NVNsampler *s) {
+#ifdef __ANDROID__
+    mtl_reg_samp(dpool_id_android(sp,id,0), &((const samp_t *)s)->p);
+#else
+    mtl_reg_samp(dpool_base(g_spb, g_nspb, sp) + id, &((const samp_t *)s)->p);
+#endif
+ }
 // straight from a builder, without a sampler object (FINAL FANTASY TACTICS - The Ivalice Chronicles registers its samplers this way)
-NVN(nvnSamplerPoolRegisterSamplerBuilder, void, const NVNsamplerPool *sp, int id, const NVNsamplerBuilder *b) { mtl_reg_samp(dpool_base(g_spb, g_nspb, sp) + id, &((const samp_builder_t *)b)->p); }
+NVN(nvnSamplerPoolRegisterSamplerBuilder, void, const NVNsamplerPool *sp, int id, const NVNsamplerBuilder *b) {
+#ifdef __ANDROID__
+    mtl_reg_samp(dpool_id_android(sp,id,0), &((const samp_builder_t *)b)->p);
+#else
+    mtl_reg_samp(dpool_base(g_spb, g_nspb, sp) + id, &((const samp_builder_t *)b)->p);
+#endif
+ }
 // Unreal Engine reads a descriptor pool's size back at device setup (Octopath Traveler 0)
 NVN(nvnTexturePoolGetMemoryPool, const NVNmemoryPool *, const NVNtexturePool *tp) { return (const NVNmemoryPool *)((const dpool_t *)tp)->pool; }
 NVN(nvnTexturePoolGetMemoryOffset, ptrdiff_t, const NVNtexturePool *tp) { return (ptrdiff_t)((const dpool_t *)tp)->off; }
@@ -1224,8 +1298,24 @@ NVN(nvnCommandBufferDispatchComputeIndirect, void, NVNcommandBuffer *c, NVNbuffe
     *REC(c, OP_DISPATCH, p_dispatch) = (p_dispatch){0, 0, 0, (uint64_t)__builtin_return_address(0), ind};
 }
 NVN(nvnCommandBufferBarrier, void, NVNcommandBuffer *c, int bits) { *(int32_t *)rec(c, OP_BARRIER, 8) = bits; }
-NVN(nvnCommandBufferSetTexturePool, void, NVNcommandBuffer *c, const NVNtexturePool *p) { REC(c, OP_SET_TEX_POOL, p_set_pool)->pool = (const dpool_t *)p; CB(c)->tex_base = dpool_base(g_tpb, g_ntpb, p); }
-NVN(nvnCommandBufferSetSamplerPool, void, NVNcommandBuffer *c, const NVNsamplerPool *p) { REC(c, OP_SET_SAMP_POOL, p_set_pool)->pool = (const dpool_t *)p; CB(c)->samp_base = dpool_base(g_spb, g_nspb, p); }
+NVN(nvnCommandBufferSetTexturePool, void, NVNcommandBuffer *c, const NVNtexturePool *p) {
+    p_set_pool *r=REC(c, OP_SET_TEX_POOL, p_set_pool);
+#ifdef __ANDROID__
+    CB(c)->tex_base=nvn_dpool_base(p,1);
+    nvn_pool_record_set(r,CB(c)->tex_base);
+#else
+    r->pool=(const dpool_t *)p; CB(c)->tex_base=dpool_base(g_tpb, g_ntpb,p);
+#endif
+}
+NVN(nvnCommandBufferSetSamplerPool, void, NVNcommandBuffer *c, const NVNsamplerPool *p) {
+    p_set_pool *r=REC(c, OP_SET_SAMP_POOL, p_set_pool);
+#ifdef __ANDROID__
+    CB(c)->samp_base=nvn_dpool_base(p,0);
+    nvn_pool_record_set(r,CB(c)->samp_base);
+#else
+    r->pool=(const dpool_t *)p; CB(c)->samp_base=dpool_base(g_spb, g_nspb,p);
+#endif
+}
 
 NVN(nvnCommandBufferCopyBufferToTexture, void, NVNcommandBuffer *c, NVNbufferAddress src, const NVNtexture *t, const NVNtextureView *v,
     const NVNcopyRegion *r, int flags) {
