@@ -2789,6 +2789,19 @@ NVN(nvnCommandBufferSetDebugLabel, void, NVNcommandBuffer *c, const char *s) { (
 //   Inconsistent mappings (true sparse) are not implemented: reported red, returns failure. It used to always fail: the game treated the pool as unusable, a buffer later carved from it got a null pool, and MemoryPoolGetFlags read NULL+4 and crashed
 typedef struct { NVNmemoryPool *phys; int64_t poff, voff; uint64_t size; int32_t storage_class, _pad; } map_req;
 _Static_assert(sizeof(map_req) == 0x28, "NVNmappingRequest");
+#ifdef __ANDROID__
+#include "nvn_pool_bounds.h"
+// Validate the entire range batch before changing reservation mode or page tables.
+static int vpool_preflight(const pool_t *o, int n, const map_req *r) {
+    if (!o || n < 0 || (n && !r)) return 0;
+    for (int i = 0; i < n; i++) {
+        const pool_t *ph = (const pool_t *)r[i].phys;
+        if (!nvn_pool_range_fits(r[i].voff, r[i].size, o->size) ||
+            (ph && (!ph->mem || !nvn_pool_range_fits(r[i].poff, r[i].size, ph->size)))) return 0;
+    }
+    return 1;
+}
+#endif
 // True sparse virtual pools (Monster Hunter Rise: RE Engine's GPU heap is one 64 GB virtual pool, built from separately allocated 4 MB physical pools mapped at offsets of their own; boot maps 45 of them
 // over the first 180 MB). A virtual pool larger than the whole application pool cannot be one alias of a physical pool, so at Initialize it gets an address range of its own (reserved, inaccessible),
 // and every mapping request vm_remaps the physical pool's pages over its part of that range: the virtual addresses then read and write the same memory as the physical pool, as the GPU page table does
@@ -2916,6 +2929,13 @@ static int vpool_map(struct vpool *v, const map_req *r) {   // caller holds g_vp
 NVN(nvnMemoryPoolMapVirtual, NVNboolean, NVNmemoryPool *p, int n, const NVNmappingRequest *rq) {
     pool_t *o = (pool_t *)p; const map_req *r = (const map_req *)rq;
     replay_lock(); pthread_mutex_lock(&g_vp_mu);   // (the replay lock first: the replay thread takes g_vp_mu under it)
+#ifdef __ANDROID__
+    if (!vpool_preflight(o,n,r)) {
+        pthread_mutex_unlock(&g_vp_mu); replay_unlock();
+        LOG("[RED] MapVirtual: invalid mapping range or batch (pool %p, requests %d)", (void *)o, n);
+        return 0;
+    }
+#endif
     if (o->vp && o->vmode == 0 && n > 0) {   // the first mapping decides (see the sparse pools above)
         if (r[0].phys && r[0].voff == 0 && r[0].size == o->size) { vpool_drop(o); o->mem = NULL; o->vmode = 1; }
         else o->vmode = 2;
