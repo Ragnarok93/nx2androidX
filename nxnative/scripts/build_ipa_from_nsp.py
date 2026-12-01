@@ -1980,6 +1980,7 @@ def main(args=None):
         if pkg_ver not in builds:
             registered_builds = ", ".join(f'{v} {b["display"]}' for v, b in builds.items())
             derived = f'{pkg_ver} is not a version game profile {g.id} registers ({registered_builds})'
+        elif g.id == '01007EF00011E000' and pkg_ver == 'v786432': derived = 'BOTW 1.6.0 registered shader acceptance and fractional patches are Android-only'
         elif not all(v in have for v in need): derived = f'the folder has no {", ".join(v for v in need if v not in have)}, whose files game profile {g.id}\'s shader tables were made from'
         if derived: say(f'{derived}: packing {pkg_ver} from a profile derived from it')
     versions = [pkg_ver] if derived else need + ([pkg_ver] if pkg_ver not in need else [])

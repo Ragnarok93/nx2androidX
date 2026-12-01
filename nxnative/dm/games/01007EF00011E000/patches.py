@@ -5,7 +5,7 @@ from nso_asm import ADRP, B, LDRX
 
 # Exact-build fractional timing plans from Peanuts Native eb40bc6b. Keep
 # these in this profile so the existing rewrite key and per-title source
-# receipt cover every executable change. 1.6.0 remains unregistered.
+# receipt cover every executable change. 1.6.0 uses its own Android plan.
 V190 = 'cd57b23fa4bbad65803d9788c01821ee'
 V160 = '8e9978d50bdd20b4c8395a106c27ffde'
 AUX = 0x1000
@@ -204,3 +204,7 @@ def frame_step(ctx):
     common_frame_step(ctx)
 
 FRAME_STEP = {V190: frame_step}
+if os.environ.get('DM_TARGET', 'apple') == 'android':
+    def frame_step_160(ctx):
+        apply(ctx, V160, False)
+    FRAME_STEP[V160] = frame_step_160

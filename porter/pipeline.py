@@ -1183,6 +1183,9 @@ class Port:
             self.dirs[ver] = extracted
         for d in self.dirs.values(): nsp.require_64bit(d / 'ExeFS', f'{g.get("name", g.id)} ({g.id})')
         bad = [] if self.derived else [f'{v}: {x}' for v in self.versions for x in nsp.build_mismatch(self.dirs[v], v, g)]
+        if g.id == '01007EF00011E000' and self.pkg_ver == 'v786432' and not self.derived:
+            if bad or o.allow_damaged_media:
+                raise BuildError('BOTW 1.6.0 experimental registration requires all three exact module builds and strict media extraction')
         if bad and getattr(self, 'program_selection', None):
             raise BuildError(f'program build mismatch: {"; ".join(bad)}')
         if bad and self.o.game_update:

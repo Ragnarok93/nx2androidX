@@ -46,7 +46,8 @@ class Context:
 
 class BotwFractionalRegistration(unittest.TestCase):
     def test_registered_android_and_apple_paths(self):
-        profile = runpy.run_path(str(DM / 'games/01007EF00011E000/patches.py'))
+        with patch.dict(os.environ, {'DM_TARGET': 'apple'}):
+            profile = runpy.run_path(str(DM / 'games/01007EF00011E000/patches.py'))
         step = profile['FRAME_STEP'][V190]
         self.assertNotIn(V160, profile['FRAME_STEP'])
         rows, helper = profile['prepare'](V190, CODE, STATE, True)
