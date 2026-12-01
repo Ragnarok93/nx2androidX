@@ -179,7 +179,7 @@ struct vkimg {
     unsigned content_kind;           // VK_CONTENT_*; zero means not tracked
     nvn_texlayout plain_alias_layout; // eligible native GPU-only storage geometry; bpb=0 if unsupported
     uint64_t plain_alias_copy_seq, plain_alias_write; // complete stored producer's legacy binding sequence
-    uint8_t plain_alias_incomplete, plain_alias_pending;
+    uint8_t plain_alias_incomplete, plain_alias_pending, plain_alias_zeroed;
 };
 // Physical resolution variants are deliberately separate from guest storage keys.
 typedef struct vk_rs_variant {
@@ -265,6 +265,7 @@ int vk_tex_bc_alias_pending(void);
 void vk_tex_bc_alias_flush(VkCommandBuffer cb);
 int vk_tex_plain_alias_enabled(void);
 void vk_tex_plain_alias_sample(vkimg_t *im);
+void vk_tex_plain_alias_sync(VkCommandBuffer cb, vkimg_t *im);
 int vk_tex_plain_alias_compute_base(vkimg_t *im);
 void vk_tex_plain_alias_storage_hazard(vkimg_t *im);
 void vk_tex_bc_alias_publish(VkCommandBuffer cb, vkimg_t *src);

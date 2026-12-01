@@ -861,7 +861,8 @@ void vk_tex_prepare(VkCommandBuffer cb, vkimg_t *im) {
     if (!(im->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) || (f && f->compressed)) return;
     VkImageSubresourceRange r = {im->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
     if (im->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) { VkClearDepthStencilValue z = {0, 0}; vkCmdClearDepthStencilImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &r); }
-    else { VkClearColorValue z = {{0, 0, 0, 0}}; vkCmdClearColorImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &r); }
+    else { VkClearColorValue z = {{0, 0, 0, 0}}; vkCmdClearColorImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &r);
+        if (im->plain_alias_layout.bpb) im->plain_alias_zeroed = 1; }
     VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
 }
@@ -1222,17 +1223,20 @@ static void plain_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *d
 int vk_tex_plain_alias_compute_base(vkimg_t *im) {
     if (!im || !im->plain_alias_layout.bpb || !im->pool || im->off < 0 || im->size <= 0 ||
         im->packaged || im->lin_mem || im->rs_backing || im->bc_of || im->bc_draw ||
-        im->layout != VK_IMAGE_LAYOUT_GENERAL || im->content_kind != VK_CONTENT_GPU ||
-        !im->gpu_w || !im->content_seq || !im->wseq) return 0;
+        im->layout != VK_IMAGE_LAYOUT_GENERAL) return 0;
+    // The existing initial VkCmdClearColorImage defines the baseline only
+    // until any real or provisional write appears in this storage group.
+    int zero = im->plain_alias_zeroed && !im->gpu_w && !im->content_seq && !im->wseq;
+    if (!zero && (im->content_kind != VK_CONTENT_GPU || !im->gpu_w || !im->content_seq || !im->wseq)) return 0;
     pthread_mutex_lock(&g_img_mu);
     int valid = !im->plain_alias_incomplete && im->novl >= 0 && im->novl <= 8;
-    int known = im->plain_alias_write == im->wseq;
+    int known = zero || im->plain_alias_write == im->wseq;
     for (int i = 0; valid && i < im->novl; ++i) {
         const vkimg_t *p = im->ovl[i];
-        if (!p || p->plain_alias_incomplete || p->wseq > im->wseq || p->content_seq > im->content_seq) { valid = 0; break; }
+        if (!p || p->plain_alias_incomplete || (zero && p->gpu_w) || p->wseq > im->wseq || p->content_seq > im->content_seq) { valid = 0; break; }
         // A synchronized copy inherits the complete contents, but not an
         // independent writer certificate. Require the source proof to survive.
-        if (im->plain_alias_copy_seq == im->content_seq && p->wseq == im->wseq &&
+        if (!zero && im->plain_alias_copy_seq == im->content_seq && p->wseq == im->wseq &&
             p->content_seq == im->content_seq && p->plain_alias_write == p->wseq &&
             p->content_kind == VK_CONTENT_GPU) known = 1;
     }
@@ -1251,6 +1255,14 @@ static vkimg_t *plain_alias_find_locked(vkimg_t *dst) {
     for (int i = 0; i < dst->novl; ++i)
         if (plain_alias_stale(dst->ovl[i], dst)) return dst->ovl[i];
     return NULL;
+}
+// Raw transfer readers and partial writers already end the render pass.
+// Synchronize just their image, not the entire pending alias list.
+void vk_tex_plain_alias_sync(VkCommandBuffer cb, vkimg_t *im) {
+    if (!im || !im->plain_alias_layout.bpb) return;
+    pthread_mutex_lock(&g_img_mu);
+    plain_alias_copy_locked(cb, plain_alias_find_locked(im), im);
+    pthread_mutex_unlock(&g_img_mu);
 }
 // Replay-only flag: no queued image pointers outlive the cache lock.
 static int g_bc_alias_pending;

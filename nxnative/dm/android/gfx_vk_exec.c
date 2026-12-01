@@ -5225,6 +5225,32 @@ static VkImageSubresourceLayers sub_of(vkimg_t *im, const view_t *v, int has_v, 
     return (VkImageSubresourceLayers){im->aspect & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_STENCIL_BIT), lv, ly + (layered ? (uint32_t)z : 0), 1};
 }
 int nvn_host_readable(uint64_t addr, uint64_t size);
+static int plain_alias_region_kind(const vkimg_t *im, VkImageSubresourceLayers l, VkOffset3D o, VkExtent3D e) {
+    if (!im || !im->plain_alias_layout.bpb || !im->pool || im->off < 0 || im->size <= 0 ||
+        im->packaged || im->lin_mem || im->rs_backing || im->bc_of || im->bc_draw ||
+        im->aspect != VK_IMAGE_ASPECT_COLOR_BIT || im->levels != 1 || im->layers != 1 ||
+        im->d != 1 || im->samples != 1 || im->layout != VK_IMAGE_LAYOUT_GENERAL ||
+        l.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT || l.mipLevel || l.baseArrayLayer || l.layerCount != 1 ||
+        o.x < 0 || o.y < 0 || o.z || !e.width || !e.height || e.depth != 1 ||
+        (uint32_t)o.x >= im->w || (uint32_t)o.y >= im->h ||
+        e.width > im->w - (uint32_t)o.x || e.height > im->h - (uint32_t)o.y) return 0;
+    return !o.x && !o.y && e.width == im->w && e.height == im->h ? 2 : 1;
+}
+static int plain_alias_buffer_source(const vkimg_t *im, const VkBufferImageCopy *r, uint64_t addr, VkBuffer b) {
+    uint64_t row = r->bufferRowLength ? r->bufferRowLength : r->imageExtent.width;
+    unsigned bpb = im->plain_alias_layout.bpb;
+    if (!bpb || row < r->imageExtent.width || !r->imageExtent.height ||
+        (r->bufferImageHeight && r->bufferImageHeight < r->imageExtent.height) ||
+        r->bufferOffset % bpb || r->bufferOffset % 4 ||
+        row > (UINT64_MAX - r->imageExtent.width) / (r->imageExtent.height > 1 ? r->imageExtent.height - 1 : 1)) return 0;
+    uint64_t texels = row * (r->imageExtent.height - 1) + r->imageExtent.width;
+    if (!texels || texels > UINT64_MAX / bpb) return 0;
+    VkBuffer checked; VkDeviceSize off;
+    return vk_buf_at(addr, texels * bpb, &checked, &off) && checked == b && off == r->bufferOffset;
+}
+static void plain_alias_certify_transfer(vkimg_t *im, int complete) {
+    if (complete) { im->plain_alias_write = im->wseq; ++g_guest_clear_revision; }
+}
 static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     vk_end_pass_land();
     const vkfmt_t *f = vk_fmt(c->tex->d.format);
@@ -5294,7 +5320,18 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
         r.bufferImageHeight = 0;
     }
     if (g_watch_off >= 0) { char w[96]; snprintf(w, sizeof w, "buffer copy %s (buffer %#llx, %dx%d)", to_texture ? "destination" : "source", (unsigned long long)c->src, c->r.width, c->r.height); vk_watch(im, w); }
-    if (to_texture) { vkCmdCopyBufferToImage(cb, b, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r); vk_tex_mark_written(im); }
+    int alias_kind = plain_alias_region_kind(im, r.imageSubresource, r.imageOffset, r.imageExtent);
+    if (!to_texture || alias_kind == 1) vk_tex_plain_alias_sync(cb, im);
+    int alias_complete = to_texture && alias_kind && !f->dec &&
+        c->r.width > 0 && c->r.height >= 0 && c->r.depth >= 0 &&
+        (S.row_stride <= 0 || (f->bpb && !(S.row_stride % f->bpb))) &&
+        plain_alias_buffer_source(im, &r, c->src, b) &&
+        (alias_kind == 2 || vk_tex_plain_alias_compute_base(im));
+    if (to_texture) {
+        vkCmdCopyBufferToImage(cb, b, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+        vk_tex_mark_written(im);
+        plain_alias_certify_transfer(im, alias_complete);
+    }
     else { vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, b, 1, &r);
         void vk_gpu_wrote(uint64_t a, uint64_t n); vkpool_t *p = vk_pool_of(c->src, 1); vk_gpu_wrote(c->src, p ? p->hi - c->src : 1); vk_readback_unknown(); }   // (to the pool's end: the copy's extent in memory is not worked out here)
     vk_img_barrier_all(cb);
@@ -5466,6 +5503,20 @@ static void copy_t2t(const p_copy_t2t *c) {
     }
     if (!mir && s == d && sf->vk == df->vk && !memcmp(&ss, &ds, sizeof ss) && k.sr.xoffset == k.dr.xoffset && k.sr.yoffset == k.dr.yoffset && k.sr.width == k.dr.width && k.sr.height == k.dr.height && k.sr.zoffset == k.dr.zoffset) {
         vk_img_barrier_all(cb); return; }   // a copy of a region onto itself (two textures over the same storage): nothing to do, and Vulkan forbids overlapping copies
+    // Consume the current aliased contents before a raw copy, and preserve
+    // unwritten destination texels for a partial transfer.
+    vk_tex_plain_alias_sync(cb, s);
+    int alias_dst = plain_alias_region_kind(d, ds, (VkOffset3D){c->dr.xoffset,c->dr.yoffset,c->dr.zoffset},
+        (VkExtent3D){(uint32_t)c->dr.width,(uint32_t)c->dr.height,(uint32_t)(c->dr.depth ? c->dr.depth : 1)});
+    int alias_src = plain_alias_region_kind(s, ss, (VkOffset3D){c->sr.xoffset,c->sr.yoffset,c->sr.zoffset},
+        (VkExtent3D){(uint32_t)c->sr.width,(uint32_t)c->sr.height,(uint32_t)(c->sr.depth ? c->sr.depth : 1)});
+    if (alias_dst == 1) vk_tex_plain_alias_sync(cb, d);
+    int alias_complete = alias_src && alias_dst && s != d &&
+        !(c->flags & DM_COPY_RESOLVE) && !mir && sf->vk == df->vk && s->fmt == sf->vk && d->fmt == df->vk &&
+        c->sr.width == c->dr.width && c->sr.height == c->dr.height &&
+        (s->pool != d->pool || (s->off >= d->off ? (uint64_t)(s->off-d->off) >= (uint64_t)d->size :
+                                                   (uint64_t)(d->off-s->off) >= (uint64_t)s->size)) &&
+        vk_tex_plain_alias_compute_base(s) && (alias_dst == 2 || vk_tex_plain_alias_compute_base(d));
     if (c->flags & DM_COPY_RESOLVE) {
         VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
         if (s->fmt == d->fmt) vkCmdResolveImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
@@ -5527,6 +5578,7 @@ static void copy_t2t(const p_copy_t2t *c) {
         status = "recorded-full-color-transfer";
     if (observe) surface_transfer(s, ss, "copy-source", status);
     vk_tex_mark_written(d);
+    plain_alias_certify_transfer(d, alias_complete);
     if (observe) surface_transfer(d, ds, "copy-destination", status);
     vk_img_barrier_all(cb);
 }
@@ -5557,6 +5609,12 @@ static void clear_tex(const p_clear_tex *c) {
         if (g_pd_state == 1 && g_pd_full) surface_clear(im, rg, &(VkClearValue){.depthStencil = v});
     }
     vk_tex_mark_written(im);
+    // A full guest-requested clear is a complete producer. The legacy
+    // partial clear approximation must never certify its entire contents.
+    plain_alias_certify_transfer(im, !c->has_view && c->mask == NVN_CLEAR_COLOR_MASK_RGBA &&
+        c->r.width > 0 && c->r.height > 0 && c->r.depth == 1 &&
+        plain_alias_region_kind(im, l, (VkOffset3D){c->r.xoffset,c->r.yoffset,c->r.zoffset},
+            (VkExtent3D){(uint32_t)c->r.width,(uint32_t)c->r.height,1}) == 2);
     vk_img_barrier_all(cb);
 }
 

@@ -27,7 +27,7 @@ static pthread_mutex_t g_img_mu = PTHREAD_MUTEX_INITIALIZER;
 typedef struct {uint64_t size,layer_size;uint32_t align,layers,bpb;unsigned tileH,tileD;} nvn_texlayout;
 typedef struct vkimg {uint64_t pool;int64_t off,size;unsigned img,aspect,levels,layers,d,samples,w,h,vtype,usage,layout;
     int gpu_w,packaged;void *lin_mem,*rs_backing,*bc_of,*bc_draw;
-    struct vkimg *ovl[8];int novl;unsigned plain_alias_incomplete;
+    struct vkimg *ovl[8];int novl;unsigned plain_alias_incomplete,plain_alias_zeroed;
     nvn_texlayout plain_alias_layout;
     uint64_t wseq,content_seq,plain_alias_copy_seq,plain_alias_write;unsigned content_kind;} vkimg_t;
 static int plain_alias_bpb(unsigned bpb){return bpb==1||bpb==2||bpb==4||bpb==8||bpb==16;}
@@ -58,6 +58,18 @@ int main(void){
     c.packaged=1;assert(!vk_tex_plain_alias_compute_base(&c));c.packaged=0;
     c.plain_alias_incomplete=1;assert(!vk_tex_plain_alias_compute_base(&c));c.plain_alias_incomplete=0;
     b.plain_alias_write=0;assert(!vk_tex_plain_alias_compute_base(&c));
+    a.gpu_w=b.gpu_w=c.gpu_w=0;a.wseq=b.wseq=c.wseq=0;
+    a.content_seq=b.content_seq=c.content_seq=0;
+    a.content_kind=b.content_kind=c.content_kind=0;
+    a.plain_alias_write=b.plain_alias_write=c.plain_alias_write=0;
+    a.plain_alias_zeroed=1;
+    assert(vk_tex_plain_alias_compute_base(&a));
+    assert(!vk_tex_plain_alias_compute_base(&b)); /* no recorded initialization */
+    b.wseq=1;assert(!vk_tex_plain_alias_compute_base(&a));b.wseq=0;
+    c.content_seq=1;assert(!vk_tex_plain_alias_compute_base(&a));c.content_seq=0;
+    b.gpu_w=1;assert(!vk_tex_plain_alias_compute_base(&a));b.gpu_w=0;
+    a.packaged=1;assert(!vk_tex_plain_alias_compute_base(&a));a.packaged=0;
+    a.gpu_w=1;assert(!vk_tex_plain_alias_compute_base(&a));
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:
