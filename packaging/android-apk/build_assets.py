@@ -15,7 +15,7 @@ The result is what the Gradle build takes as the app's assets:
     <out>/drivers/         the Vulkan driver the app ships (Mesa's Turnip), unpacked by the app itself
     <out>/manifest.json    what is in there and what it is for
 """
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, tarfile, urllib.request
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, tarfile, time, urllib.error, urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
@@ -178,11 +178,33 @@ def driver_archive(cache: Path, out: Path):
     local = cache / DRIVER_NAME
     if not (local.exists() and hashlib.sha256(local.read_bytes()).hexdigest() == DRIVER_SHA256):
         print(f'>> the Vulkan driver ({DRIVER_NAME})')
-        req = urllib.request.Request(DRIVER_URL, headers={'User-Agent': 'nx2android-android-apk'})
         part = local.with_suffix('.part')
-        with urllib.request.urlopen(req, timeout=120) as r, open(part, 'wb') as f:
-            shutil.copyfileobj(r, f, 1 << 20)
-        part.replace(local)
+        local.unlink(missing_ok=True)
+        for attempt in range(3):
+            # Retry the release URL, never the expired signed redirect. A fresh
+            # query defeats intermediary caches serving an expired asset JWT.
+            url = DRIVER_URL if not attempt else f'{DRIVER_URL}?nx2a_retry={time.time_ns()}'
+            req = urllib.request.Request(url, headers={'User-Agent': 'nx2android-android-apk',
+                                                         'Cache-Control': 'no-cache'})
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r, open(part, 'wb') as f:
+                    shutil.copyfileobj(r, f, 1 << 20)
+                got = hashlib.sha256(part.read_bytes()).hexdigest()
+                if got != DRIVER_SHA256:
+                    raise SystemExit(f'android-apk: the driver archive is not the one we pinned ({got})')
+                part.replace(local)
+                break
+            except urllib.error.HTTPError as exc:
+                if attempt == 2 or not (exc.code in (408, 429, 618) or 500 <= exc.code <= 599):
+                    raise
+                print(f'   driver download HTTP {exc.code}; retrying release URL')
+            except (urllib.error.URLError, TimeoutError):
+                if attempt == 2:
+                    raise
+                print('   driver download interrupted; retrying release URL')
+            finally:
+                part.unlink(missing_ok=True)
+            time.sleep(2 ** attempt)
     got = hashlib.sha256(local.read_bytes()).hexdigest()
     if got != DRIVER_SHA256:
         local.unlink(missing_ok=True)
