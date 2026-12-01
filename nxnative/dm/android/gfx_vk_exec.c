@@ -1862,28 +1862,40 @@ static VkRect2D scissor_rect(void) {
 }
 // A clear of some channels only (NVN's ClearColor mask): vkCmdClearAttachments writes every channel, so it is a draw of dm/android/shaders/maskclear.* with the mask as
 // the colour write mask, cut to the clear's rectangle by the scissor. Paper Mario: The Thousand-Year Door clears alpha alone (mask 0x8) over a rectangle of its scene
-// target when Mario comes out of the water: cleared in full, the floor and water there went black for a frame. One pipeline per pass layout and mask, for attachment 0
+// target when Mario comes out of the water: cleared in full, the floor and water there went black for a frame. One pipeline per pass layout, mask and attachment slot.
 #include "maskclear_vert.spv.h"
 #include "maskclear_frag.spv.h"
+#include "gfx_vk_maskclear_location.h"
 #include "flatdbg_frag.spv.h"
 #include "guest_spatial_frag.spv.h"
 #include "guest_temporal_frag.spv.h"
-typedef struct { uint32_t ncol, cfmt[8], dfmt, samples, mask; } mckey;
-static struct { VkPipelineLayout pl; VkShaderModule vs, fs; int bad; mckey k[32]; VkPipeline p[32]; int n; } g_mc;
-static VkPipeline mc_pipeline(uint32_t mask) {
+typedef struct { uint32_t ncol, cfmt[8], dfmt, samples, mask, slot; } mckey;
+static struct { VkPipelineLayout pl; VkShaderModule vs, fs[8]; uint8_t fs_bad[8]; int bad; mckey k[32]; VkPipeline p[32]; int n; } g_mc;
+static VkPipeline mc_pipeline(unsigned slot, uint32_t mask) {
+    if (slot >= 8 || slot >= (unsigned)S.ncol || !S.cfmt[slot]) return VK_NULL_HANDLE;
     mckey k; memset(&k, 0, sizeof k); k.ncol = (uint32_t)S.ncol; for (int i = 0; i < S.ncol && i < 8; i++) k.cfmt[i] = (uint32_t)S.cfmt[i];
-    k.dfmt = (uint32_t)S.dfmt; k.samples = S.samples ? S.samples : 1; k.mask = mask;
+    k.dfmt = (uint32_t)S.dfmt; k.samples = S.samples ? S.samples : 1; k.mask = mask & 15u; k.slot = slot;
     for (int i = 0; i < g_mc.n; i++) if (!memcmp(&g_mc.k[i], &k, sizeof k)) return g_mc.p[i];
-    if (g_mc.bad || g_mc.n == 32) return VK_NULL_HANDLE;
+    if (g_mc.bad || g_mc.fs_bad[slot] || g_mc.n == 32) return VK_NULL_HANDLE;
     if (!g_mc.pl) {
         VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
         VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &pr};
-        VkShaderModuleCreateInfo vi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof maskclear_vert_spv, maskclear_vert_spv}, fi = vi;
-        fi.codeSize = sizeof maskclear_frag_spv; fi.pCode = maskclear_frag_spv;
-        if (vkCreatePipelineLayout(V.dev, &li, NULL, &g_mc.pl) || vkCreateShaderModule(V.dev, &vi, NULL, &g_mc.vs) || vkCreateShaderModule(V.dev, &fi, NULL, &g_mc.fs)) { g_mc.bad = 1; return VK_NULL_HANDLE; }
+        VkShaderModuleCreateInfo vi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof maskclear_vert_spv, maskclear_vert_spv};
+        if (vkCreatePipelineLayout(V.dev, &li, NULL, &g_mc.pl) || vkCreateShaderModule(V.dev, &vi, NULL, &g_mc.vs)) { g_mc.bad = 1; return VK_NULL_HANDLE; }
+    }
+    if (!g_mc.fs[slot]) {
+        uint32_t code[sizeof maskclear_frag_spv / sizeof(uint32_t)];
+        memcpy(code, maskclear_frag_spv, sizeof code);
+        VkShaderModuleCreateInfo fi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof code, code};
+        if (!vk_maskclear_relocate(code, sizeof code / sizeof *code, slot) ||
+            vkCreateShaderModule(V.dev, &fi, NULL, &g_mc.fs[slot])) {
+            g_mc.fs_bad[slot] = 1;
+            VKRED_ONCE(32, "masked clear fragment output unavailable for slot %u", slot);
+            return VK_NULL_HANDLE;
+        }
     }
     VkPipelineShaderStageCreateInfo ss[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, g_mc.vs, "main", NULL},
-                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_mc.fs, "main", NULL}};
+                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_mc.fs[slot], "main", NULL}};
     VkPipelineVertexInputStateCreateInfo vin = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0};
     VkPipelineViewportStateCreateInfo vs = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1, NULL};
@@ -1891,7 +1903,7 @@ static VkPipeline mc_pipeline(uint32_t mask) {
     VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, NULL, 0, (VkSampleCountFlagBits)k.samples, 0, 0, NULL, 0, 0};
     VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     VkPipelineColorBlendAttachmentState cba[8]; memset(cba, 0, sizeof cba);
-    cba[0].colorWriteMask = mask & 0xf;   // NVN's mask bits R G B A are Vulkan's
+    cba[slot].colorWriteMask = k.mask;   // NVN's mask bits R G B A are Vulkan's
     VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, 0, 0, k.ncol, cba, {0, 0, 0, 0}};
     VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
@@ -1908,8 +1920,8 @@ static VkPipeline mc_pipeline(uint32_t mask) {
 static int g_bc_stale;
 static int fragment_attachment_class(VkFormat fmt);
 static int clear_masked(const p_clear_color *c, VkRect2D r) {   // 1 = done
-    if (c->index != 0 || fragment_attachment_class(S.cfmt[c->index])) return 0;
-    VkPipeline p = mc_pipeline(c->mask); if (!p) return 0;
+    if (c->index < 0 || c->index >= S.ncol || c->index >= 8 || !S.cfmt[c->index] || fragment_attachment_class(S.cfmt[c->index])) return 0;
+    VkPipeline p = mc_pipeline((unsigned)c->index,c->mask); if (!p) return 0;
     if (!pass_commit()) return 1;
     VkCommandBuffer cb = vk_cmd();
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); S.bound_pipe = VK_NULL_HANDLE;
