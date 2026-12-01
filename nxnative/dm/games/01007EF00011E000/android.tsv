@@ -73,8 +73,9 @@ env	DM_VK_X_CUTANY=1
 env	DM_VK_CB_DRAWS=128
 env	DM_VK_WINDOW_GAME_RATE=1
 env	DM_VK_BC_DRAW=1
-# Opt-in exact GPU-only uncompressed aliases with a complete stored-clear producer; see Z11a.3a.
-env	DM_VK_UNCOMPRESSED_ALIAS=1
+# Experimental uncompressed alias path: disabled pending graphical and performance A/B evidence.
+# Explicit env.txt override DM_VK_UNCOMPRESSED_ALIAS=1 is for diagnostic testing only.
+env	DM_VK_UNCOMPRESSED_ALIAS=0
 # Upstream cb9d38f: demand-based KGSL turbo; explicit env.txt overrides remain valid.
 # The existing KGSL path leaves unsupported GPUs alone. Both need modes require device acceptance.
 env	DM_GPU_TURBO=need

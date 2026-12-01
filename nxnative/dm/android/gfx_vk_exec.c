@@ -415,8 +415,6 @@ static unsigned P_color_cleared;
 // Potential color writers from commands actually recorded, not merely prepared.
 static unsigned P_color_drawn, g_draw_color_candidates;
 static unsigned P_plain_alias_loaded, P_plain_alias_active;
-static int g_graphics_alias_pending;
-static void plain_alias_graphics_written(unsigned count);
 static unsigned color_draw_candidates(const uint32_t masks[8], unsigned ncol, int discard) {
     unsigned slots = 0;
     if (!discard) for (unsigned i = 0; i < ncol && i < 8; ++i)
@@ -425,10 +423,6 @@ static unsigned color_draw_candidates(const uint32_t masks[8], unsigned ncol, in
 }
 static void note_color_draw(unsigned count) {
     if (count) P_color_drawn |= g_draw_color_candidates;
-}
-static void note_guest_draw(unsigned count) {
-    note_color_draw(count);
-    plain_alias_graphics_written(count);
 }
 // NVN may bind one subresource in multiple colour slots while masking all but
 // one writer. Separate Vulkan attachments would load/store the same image twice
@@ -1707,7 +1701,6 @@ void vk_end_pass(void) {
             g_capture_largest_scaled = g_rs_raster;
     }
     S.pass_open = 0; S.bound_pipe = VK_NULL_HANDLE; g_tf_in_pass = 0;
-    g_graphics_alias_pending = 0;
     g_rs_pass_scaled = 0;
 }
 // a pass end before something that reads or writes pool memory other than through a uniform binding (copies, fills, dispatches, buffer ↔ texture
@@ -2915,61 +2908,6 @@ static void plain_alias_pending_sample(vkimg_t *im) {
         return;
     }
 }
-static vkimg_t *g_graphics_images[96];
-static unsigned g_graphics_image_count;
-static int g_graphics_image_overflow;
-static void plain_alias_graphics_reset(void) {
-    g_graphics_image_count = 0;
-    g_graphics_image_overflow = 0;
-}
-static int plain_alias_graphics_overlap(const vkimg_t *im, const vkimg_t *o) {
-    if (!o || o->pool != im->pool) return 0;
-    if (im->off < 0 || im->size <= 0 || o->off < 0 || o->size <= 0) return 1;
-    return o->off >= im->off ? (uint64_t)(o->off - im->off) < (uint64_t)im->size :
-                              (uint64_t)(im->off - o->off) < (uint64_t)o->size;
-}
-static void plain_alias_note_graphics_storage(vkimg_t *im) {
-    if (vk_tex_plain_alias_enabled()) {
-        for (unsigned i = 0; i < g_graphics_image_count; ++i)
-            if (g_graphics_images[i] == im) return;
-        if (g_graphics_image_count < sizeof g_graphics_images / sizeof g_graphics_images[0]) {
-            g_graphics_images[g_graphics_image_count++] = im;
-            if (im->plain_alias_layout.bpb) {
-                plain_alias_pending_sample(im);
-                vk_tex_plain_alias_sample(im);
-                return;
-            }
-        } else g_graphics_image_overflow = 1;
-    }
-    im->gpu_w = 1;
-    vk_tex_plain_alias_storage_hazard(im);
-}
-static void plain_alias_graphics_written(unsigned count) {
-    if (!count || !g_graphics_image_count) return;
-    unsigned char complete[96] = {0};
-    if (!g_graphics_image_overflow) {
-        for (unsigned i = 0; i < g_graphics_image_count; ++i) {
-            vkimg_t *im = g_graphics_images[i];
-            if (!im->plain_alias_layout.bpb || !vk_tex_plain_alias_compute_base(im)) continue;
-            int conflict = 0;
-            for (unsigned j = 0; j < g_graphics_image_count; ++j)
-                if (i != j && plain_alias_graphics_overlap(im, g_graphics_images[j])) conflict = 1;
-            for (unsigned j = 0; j < 9; ++j)
-                if (plain_alias_graphics_overlap(im, P_att[j].im)) conflict = 1;
-            complete[i] = !conflict;
-        }
-    }
-    int certified = 0;
-    for (unsigned i = 0; i < g_graphics_image_count; ++i) {
-        vkimg_t *im = g_graphics_images[i];
-        if (!im->plain_alias_layout.bpb) continue;
-        vk_tex_mark_written(im);
-        if (complete[i]) { im->plain_alias_write = im->wseq; certified = 1; }
-        // Copies and dependent draws must execute outside this rendering scope.
-        g_graphics_alias_pending = 1;
-    }
-    if (certified) ++g_guest_clear_revision;
-}
 static vkimg_t *g_compute_images[96];
 static unsigned g_compute_image_count;
 static int g_compute_image_overflow;
@@ -2979,7 +2917,8 @@ static void note_storage_image(int stage, vkimg_t *im) {
     // already resolved by the view cache or the compute write list is full.
     im->guest_clear_write = 0;
     if (stage != 5) {
-        plain_alias_note_graphics_storage(im);
+        im->gpu_w = 1;
+        vk_tex_plain_alias_storage_hazard(im);
         return;
     }
     if (vk_tex_plain_alias_enabled()) {
@@ -3322,11 +3261,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     unsigned traits=vk_descriptor_traits_get(&s->desc_traits,s->b,s->nbind);
     // Check before descriptor memo hits: storage/unknown descriptors can write beyond tracked transfer ranges.
     if(vk_readback_ranges()&&(traits&VK_DESC_WRITE_UNKNOWN))vk_readback_unknown();
-    int collect_graphics_images = 0;
-    if (st < 3 && vk_tex_plain_alias_enabled())
-        for (int i = 0; i < s->nbind; ++i)
-            if (s->b[i].kind == RK_IMG || s->b[i].kind == RK_IMG_UBO) { collect_graphics_images = 1; break; }
-    int memo = !collect_graphics_images && !(S.pass_open && (P_plain_alias_active & (P_color_cleared | P_color_drawn))) && !g_guest_filter_check && !(g_rs_replay && vk_rs_cache_has_scaled()) && !vk_rs_tracking() && st < 3 && !g_texel_snapshots[st].have_snapshot && !(g_pd_state == 1 && (g_pd_effects || g_pd_full)) && !g_x_nosetmemo && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && !g_ubolog_key && g_td_off < 0 && set_memo_ok(s), verify = 0;
+    int memo = !(S.pass_open && (P_plain_alias_active & (P_color_cleared | P_color_drawn))) && !g_guest_filter_check && !(g_rs_replay && vk_rs_cache_has_scaled()) && !vk_rs_tracking() && st < 3 && !g_texel_snapshots[st].have_snapshot && !(g_pd_state == 1 && (g_pd_effects || g_pd_full)) && !g_x_nosetmemo && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && !g_ubolog_key && g_td_off < 0 && set_memo_ok(s), verify = 0;
     uint32_t vd[96]; uint64_t vum = 0, vim = 0;   // verify: what the memo gave
     if (memo && set_memo_get(st, s, dofs)) { static unsigned nv; if (!g_x_setverify || ++nv % 64) { g_set_memo++; return g_smemo[st].set; }
         verify = 1; memcpy(vd, dofs, sizeof *dofs * (size_t)s->ndyn); vum = g_num_um; vim = g_num_im; }
@@ -4083,8 +4018,6 @@ static VkDescriptorSet guest_flow_record(VkCommandBuffer cb, uint64_t stream) {
 }
 
 static int prepare_draw(int prim, int indexed, int temporal_draw) {
-    if (g_graphics_alias_pending) vk_end_pass();
-    plain_alias_graphics_reset();
     g_guest_filter_bound = g_guest_sharpness_bound = 0;
     // DM_VK_CB_DRAWS (read every submission, default 128, 0 = never): the replay is cut every that many draws and what is recorded goes to the GPU at once
     // (vk_cmd_split), so the GPU works on the frame while the rest is replayed instead of after all of it: NEO's Scramble Crossing 36.7 → 15.7 ms a frame
@@ -4694,7 +4627,7 @@ static void draw(const p_draw *d) {
         VkBuffer b; VkDeviceSize o;
         if (g_tf_on && S.sh[0] && S.sh[0]->xfb) VKRED_ONCE(84, "indirect draw under transform feedback: not captured");
         if (!vk_buf_at(d->ind, mcb ? (uint64_t)d->mdi_stride * (uint64_t)d->mdi_max : 16, &b, &o)) VKRED_ONCE(53, "indirect draw arguments outside the memory pools");   // (an else after the nested if once went to the inner one)
-        else if (!(dbg_draw() & 1) && g_ok) { if (mcb) vkCmdDrawIndirectCount(cb, b, o, mcb, mco, (uint32_t)d->mdi_max, (uint32_t)d->mdi_stride); else vkCmdDrawIndirect(cb, b, o, 1, 16); note_guest_draw(1); }
+        else if (!(dbg_draw() & 1) && g_ok) { if (mcb) vkCmdDrawIndirectCount(cb, b, o, mcb, mco, (uint32_t)d->mdi_max, (uint32_t)d->mdi_stride); else vkCmdDrawIndirect(cb, b, o, 1, 16); note_color_draw(1); }
         return;
     }
     if (prim == 7) {   // quads: the triangle list indices of one static buffer (built once), the first vertex as the vertex offset
@@ -4702,7 +4635,7 @@ static void draw(const p_draw *d) {
         vbuf_bound(cb, (uint32_t)d->first, nq * 4, (uint32_t)d->base_instance, inst);
         if (g_tf_on && S.sh[0] && S.sh[0]->xfb) VKRED_ONCE(85, "quads under transform feedback: not captured");
         VkBuffer qb = quad_index_buffer(&nq);
-        bc_index(cb, qb, 0, VK_INDEX_TYPE_UINT32); if (!(dbg_draw() & 1) && g_ok) { vkCmdDrawIndexed(cb, nq * 6, inst, 0, g_var_now == 4 ? 0 : d->first, (uint32_t)d->base_instance); note_guest_draw(nq); } return; }
+        bc_index(cb, qb, 0, VK_INDEX_TYPE_UINT32); if (!(dbg_draw() & 1) && g_ok) { vkCmdDrawIndexed(cb, nq * 6, inst, 0, g_var_now == 4 ? 0 : d->first, (uint32_t)d->base_instance); note_color_draw(nq); } return; }
     if (prim == 2) VKRED_ONCE(54, "line loops drawn as line strips");
     vbuf_bound(cb, (uint32_t)d->first, (uint32_t)d->count, (uint32_t)d->base_instance, inst);
     if (g_bc_slot >= 0) {   // DrawTransformFeedback of a geometry shader's capture: its vertex count is the counter's bytes over the stream's stride
@@ -4710,12 +4643,12 @@ static void draw(const p_draw *d) {
         for (int loc = 0; vsh && loc < 16 && !st; loc++) if (vsh->local[0] >> loc & 1) { va_st a; memcpy(&a, &S.vattr[loc], 4); if (a.fmt) st = S.vstream[a.stream].stride; }
         if (!st) { VKRED_ONCE(92, "DrawTransformFeedback of a geometry shader's capture with no vertex stride: nothing drawn"); return; }
         // The particles' update draws last frame's capture this way while capturing this frame's (a sequence of its own): the capture goes around the draw as at any other
-        if (!(dbg_draw() & 1) && g_ok) { int xf = xfb_begin(cb); vkCmdDrawIndirectByteCountEXT(cb, inst, (uint32_t)d->base_instance, g_tfc_buf, (VkDeviceSize)g_bc_slot * 16, 0, st); note_guest_draw(1);
+        if (!(dbg_draw() & 1) && g_ok) { int xf = xfb_begin(cb); vkCmdDrawIndirectByteCountEXT(cb, inst, (uint32_t)d->base_instance, g_tfc_buf, (VkDeviceSize)g_bc_slot * 16, 0, st); note_color_draw(1);
             if (xf == 2) xfb_end(cb, prim, 0, inst, xf); else if (xf) { vkCmdEndTransformFeedbackEXT(cb, 0, 0, NULL, NULL); VKRED_ONCE(93, "a vertex shader's capture around a DrawTransformFeedback of a counted capture: its bytes are not counted"); }
             { static int n; if (n++ < 6) VKLOG("transform feedback: DrawTransformFeedback by the counter of control buffer %#llx, stride %u%s", (unsigned long long)g_tf_ctl[g_bc_slot].ctl, st, xf == 2 ? ", captured again" : ""); } }
         return;
     }
-    if (!(dbg_draw() & 1) && g_ok) { int xf = xfb_begin(cb); vkCmdDraw(cb, (uint32_t)d->count, inst, (uint32_t)d->first, (uint32_t)d->base_instance); note_guest_draw(d->count > 0); if (xf) xfb_end(cb, prim, (uint32_t)d->count, inst, xf);
+    if (!(dbg_draw() & 1) && g_ok) { int xf = xfb_begin(cb); vkCmdDraw(cb, (uint32_t)d->count, inst, (uint32_t)d->first, (uint32_t)d->base_instance); note_color_draw(d->count > 0); if (xf) xfb_end(cb, prim, (uint32_t)d->count, inst, xf);
         if (g_guest_sharpness_bound && d->count > 0) {
             g_guest_sharpen_pending = g_tex_frame + 1;
             g_guest_sharpness_pending = (unsigned)g_guest_sharpness_bound;
@@ -4888,12 +4821,12 @@ static void draw_idx(const p_draw_idx *d) {
                 capture_indexed_inputs(d, b, o, mcb, mco, ib, io, it);
             if (mcb) vkCmdDrawIndexedIndirectCount(cb, b, o, mcb, mco, (uint32_t)d->mdi_max, (uint32_t)d->mdi_stride);
             else vkCmdDrawIndexedIndirect(cb, b, o, 1, 20);
-            note_guest_draw(1);
+            note_color_draw(1);
         }
         return;
     }
     if (prim == 7) { VkBuffer b; VkDeviceSize o; int n = quad_indices((uint32_t)d->count, (const uint8_t *)(uintptr_t)d->ibuf, d->itype, 0, &b, &o); if (!n) return;
-        bc_index(cb, b, o, VK_INDEX_TYPE_UINT32); if (!(dbg_draw() & 1) && g_ok) { vkCmdDrawIndexed(cb, (uint32_t)n, inst, 0, d->base_vertex, (uint32_t)d->base_instance); note_guest_draw((unsigned)n); } return; }
+        bc_index(cb, b, o, VK_INDEX_TYPE_UINT32); if (!(dbg_draw() & 1) && g_ok) { vkCmdDrawIndexed(cb, (uint32_t)n, inst, 0, d->base_vertex, (uint32_t)d->base_instance); note_color_draw((unsigned)n); } return; }
     if (io % isz) { VKRED_ONCE(57, "index buffer offset not aligned to its index size"); return; }
     bc_index(cb, ib, io, it);
     if (!(dbg_draw() & 1) && g_ok) {
@@ -4903,7 +4836,7 @@ static void draw_idx(const p_draw_idx *d) {
             capture_indexed_inputs(d, VK_NULL_HANDLE, 0, VK_NULL_HANDLE, 0, ib, io, it);
         int xf = xfb_begin(cb);
         vkCmdDrawIndexed(cb, (uint32_t)d->count, inst, 0, d->base_vertex, (uint32_t)d->base_instance);
-        note_guest_draw(d->count > 0);
+        note_color_draw(d->count > 0);
         if (g_guest_filter_bound == SP_SGSR2) guest_flow.drawn = 1;
         if (g_guest_sharpness_bound && d->count > 0) {
             g_guest_sharpen_pending = g_tex_frame + 1;
