@@ -72,6 +72,9 @@ typedef struct thr {
     uint64_t srun_svc, srun_t0, spin_ret;     // Current spin wait: nsvc at its passes, when it began, when the last pass returned
     uint64_t cpu_seen_us;                     // CPU time (µs) at the last power report (dm_thread_cpu)
     uint64_t ywin_t0, ywin_n; int ywin_hot;   // Yield watchdog (yield_watch): start of the current 10 s window, nyield then, and windows in a row at the watch rate or above
+#ifdef __ANDROID__
+    uint64_t nyield_moved, ywin_moved; // consecutive SVCs with changed callee-saved signature, not proof of completed work
+#endif
     uint64_t yrun_svc, yrun_t0, yrun_sig;     // Current run of yields: nsvc of the last yield, when the run began, and the caller's x19–x28 at the last yield (a run lasts while no other SVC comes between two yields and those registers stay the same, thr_yield)
     mach_port_t mport;         // Host thread port (to get CPU time)
     _Atomic int qos_pending;   // SetThreadPriority from another thread changed prio: the thread applies the new class at its next SVC (only a thread can set its own QoS)
@@ -631,15 +634,28 @@ static void yield_watch(thr_t *me, uint64_t now, uint64_t fp, uint64_t site) {
     static int64_t rate = -1; static _Atomic int ndump[2]; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     if (rate < 0) { const char *e = getenv("DM_YIELD_WATCH"); rate = e && *e ? atoll(e) : 12000; if (e && *e) LOG("DM_YIELD_WATCH=%lld: %s", (long long)rate, rate ? "yield watchdog rate (yields a second)" : "no yield watchdog"); }
     if (!rate) return;
-    if (!me->ywin_t0) { me->ywin_t0 = now; me->ywin_n = me->nyield; return; }
+    if (!me->ywin_t0) {
+        me->ywin_t0 = now; me->ywin_n = me->nyield;
+#ifdef __ANDROID__
+        me->ywin_moved = me->nyield_moved;
+#endif
+        return;
+    }
     uint64_t dt = now - me->ywin_t0; if (dt < 10000000000ull) return;
     uint64_t n = me->nyield - me->ywin_n; me->ywin_t0 = now; me->ywin_n = me->nyield;
+#ifdef __ANDROID__
+    uint64_t moved_n = me->nyield_moved - me->ywin_moved; me->ywin_moved = me->nyield_moved;
+#endif
     me->ywin_hot = n * 1000000000ull / dt >= (uint64_t)rate ? me->ywin_hot + 1 : 0;
     if (me->ywin_hot != 3 && me->ywin_hot != 30) return;
     char nb[32]; module_t *m = module_of((void *)site);
     pthread_mutex_lock(&mu);   // two threads of one hang trip it in the same window: one report after the other
     LOG("[RED] yield watchdog: thread %#x '%s' (priority %d core %d) has yielded %.0f times a second for %d s, at %s+%#llx", me->handle, thr_name(me, nb, sizeof nb), me->prio, me->core,
         n * 1e9 / dt, me->ywin_hot * 10, m ? m->name : "?", (unsigned long long)(m ? site - (uint64_t)m->base : site));
+#ifdef __ANDROID__
+    LOG("yield watchdog: thread %#x last-window total=%llu signature_changed=%llu other=%llu (signature changes alone do not prove progress)",
+        me->handle, (unsigned long long)n, (unsigned long long)moved_n, (unsigned long long)(n-moved_n));
+#endif
     if (fp) { void dm_backtrace(uint64_t fp); dm_backtrace(fp); }
     if (atomic_fetch_add(&ndump[me->ywin_hot == 30], 1) < 4) { LOG("yield watchdog: guest threads"); svc_thread_dump(); }
     pthread_mutex_unlock(&mu);
@@ -666,6 +682,9 @@ static void thr_yield(thr_t *me, const uint64_t *regs) {
     for (int i = 19; i <= 28; i++) sig = (sig ^ regs[i]) * 0x100000001b3ull;
     int moved = me->yrun_svc + 1 == me->nsvc && me->yrun_sig != sig;   // the loop moved on since its last yield
     me->nyield++; if (me->yrun_svc + 1 != me->nsvc || moved) me->yrun_t0 = y0; me->yrun_svc = me->nsvc; me->yrun_sig = sig;
+#ifdef __ANDROID__
+    if (moved) me->nyield_moved++;
+#endif
     if (!moved) yield_for(me, y0 - me->yrun_t0);
     yield_watch(me, y0, regs[29], regs[30]);
     if (me->handle == 0x1001) { g_main_yield_ns += now_ns() - y0; g_main_yield_n++; }
