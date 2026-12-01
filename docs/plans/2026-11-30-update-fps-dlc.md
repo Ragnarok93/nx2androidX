@@ -18,3 +18,6 @@ Starting checkpoint: 9d8963f011971c15bf54976acb448349850ab8fe, existing rollback
 - Staged add-on trees use hard links or physical copies, never relative symlinks across directory moves.
 - Preserve empty DLC directories in exported packs and ZIPs. Permit explicitly selecting the current update version when adding DLC.
 - Allow additional shader keys/facts/pairs in a private build profile while requiring existing reference entries to remain intact. Strict normal shader reconciliation remains unchanged.
+
+## CI repair checkpoint
+- #701 succeeded. #702 passed Python and native checks, then failed Kotlin compilation because the DLC picker resolved a Compose resource in onClick. #703 passed Vulkan checks but four shader selection fixtures lacked Options. Hoist the resource into composition, supply explicit options in fixtures, and preserve strict non-DLC reconciliation calls. Add a private DLC shader-extension test. Targeted local method harness: four checks passed; full CI and device validation pending.

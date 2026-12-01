@@ -1651,8 +1651,10 @@ class Port:
         try:
             self.g = game.Game(folder)
             self.env = dict(original_env, DM_GAMES_DIR=str(parent), DM_GAMES_FIRST='1')
-            if reconcile or (extension and not registered_variant):
-                return self.build_shaders(local_tables=True, reference=original, allow_additions=extension)
+            if extension and (reconcile or not registered_variant):
+                return self.build_shaders(local_tables=True, reference=original, allow_additions=True)
+            if reconcile:
+                return self.build_shaders(local_tables=True, reference=original)
             return self.build_shaders(local_tables=True)
         finally:
             self.g, self.env = original, original_env

@@ -118,6 +118,7 @@ fun UpgradeScreen(selection: UpgradeSelection, runtime: RuntimeUpdateState, busy
     val pickApk = stringResource(R.string.upgrade_pick_apk)
     val pickData = stringResource(R.string.upgrade_pick_data)
     val pickPatch = stringResource(R.string.upgrade_pick_patch)
+    val pickDlc = stringResource(R.string.upgrade_add_dlc)
     val pickBase = stringResource(R.string.upgrade_pick_base)
     val pickKey = stringResource(R.string.upgrade_restore_key)
     val signingKey = selection.signingKey.pickedFile()
@@ -210,9 +211,9 @@ fun UpgradeScreen(selection: UpgradeSelection, runtime: RuntimeUpdateState, busy
                             Text(stringResource(R.string.upgrade_clear_patch))
                         }
                         OutlinedButton(enabled = !busy, onClick = {
-                            onRequest(PickerRequest(PickerMode.FILE, GAME_FILE_EXTENSIONS, dlc.lastOrNull() ?: base, stringResource(R.string.upgrade_add_dlc),
+                            onRequest(PickerRequest(PickerMode.FILE, GAME_FILE_EXTENSIONS, dlc.lastOrNull() ?: base, pickDlc,
                                 onPicked = { file -> selection.dlc = (selection.dlc + file.absolutePath).distinct() }))
-                        }) { Text(stringResource(R.string.upgrade_add_dlc)) }
+                        }) { Text(pickDlc) }
                         OutlinedButton(enabled = !busy, onClick = {
                             onRequest(PickerRequest(PickerMode.FILE, GAME_FILE_EXTENSIONS, base ?: patch, pickBase,
                                 onPicked = { selection.base = it.absolutePath }))

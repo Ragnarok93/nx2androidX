@@ -36,7 +36,8 @@ class RegisteredShaderVariantTests(unittest.TestCase):
         self.shaders = ns['shaders']
         self.calls = []
         self.port = SimpleNamespace(g=self.original, env=self.env, work=self.root / 'build',
-                                    pkg_ver='v131072', derived=False, provisional=False)
+                                    pkg_ver='v131072', derived=False, provisional=False,
+                                    o=SimpleNamespace(game_update=None))
 
         def build_shaders(local_tables=False):
             self.calls.append(local_tables)
@@ -97,6 +98,22 @@ class RegisteredShaderVariantTests(unittest.TestCase):
         self.port.build_shaders = reconcile
         self.assertEqual(self.shaders(self.port), 'verified')
         self.assertIs(self.port.g, self.original)
+        self.assertEqual((self.original.dir / 'shader_map.tsv').read_text(), 'original table\n')
+
+    def test_dlc_extension_uses_private_tables_and_preserves_reference(self):
+        self.port.pkg_ver = 'v0'
+        self.port.o.game_update = SimpleNamespace(dlc=[Path('owned-dlc.nsp')])
+        def extend(local_tables=False, reference=None, allow_additions=False):
+            self.assertTrue(local_tables and allow_additions)
+            self.assertIs(reference, self.original)
+            self.assertNotEqual(self.port.g.dir, reference.dir)
+            self.assertFalse((self.port.g.dir / 'shader_map.tsv').exists())
+            (self.port.g.dir / 'shader_map.tsv').write_text('extended table\n')
+            return 'extended'
+        self.port.build_shaders = extend
+        self.assertEqual(self.shaders(self.port), 'extended')
+        self.assertIs(self.port.g, self.original)
+        self.assertIs(self.port.env, self.env)
         self.assertEqual((self.original.dir / 'shader_map.tsv').read_text(), 'original table\n')
 
     def test_restores_original_on_failure(self):
