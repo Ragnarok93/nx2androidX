@@ -21,6 +21,7 @@ _Static_assert(NVN_FORMAT_RGBA32F==0x2e && NVN_FORMAT_RGBA16F==0x29 && NVN_FORMA
 #include "nvn_tex.h"
 #include "../gfx/tex/nvn_deswizzle.h"
 #include "nvn_hmap.h"
+#include "gfx_vk_sparse_registry.h"
 #include <string.h>
 #include <math.h>
 #include "../gfx/tex/nvn_bc.h"
@@ -2015,7 +2016,7 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
 enum { TREG_OLD = 3 };
 typedef struct { tex_t t; view_t v; uint8_t ok, has_v; uint64_t seq; } treg_ver;
 typedef struct { treg_ver cur; treg_ver *old; } treg_t;   // old: TREG_OLD earlier versions, newest first (allocated at the first rewrite)
-static treg_t *g_treg; static int g_ntreg;
+static vk_sparse_registry g_treg = {.stride=sizeof(treg_t)};
 uint64_t g_tex_gen = 1;   // changes whenever a texture ID is registered again or views go (gfx_vk_exec.c's per-submission view cache)
 uint64_t g_samp_gen = 1;  // changes whenever a sampler ID is registered with other parameters (gfx_vk_exec.c samp_cached and the descriptor set memo)
 static samp_par *g_sreg; static uint8_t *g_sreg_ok; static VkSampler *g_samp; static int g_nsreg;
@@ -2040,8 +2041,13 @@ void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     pthread_mutex_lock(&g_rmu);
     while (g_rs_sync_freeze) pthread_cond_wait(&g_rs_sync_cv,&g_rmu);
     uint64_t seq=nvn_jobs_queued();
-    if (tid >= g_ntreg) { int n = tid + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
-    g_tex_gen++; treg_t *r = &g_treg[tid];
+    treg_t *r = vk_sparse_slot(&g_treg,tid,1);
+    if (!r) {
+        pthread_mutex_unlock(&g_rmu);
+        die("[vk] sparse texture registry allocation failed for ID %d",tid);
+        return;
+    }
+    g_tex_gen++;
     if (r->cur.ok && seq) {   // keep the one replaced for the jobs queued before this registration
         if (!r->old) r->old = calloc(TREG_OLD, sizeof *r->old);
         if (r->old) { memmove(r->old + 1, r->old, sizeof *r->old * (TREG_OLD - 1)); r->old[0] = r->cur; }
@@ -2095,13 +2101,14 @@ vkimg_t *vk_tex_by_id(int tid, const view_t **view_out, const tex_t **tex_out) {
     }
     uint64_t job = nvn_replaying_job();
     pthread_mutex_lock(&g_rmu);
-    const treg_ver *r = tid > 0 && tid < g_ntreg ? &g_treg[tid].cur : NULL;
-    if (r && job && r->seq >= job && g_treg[tid].old)   // registered after this job was queued: the newest earlier one
-        for (int k = 0; k < TREG_OLD; k++) { const treg_ver *o = &g_treg[tid].old[k]; if (!o->ok) break; r = o; if (o->seq < job) break; }
+    const treg_t *entry = tid > 0 ? vk_sparse_slot(&g_treg,tid,0) : NULL;
+    const treg_ver *r = entry ? &entry->cur : NULL;
+    if (r && job && r->seq >= job && entry->old)   // registered after this job was queued: the newest earlier one
+        for (int k = 0; k < TREG_OLD; k++) { const treg_ver *o = &entry->old[k]; if (!o->ok) break; r = o; if (o->seq < job) break; }
     int ok = r && r->ok;
     if (ok && freeze && freeze->active &&
         !nx_rs_window_descriptor(job,nvn_rs_window_last_job(),r->seq,
-                                 r==&g_treg[tid].cur,freeze->sync_guard)) ok=0;
+                                 r==&entry->cur,freeze->sync_guard)) ok=0;
     if (ok) t_treg = *r;
     pthread_mutex_unlock(&g_rmu);
     if (ok && freeze && freeze->active) {
