@@ -2016,10 +2016,9 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
 // that used it is done; with the replay on its own thread (DM_NVN_ASYNC) a submission is replayed after the game has gone on, and Xenoblade Chronicles 3
 // rewrites about 90 IDs a second with other textures: a frame replayed late drew with the next frame's textures (whole-screen garbage while the camera
 // turned). So each registration keeps the number of replay jobs queued when it was made, and a job sees the newest one made before it was queued
-// (nvn_jobs_queued / nvn_replaying_job, gfx/nvn/hle_nvn.c); without a replay thread that is always the newest. TREG_OLD older ones per ID, kept for IDs rewritten
-enum { TREG_OLD = 3 };
-typedef struct { tex_t t; view_t v; uint8_t ok, has_v; uint64_t seq; } treg_ver;
-typedef struct { treg_ver cur; treg_ver *old; } treg_t;   // old: TREG_OLD earlier versions, newest first (allocated at the first rewrite)
+// (nvn_jobs_queued / nvn_replaying_job, gfx/nvn/hle_nvn.c); without a replay thread that is always the newest.
+// Retain distinct job-visible versions until their last possible replay completes.
+#include "gfx_vk_texture_history.h"
 static vk_sparse_registry g_treg = {.stride=sizeof(treg_t)};
 static uint64_t g_treg_history_bytes; // separately allocated older versions, under g_rmu
 uint64_t g_tex_gen = 1;   // changes whenever a texture ID is registered again or views go (gfx_vk_exec.c's per-submission view cache)
@@ -2040,6 +2039,7 @@ static pthread_cond_t g_rs_sync_cv=PTHREAD_COND_INITIALIZER;
 static int g_rs_sync_freeze;
 __attribute__((weak)) uint64_t nvn_jobs_queued(void) { return 0; }
 __attribute__((weak)) uint64_t nvn_replaying_job(void) { return 0; }
+__attribute__((weak)) uint64_t nvn_jobs_completed(void) { return 0; }
 __attribute__((weak)) uint64_t nvn_rs_window_last_job(void) {return 0;}
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     if (tid < 0) return;
@@ -2052,15 +2052,12 @@ void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
         die("[vk] sparse texture registry allocation failed for ID %d",tid);
         return;
     }
-    g_tex_gen++;
-    if (r->cur.ok && seq) {   // keep the one replaced for the jobs queued before this registration
-        if (!r->old) {
-            r->old = calloc(TREG_OLD, sizeof *r->old);
-            if (r->old) g_treg_history_bytes += TREG_OLD * sizeof *r->old;
-        }
-        if (r->old) { memmove(r->old + 1, r->old, sizeof *r->old * (TREG_OLD - 1)); r->old[0] = r->cur; }
+    if (!treg_replace(r,t,v,seq,nvn_jobs_completed(),&g_treg_history_bytes)) {
+        pthread_mutex_unlock(&g_rmu);
+        die("[vk] texture registration history could not preserve ID %d",tid);
+        return;
     }
-    r->cur.ok = t != NULL; if (t) r->cur.t = *t; r->cur.has_v = v != NULL; if (v) r->cur.v = *v; r->cur.seq = seq;
+    g_tex_gen++;
     pthread_mutex_unlock(&g_rmu);
 }
 void mtl_set_tex_pool_n(int n) { (void)n; }
@@ -2110,9 +2107,7 @@ vkimg_t *vk_tex_by_id(int tid, const view_t **view_out, const tex_t **tex_out) {
     uint64_t job = nvn_replaying_job();
     pthread_mutex_lock(&g_rmu);
     const treg_t *entry = tid > 0 ? vk_sparse_slot(&g_treg,tid,0) : NULL;
-    const treg_ver *r = entry ? &entry->cur : NULL;
-    if (r && job && r->seq >= job && entry->old)   // registered after this job was queued: the newest earlier one
-        for (int k = 0; k < TREG_OLD; k++) { const treg_ver *o = &entry->old[k]; if (!o->ok) break; r = o; if (o->seq < job) break; }
+    const treg_ver *r = treg_resolve(entry,job);
     int ok = r && r->ok;
     if (ok && freeze && freeze->active &&
         !nx_rs_window_descriptor(job,nvn_rs_window_last_job(),r->seq,

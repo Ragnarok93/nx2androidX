@@ -1522,7 +1522,7 @@ static _Atomic uint64_t g_fs_replay_ns;   // replay time accrued between JOB_PRE
 static void replay_complete_job(void) {
     pthread_mutex_lock(&g_job_mu);
     memmove(g_jobs,g_jobs+1,sizeof *g_jobs*(size_t)--g_njob);
-    g_job_done++;g_job_fence[g_job_done%JOB_RING]=mtl_last_fence();
+    __atomic_add_fetch(&g_job_done,1,__ATOMIC_RELEASE);g_job_fence[g_job_done%JOB_RING]=mtl_last_fence();
     pthread_cond_broadcast(&g_jobdone_cv);pthread_mutex_unlock(&g_job_mu);
 }
 static void job_present_complete(const nvn_job *job, uint64_t id, uint64_t ticket) {
@@ -1604,6 +1604,11 @@ static void *replay_main(void *arg) {
 // For the backend's texture table (gfx_vk_tex.c mtl_reg_tex / vk_tex_by_id): the jobs queued so far, and the one being replayed (0: none, or no replay thread)
 uint64_t nvn_jobs_queued(void) { return nvn_async() ? atomic_load_explicit(&g_job_enq, memory_order_acquire) : 0; }
 uint64_t nvn_replaying_job(void) { return __atomic_load_n(&g_replaying, __ATOMIC_RELAXED); }
+#ifdef __ANDROID__
+// Replay has copied/encoded every descriptor of these jobs. No GPU wait is
+// needed to retire the CPU registration snapshots; VkImage lifetimes are separate.
+uint64_t nvn_jobs_completed(void) { return __atomic_load_n(&g_job_done,__ATOMIC_ACQUIRE); }
+#endif
 static uint64_t job_push(nvn_job j) {   // → the job's number
     static pthread_once_t once = PTHREAD_ONCE_INIT; void replay_start(void); pthread_once(&once, replay_start);
     pthread_mutex_lock(&g_job_mu);
