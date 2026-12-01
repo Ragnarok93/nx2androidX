@@ -40,6 +40,7 @@ class DescriptorCapacity(unittest.TestCase):
 #include <stdlib.h>
 #include <string.h>
 #include "nxnative/dm/gfx/nvn/nvn_obj.h"
+#include "nxnative/dm/android/gfx_vk_pool_handle.h"
 #define VKLOG(...) ((void)0)
 ''' + between(header, 'enum { RK_SUPPORT', '_Static_assert(sizeof(dmsv_bind)') + r'''
 static struct { uint64_t tex[6][256], img[6][32], samp[6][32], tex_sseq[6][256]; } S;

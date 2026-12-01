@@ -123,3 +123,7 @@ Builder #725 (46575273660) failed resolution-validation/host-and-spirv, test_res
 ## Z9g — device-test candidate gate
 
 #728 failed one of 73 host tests: DriverUniformCache.test_c2_revision_and_submission_scope fixture lacked raw arrays and pool helper include; real Vulkan raster passed, APK skipped. Update fixture and add explicit wide-ID C2 host/shader separation assertion, restore normal ID before legacy byte-equivalence test. No production changes. Full CI required before recommending the new APK. #727 is the last verified successful fallback. Prioritize hardware candidate over further speculative shared changes; pool namespace/lifetime expansion, full shader-visible arithmetic validation, movie and function matching remain separate follow-ups unless a demonstrated device blocker requires them.
+
+## Z9h — APK fixture reconciliation
+
+#729 passed both Vulkan jobs but failed APK tests in four extracted-source fixtures: descriptor_capacity, vk_cube_views, vk_driver_cache, vk_indirect_compute. Include actual host accessor header and raw arrays in the driver cache fixture; do not modify production logic or remove assertions. Full CI pending. #727 remains device-test baseline. Resume all remaining roadmap tasks per user instruction.

@@ -29,6 +29,7 @@ class CubeViews(unittest.TestCase):
 #include <stdio.h>
 #include <stdarg.h>
 #include "nxnative/dm/gfx/nvn/nvn_obj.h"
+#include "nxnative/dm/android/gfx_vk_pool_handle.h"
 #include "nxnative/dm/gfx/nvn/nvn_hmap.h"
 #include "nxnative/dm/gfx/nvn/gfx_vk_resolution_ownership.h"
 #define VKLOG(...) ((void)0)

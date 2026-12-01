@@ -32,9 +32,10 @@ def harness():
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "gfx_vk_pool_handle.h"
 static struct { VkDevice dev; VkPhysicalDeviceProperties props; } V;
 typedef struct { int stage, index; uint64_t addr, size; } p_bind_buf;
-static struct { p_bind_buf ssbo[6][16], ubo[6][16]; uint64_t tex[6][256], img[6][8], samp[6][128]; } S;
+static struct { p_bind_buf ssbo[6][16], ubo[6][16]; uint64_t tex[6][256], img[6][8], samp[6][128]; uint32_t raw_tex[6][256], raw_img[6][8], raw_samp[6][128]; } S;
 static uint32_t g_dispatch[3], g_draw_binst;
 static uint64_t g_set_epoch = 1;
 static int g_x_nodrvc, g_x_setverify;
@@ -276,7 +277,7 @@ class DriverCache(unittest.TestCase):
         cfile.write_text(harness())
         subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers',
                         '-I' + str(DM / 'third_party/vulkan-headers/include'),
-                        str(cfile), '-o', str(cls.exe)], check=True)
+                        '-I', str(ROOT/'nxnative/dm/android'), str(cfile), '-o', str(cls.exe)], check=True)
 
     def check_case(self, case):
         result = subprocess.run([str(self.exe), str(case)], capture_output=True, text=True)
