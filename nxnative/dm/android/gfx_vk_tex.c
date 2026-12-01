@@ -1102,7 +1102,7 @@ static void plain_alias_record_layout(vkimg_t *im, const tex_t *t, const vkfmt_t
     if (!vk_tex_plain_alias_enabled() || !t->pool || !t->mem || t->has_layout || t->has_pkg_data ||
         !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
         (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE |
-                       NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE | NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT)) ||
+                       NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE | NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT)) ||
         t->d.stride || t->d.pkg_block_h || f->compressed || f->dec || f->bw > 1 || f->bh > 1 || !plain_alias_bpb(f->bpb) || f->vk != im->fmt ||
         t->L.bpb != f->bpb || t->L.layers != 1 || im->vtype != VK_IMAGE_VIEW_TYPE_2D ||
         t->d.width != im->w || t->d.height != im->h ||
@@ -1156,7 +1156,7 @@ fail:
 static int plain_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
     if (!src || !dst || src == dst || !src->img || !dst->img || src->img == dst->img ||
         !src->pool || src->pool != dst->pool || src->off != dst->off || src->size <= 0 || src->size != dst->size ||
-        src->novl != 1 || dst->novl != 1 || src->ovl[0] != dst || dst->ovl[0] != src ||
+        src->novl < 1 || src->novl > 8 || dst->novl < 1 || dst->novl > 8 ||
         src->plain_alias_incomplete || dst->plain_alias_incomplete ||
         src->packaged || dst->packaged || src->lin_mem || dst->lin_mem ||
         src->rs_backing || dst->rs_backing || src->bc_of || dst->bc_of || src->bc_draw || dst->bc_draw ||
@@ -1173,11 +1173,28 @@ static int plain_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
         a->layer_size != b->layer_size || a->align != b->align || a->tileH != b->tileH || a->tileD != b->tileD) return 0;
     uint64_t row = (uint64_t)src->w * a->bpb;
     if (row != (uint64_t)dst->w * b->bpb || row > a->size / src->h) return 0;
-    // Only a complete stored clear is an authoritative producer. An independent
-    // destination write (including CPU content) cannot be replaced by this path.
+    // A complete writer must be newer than every potentially overlapping
+    // writer, even a peer which cannot itself supply a compatible copy.
+    int forward = 0, reverse = 0;
+    for (int i = 0; i < src->novl; ++i) {
+        const vkimg_t *p = src->ovl[i];
+        if (!p || p->plain_alias_incomplete || p->wseq > src->wseq || p->content_seq > src->content_seq) return 0;
+        forward |= p == dst;
+    }
+    for (int i = 0; i < dst->novl; ++i) {
+        const vkimg_t *p = dst->ovl[i];
+        if (!p || p->plain_alias_incomplete || p->wseq > src->wseq || p->content_seq > src->content_seq) return 0;
+        reverse |= p == src;
+    }
+    if (!forward || !reverse) return 0;
+    // A newer complete writer can supersede previously certified contents,
+    // but not an independent, uncertified destination write.
     return src->gpu_w && src->plain_alias_write && src->plain_alias_write == src->wseq &&
         src->content_kind == VK_CONTENT_GPU && src->content_seq > dst->content_seq && src->wseq >= dst->wseq &&
-        ((!dst->gpu_w && !dst->content_seq) || (dst->plain_alias_copy_seq && dst->plain_alias_copy_seq == dst->content_seq));
+        ((!dst->gpu_w && !dst->content_seq) ||
+         (dst->content_kind == VK_CONTENT_GPU &&
+          ((dst->plain_alias_copy_seq && dst->plain_alias_copy_seq == dst->content_seq) ||
+           (dst->plain_alias_write && dst->plain_alias_write == dst->wseq))));
 }
 static void plain_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst) {
     if (!plain_alias_stale(src, dst)) return;
@@ -1201,6 +1218,39 @@ static void plain_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *d
     if (src->last_use < fence) src->last_use = fence;
     if (dst->last_use < fence) dst->last_use = fence;
     static unsigned n; if (n++ < 16) VKLOG("[plain-alias] synchronized %ux%u, generation %llu", src->w, src->h, (unsigned long long)src->content_seq);
+}
+int vk_tex_plain_alias_compute_base(vkimg_t *im) {
+    if (!im || !im->plain_alias_layout.bpb || !im->pool || im->off < 0 || im->size <= 0 ||
+        im->packaged || im->lin_mem || im->rs_backing || im->bc_of || im->bc_draw ||
+        im->layout != VK_IMAGE_LAYOUT_GENERAL || im->content_kind != VK_CONTENT_GPU ||
+        !im->gpu_w || !im->content_seq || !im->wseq) return 0;
+    pthread_mutex_lock(&g_img_mu);
+    int valid = !im->plain_alias_incomplete && im->novl >= 0 && im->novl <= 8;
+    int known = im->plain_alias_write == im->wseq;
+    for (int i = 0; valid && i < im->novl; ++i) {
+        const vkimg_t *p = im->ovl[i];
+        if (!p || p->plain_alias_incomplete || p->wseq > im->wseq || p->content_seq > im->content_seq) { valid = 0; break; }
+        // A synchronized copy inherits the complete contents, but not an
+        // independent writer certificate. Require the source proof to survive.
+        if (im->plain_alias_copy_seq == im->content_seq && p->wseq == im->wseq &&
+            p->content_seq == im->content_seq && p->plain_alias_write == p->wseq &&
+            p->content_kind == VK_CONTENT_GPU) known = 1;
+    }
+    pthread_mutex_unlock(&g_img_mu);
+    return valid && known;
+}
+// Descriptor-time graphics storage writes are not known to be ordered or
+// complete. Revoke any proof without falsely recording a completed write.
+void vk_tex_plain_alias_storage_hazard(vkimg_t *im) {
+    if (!im || !im->pool || !vk_tex_plain_alias_enabled()) return;
+    im->plain_alias_write = im->plain_alias_copy_seq = 0;
+    im->wseq = ++g_wseq;
+}
+static vkimg_t *plain_alias_find_locked(vkimg_t *dst) {
+    if (!dst || dst->novl < 1 || dst->novl > 8) return NULL;
+    for (int i = 0; i < dst->novl; ++i)
+        if (plain_alias_stale(dst->ovl[i], dst)) return dst->ovl[i];
+    return NULL;
 }
 // Replay-only flag: no queued image pointers outlive the cache lock.
 static int g_bc_alias_pending;
@@ -1248,7 +1298,7 @@ void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
         if (src) bc_alias_copy_locked(cb, src, dst);
         if (dst->plain_alias_pending) {
             dst->plain_alias_pending = 0;
-            if (dst->novl == 1) plain_alias_copy_locked(cb, dst->ovl[0], dst);
+            plain_alias_copy_locked(cb, plain_alias_find_locked(dst), dst);
         }
     }
     pthread_mutex_unlock(&g_img_mu);
@@ -1257,7 +1307,7 @@ void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
 void vk_tex_plain_alias_sample(vkimg_t *im) {
     if (!im || !im->plain_alias_layout.bpb) return;
     pthread_mutex_lock(&g_img_mu);
-    if (im->novl == 1 && plain_alias_stale(im->ovl[0], im)) { im->plain_alias_pending = 1; g_bc_alias_pending = 1; }
+    if (plain_alias_find_locked(im)) { im->plain_alias_pending = 1; g_bc_alias_pending = 1; }
     pthread_mutex_unlock(&g_img_mu);
 }
 static void alias_check(vkimg_t *im, int sampled) {   // im is about to be sampled

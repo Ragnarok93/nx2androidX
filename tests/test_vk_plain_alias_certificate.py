@@ -34,6 +34,7 @@ static struct {vkimg_t *im;VkImageSubresourceRange range;} P_att[9];
 static struct {unsigned imageView,loadOp,storeOp,resolveImageView;} P_ca[8];
 static struct {VkRect2D renderArea;unsigned layerCount,colorAttachmentCount;void *pDepthAttachment,*pStencilAttachment;} P_ri;
 static unsigned P_color_cleared;
+static int g_pass_wmem;
 '''
         cases = r'''
 static vkimg_t a,b,c;
@@ -55,6 +56,7 @@ int main(void){
     setup();P_ri.renderArea.extent.width=16;guest_store_clear();assert(!a.plain_alias_write && !b.plain_alias_write);
     setup();c=a;P_att[8].im=&c;P_ri.pDepthAttachment=&c;guest_store_clear();assert(!a.plain_alias_write && b.plain_alias_write==4);
     setup();P_ri.colorAttachmentCount=1;P_att[1].im=NULL;guest_store_clear();assert(a.plain_alias_write==3 && a.guest_clear_write==3);
+    setup();g_pass_wmem=1;guest_store_clear();assert(!a.plain_alias_write && !b.plain_alias_write);
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:

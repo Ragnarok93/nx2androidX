@@ -265,6 +265,8 @@ int vk_tex_bc_alias_pending(void);
 void vk_tex_bc_alias_flush(VkCommandBuffer cb);
 int vk_tex_plain_alias_enabled(void);
 void vk_tex_plain_alias_sample(vkimg_t *im);
+int vk_tex_plain_alias_compute_base(vkimg_t *im);
+void vk_tex_plain_alias_storage_hazard(vkimg_t *im);
 void vk_tex_bc_alias_publish(VkCommandBuffer cb, vkimg_t *src);
 VkBufferView vk_tbuf_snapshot(const tex_t *t, int *direct);
 VkImageView vk_tex_view(const tex_t *t, const view_t *v, int dim, int arrayed, int as_attachment, vkimg_t **img_out);   // a view for sampling / storage / rendering

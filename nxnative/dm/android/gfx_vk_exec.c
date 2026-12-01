@@ -1604,6 +1604,8 @@ static void bc_draw_back(unsigned written) {
 }
 int vk_rs_pass_idle(void) { return S.pass_open==0; }
 static void plain_alias_store_clear(void) {
+    // Shader memory writes can conflict with attachment stores.
+    if (g_pass_wmem) return;
     VkRect2D area = P_ri.renderArea;
     if (P_ri.layerCount != 1 || area.offset.x || area.offset.y) return;
     unsigned certified = 0;
@@ -2872,17 +2874,59 @@ static int img_fmt_cls(uint8_t f) {
 // writes. A previously written image may be sampled in this dispatch's set.
 static vkimg_t *g_compute_images[96];
 static unsigned g_compute_image_count;
+static int g_compute_image_overflow;
 static void note_storage_image(int stage, vkimg_t *im) {
     if (!im) return;
     // A descriptor may write after the clear, even when the image was
     // already resolved by the view cache or the compute write list is full.
     im->guest_clear_write = 0;
-    if (stage != 5) im->gpu_w = 1;
-    else if (g_compute_image_count < sizeof g_compute_images / sizeof g_compute_images[0])
+    if (stage != 5) {
+        im->gpu_w = 1;
+        vk_tex_plain_alias_storage_hazard(im);
+        return;
+    }
+    if (vk_tex_plain_alias_enabled()) {
+        for (unsigned i = 0; i < g_compute_image_count; ++i)
+            if (g_compute_images[i] == im) return;
+        // Preserve the previous bytes even for write-only bindings: the
+        // dispatch may cover only part of the image. The existing flush
+        // runs after descriptor collection and before vkCmdDispatch.
+        vk_tex_plain_alias_sample(im);
+    }
+    if (g_compute_image_count < sizeof g_compute_images / sizeof g_compute_images[0])
         g_compute_images[g_compute_image_count++] = im;
+    else {
+        g_compute_image_overflow = 1;
+        vk_tex_plain_alias_storage_hazard(im);
+    }
 }
 static void compute_images_written(void) {
-    for (unsigned i = 0; i < g_compute_image_count; i++) vk_tex_mark_written(g_compute_images[i]);
+    unsigned char complete[96] = {0};
+    if (vk_tex_plain_alias_enabled() && !g_compute_image_overflow) {
+        // Evaluate the previous baseline before advancing any writer in
+        // this dispatch. No ordering is assumed between overlapping stores.
+        for (unsigned i = 0; i < g_compute_image_count; ++i) {
+            vkimg_t *im = g_compute_images[i];
+            if (!vk_tex_plain_alias_compute_base(im)) continue;
+            int conflict = 0;
+            for (unsigned j = 0; j < g_compute_image_count; ++j) {
+                if (i == j) continue;
+                const vkimg_t *o = g_compute_images[j];
+                if (!o || o->pool != im->pool) continue;
+                if (o->off < 0 || o->size <= 0 ||
+                    (o->off >= im->off ? (uint64_t)(o->off - im->off) < (uint64_t)im->size :
+                                          (uint64_t)(im->off - o->off) < (uint64_t)o->size)) { conflict = 1; break; }
+            }
+            complete[i] = !conflict;
+        }
+    }
+    int certified = 0;
+    for (unsigned i = 0; i < g_compute_image_count; i++) {
+        vkimg_t *im = g_compute_images[i];
+        vk_tex_mark_written(im);
+        if (complete[i]) { im->plain_alias_write = im->wseq; certified = 1; }
+    }
+    if (certified) ++g_guest_clear_revision;
     for (unsigned i = 0; i < g_compute_image_count; i++) vk_tex_bc_alias_publish(vk_cmd(), g_compute_images[i]);
 }
 // stage_set: integer views (uint/sint) and R32 storage format overrides.
@@ -5133,6 +5177,7 @@ static void dispatch(const p_dispatch *d) {
     VkDescriptorBufferInfo indirect_c0 = {0};
     if (g_sc.usage) g_sc.storage_count = g_sc.uniform_count = 0;
     g_compute_image_count = 0;
+    g_compute_image_overflow = 0;
     uint32_t dofs[96]; VkDescriptorSet set = stage_set(5, cs, dofs, d->ind ? &indirect_c0 : NULL);
     if (g_rs_replay && !set) { g_compute_failed++; return; }
     vk_tex_bc_alias_flush(cb);
