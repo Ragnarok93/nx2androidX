@@ -1874,13 +1874,39 @@ static VkRect2D scissor_rect(void) {
 static int fragment_attachment_class(VkFormat fmt);
 typedef struct { uint32_t ncol, cfmt[8], dfmt, samples, mask, slot; } mckey;
 static struct { VkPipelineLayout pl; VkShaderModule vs, fs[3][8]; uint8_t fs_bad[3][8]; int bad; mckey k[32]; VkPipeline p[32]; int n; } g_mc;
+// Oldest entry at index 0, newest at n-1. Cache access is replay-owner only.
+static int mc_cache_lookup(const mckey *k, VkPipeline *out) {
+    for (int i = 0; i < g_mc.n; i++) if (!memcmp(&g_mc.k[i], k, sizeof *k)) {
+        *out = g_mc.p[i];
+        int nmove = g_mc.n - i - 1;
+        if (nmove) {
+            memmove(&g_mc.k[i], &g_mc.k[i+1], (size_t)nmove * sizeof *k);
+            memmove(&g_mc.p[i], &g_mc.p[i+1], (size_t)nmove * sizeof *out);
+            g_mc.k[g_mc.n-1] = *k; g_mc.p[g_mc.n-1] = *out;
+        }
+        return 1; // Includes cached pipeline creation failures.
+    }
+    return 0;
+}
+static VkPipeline mc_cache_publish(const mckey *k, VkPipeline p) {
+    if (g_mc.n == (int)(sizeof g_mc.k / sizeof *g_mc.k)) {
+        // A recorded draw can still name this pipeline. The shared retire
+        // worker destroys it after the reserved submission fence completes.
+        if (g_mc.p[0]) vk_defer_free_pipeline(g_mc.p[0]);
+        --g_mc.n;
+        memmove(g_mc.k, g_mc.k+1, (size_t)g_mc.n * sizeof *k);
+        memmove(g_mc.p, g_mc.p+1, (size_t)g_mc.n * sizeof p);
+    }
+    g_mc.k[g_mc.n] = *k; g_mc.p[g_mc.n++] = p;
+    return p;
+}
 static VkPipeline mc_pipeline(unsigned slot, uint32_t mask) {
     if (slot >= 8 || slot >= (unsigned)S.ncol || !S.cfmt[slot]) return VK_NULL_HANDLE;
     int cls = fragment_attachment_class(S.cfmt[slot]);
     mckey k; memset(&k, 0, sizeof k); k.ncol = (uint32_t)S.ncol; for (int i = 0; i < S.ncol && i < 8; i++) k.cfmt[i] = (uint32_t)S.cfmt[i];
     k.dfmt = (uint32_t)S.dfmt; k.samples = S.samples ? S.samples : 1; k.mask = mask & 15u; k.slot = slot;
-    for (int i = 0; i < g_mc.n; i++) if (!memcmp(&g_mc.k[i], &k, sizeof k)) return g_mc.p[i];
-    if (g_mc.bad || g_mc.fs_bad[cls][slot] || g_mc.n == 32) return VK_NULL_HANDLE;
+    VkPipeline cached; if (mc_cache_lookup(&k, &cached)) return cached;
+    if (g_mc.bad || g_mc.fs_bad[cls][slot]) return VK_NULL_HANDLE;
     if (!g_mc.pl) {
         VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
         VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &pr};
@@ -1921,7 +1947,7 @@ static VkPipeline mc_pipeline(unsigned slot, uint32_t mask) {
     VkPipeline p = VK_NULL_HANDLE;
     if ((!prp && !V.has_dynrender) || vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &p)) { VKRED_ONCE(32, "masked clear pipeline failed: partial clear unavailable"); p = VK_NULL_HANDLE; }
     vk_pipeline_cache_changed();
-    g_mc.k[g_mc.n] = k; g_mc.p[g_mc.n++] = p; return p;
+    return mc_cache_publish(&k, p);
 }
 static int g_bc_stale;
 static int clear_masked(const p_clear_color *c, VkRect2D r) {   // 1 = done
