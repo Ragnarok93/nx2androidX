@@ -135,3 +135,7 @@ Remove fixed 16-pool table for Android only. Allocate disjoint monotonic 256-ali
 ## Z9j — sparse sampler registration
 
 Use the same sparse page allocator for Android sampler IDs. Preserve the existing three-version historical lookup, too-old fallback, parameter-keyed VkSampler sharing, generation/sequence publication only on change, and g_rmu. Missing IDs do not allocate; wide namespace allocation no longer creates dense sampler gaps. Local RED missing helper, GREEN strict C11/UBSan standalone C test at INT_MAX, 101 pages, unchanged-parameter cache reuse and history through hash growth. Exact helper/test blobs d92b18773f7177b1f6310d3111789c89755ba930 / d0ec2830a82de61d98296d5a00a09957b13b4e38. Full CI and device verification pending. Retired pages remain process-owned; safe reclamation requires command lifetime proof.
+
+## Z6d — decoder cadence observation
+
+Adapt seedds 9f824c7d to the movie::Decoder backend present locally, not its absent nn::codec layer. Observe delivered video PTS in microseconds; require three consecutive fast deltas (15–20.5ms), reject concurrent/overflowed/stale tracks to the conservative 30 cap; reset on seeks, stop/reset/flush/destruction and pause. Observation only in this commit, no pacing change. Local RED missing cadence helper, GREEN strict C11/UBSan C test, exact blobs cb9d84a1b07a1baea04e2896f61158404fd9dbf3 / 82fd8ab491f8faae028837003837c6e6f2a0a1b8. Guest clock integration follows separately.

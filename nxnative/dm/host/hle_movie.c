@@ -2,6 +2,7 @@
 // The host has no nvdrv: the SDK aborts when the decoder thread opens the device. Extractor::SetDataSource returns 0x1000 (the same code the SDK returns when it has no implementation object); Engage's Unity demuxes WebM itself and does not use it.
 // The host takes over Decoder (below; VP8 / VP9 are decoded with libvpx, H.264 with VideoToolbox in hle_movie_avc.c, Vorbis audio with stb_vorbis): Engage's movies are 103 VP9 WebM files under RomFS/Data/StreamingAssets/Movie (2.7 GB, no audio track), and the game does not go on until the opening movie S01F has played.
 #include "hle.h"
+#include "movie_cadence.h"
 #include <arm_neon.h>
 #include <mach/mach.h>
 #include <pthread.h>
@@ -89,6 +90,20 @@ typedef struct {
     uint64_t dec_n, dec_ns, dec_max;            // decode timing (on the host thread, per packet)
     unsigned long ncall[24];
 } mdec_t;
+
+static dm_movie_cadence g_movie_cadence;
+static pthread_mutex_t g_movie_cadence_mu=PTHREAD_MUTEX_INITIALIZER;
+static void movie_clear(mdec_t *d) {
+    pthread_mutex_lock(&g_movie_cadence_mu);
+    dm_movie_cadence_stop(&g_movie_cadence,d);
+    pthread_mutex_unlock(&g_movie_cadence_mu);
+}
+int dm_movie_hz(void) {
+    pthread_mutex_lock(&g_movie_cadence_mu);
+    int hz=dm_movie_cadence_rate(&g_movie_cadence,now_ns());
+    pthread_mutex_unlock(&g_movie_cadence_mu);
+    return hz;
+}
 
 static struct {
     void (*signal)(void *ev);
@@ -558,6 +573,7 @@ HLE_FORCE("_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11De
 static void md_free(void **self) {
     mdec_t *d = md_of(self); if (!d) return;
     md_defer_drop(d);
+    movie_clear(d);
     self[1] = NULL;
     LOG("[movie] decoder %p destroyed: %lu packets in, %lu frames out; decoded %llu packets, average %.2f ms per packet, longest %.2f ms", (void *)self, d->ncall[7], d->ncall[8],
         (unsigned long long)d->dec_n, d->dec_n ? d->dec_ns / 1e6 / d->dec_n : 0.0, d->dec_max / 1e6);
@@ -623,6 +639,7 @@ static void md_reset(mdec_t *d, int close) {
     if (d->aac) { AudioConverterDispose(d->aac); d->aac = NULL; }   // so does the PCM of AAC packets still in the decoder (reopened at the next packet)
     d->aac_npts = 0;
     pthread_mutex_lock(&d->mu);
+    movie_clear(d);
     // Every input goes back to the free list, as with MediaCodec, but one the client holds may still be sent: Big Brain Academy: Brain vs. Brain's event thread acquires inputs while its
     // control thread flushes to loop an activity preview, and sends them after the flush (SendInputBufferForDecode claims them back). Those are withheld for a while (h_movie_AcqIn)
     uint64_t now = now_ns();
@@ -730,7 +747,13 @@ HLE_FORCE("_ZN5movie7Decoder24SendInputBufferForDecodeEiiilj", "movie decoder: s
 // The game held (Android: in the background or under the pause menu) counts as no idle time: the last packet before a hold and a request after it are not a stream that stopped.
 // Without it, a DKCR opening movie sent to the background for 3 s had its AAC decoder drained and closed mid-stream on its return
 static _Atomic int g_md_held; static _Atomic uint64_t g_md_unheld_ns;
-void dm_movie_hold(int on) { if (!on) atomic_store(&g_md_unheld_ns, now_ns()); atomic_store(&g_md_held, on != 0); }
+void dm_movie_hold(int on) {
+    if (!on) atomic_store(&g_md_unheld_ns, now_ns());
+    atomic_store(&g_md_held, on != 0);
+    pthread_mutex_lock(&g_movie_cadence_mu);
+    g_movie_cadence=(dm_movie_cadence){0};
+    pthread_mutex_unlock(&g_movie_cadence_mu);
+}
 static void md_tail(mdec_t *d) {
     if (d->type != MD_TYPE_AAC && d->type != MD_TYPE_AVC) return;
     if (atomic_load(&g_md_held)) return;
@@ -759,6 +782,12 @@ HLE_FORCE("_ZN5movie7Decoder24AcquireOutputBufferIndexEPiPlPjS1_", "movie decode
     if (d->noutq && d->started) {
         int s = d->outq[0]; memmove(d->outq, d->outq + 1, --d->noutq * sizeof *d->outq);
         *idx = s; *pts = d->out[s].pts; *flags = d->out[s].flags; *left = d->noutq; r = 0;
+        if (!MD_AUDIO(d) && d->out[s].pic && !atomic_load(&g_md_held)) {
+            pthread_mutex_lock(&g_movie_cadence_mu);
+            if (!atomic_load(&g_md_held))
+                dm_movie_cadence_picture(&g_movie_cadence,d,*pts,now_ns());
+            pthread_mutex_unlock(&g_movie_cadence_mu);
+        }
     }
     pthread_mutex_unlock(&d->mu);
     if (!r) MD_TRACE(d, 8, "AcquireOutputBufferIndex → index %d time %lld flags %#x left %d", *idx, (long long)*pts, *flags, *left);
