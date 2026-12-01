@@ -2019,16 +2019,16 @@ typedef struct { treg_ver cur; treg_ver *old; } treg_t;   // old: TREG_OLD earli
 static vk_sparse_registry g_treg = {.stride=sizeof(treg_t)};
 uint64_t g_tex_gen = 1;   // changes whenever a texture ID is registered again or views go (gfx_vk_exec.c's per-submission view cache)
 uint64_t g_samp_gen = 1;  // changes whenever a sampler ID is registered with other parameters (gfx_vk_exec.c samp_cached and the descriptor set memo)
-static samp_par *g_sreg; static uint8_t *g_sreg_ok; static VkSampler *g_samp; static int g_nsreg;
+
 // Samplers as a bind saw them. Super Mario Odyssey hands out sampler IDs from a cache of slots and registers a slot again with other parameters while a command
 // buffer it has not submitted yet still binds that ID: the first pass of its bloom (a 400x228 chain, the level read chosen by the sampler's LOD range 0..0) bound a
 // sampler that was then registered again as LOD 1..1 to 3..3, and read the chain's previous upsampled level. The bloom came out 2.7 times too strong for that frame:
 // the glow around the moon flashed while the camera turned, in about 1% of frames (3 of 332 first passes; issue #42). Every registration that changes an ID's
 // parameters counts (g_sregs), each bind records the count when it was made (mtl_samp_seq, hle_nvn.c), and a bind resolves its sampler to the newest version
 // registered before it (vk_samp_at): SREG_OLD earlier versions are kept per ID. DM_NVN_SAMP_SNAP=0 (live, gfx_vk_exec.c): the newest, as before
-enum { SREG_OLD = 3 };
-typedef struct { samp_par p; uint64_t seq; } sreg_ver;
-static uint64_t *g_sseq; static sreg_ver *g_sold; static uint64_t g_sregs;   // the current version's count, SREG_OLD older ones per ID (newest first)
+#include "gfx_vk_sampler_registry.h"
+static vk_sparse_registry g_sreg={.stride=sizeof(sreg_entry)};
+static uint64_t g_sregs;
 uint64_t mtl_samp_seq(void) { return __atomic_load_n(&g_sregs, __ATOMIC_ACQUIRE); }
 static pthread_mutex_t g_rmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_rs_sync_cv=PTHREAD_COND_INITIALIZER;
@@ -2171,32 +2171,31 @@ void mtl_reg_samp(int sid, const samp_par *sp) {
     if (g_vk_samp_log > 0) { extern uint64_t g_tex_frame; g_vk_samp_log--; LOG("[vk] sampler registered: id %d lod %g..%g min %d wrap %d/%d/%d aniso %.1f compare %d border %.2f,%.2f,%.2f,%.2f (present %llu, thread %d)",
         sid, sp->lod_min, sp->lod_max, sp->minf, sp->ws, sp->wt, sp->wr, sp->aniso, sp->cmp_mode, sp->border[0], sp->border[1], sp->border[2], sp->border[3], (unsigned long long)g_tex_frame, (int)gettid()); }
     pthread_mutex_lock(&g_rmu);
-    if (sid >= g_nsreg) { int n = sid + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_samp = realloc(g_samp, n * sizeof *g_samp);
-        g_sseq = realloc(g_sseq, n * sizeof *g_sseq); g_sold = realloc(g_sold, (size_t)n * SREG_OLD * sizeof *g_sold);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_samp + g_nsreg, 0, (n - g_nsreg) * sizeof *g_samp); memset(g_sseq + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sseq);
-        memset(g_sold + (size_t)g_nsreg * SREG_OLD, 0, (size_t)(n - g_nsreg) * SREG_OLD * sizeof *g_sold); g_nsreg = n; }
-    if (!g_sreg_ok[sid] || memcmp(&g_sreg[sid], sp, sizeof *sp)) {
-        sreg_ver *o = g_sold + (size_t)sid * SREG_OLD;
-        if (g_sreg_ok[sid]) { memmove(o + 1, o, sizeof *o * (SREG_OLD - 1)); o[0] = (sreg_ver){g_sreg[sid], g_sseq[sid]}; }
-        g_sreg[sid] = *sp; g_sreg_ok[sid] = 1; g_samp[sid] = VK_NULL_HANDLE; g_sseq[sid] = __atomic_add_fetch(&g_sregs, 1, __ATOMIC_RELEASE); __atomic_fetch_add(&g_samp_gen, 1, __ATOMIC_RELEASE); }   // samplers are cached by parameters below
+    sreg_entry *entry=vk_sparse_slot(&g_sreg,sid,1);
+    if(!entry) {
+        pthread_mutex_unlock(&g_rmu);
+        die("[vk] sparse sampler registry allocation failed for ID %d",sid);
+        return;
+    }
+    if(vk_sreg_update(entry,sp)) {
+        entry->cur.seq=__atomic_add_fetch(&g_sregs,1,__ATOMIC_RELEASE);
+        __atomic_fetch_add(&g_samp_gen,1,__ATOMIC_RELEASE);
+    }
     pthread_mutex_unlock(&g_rmu);
 }
 static nvn_hmap g_samp_cache = {.klen = sizeof(samp_par)};   // samp_par → VkSampler (VkSamplers are never destroyed: few distinct parameter sets)
 static const samp_par *samp_at(int sid, uint64_t seq);
 void vk_samp_describe_at(int sid, uint64_t seq, char *out, size_t n) {   // the registered parameters a bind made after seq registrations sees (traces; 0: the newest)
     pthread_mutex_lock(&g_rmu);
-    if (sid > 0 && sid < g_nsreg && g_sreg_ok[sid]) { const samp_par *p = samp_at(sid, seq); snprintf(out, n, "sampler %d: wrap %d %d %d min %d mag %d lod %g..%g bias %g aniso %g cmp %d/%d red %d border %g %g %g %g", sid, p->ws, p->wt, p->wr,
+    const samp_par *p=samp_at(sid,seq);
+    if (p) { snprintf(out, n, "sampler %d: wrap %d %d %d min %d mag %d lod %g..%g bias %g aniso %g cmp %d/%d red %d border %g %g %g %g", sid, p->ws, p->wt, p->wr,
         p->minf, p->magf, p->lod_min, p->lod_max, p->lod_bias, p->aniso, p->cmp_mode, p->cmp_func, p->reduction, p->border[0], p->border[1], p->border[2], p->border[3]); }
     else snprintf(out, n, "sampler %d: not registered (dummy)", sid);
     pthread_mutex_unlock(&g_rmu);
 }
 void vk_samp_describe(int sid, char *out, size_t n) { vk_samp_describe_at(sid, 0, out, n); }
 static const samp_par *samp_at(int sid, uint64_t seq) {   // under g_rmu: the version a bind made after seq registrations sees; NULL when not registered
-    if (sid <= 0 || sid >= g_nsreg || !g_sreg_ok[sid]) return NULL;
-    if (!seq || g_sseq[sid] <= seq) return &g_sreg[sid];
-    const sreg_ver *o = g_sold + (size_t)sid * SREG_OLD;
-    for (int k = 0; k < SREG_OLD; k++) if (o[k].seq && o[k].seq <= seq) return &o[k].p;
-    return &g_sreg[sid];   // older than what is kept: the newest
+    return vk_sreg_at(vk_sreg_find(&g_sreg,sid),seq);
 }
 VkSampler vk_samp_at(int sid, uint64_t seq, int nearest, char *description, size_t size, int *guest_caps) {   // the sampler a bind made after seq registrations sees (gfx_vk_exec.c samp_for)
     pthread_mutex_lock(&g_rmu);
@@ -2246,9 +2245,10 @@ VkSampler vk_samp_at(int sid, uint64_t seq, int nearest, char *description, size
 VkSampler vk_samp_by_id(int sid) {
     pthread_mutex_lock(&g_rmu);
     VkSampler s = VK_NULL_HANDLE;
-    if (sid > 0 && sid < g_nsreg && g_sreg_ok[sid]) {
-        s = g_samp[sid];
-        if (!s) { s = nvn_hm_get(&g_samp_cache, &g_sreg[sid]); if (!s) { s = make_sampler(&g_sreg[sid]); if (s) nvn_hm_put(&g_samp_cache, &g_sreg[sid], s); } g_samp[sid] = s; }
+    sreg_entry *entry=vk_sreg_find(&g_sreg,sid);
+    if (entry) {
+        s = entry->sampler;
+        if (!s) { s = nvn_hm_get(&g_samp_cache, &entry->cur.p); if (!s) { s = make_sampler(&entry->cur.p); if (s) nvn_hm_put(&g_samp_cache, &entry->cur.p, s); } entry->sampler = s; }
     }
     pthread_mutex_unlock(&g_rmu);
     return s;
@@ -2258,8 +2258,9 @@ VkSampler vk_samp_by_id(int sid) {
 VkSampler vk_samp_by_id_nearest(int sid) {   // cached by its parameters, as the samplers themselves
     pthread_mutex_lock(&g_rmu);
     VkSampler s = VK_NULL_HANDLE;
-    if (sid > 0 && sid < g_nsreg && g_sreg_ok[sid]) {
-        samp_par p = g_sreg[sid]; p.magf = 0; p.minf = p.minf == 1 ? 0 : p.minf == 3 || p.minf == 4 || p.minf == 5 ? 2 : p.minf; p.aniso = 1; p.reduction = 0;
+    sreg_entry *entry=vk_sreg_find(&g_sreg,sid);
+    if (entry) {
+        samp_par p = entry->cur.p; p.magf = 0; p.minf = p.minf == 1 ? 0 : p.minf == 3 || p.minf == 4 || p.minf == 5 ? 2 : p.minf; p.aniso = 1; p.reduction = 0;
         if (!(s = nvn_hm_get(&g_samp_cache, &p)) && (s = make_sampler(&p))) nvn_hm_put(&g_samp_cache, &p, s);
     }
     pthread_mutex_unlock(&g_rmu);
