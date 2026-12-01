@@ -5,12 +5,12 @@ Target branch: test/ffr-fp-lowering-rollback-20261129. Starting head: 42d2b30b01
 - [x] Z0 Verify branch and donor profile hashes; current BOTW and TOTK executable patches already include native internal render-scale stubs. Do not replace these with Apple screen-shape code.
 - [x] Z1 Adapt BOTW command-buffer batching from zFitness/nx2androidX e05da34df71d5e9d6ab8b5d518f8cba6738ef0c6 (#515): 32 -> 128 draws. Source-level check: one active row changed; all other environment settings retained. Upstream S25 Ultra/Turnip evidence only; no local device acceptance yet.
 - [x] Z2 Source equivalence: current `ubo_word` calls `vk_ubd_read`, which overlays both landed in-flight and still-deferred inline updates. Existing `tests/test_ubd_inflight.py` exercises the overlay and `test_cpu_handle_readiness.py` covers producer ordering. This covers the exact donor inline-update/pass-break cause; no duplicate runtime path added. Real Depths device retest still required. Original audit target: Peanuts Native eb40bc6bc7dee0d39e093cb05f63b41ee5393c5a cave uniform visibility with existing CPU-ready and deferred update paths. Existing tests/test_cpu_handle_readiness.py and tests/vk_cpu_handle_readiness.md cover GPU-produced descriptor readiness; absence of donor env name is not evidence of missing behavior. Reproduce exact pass-break/update/storage-pointer order before changing shared runtime.
-- [ ] Z3 Demand-based CPU affinity and cross-device acceptance; GPU need policy landed as described below. Original donor: from cb9d38f16529bc2a385c1215dc5787a8944228db. Keep existing KGSL guard and source-based ADPF/Phase III behavior. No need-mode profile rows until matching runtime support and regression tests; avoid Adreno-only control on Xclipse.
-- [ ] Z4 Reconcile fractional FPS plans from Peanuts Native for BOTW 1.9.0/1.6.0 and TOTK 1.4.3; validate exact expected bytes, timing, movies and physics, and preserve independent presentation/LSFG. Keep current FPS patches until equivalence proven.
-- [ ] Z5 BOTW 1.6.0 shader-map union, version-specific build registration and compatible extraction; no registration until complete verified tables and matching timing support.
-- [ ] Z6 Function-matched frame-step and movie timing, targeted shader extraction, visibility-counter translation and pipeline prewarm candidates; independently test and preserve current Vulkan path. Match scene-scale ownership to existing reconstruction rather than adding a second owner.
+- [x] Z3 Source implementation: BOTW demand-based KGSL GPU and replay-affinity policies landed; retain existing guard and source-based ADPF. Actual syscall, heat and throughput acceptance tracked under Z7.
+- [x] Z4 Source implementation: checked BOTW 1.9.0/1.6.0 and TOTK 1.4.3 fractional clocks, decoder-driven movie cap and independent presentation/LSFG. Runtime physics and movies still require Z7.
+- [x] Z5 Experimental BOTW 1.6.0 registration, version-aware full-scan union validation and exact timing support; 1.6 targeted extraction and native-scale relocation are evidence-blocked (see below).
+- [ ] Z6 Known-build timing, movie cadence, 1.9/1.4.3 targeted extraction, compute prewarm and read-only function matching implemented; unknown-build activation, 1.6 native-scale relocation and actual visibility shader translation await game-file evidence. No second scene-scale owner.
 - [ ] Z7 CI on each landed change (Python suite, Vulkan validation, signed builder); device acceptance on S25 FE Xclipse RADV/system and S20+ Adreno Turnip/system. Compare source FPS, frame pacing, image correctness, memory and sustained stability with current baseline; FFR and Sparking Zero regression gates.
-- [ ] Z8 Widescreen remains experimental. Direct upstream b7bb9627b1cc2c3fd342d18cdac97a18cf61f226 reports no effect on presented crop; no default enablement.
+- [x] Z8 Disposition: widescreen rejected for default backport because upstream reports no effect on presented crop. Reopen only with a demonstrated image-correctness fix.
 
 Local full checkout unavailable (github.com DNS failure). This checkpoint changes only the BOTW profile and this roadmap. No gameplay or full local test claim. CI is triggered by the profile path.
 
@@ -147,3 +147,37 @@ Only verified Zelda guest movie flags use the decoder result; other games' pacin
 ## Z6f — strict function identity audit (read-only)
 
 Import seedds/nxnative nso_match.py byte-identically (143c0d0909e19dd325c0961fc77ea5f6d0ad59b7, blob 72e87e822681cfa546cb68c0bac9acb19d2d8d3a). New zelda_match_audit.py audits original NSOs, six pinned TOTK 1.4.3 donor fingerprints plus both local movie sites and branch destinations, and BOTW 1.9.0 native scale sites for possible relocation to 1.6.0. Entire unique function matches, exact original bytes, branch opcode and callee or internal destination identity required; JSON report is explicitly not patch authorization. No automatic activation, no package/rewriter change. Local three audit tests passed (mock function identities; not actual NSOs), exact helper and test blobs ed2970e59b8b804ace89c5a832637352b005c082 and 687cabca84fcb74c9171f8efa1450ad49acd0d21. Capstone unavailable in local Python. Donor six-function rule alone omits local movie hooks, and unknown-build runtime contract is not established. BOTW 1.6 standalone shader reference is absent from donor history (union only); native scale addresses in donor patch remain 1.9-specific. Do not activate unverified offsets or targeted 1.6 extraction. Commands: python nxnative/dm/tools/zelda_match_audit.py totk-clock ORIGINAL_143_MAIN CANDIDATE_MAIN; same command with botw-scale ORIGINAL_190_MAIN ORIGINAL_160_MAIN. Require real original files before any patch enrollment.
+
+
+## Source closeout and physical acceptance gate
+
+CI verified #730 (46582558451), #731 (46582741885), #732 (46582920176), #733 (46583623803), #734 (46583733555) SUCCESS; #734 is the current full-runtime test candidate (1405e541c60a29db812537ca8599280824779767). 1,300 tests, 13 skipped, no failures; both Vulkan jobs and signed APK passed. APK artifact 15456577209. #735 (46584750894) contains read-only audit tooling, not needed for the runtime candidate; pending at check. Import standalone synthetic AArch64 matcher regression cases from seedds 143c0d09, add real decoder integration test with relocated calls and changed callee rejection. No donor automatic registry activation. Local Capstone unavailable; these new tests need CI.
+
+### Shared rendering dispositions
+
+- Layered color and depth/stencil clears already use P_ri.layerCount in gfx_vk_exec.c clear_color/clear_ds. Keep existing FFR volume-clear correction.
+- Attachment feedback: order_feedback detects overlapping image storage; order-only barrier handling ends the pass, synchronizes and reopens when writes or feedback prevent keeping it. Do not duplicate donor pass heuristic.
+- GPU counter reporting: gfx_vk_core.c already encodes individual counter queries and maps GPU ticks to guest ticks; BOTW game.tsv already selects segment timestamps. Peanuts 170074b3 changes the Trails profile only; no Zelda profile change.
+- Donor Metal uniform-copy/completion races and compressed copy alignment concern nvn_mtl.m, not the Android implementation. Existing Android deferred UBO overlay and CPU producer-order tests cover the original cave defect. Do not transplant Metal resource lifetimes.
+- Qualcomm dynamic depth state reset is not equivalent to our pipeline-static compare/test/write state; existing dynamic stencil masks retained. Do not force global pass splits without a reproducer.
+- Keep existing full Vulkan barriers on the relevant paths; donor scoped-barrier toggle restores full barriers in a different runtime. No blanket relaxation or new device-specific clock controls.
+- Descriptor-pool and command-record changes landed Z9a–j, including extended IDs, sparse storage and preserved historical references. Retired descriptor pages intentionally retain process lifetime; reclaiming them without proving all recorded command ownership is unsafe. Unbounded lifetime growth remains a device memory acceptance concern, not a claimed resolved leak.
+
+### Required evidence to finish Z6
+
+- Original user-owned BOTW 1.6.0 and 1.9.0 main NSOs, exact 1.6.0 full shader scan and expected independent shader table identity. Use zelda_match_audit.py botw-scale; no guessed offsets. If function identity differs, disassembly and independent review required. Do not use 1.9 scale sites on 1.6. Full-scan path remains valid.
+- Original TOTK 1.4.3 main plus any additional candidate version. Use totk-clock audit; movie branches and all six fingerprints must match. A successful report still needs relocation/stub emission, exact capability receipts and executable/runtime tests before enrollment. Unknown build defaults remain unchanged.
+- Actual visibility-counter shader 1eee2726aae7493e from a legitimate shader extraction; compare checked translator lowering and validate generated SPIR-V. Existing equivalent lowering not duplicated.
+
+### Z7 acceptance checklist (no physical results yet)
+
+Use #734 signed builder for controlled testing until a later runtime build passes all CI. Record artifact, runtime build ID, driver version and game main build. Recompile BOTW 1.9/1.6 and TOTK 1.4.3 for the new executable features; preserve saves. Update FFR/Sparking Zero runtime if compatibility receipts permit, then verify startup and rendering.
+
+- [ ] S25 FE / Xclipse 940: RADV then Samsung proprietary; S20+ / Adreno 650: Turnip then system driver. Record every supported combination or exact unsupported reason.
+- [ ] BOTW 1.9 and experimental 1.6: 30/40/60/unlocked; same timed traversal and combat, menus, physics and cutscenes; 30/60 movie transition and return to selected cap; native scale only where supported.
+- [ ] TOTK 1.4.3: same source-rate modes, caves/Depths uniform visibility, cutscenes, descriptor pool transitions, pipeline seed hit/miss and long gameplay.
+- [ ] First compare native/no FG against #727/#734 and prior stable baseline on identical saves, route and graphics options. Then isolate internal scale/upscaling/LSFG independently. Do not compare generated FPS to source FPS.
+- [ ] FFR and Sparking Zero: startup, texture correctness and same long gameplay route; compare source FPS distribution, p95/p99 frame times, memory high-water, descriptor/pool churn, resyncs and crashes. No performance regression accepted without explanation.
+- [ ] At least 20-minute sustained routes per primary configuration, capture diagnostics and logcat; confirm no monotonic registry memory growth, no LMK or crash, no repeated visual corruption; compare thermal behavior. Escalate if pressure grows, then prove record lifetime before retirement reclamation.
+
+Source implementation and CI are not hardware acceptance. Z6 and Z7 stay open until their actual evidence exists; Z8 closed as intentionally not enabled. No new branches.
