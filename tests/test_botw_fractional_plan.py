@@ -1,10 +1,12 @@
 """Review the exact-build BOTW clock plan without requiring game files."""
 from pathlib import Path
+import runpy
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'nxnative/dm/tools'))
-from botw_fractional import prepare, apply
+profile = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'nxnative/dm/games/01007EF00011E000/patches.py'))
+prepare, apply = profile['prepare'], profile['apply']
 
 V190 = 'cd57b23fa4bbad65803d9788c01821ee'
 V160 = '8e9978d50bdd20b4c8395a106c27ffde'

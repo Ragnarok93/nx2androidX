@@ -269,6 +269,18 @@ static void read_layout(module_t *m, const char *dir) {
     static const char *const want = "android";
 #endif
     if (strcmp(target, want)) die("%s: the module was rewritten for %s, this host runs on %s: rewrite it with DM_TARGET=%s dm/tools/patch_nso.py", path, target, want, want);
+#if defined(__ANDROID__)
+    if (!strcmp(m->name, "main") && (!strcmp(m->build_id, DM_BOTW_V190) || !strcmp(m->build_id, DM_BOTW_V160))) {
+        snprintf(path, sizeof path, "%s/%s.cuts.tsv", dir, m->name);
+        FILE *receipt = fopen(path, "r");
+        if (receipt) {
+            m->botw_fractional_required = dm_botw_receipt(receipt, m->build_id);
+            fclose(receipt);
+        }
+        if (m->botw_fractional_required < 0 || (m->botw_fractional_required && !m->fps_state_off))
+            die("%s: incomplete BOTW fractional timing receipt; recompile the game", path);
+    }
+#endif
     if (!m->patch_off || m->key_page_off % 0x4000 || m->key_page_size != 0x4000 || seen != (1u << KEY_N) - 1)
         die("%s: the output comes from an old rewriter; rewrite the modules again with dm/tools/patch_nso.py", path);
     if (m->patch_off < 0 && (!m->image_size || !m->file_image_len || m->file_image_len % 0x4000 || m->patch_off % 0x4000 || m->key_page_off + m->key_page_size > m->image_size))
@@ -335,6 +347,8 @@ static void install_fps_state(module_t *m) {
     if (!strcmp(m->name, "main")) {
         g_botw_mode = dm_botw_verify(m->build_id, m->base, m->size, m->text_end,
                                      m->patch_off, m->fps_state_off);
+        if (m->botw_fractional_required && g_botw_mode != m->botw_fractional_required)
+            die("BOTW fractional timing instructions do not match the rewrite receipt; recompile the game");
         if (g_botw_mode) {
             g_botw_base = m->base;
             g_zelda_elapsed = 1;

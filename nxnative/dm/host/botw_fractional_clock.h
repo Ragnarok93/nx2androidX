@@ -1,6 +1,7 @@
 #ifndef DM_BOTW_FRACTIONAL_CLOCK_H
 #define DM_BOTW_FRACTIONAL_CLOCK_H
 #include "zelda_elapsed_policy.h"
+#include <stdio.h>
 
 // The offline plan and host must agree on every timing instruction and the
 // auxiliary page. No build-ID-only activation and no writes to sealed code.
@@ -8,6 +9,21 @@
 #define DM_BOTW_V160 "8e9978d50bdd20b4c8395a106c27ffde"
 #define DM_BOTW_AUX 0x1000u
 #define DM_BOTW_INVERSE 0x1dad0e0u
+
+// The existing .cuts.tsv receipt declares the contract without changing
+// global fixups metadata. A partial or duplicate declaration is invalid.
+static inline int dm_botw_receipt(FILE *file, const char *build) {
+    int mode = !strcmp(build, DM_BOTW_V190) ? 190 : !strcmp(build, DM_BOTW_V160) ? 160 : 0;
+    if (!mode || !file) return 0;
+    char line[512]; unsigned n=0, expected=mode==190 ? 18u : 13u;
+    const char *marker="\tBOTW verified fractional clock plan\n";
+    while (fgets(line, sizeof line, file)) {
+        char *p=strstr(line,marker);
+        if (p && !strcmp(p,marker) && ++n>expected) return -1;
+    }
+    if (ferror(file)) return -1;
+    return n==0 ? 0 : n==expected ? mode : -1;
+}
 
 enum { BOTW_WORD, BOTW_ADRP, BOTW_BRANCH, BOTW_CALL };
 typedef struct { uint32_t site, value; unsigned kind; } dm_botw_check;

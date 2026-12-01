@@ -2,6 +2,7 @@
 import shutil
 import struct
 import subprocess
+import runpy
 import sys
 import tempfile
 import unittest
@@ -9,7 +10,8 @@ from pathlib import Path
 
 DM = Path(__file__).resolve().parents[1] / 'nxnative/dm'
 sys.path.insert(0, str(DM / 'tools'))
-from botw_fractional import prepare, V190, V160
+profile = runpy.run_path(str(DM / 'games/01007EF00011E000/patches.py'))
+prepare, V190, V160 = profile['prepare'], profile['V190'], profile['V160']
 
 STATE = 0x3000000
 PATCH = STATE + 0x4000
@@ -41,6 +43,27 @@ int main(int argc, char **argv) {
     assert(f && fread(image, 1, SIZE, f) == SIZE);
     fclose(f);
     int mode = atoi(argv[3]);
+    FILE *receipt = tmpfile();
+    assert(receipt);
+    fputs("# BUILD_ID\tlegacy\n0x10\t00000000\t01000000\tlegacy\n", receipt);
+    rewind(receipt);
+    assert(dm_botw_receipt(receipt, argv[2]) == 0);
+    fseek(receipt, 0, SEEK_END);
+    fputs("0x20\t00000000\t01000000\tBOTW verified fractional clock plan\n", receipt);
+    rewind(receipt);
+    assert(dm_botw_receipt(receipt, argv[2]) == -1);
+    fseek(receipt, 0, SEEK_END);
+    for (int i=1; i<(mode==190 ? 18 : 13); ++i)
+        fputs("0x24\t00000000\t01000000\tBOTW verified fractional clock plan\n", receipt);
+    rewind(receipt);
+    assert(dm_botw_receipt(receipt, argv[2]) == mode);
+    rewind(receipt);
+    assert(dm_botw_receipt(receipt, "unknown") == 0);
+    fseek(receipt, 0, SEEK_END);
+    fputs("0x28\t00000000\t01000000\tBOTW verified fractional clock plan\n", receipt);
+    rewind(receipt);
+    assert(dm_botw_receipt(receipt, argv[2]) == -1);
+    fclose(receipt);
     assert(dm_botw_verify(argv[2], image, SIZE, TEXT, PATCH, STATE) == mode);
     assert(!dm_botw_verify("unknown", image, SIZE, TEXT, PATCH, STATE));
     assert(!dm_botw_verify(argv[2], image, SIZE, TEXT, PATCH, STATE+4));
