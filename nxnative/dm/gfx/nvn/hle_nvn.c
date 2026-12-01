@@ -590,6 +590,17 @@ NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b)
 #ifdef __ANDROID__
     nvn_texlayout checked_layout;
     nvn_tex_layout(&s->d, &checked_layout);
+    // A physical single-layer sparse chain may omit its final tile padding.
+    // Only shorten the backed span when every mip's storage actually fits.
+    if ((s->d.flags & NVN_TEXTURE_FLAGS_SPARSE) && checked_layout.layers == 1 && s->pool && s->pool->mem &&
+        !(s->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && s->off >= 0 && (uint64_t)s->off < s->pool->size) {
+        uint64_t available = s->pool->size - (uint64_t)s->off;
+        if (checked_layout.size > available) {
+            unsigned levels = s->d.levels ? s->d.levels : 1;
+            uint64_t mip_end = nvn_tex_level_offset(&s->d, levels);
+            if (mip_end && mip_end <= available) checked_layout.size = checked_layout.layer_size = mip_end;
+        }
+    }
     if (s->pool && !nvn_pool_range_fits(s->off, checked_layout.size, s->pool->size)) {
         LOG("[RED] TextureInitialize: rejecting invalid storage (pool %p offset %#llx size %#llx pool_size %#llx)", (const void *)s->pool, (unsigned long long)s->off, (unsigned long long)checked_layout.size, (unsigned long long)s->pool->size);
         static _Atomic unsigned traces;
