@@ -33,3 +33,7 @@ setting	docked=0
 env	DM_VK_FDZ=0
 env	DM_NVN_ASYNC=1
 env	DM_PIN_REPLAY=prime
+# First 16 compute observations from TOTK 1.4.3 donor manifest (Peanuts Native eb40bc6b, 43 observed keys, all present locally).
+# Base variants only: the Metal capture cannot specify Vulkan descriptor variants. Existing bounded history learns those on demand.
+# Generic warmup otherwise skips the 257-compute-shader bundle (limit 256). No global cap or scheduling change.
+env	DM_VK_COMPUTE_WARM_SEEDS=52fe86139d69346d:0:0,db0984679ece41d3:0:0,b84a3b43bb16e437:0:0,8f954e655dadd232:0:0,6b8215ab56fd3050:0:0,5b134642b7c789b2:0:0,6258b3e6a2a6dbf2:0:0,c7830fac6bbcb5b7:0:0,c199422cb8abb29d:0:0,c4d0ceb521cae81c:0:0,0e387987e6f4992c:0:0,fd06fe9fe642921a:0:0,1df991d98c87f43f:0:0,583d02f7e39c31a6:0:0,ddd612c6bf4f1eb6:0:0,3c8e9ba061067c07:0:0
