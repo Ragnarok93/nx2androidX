@@ -1874,6 +1874,10 @@ static void vk_cmd_split_(void) {
             uint64_t submit_end=mem_diag_ns();
             vk_submit_timing_add(&g_replay_submit_timing[1],submit_start,submit_lock,submit_end,n);
             pthread_mutex_unlock(&g_vk_queue_mu);
+            if (submit_end-submit_start>=25000000ull)
+                VKLOG("[perf] REPLAY_PART_STALL source=%llu lock_ns=%llu driver_ns=%llu",
+                      (unsigned long long)vk_replay_current_source(),
+                      (unsigned long long)(submit_lock-submit_start), (unsigned long long)(submit_end-submit_lock));
             if (r) { void vk_crumbs_report(void); vk_crumbs_report(); die("[vk] vkQueueSubmit (part): %d (device lost?)", r); }
             { static int n; if (n++ < 3) VKLOG("a long submission: part %d sent early", s->nmain_used); }
             budget_group(s,1);
@@ -2128,7 +2132,11 @@ static void pools_readback_barrier(VkCommandBuffer cb) {
 }
 static void begin_segment(int continuing) {
     vk_init();
+    uint64_t lock_start=mem_diag_ns();
     pthread_mutex_lock(&g_sub_lock);
+    uint64_t lock_ns=mem_diag_ns()-lock_start;
+    if (lock_ns>=25000000ull)
+        VKLOG("[perf] REPLAY_SUB_LOCK source=%llu wait_ns=%llu",(unsigned long long)vk_replay_current_source(),(unsigned long long)lock_ns);
     // the next slot of the ring (g_cur is -1 between submissions, so it cannot say where the ring is: every submission took slot 0 and waited in slot_recycle
     // for the one before to finish on the GPU, which kept the replay of a frame from overlapping the GPU work of the last)
     static int next; int slot = next; next = (next + 1) % NSLOT; vksub_t *s = &g_slot[slot];
@@ -2136,7 +2144,7 @@ static void begin_segment(int continuing) {
     slot_recycle(s);
     uint64_t recycle_ns=mem_diag_ns()-recycle_start;
     if (recycle_ns>=50000000ull)
-        VKLOG("[perf] REPLAY_SLOT_STALL slot=%d fence=%llu total=%.2f",slot,(unsigned long long)s->fence,recycle_ns/1e6);
+        VKLOG("[perf] REPLAY_SLOT_STALL slot=%d fence=%llu total=%.2f source=%llu",slot,(unsigned long long)s->fence,recycle_ns/1e6,(unsigned long long)vk_replay_current_source());
     // Do not publish a recycled slot (or its future fence) until the old
     // submission and command-buffer/descriptor reset have completed.
     pthread_mutex_lock(&g_df_mu);
@@ -2383,14 +2391,25 @@ void vk_cpu_ready(uint64_t a, uint64_t n) {
 void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst) {
     if (vk_gpu_pending(a, n)) { static int k; g_ubd_racy++; if (k < 20) { k++; int cov = 0; for (int i = 0; i < g_nubd; i++) if (g_ubd[i].lo <= a && a + n <= g_ubd[i].hi) cov = 1;
         VKLOG("[RED] a CPU read of %#llx +%llu (%s) overlaps a GPU write not known to be complete", (unsigned long long)a, (unsigned long long)n, cov ? "covered by a deferred update" : "partly from memory"); } }
+    // Start at the newest deferred write that covers the whole requested
+    // interval. It supersedes base memory and every earlier overlay, but
+    // later partial updates must still be applied in command order.
+    int first = 0;
+    for (int i = g_nubd; i-- > 0;) {
+        if (g_ubd[i].lo <= a && a <= g_ubd[i].hi && n <= g_ubd[i].hi - a) {
+            memcpy(dst, g_ubd[i].p + (a - g_ubd[i].lo), n);
+            first = i + 1;
+            break;
+        }
+    }
     // Snapshot completion before reading guest bytes: a fence completing
     // during memcpy must not suppress an overlay on stale pre-completion data.
-    uint64_t done = g_ninfl ? vk_fence_done() : 0;
-    memcpy(dst, (const void *)(uintptr_t)a, n);
-    if (g_ninfl) {
+    uint64_t done = !first && g_ninfl ? vk_fence_done() : 0;
+    if (!first) memcpy(dst, (const void *)(uintptr_t)a, n);
+    if (!first && g_ninfl) {
         for (int i = 0; i < g_ninfl; i++) { if (g_infl[i].fence <= done) continue; uint64_t lo = g_infl[i].lo > a ? g_infl[i].lo : a, hi = g_infl[i].hi < a + n ? g_infl[i].hi : a + n;
             if (lo < hi) memcpy(dst + (lo - a), g_infl[i].data + (lo - g_infl[i].lo), hi - lo); } }
-    for (int i = 0; i < g_nubd; i++) { uint64_t lo = g_ubd[i].lo > a ? g_ubd[i].lo : a, hi = g_ubd[i].hi < a + n ? g_ubd[i].hi : a + n;
+    for (int i = first; i < g_nubd; i++) { uint64_t lo = g_ubd[i].lo > a ? g_ubd[i].lo : a, hi = g_ubd[i].hi < a + n ? g_ubd[i].hi : a + n;
         if (lo < hi) memcpy(dst + (lo - a), g_ubd[i].p + (lo - g_ubd[i].lo), hi - lo); }
 }
 // a uniform binding [a, a + n) that deferred updates overlap: its shadow (0 when none overlaps). Shadows are kept per (address, size) until the next update.

@@ -67,6 +67,8 @@ env	DM_NVN_ASYNC=1
 env	DM_VK_ASYNC_PIPE=0
 # S25 FE custom RADV only: device-verified BC4 carrier and DCC compatibility.
 env	DM_RADV_BC4_DCC_COMPAT=1
+# Native 60 FPS RADV WSI deadline mismatch recovery; no FG or other-rate change.
+env	DM_VK_NATIVE_FIFO_RECOVERY=1
 # Upstream #516: source-work-based replay affinity (restore the original allowed CPU mask).
 env	DM_PIN_REPLAY=need
 env	DM_VK_X_CUTANY=1

@@ -47,6 +47,13 @@ int main(void){
         guest[4]=77;vk_ubd_read(a,n,out);assert(out[4]==77 && out[6]==8);
     }
     g_ninfl=g_nubd=0;vk_ubd_read(a,16,out);assert(out[4]==77);
+    // A fully covered deferred read does not touch base memory, but a later
+    // overlapping write still wins. The copy hook detects redundant reads.
+    g_nubd=2;g_ubd[0].lo=a;g_ubd[0].hi=a+4;g_ubd[0].p=first;
+    g_ubd[1].lo=a+1;g_ubd[1].hi=a+3;g_ubd[1].p=second;
+    complete_on_copy=1;
+    vk_ubd_read(a,4,out);
+    assert(complete_on_copy && out[0]==1 && out[1]==8 && out[2]==9 && out[3]==4);
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:

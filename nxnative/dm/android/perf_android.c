@@ -568,8 +568,14 @@ void dm_perf_frame(double period) {
     // A refusal is retried, but not on every frame of a sustained failure.
     static int64_t failed_target,retry_at;
     if(g_hint&&H.update&&p!=g_hint_target&&(p!=failed_target||t>=retry_at)) {
-        if(!H.update(g_hint,p)){g_hint_target=p;failed_target=retry_at=0;}
-        else {failed_target=p;retry_at=t+500000000ll;}
+        int rc=H.update(g_hint,p);
+        if(!rc){
+            LOG("[perf] ADPF_TARGET accepted_ns=%lld previous_ns=%lld",(long long)p,(long long)g_hint_target);
+            g_hint_target=p;failed_target=retry_at=0;
+        } else {
+            if (p!=failed_target) LOG("[perf] ADPF_TARGET rejected_ns=%lld retained_ns=%lld result=%d",(long long)p,(long long)g_hint_target,rc);
+            failed_target=p;retry_at=t+500000000ll;
+        }
     }
     { static unsigned n; if (++n % 60 == 0) gpu_turbo(); }
     if (work.start && dm_lifecycle_source_current(work.epoch, epoch)) {

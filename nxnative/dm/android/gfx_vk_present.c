@@ -37,6 +37,7 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_replay_spans.h"
 #include "gfx_vk_replay_work.h"
 #include "gfx_vk_pace_policy.h"
+#include "gfx_vk_native_fifo.h"
 static dm_recon_menu_status g_menu_recon;
 static dm_fg_menu_status g_menu_fg;
 static dm_recon_continuity g_recon_source;
@@ -1298,6 +1299,8 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: thi
 static _Atomic uint64_t g_refresh_published;
 static uint64_t g_refresh_ns, g_pace_target, g_pace_ideal, g_pace_anchor, g_pace_n, g_pace_resync, g_pace_slip;
 static uint64_t g_pace_horizon, g_pace_ready;
+static vk_native_fifo_guard g_native_fifo;
+static uint64_t g_native_fifo_outputs;
 // Present-owner one-shot; cleared only after accepted real output or lifecycle reset.
 static int g_pace_source_recovery;
 static VkFence g_pace_last_fence; static int g_pace_on = 1;
@@ -1350,7 +1353,7 @@ void dm_present_sample(uint64_t out[5]) {
     out[3] = atomic_load_explicit(&g_hud_span_n, memory_order_relaxed);
     out[4] = vk_refresh_cycle_ns();
 }
-static void pace_reset(void) { g_pace_target = g_pace_ideal = g_pace_anchor = g_refresh_ns = 0; g_pace_last_fence = VK_NULL_HANDLE; g_pace_source_recovery = 0; atomic_store(&g_refresh_published,0); }
+static void pace_reset(void) { memset(&g_native_fifo,0,sizeof g_native_fifo); g_pace_target = g_pace_ideal = g_pace_anchor = g_refresh_ns = 0; g_pace_last_fence = VK_NULL_HANDLE; g_pace_source_recovery = 0; atomic_store(&g_refresh_published,0); }
 static uint64_t pace_snap(uint64_t t) {   // the first vsync at or after t on the grid through the anchor
     return vk_pace_snap(t,g_refresh_ns,g_pace_anchor);
 }
@@ -1382,6 +1385,14 @@ static void pace_poll(void) {
             const dm_display_output *out=present_time_record(pt[i].presentID,pt[i].actualPresentTime);
             if (pt[i].actualPresentTime > g_pace_anchor) g_pace_anchor = pt[i].actualPresentTime;
             if(!out)continue; // duplicate or expired mapping is not new pressure
+            if (out->ticket && out->desired_ns == pt[i].desiredPresentTime &&
+                vk_native_fifo_feedback(&g_native_fifo, pt[i].presentID, pt[i].desiredPresentTime,
+                    pt[i].earliestPresentTime, pt[i].actualPresentTime, pt[i].presentMargin, g_refresh_ns)) {
+                g_pace_target = g_pace_ideal = 0;
+                VKLOG("[perf] NATIVE_FIFO_RECOVERY source=%llu id=%u refresh_ns=%llu margin_ns=%llu",
+                      (unsigned long long)out->source, pt[i].presentID,
+                      (unsigned long long)g_refresh_ns, (unsigned long long)pt[i].presentMargin);
+            }
 #ifdef __ANDROID__
             crash_trace_present(DM_TRACE_DISPLAY, pt[i].actualPresentTime,
                                 out->source, out->id, out->ticket != 0);
@@ -1677,9 +1688,20 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 1, &g_acq[k], &ws, 1, &cb, 1, &g_done_sem[idx]};
     extern pthread_mutex_t g_vk_queue_mu;
     uint64_t stall_record = mono_ns();
+    // Preserve explicit timing for generated output, non-60 targets,
+    // and all profiles without this device-tested experiment enabled.
+    const char *native_fifo = getenv("DM_VK_NATIVE_FIFO_RECOVERY");
+    int fifo_candidate = native_fifo && !strcmp(native_fifo,"1") &&
+        V.driver_id == VK_DRIVER_ID_MESA_RADV && !dm_fg_wants_input() &&
+        !optional && with_meta && ticket && period > .016 && period < .0175;
+    vk_native_fifo_mode(&g_native_fifo, fifo_candidate, g_pace_id + 1);
     if (period >= 0) pace_poll();
+    int fifo_recovery = fifo_candidate && g_native_fifo.active && g_pace_on;
+    if (fifo_recovery && (++g_native_fifo_outputs % 600 == 1))
+        VKLOG("[perf] NATIVE_FIFO_OUTPUTS source=%llu count=%llu",
+              (unsigned long long)source_ticket, (unsigned long long)g_native_fifo_outputs);
     uint64_t remaining_ns = 0;
-    int dependency_timed = period > 0 && V.has_dtiming && g_pace_on;
+    int dependency_timed = period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery;
     vk_replay_dependency dependency = {0};
     // Source-work history takes its own CPU mutex. Snapshot it outside the
     // queue lock, then refresh only retirement evidence after submission.
@@ -1698,7 +1720,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         (unsigned)initialize_image
     }};
     int compose_measured = 0;
-    uint64_t compose_ns = period > 0 && V.has_dtiming && g_pace_on ?
+    uint64_t compose_ns = period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery ?
         vk_pace_compose_ns(&g_compose_cost, &compose_key, g_pace_id + 1, g_refresh_ns, &compose_measured) : 0;
     uint64_t stall_poll=mono_ns();
     pthread_mutex_lock(&g_vk_queue_mu);
@@ -1740,7 +1762,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         (release_optional || g_pace_source_recovery) && period > 0 && period <= 1.0 &&
         V.has_dtiming && g_swap && g_pace_on && g_refresh_ns && g_pace_anchor;
     VkPresentTimeGOOGLE ptm = {++g_pace_id, period >= 0 ?
-        pace_desired(release_phase ? 0.0 : period, remaining_ns, compose_ns, &decision) : 0};
+        pace_desired(release_phase || fifo_recovery ? 0.0 : period, remaining_ns, compose_ns, &decision) : 0};
     if (release_phase) decision.action = release_optional ?
         VK_PACE_OPTIONAL_REBASE : VK_PACE_SOURCE_REBASE;
     VkPresentTimesInfoGOOGLE pti = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, NULL, 1, &ptm};
@@ -2011,6 +2033,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
             if (source_reset & DM_RECON_SOURCE_PAUSE) {
                 // Resume the cadence, not the old future deadline or HUD span.
                 g_pace_target = g_pace_ideal = 0;
+                memset(&g_native_fifo,0,sizeof g_native_fifo);
                 atomic_store(&g_hud_last_ns, 0);
                 g_pace_source_recovery = 0;
             } else if (source_reset & (DM_RECON_SOURCE_GAP | DM_RECON_SOURCE_STALL)) {

@@ -39,6 +39,14 @@ class BotwPipelineCorrectness(unittest.TestCase):
         policy = 'if (!g_play) setenv("DM_RADV_BC4_DCC_COMPAT", DM_ANDROID_RADV_BC4_DCC_COMPAT_DEFAULT, 0);'
         self.assertLess(front.index(policy), front.index('env_file(p);'))
 
+    def test_native_fifo_profile_fallback(self):
+        define = '#define DM_ANDROID_NATIVE_FIFO_RECOVERY_DEFAULT'
+        self.assertIn(define + ' "1"', android_profile.header(self.profile(['DM_VK_NATIVE_FIFO_RECOVERY=1'])))
+        self.assertNotIn(define, android_profile.header(self.profile([])))
+        front = (ANDROID / 'front_android.c').read_text()
+        policy = 'if (!g_play) setenv("DM_VK_NATIVE_FIFO_RECOVERY", DM_ANDROID_NATIVE_FIFO_RECOVERY_DEFAULT, 0);'
+        self.assertLess(front.index(policy), front.index('env_file(p);'))
+
     def test_botw_strict_without_disabling_replay_or_prewarm(self):
         rows = (ROOT / 'nxnative/dm/games/01007EF00011E000/android.tsv').read_text().splitlines()
         env = [r.split('\t', 1)[1] for r in rows if r.startswith('env\t')]
@@ -46,6 +54,7 @@ class BotwPipelineCorrectness(unittest.TestCase):
                          ['DM_VK_ASYNC_PIPE=0'])
         self.assertIn('DM_NVN_ASYNC=1', env)
         self.assertIn('DM_RADV_BC4_DCC_COMPAT=1', env)
+        self.assertIn('DM_VK_NATIVE_FIFO_RECOVERY=1', env)
         self.assertFalse(any(r.startswith('DM_VK_NOPREWARM=') for r in env))
 
     def test_runtime_upgrade_fallback_precedes_explicit_pack_override(self):
