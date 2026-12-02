@@ -403,7 +403,7 @@ class MainActivity : ComponentActivity() {
                         android.app.AlertDialog.Builder(this@MainActivity)
                             .setTitle(locale.str(R.string.upgrade_install_space_title))
                             .setMessage(locale.str(message, available, apkSize))
-                            .setNegativeButton(android.R.string.cancel, null)
+                            .setNegativeButton(locale.str(R.string.common_cancel), null)
                             .setPositiveButton(locale.str(R.string.upgrade_install_space_continue)) { _, _ ->
                                 runCatching { launchUpgradeInstaller(apk) }.onFailure(::reportUpgradeInstallFailure)
                             }.show()

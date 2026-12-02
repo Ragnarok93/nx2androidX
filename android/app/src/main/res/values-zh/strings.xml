@@ -624,6 +624,10 @@
     <string name="upgrade_build_game">构建更新后的 APK</string>
     <string name="upgrade_game_running">正在构建并打包游戏更新…</string>
     <string name="upgrade_install">安装更新</string>
+    <string name="upgrade_install_space_title">安装存储空间不足</string>
+    <string name="upgrade_install_space_existing">Android 报告已安装游戏所在存储卷可分配空间为 %1$s，更新 APK 大小为 %2$s。安装可能需要额外的暂存和优化空间。请先释放该存储卷上的空间再重试。最终能否安装由 Android 决定。</string>
+    <string name="upgrade_install_space_internal">Android 报告内部存储可分配空间为 %1$s，APK 大小为 %2$s。安装可能需要额外的暂存和优化空间。这只是估算，安装存储卷由 Android 选择。</string>
+    <string name="upgrade_install_space_continue">继续安装</string>
     <string name="upgrade_allow_installs">请允许通过 nx2android 安装应用，然后再次点击安装更新。</string>
     <string name="upgrade_key_explanation">新版移植游戏使用可复现的公开游戏标题签名密钥。请仅安装可信来源的 APK。旧版移植游戏仍需要原签名密钥或种子。</string>
     <string name="upgrade_restore_key">恢复原签名密钥</string>
