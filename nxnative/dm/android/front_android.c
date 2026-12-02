@@ -1975,6 +1975,9 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
 #ifdef DM_ANDROID_ASYNC_PIPE_DEFAULT
     if (!g_play) setenv("DM_VK_ASYNC_PIPE", DM_ANDROID_ASYNC_PIPE_DEFAULT, 0);
 #endif
+#ifdef DM_ANDROID_RADV_BC4_DCC_COMPAT_DEFAULT
+    if (!g_play) setenv("DM_RADV_BC4_DCC_COMPAT", DM_ANDROID_RADV_BC4_DCC_COMPAT_DEFAULT, 0);
+#endif
     snprintf(p, sizeof p, "%s/env.txt", g_root); env_file(p);
     if (!g_play && g_act) apply_fps_update(g_act->assetManager);
     // The per-game private selection wins over the immutable original pack.
@@ -1991,11 +1994,11 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
     tune_ffrs_s25fe_radv();
     char radv_model[PROP_VALUE_MAX] = {0};
     __system_property_get("ro.product.model", radv_model);
-    unsigned recommended = radv_test_profile(gid && *gid ? gid : DM_GAME_ID, radv_model, getenv("DM_VK_DRIVER"));
+    unsigned recommended = radv_test_profile(getenv("DM_RADV_BC4_DCC_COMPAT"), radv_model, getenv("DM_VK_DRIVER"));
     unsigned requested = radv_test_load_default(g_root, recommended);
     atomic_store(&g_radv_pending, requested);
     atomic_store(&g_radv_applied, radv_test_apply_mask(requested));
-    if (recommended) LOG("[profile] BOTW S25 FE/RADV: recommended BC4/BC3 and DCC-off mask=%u selected=%u", recommended, requested);
+    if (recommended) LOG("[profile] S25 FE/RADV: recommended BC4/BC3 and DCC-off mask=%u selected=%u", recommended, requested);
     if (radv_test_driver(getenv("DM_VK_DRIVER"))) radv_test_report(stderr);
     // User-supplied Lossless.dll may live alongside imported game data.
     // Do not bundle copyrighted DLLs without the user's own provided file.

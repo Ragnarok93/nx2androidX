@@ -69,10 +69,10 @@ static inline int radv_test_path(char *path, size_t cap, const char *root) {
     return n > 0 && (size_t)n < cap;
 }
 
-// Device/title-specific recommendation. Explicit external values win over
-// the first-run defaults. Persisted player masks are authoritative thereafter.
-static inline unsigned radv_test_profile(const char *title, const char *model, const char *driver) {
-    if (!title || strcmp(title, "01007EF00011E000") || !model ||
+// Profile-requested compatibility policy. Explicit external values win over
+// first-run defaults. Persisted player masks are authoritative thereafter.
+static inline unsigned radv_test_profile(const char *enabled, const char *model, const char *driver) {
+    if (!enabled || strcmp(enabled, "1") || !model ||
         strncmp(model, "SM-S731", 7) || !radv_test_driver(driver)) return 0;
     unsigned mask = (1u << RADV_TEST_DCC) | (1u << RADV_TEST_BC4_BC3);
     for (unsigned i=0; i<RADV_TEST_COUNT; ++i) {

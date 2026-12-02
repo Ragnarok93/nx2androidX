@@ -65,6 +65,8 @@ env	DM_NVN_ASYNC=1
 # BOTW 1.6.0 on Xclipse RADV recorded 2,132 skipped pipeline draws in the first device capture.
 # Keep graphics pipeline history/prewarm enabled; cold-cache compilation can still stall.
 env	DM_VK_ASYNC_PIPE=0
+# S25 FE custom RADV only: device-verified BC4 carrier and DCC compatibility.
+env	DM_RADV_BC4_DCC_COMPAT=1
 # Upstream #516: source-work-based replay affinity (restore the original allowed CPU mask).
 env	DM_PIN_REPLAY=need
 env	DM_VK_X_CUTANY=1
