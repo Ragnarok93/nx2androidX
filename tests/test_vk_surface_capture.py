@@ -121,6 +121,14 @@ int main(int argc, char **argv) {
                   .vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY, .fmt=VK_FORMAT_R8G8B8A8_UNORM,
                   .usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT, .layout=VK_IMAGE_LAYOUT_GENERAL};
     VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, 2, 2};
+    vkimg_t parent = {.img=(VkImage)(uintptr_t)0xabc, .nvn_format=0x49};
+    im.bc_of = &parent;
+    vk_view_fmt = rgba.vk; vk_view_range = range;
+    VkComponentMapping mapping = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ZERO,
+                                  VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_R};
+    surface_descriptor(&im, (VkImageView)(uintptr_t)0x123, 1, 3, 0, 0, mapping);
+    surface_descriptor(NULL, VK_NULL_HANDLE, 1, 4, 0, 0, mapping);
+    im.bc_of = NULL;
     surface_read("color", &im, surface_binding(&im, NULL, rgba.vk, range, 0, -1, 0), NULL, NULL);
     assert(copies == 2 && captured[0].imageSubresource.baseArrayLayer == 2);
     assert(captured[1].imageSubresource.baseArrayLayer == 3 && captured[1].bufferOffset == 1024);
@@ -290,6 +298,13 @@ int main(int argc, char **argv) {
             self.assertEqual(marker["real_ticket"], "1001")
             self.assertEqual([marker["present_crop_" + k] for k in ("x", "y", "w", "h")], ["2", "4", "90", "40"])
             self.assertTrue(all(row["real_ticket"] == "0" for row in rows if row is not marker))
+            bindings = [row for row in rows if row["role"] == "sampled-binding"]
+            self.assertEqual(len(bindings), 2)
+            self.assertEqual(bindings[0]["view_swizzle_valid"], "1")
+            self.assertEqual(bindings[0]["view_swizzle"], "3,1,2,3")
+            self.assertEqual(bindings[0]["bc_parent_image"], "abc")
+            self.assertEqual(bindings[0]["bc_parent_nvn_format"], "49")
+            self.assertEqual(bindings[1]["view_swizzle_valid"], "0")
             self.assertIn("tile:0:1024:16:4:16:16", usage)
             self.assertIn("multisampled", usage)
             self.assertIn("completed_samples=4", usage)

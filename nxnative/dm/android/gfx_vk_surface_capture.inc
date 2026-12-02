@@ -14,6 +14,11 @@ typedef struct {
     unsigned element;
     uint32_t aspect, mip, mips, layer, layers, w, h, d, samples, usage;
     uint32_t nvn_format;
+    // Logical Vulkan mapping (RADV applies its internal carrier swizzle).
+    VkComponentMapping view_swizzle;
+    unsigned view_swizzle_valid;
+    uint64_t bc_parent_image;
+    uint32_t bc_parent_nvn_format;
 } surface_binding_t;
 #include "gfx_vk_scene_observe.inc"
 static struct {
@@ -51,7 +56,7 @@ static int surface_capture_arm(void) {
         VKLOG("[diagnostics] could not open full-frame surface catalog");
         return 0;
     }
-    fputs("role\tpresent\tsubmission\tpass\tdraws\tdispatches\tslot\telement\tstage\tshader\timage\tview\tpool\twrite_sequence\tguest_offset\tguest_bytes\tnvn_format\tstorage_format\tview_format\taspect\tmip\tmips\tlayer\tlayers\twidth\theight\tdepth\tsamples\tusage\tload\tstore\tclear_bits\tstatus\trender_x\trender_y\treal_ticket\tpresent_crop_x\tpresent_crop_y\tpresent_crop_w\tpresent_crop_h\n", g_sc.usage);
+    fputs("role\tpresent\tsubmission\tpass\tdraws\tdispatches\tslot\telement\tstage\tshader\timage\tview\tpool\twrite_sequence\tguest_offset\tguest_bytes\tnvn_format\tstorage_format\tview_format\taspect\tmip\tmips\tlayer\tlayers\twidth\theight\tdepth\tsamples\tusage\tload\tstore\tclear_bits\tstatus\trender_x\trender_y\treal_ticket\tpresent_crop_x\tpresent_crop_y\tpresent_crop_w\tpresent_crop_h\tview_swizzle_valid\tview_swizzle\tbc_parent_image\tbc_parent_nvn_format\n", g_sc.usage);
     return 1;
 }
 
@@ -68,6 +73,8 @@ static surface_binding_t surface_binding(const vkimg_t *im, VkImageView view, Vk
         .w=im ? im->w : 0, .h=im ? im->h : 0, .d=im ? im->d : 0,
         .samples=im ? im->samples : 0, .usage=im ? im->usage : 0,
         .nvn_format=im ? (uint32_t)im->nvn_format : 0,
+        .bc_parent_image=im && im->bc_of ? (uint64_t)im->bc_of->img : 0,
+        .bc_parent_nvn_format=im && im->bc_of ? (uint32_t)im->bc_of->nvn_format : 0,
     };
 }
 
@@ -88,7 +95,7 @@ static void surface_write_row(const char *role, const surface_binding_t *b, int 
     if (g_sc.rows >= SC_ROWS) { g_sc.dropped++; return; }
     uint32_t bits[4] = {0};
     if (clear) memcpy(bits, clear, sizeof bits);
-    if (fprintf(g_sc.usage, "%s\t%llu\t%llu\t%d\t%llu\t%llu\t%d\t%u\t%d\t%016llx\t%llx\t%llx\t%llx\t%llu\t%lld\t%lld\t%x\t%d\t%d\t%x\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%x\t%d\t%d\t%08x,%08x,%08x,%08x\t%s\t%d\t%d\t%llu\t%lld\t%lld\t%lld\t%lld\n",
+    if (fprintf(g_sc.usage, "%s\t%llu\t%llu\t%d\t%llu\t%llu\t%d\t%u\t%d\t%016llx\t%llx\t%llx\t%llx\t%llu\t%lld\t%lld\t%x\t%d\t%d\t%x\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%x\t%d\t%d\t%08x,%08x,%08x,%08x\t%s\t%d\t%d\t%llu\t%lld\t%lld\t%lld\t%lld\t%u\t%u,%u,%u,%u\t%llx\t%x\n",
         role, (unsigned long long)b->present, (unsigned long long)b->submission, b->pass,
         (unsigned long long)b->draws, (unsigned long long)b->dispatches, b->slot, b->element, b->stage,
         (unsigned long long)b->shader, (unsigned long long)b->image, (unsigned long long)b->view,
@@ -96,7 +103,10 @@ static void surface_write_row(const char *role, const surface_binding_t *b, int 
         b->storage_format, b->view_format, b->aspect, b->mip, b->mips, b->layer, b->layers,
         b->w, b->h, b->d, b->samples, b->usage, load, store, bits[0], bits[1], bits[2], bits[3], status, b->render_x, b->render_y,
         (unsigned long long)b->real_ticket, (long long)b->present_crop[0], (long long)b->present_crop[1],
-        (long long)b->present_crop[2], (long long)b->present_crop[3]) >= 0)
+        (long long)b->present_crop[2], (long long)b->present_crop[3], b->view_swizzle_valid,
+        (unsigned)b->view_swizzle.r, (unsigned)b->view_swizzle.g,
+        (unsigned)b->view_swizzle.b, (unsigned)b->view_swizzle.a,
+        (unsigned long long)b->bc_parent_image, b->bc_parent_nvn_format) >= 0)
         g_sc.rows++;
 }
 
@@ -116,12 +126,14 @@ static void surface_usage(const char *role, const surface_binding_t *b, int load
     surface_write_row(role, b, load, store, clear, status);
 }
 
-static void surface_descriptor(const vkimg_t *im, VkImageView view, int st, int binding, unsigned element, int storage) {
+static void surface_descriptor(const vkimg_t *im, VkImageView view, int st, int binding, unsigned element, int storage,
+                               VkComponentMapping swizzle) {
     surface_binding_t b = surface_binding(im, view, view ? vk_view_fmt : VK_FORMAT_UNDEFINED,
         view ? vk_view_range : (VkImageSubresourceRange){0}, binding, st, S.sh[st] ? S.sh[st]->key : 0);
     // Bindings can be repeated hundreds of times within the same pass. Keep
     // the first draw ordinal in the output and key on the rest of the tuple.
     b.element = element;
+    if (view) { b.view_swizzle = swizzle; b.view_swizzle_valid = 1; }
     if (st != 5 && S.pass_open == 2) b.pass++;
     if (st == 5 && storage && view) {
         if (g_sc.storage_count < sizeof g_sc.storage / sizeof g_sc.storage[0]) {

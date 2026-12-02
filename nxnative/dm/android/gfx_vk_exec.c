@@ -3120,7 +3120,10 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         if (ii->imageView) num = view_num(t, v);
         if (ii->imageView) { g_tvc[ck].epoch = g_set_epoch; g_tvc[ck].gen = g_tex_gen; g_tvc[ck].tid = tid; g_tvc[ck].dim = b->dim; g_tvc[ck].arr = b->flags & 1; g_tvc[ck].v = ii->imageView; g_tvc[ck].im = im; g_tvc[ck].num = num; g_tvc[ck].sc = cache_class; }
     }
-    if (trace_surface) surface_descriptor(im, ii->imageView, st, b->binding, element, storage);
+    if (trace_surface) {
+        extern __thread VkComponentMapping vk_view_swizzle;
+        surface_descriptor(im, ii->imageView, st, b->binding, element, storage, vk_view_swizzle);
+    }
     if (guest) guest_check_source(im, ii->imageView);
     if (!ii->imageView) {
         if (g_tracing) VKLOG("  texture binding %d handle %#llx id %d: no texture (%s) → a dummy view", b->binding, (unsigned long long)h, tid, !tid ? "ID 0" : g_var_now == 3 ? "variant 3" : !t ? "the ID is not registered" : "no view");
@@ -4324,14 +4327,16 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
         if (S.pass_open == 2) b.pass++;
         b.w = S.pass_w; b.h = S.pass_h; b.samples = k.samples;
         b.render_x = P_ri.renderArea.offset.x; b.render_y = P_ri.renderArea.offset.y;
-        char state[512];
+        char state[1024];
         snprintf(state, sizeof state,
-            "VS=%016llx;GS=%016llx;topology=%u;indexed=%d;blend=%u;write_mask=%u;depth_test=%u;depth_write=%u;stencil=%u;discard=%u;cull=%u;guest_viewport=%.9g,%.9g,%.9g,%.9g;guest_scissor=%d,%d,%u,%u;pass_draws_before=%llu",
+            "VS=%016llx;GS=%016llx;topology=%u;indexed=%d;blend=%u;write_mask=%u;depth_test=%u;depth_write=%u;stencil=%u;discard=%u;cull=%u;guest_viewport=%.9g,%.9g,%.9g,%.9g;guest_scissor=%d,%d,%u,%u;pass_draws_before=%llu;blend_rgb=%u,%u,%u;blend_alpha=%u,%u,%u;blend_constant=%.9g,%.9g,%.9g,%.9g;logic=%u,%u;a2c=%u;dual=%u;target_format=%u",
             (unsigned long long)k.key[0], (unsigned long long)k.key[2],
             (unsigned)k.topo, !!indexed, (unsigned)k.blend_en, (unsigned)k.wmask[0],
             (unsigned)k.dt, (unsigned)k.dw, (unsigned)k.st, (unsigned)k.raster_discard, (unsigned)k.cull,
             S.vp[0][0], S.vp[0][1], S.vp[0][2], S.vp[0][3],
-            S.sc.x, S.sc.y, (unsigned)S.sc.w, (unsigned)S.sc.h, (unsigned long long)g_pass_draws);
+            S.sc.x, S.sc.y, (unsigned)S.sc.w, (unsigned)S.sc.h, (unsigned long long)g_pass_draws,
+            k.bl[0].src, k.bl[0].dst, k.bl[0].eq, k.bl[0].srca, k.bl[0].dsta, k.bl[0].eqa,
+            S.blendc[0], S.blendc[1], S.blendc[2], S.blendc[3], k.logic_en, k.logic_op, k.a2c, k.dual, k.cfmt[0]);
         surface_usage("draw-state", &b, -1, -1, NULL, state);
     }
     if (g_ubolog_key && g_ubolog_n > 0 && S.sh[0] && S.sh[0]->key == g_ubolog_key) {   // DM_VK_UBO_LOG: the pipeline the draw got, and its key's hash
