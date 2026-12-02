@@ -62,6 +62,19 @@ int main(void) {
     assert(in_r.imageSubresource.mipLevel == 1 && in_r.imageOffset.z == 5 && in_r.imageExtent.width == 4 && in_r.imageExtent.height == 4 && in_r.bufferOffset == 4096);
     // an image never used (its blocks undefined): no fill, the stand-in stays as it is
     p.layout = VK_IMAGE_LAYOUT_UNDEFINED; order = 0; bc_fill(&d, 1, 5, 1); assert(order == 0); p.layout = VK_IMAGE_LAYOUT_GENERAL;
+    // The 262x40 BC4 resources in the BOTW capture have a partial right
+    // block: the parent copy is 262 texels, the stand-in copy 66 blocks.
+    vkimg_t edge = {.img=(VkImage)(uintptr_t)41,.w=262,.h=40,.d=1,.layers=1,.levels=1,
+                    .vtype=VK_IMAGE_VIEW_TYPE_2D,.nvn_format=0x49,.layout=VK_IMAGE_LAYOUT_GENERAL};
+    vkimg_t edge_draw = {.img=(VkImage)(uintptr_t)42,.w=66,.h=10,.d=1,.layers=1,.levels=1,
+                         .vtype=VK_IMAGE_VIEW_TYPE_2D,.nvn_format=0x2c,.bc_of=&edge};
+    order=0;barriers=0;bc_fill(&edge_draw,0,0,1);
+    assert(order==2&&out_r.imageExtent.width==262&&out_r.imageExtent.height==40&&
+           in_r.imageExtent.width==66&&in_r.imageExtent.height==10&&scratch_n==5280);
+    order=0;P_att[0].im=&edge_draw;P_att[0].bc_lv=0;P_att[0].bc_ly=0;P_att[0].bc_nly=1;
+    bc_draw_back(1);
+    assert(order==2&&out_r.imageExtent.width==66&&in_r.imageExtent.width==262&&scratch_n==5280);
+    P_att[0].im=&d;
     // the last level: one block for a 1x1 level
     order = 0; P_att[0].bc_lv = 5; P_att[0].bc_ly = 0; bc_draw_back(1);
     assert(out_r.imageExtent.width == 1 && out_r.imageExtent.height == 1 && in_r.imageExtent.width == 1 && in_r.imageExtent.height == 1 && scratch_n == 8);

@@ -51,7 +51,10 @@ int main(void) {
     assert(vk_native_fifo_feedback(&g,34,d,e,e,25000000,r));
     vk_native_fifo_mode(&g,0,35);
     vk_native_fifo_mode(&g,1,35);
-    for(unsigned i=35;i<51;i++) assert(!vk_native_fifo_feedback(&g,i,d,e,e,UINT64_MAX,r));
+    // Actual wrapped margins from the BOTW capture must not count as readiness.
+    for(unsigned i=35;i<51;i++) assert(!vk_native_fifo_feedback(&g,i,d,e,e,
+        i&1 ? UINT64_C(18446744073705655288) : UINT64_C(18446744073707802124),r));
+    assert(!g.active);
     for(unsigned i=51;i<62;i++) assert(!vk_native_fifo_feedback(&g,i,d,e,e,25000000,r));
     assert(vk_native_fifo_feedback(&g,62,d,e,e,25000000,r));
     return 0;

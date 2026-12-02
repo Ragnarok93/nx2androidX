@@ -2418,12 +2418,22 @@ void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst) {
 }
 // a uniform binding [a, a + n) that deferred updates overlap: its shadow (0 when none overlaps). Shadows are kept per (address, size) until the next update.
 int vk_ubd_shadow(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) {
-    if (!g_nubd || !vk_ubd_overlaps(a, n)) return 0;   // (a binding no deferred update touches reads memory on the GPU, after the in-flight copies: no shadow needed)
-    enum { NC = 64 }; static struct { uint64_t a, n, gen; VkBuffer b; VkDeviceSize o; } c[NC];
+    if (!g_nubd) return 0;
+    // The deferred-update list changes only with g_ubd_gen. Reuse both
+    // positive and negative exact-range results before scanning the list.
+    enum { NC = 64 }; static struct { uint64_t a, n, gen; VkBuffer b; VkDeviceSize o; int overlaps; } c[NC];
     unsigned k = (unsigned)((a ^ n * 0x9E3779B97F4A7C15ull) >> 6) % NC;
-    extern int g_x_noshc; if (c[k].a == a && c[k].n == n && c[k].gen == g_ubd_gen && !g_x_noshc) { *buf = c[k].b; *off = c[k].o; return 1; }
+    extern int g_x_noshc;
+    if (!g_x_noshc && c[k].gen == g_ubd_gen && c[k].a == a && c[k].n == n) {
+        if (!c[k].overlaps) return 0;
+        *buf = c[k].b; *off = c[k].o; return 1;
+    }
+    if (!vk_ubd_overlaps(a, n)) {
+        c[k].a = a; c[k].n = n; c[k].gen = g_ubd_gen; c[k].overlaps = 0;
+        return 0;
+    }
     uint8_t *d = vk_scratch(n, V.props.limits.minUniformBufferOffsetAlignment, buf, off); vk_ubd_read(a, n, d); g_ubd_bytes += n;
-    c[k].a = a; c[k].n = n; c[k].gen = g_ubd_gen; c[k].b = *buf; c[k].o = *off; g_ubd_shadows++;
+    c[k].a = a; c[k].n = n; c[k].gen = g_ubd_gen; c[k].b = *buf; c[k].o = *off; c[k].overlaps = 1; g_ubd_shadows++;
     return 1;
 }
 void mtl_sub_index(const uint64_t *h, int n) { (void)h; (void)n; }
