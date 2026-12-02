@@ -5,6 +5,7 @@
 //   dirty-page tracker saw a write to its pages; any other texture is the GPU's (render targets, images), filled only by GPU work.
 //   Version 1 keeps every image in VK_IMAGE_LAYOUT_GENERAL after its first use, ordered by whole-pipeline barriers.
 #include "gfx_vk.h"
+#include "radv_test_flags.h"
 #include "gfx_vk_view_ranges.h"
 #include "spatial_upscaler.h"
 #include "gfx_vk_resolution_ownership.h"
@@ -157,10 +158,10 @@ const vkfmt_t *vk_fmt(int f) {
             o->compressed = o->bw > 1 || o->bh > 1;
             o->is_int = e.kind == K_INT || e.kind == K_SINT; o->is_sint = e.kind == K_SINT; o->kind = o->vk != VK_FORMAT_UNDEFINED;
             o->swz = (VkComponentMapping){VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, e.noalpha ? VK_COMPONENT_SWIZZLE_ONE : VK_COMPONENT_SWIZZLE_IDENTITY};
-            if (o->compressed && o->vk >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && o->vk <= VK_FORMAT_BC7_SRGB_BLOCK && !V.has_bc) {
+            if (o->compressed && o->vk >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && o->vk <= VK_FORMAT_BC7_SRGB_BLOCK && radv_bc_decode_required(f, V.has_bc, V.bc_cpu_mask)) {
                 // no BC on the device (the Adreno 618 / 619 drivers of 2021, 512.530): an uncompressed image the CPU decodes into (bc_decode), 4 to 8 times the memory
                 VkFormat bc = o->vk; bc_target(o); o->compressed = 0;
-                VKLOG("texture format %#x (VkFormat %d): the device has no BC textures, decoded on the CPU into VkFormat %d", f, bc, o->vk);
+                VKLOG("texture format %#x (VkFormat %d): CPU BC decode (%s), VkFormat %d", f, bc, V.has_bc ? "selected family" : "native BC unavailable or forced off", o->vk);
             }
             if (o->vk >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && o->vk <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK && !V.has_astc) {
                 o->kind = 0;   // said once per format: these textures went missing with nothing in the log
@@ -345,6 +346,20 @@ static vkimg_t *img_new_description(const tex_t *t, const vkfmt_t *f, int unboun
     VkMemoryRequirements req; vkGetImageMemoryRequirements(V.dev, im->img, &req);
     if ((ci.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) && im->w >= 256) { static int n; if (n++ < 16)   // UBWC check: a compressed target takes room for its metadata
         VKLOG("target %ux%u format %d%s: %llu bytes", im->w, im->h, f->vk, im->fixed_fmt ? " (format-listed)" : "", (unsigned long long)req.size); }
+    if (f->dec) {
+        // Image requirement is actual Vulkan binding bytes, not compressed
+        // guest bytes. Log the first few allocations and large allocations,
+        // including attempts that fail to bind memory.
+        static _Atomic unsigned counts[7];
+        unsigned family = radv_bc_family_bit(d->format);
+        unsigned idx = family ? (unsigned)__builtin_ctz(family) : 0;
+        unsigned count = atomic_fetch_add(&counts[idx], 1) + 1;
+        if (count <= 12 || req.size >= (8u << 20) || !(count % 256))
+            VKLOG("BC allocation: family=%u count=%u serial=%llu nvn=%#x vk=%d extent=%ux%ux%u levels=%u layers=%u guest=%llu required=%llu",
+                  idx + 1, count, (unsigned long long)t->serial, d->format, f->vk,
+                  im->w, im->h, im->d, im->levels, im->layers,
+                  (unsigned long long)t->L.size, (unsigned long long)req.size);
+    }
     VkDeviceSize moff;
     if (!(im->mem = vk_image_memory(&req, vk_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT), &moff, &im->sub))) {
         VKRED_ONCE(11, "image memory allocation failed (%llu bytes)", (unsigned long long)req.size); vkDestroyImage(V.dev, im->img, NULL); free(im); return NULL; }

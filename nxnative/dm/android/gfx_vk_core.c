@@ -8,6 +8,7 @@
 //   (event writes, counter reports), as nvn_mtl.m does in its completion handler.
 #define _GNU_SOURCE
 #include "gfx_vk.h"
+#include "radv_test_flags.h"
 #include "crash_trace.h"
 #include "gfx_vk_img_alloc_plan.h"
 #include "nvn_hmap.h"
@@ -387,6 +388,8 @@ void vk_init(void) {
     V.has_vertex_layer = v12 && f12.shaderOutputLayer;
     V.has_bc = ff.features.textureCompressionBC; V.has_astc = ff.features.textureCompressionASTC_LDR; V.has_gs = ff.features.geometryShader;
     { const char *e = getenv("DM_VK_X_BC_CPU"); if (e && atoi(e)) V.has_bc = 0; }   // (start-up) BC textures decoded on the CPU as on a device without them (gfx_vk_tex.c bc_decode)
+    V.bc_cpu_mask = V.driver_id == VK_DRIVER_ID_MESA_RADV ? radv_test_cpu_mask() : 0;
+    if (V.bc_cpu_mask) VKLOG("selective CPU BC decode mask=%#x (native BC=%d)", V.bc_cpu_mask, V.has_bc);
     V.max_aniso = ff.features.samplerAnisotropy ? fminf(16, V.props.limits.maxSamplerAnisotropy) : 1;
     // subgroups: where the shaders' votes, ballots and shuffles may run; a module whose stage lacks them runs as subgroups of one invocation (gfx_vk_shader.c, spv_one_lane).
     // Turnip lists graphics stages and quad operations only on a GPU with getfiberid (tu_device.cc): the Adreno 7xx have it, the Adreno 650 (a6xx gen3) not (compute alone).
@@ -1793,7 +1796,39 @@ static void budget_group(vksub_t *s,int early) {
 static void slot_recycle(vksub_t *s) {   // the GPU has passed this slot's last submission: free what it held, rewind its allocators
     if (g_prereset < 0) { const char *e = getenv("DM_VK_X_NOPRERESET"); g_prereset = !(e && atoi(e)); }
     if (g_prereset || g_budget_q) mtl_wait(s->fence, ~0ull); else wait_fence(s->fence); // completion must consume queries before reset
-    for (int i = 0; i < s->nblk; i++) s->blk[i].used = 0;
+    // CPU-decoded images can leave large upload slabs in every ring slot.
+    // Reclaim only after this slot's existing completion wait; normal native
+    // BC playback retains the original scratch allocator behavior.
+    if ((!V.has_bc || V.bc_cpu_mask) && s->nblk) {
+        dm_fg_heap_snapshot heap = vk_fg_heap_snapshot();
+        uint64_t now = mem_diag_ns();
+        int pressure = heap.sampled_ns && now >= heap.sampled_ns &&
+            now - heap.sampled_ns <= 2000000000ull &&
+            heap.os_available && heap.os_available < (1024ull << 20);
+        VkDeviceSize kept = 0, freed = 0;
+        int n = 0;
+        for (int i = 0; i < s->nblk; ++i) {
+            scratch_blk b = s->blk[i];
+            // Large slabs unused by the last submission have no immediate
+            // reuse value. Under pressure keep at most 16 MiB per slot.
+            if ((!b.used && b.size > SCRATCH_BLOCK) ||
+                (pressure && (b.size > (16ull << 20) || kept > (16ull << 20) - b.size))) {
+                vkUnmapMemory(V.dev, b.m);
+                vkDestroyBuffer(V.dev, b.b, NULL);
+                vkFreeMemory(V.dev, b.m, NULL);
+                freed += b.size;
+            } else {
+                kept += b.size;
+                b.used = 0;
+                s->blk[n++] = b;
+            }
+        }
+        s->nblk = n;
+        if (freed >= (8ull << 20))
+            VKLOG("BC scratch trim: freed=%llu kept=%llu pressure=%d available=%llu",
+                  (unsigned long long)freed, (unsigned long long)kept,
+                  pressure, (unsigned long long)heap.os_available);
+    } else for (int i = 0; i < s->nblk; i++) s->blk[i].used = 0;
     for (int i = 0; i < s->ndp; i++) vkResetDescriptorPool(V.dev, s->dp[i], 0);
     s->dp_cur = 0; s->dp_counted = -1;
     // The pool is not reset: each command buffer is reset as it is begun again (the pool allows it). A reset of the transient pool made Adreno's driver free the

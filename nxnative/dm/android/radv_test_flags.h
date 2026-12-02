@@ -9,7 +9,7 @@
 #include <sys/system_properties.h>
 #endif
 
-enum { RADV_TEST_DLC, RADV_TEST_DCC, RADV_TEST_BC, RADV_TEST_HIZ, RADV_TEST_COUNT };
+enum { RADV_TEST_DLC, RADV_TEST_DCC, RADV_TEST_BC, RADV_TEST_HIZ, RADV_TEST_BC7_SRGB, RADV_TEST_BC_SNORM, RADV_TEST_BC5_ALIAS, RADV_TEST_BC1_CPU, RADV_TEST_BC2_CPU, RADV_TEST_BC3_CPU, RADV_TEST_BC4_CPU, RADV_TEST_BC5_CPU, RADV_TEST_BC6H_CPU, RADV_TEST_BC7_CPU, RADV_TEST_COUNT };
 static const struct {
     const char *env, *property, *test_value;
 } radv_test_flags[RADV_TEST_COUNT] = {
@@ -17,7 +17,46 @@ static const struct {
     {"RADV_XCLIPSE_DCC", "debug.radv_xclipse_dcc", "0"},
     {"RADV_XCLIPSE_NO_BC_EMU", "debug.radv_xclipse_no_bc_emu", "1"},
     {"RADV_DEBUG", "debug.radv_debug", "nohiz"},
+    {"RADV_XCLIPSE_BC7SRGB_RGBA8", "debug.radv_xclipse_bc7srgb_rgba8", "1"},
+    {"RADV_XCLIPSE_BCSNORM_EXACT", "debug.radv_xclipse_bcsnorm_exact", "1"},
+    {"RADV_XCLIPSE_BC5_ALIAS", "debug.radv_xclipse_bc5_alias", "0"},
+    {"DM_VK_X_BC1_CPU", NULL, "1"},
+    {"DM_VK_X_BC2_CPU", NULL, "1"},
+    {"DM_VK_X_BC3_CPU", NULL, "1"},
+    {"DM_VK_X_BC4_CPU", NULL, "1"},
+    {"DM_VK_X_BC5_CPU", NULL, "1"},
+    {"DM_VK_X_BC6_CPU", NULL, "1"},
+    {"DM_VK_X_BC7_CPU", NULL, "1"},
 };
+
+// The NVN BC formats are not ordered by family. Keep the guest format as
+// the selection key, including both linear/sRGB and signed/unsigned variants.
+static inline unsigned radv_bc_family_bit(int format) {
+    switch (format) {
+    case 0x41: case 0x42: case 0x45: case 0x46: return 1u << 0;
+    case 0x43: case 0x47: return 1u << 1;
+    case 0x44: case 0x48: return 1u << 2;
+    case 0x49: case 0x4a: return 1u << 3;
+    case 0x4b: case 0x4c: return 1u << 4;
+    case 0x4f: case 0x50: return 1u << 5;
+    case 0x4d: case 0x4e: return 1u << 6;
+    default: return 0;
+    }
+}
+
+static inline unsigned radv_test_cpu_mask(void) {
+    unsigned mask = 0;
+    for (unsigned i = 0; i < 7; ++i) {
+        const char *value = getenv(radv_test_flags[RADV_TEST_BC1_CPU + i].env);
+        if (value && !strcmp(value, "1")) mask |= 1u << i;
+    }
+    return mask;
+}
+
+static inline int radv_bc_decode_required(int format, int native_bc, unsigned mask) {
+    unsigned bit = radv_bc_family_bit(format);
+    return bit && (!native_bc || (mask & bit));
+}
 
 static inline int radv_test_driver(const char *driver) {
     return driver && (strstr(driver, "radeon") || strstr(driver, "radv"));

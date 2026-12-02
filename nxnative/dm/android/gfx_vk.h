@@ -54,6 +54,7 @@ typedef struct {
     VkPhysicalDeviceProperties props; VkPhysicalDeviceMemoryProperties mem;
     VkPipelineCache pcache;
     int driver_id;
+    unsigned bc_cpu_mask; // selected guest BC families; immutable after device setup
     int has_memory_budget;
     int has_sample_rate; // enabled sampleRateShading feature, required for SPIR-V SampleId
     int has_bc, has_astc, has_gs, has_depth_clip_ctl, has_custom_border, has_robust2, has_xfb, has_imageless, has_dtiming, has_dynrender, has_timeline, has_draw_count;

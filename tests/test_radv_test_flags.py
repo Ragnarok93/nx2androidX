@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
     const char *root = argv[1];
     unsigned mask = (1u << RADV_TEST_DLC) | (1u << RADV_TEST_BC);
     assert(!radv_test_load(root) && radv_test_save(root, mask));
-    assert(radv_test_load(root) == mask && !radv_test_save(root, 999));
+    assert(radv_test_load(root) == mask && !radv_test_save(root, 1u << RADV_TEST_COUNT));
     setenv("DM_VK_DRIVER", "libvulkan.freedreno.so", 1);
     assert(!radv_test_apply(root) && !getenv("RADV_XCLIPSE_DLC"));
     setenv("RADV_XCLIPSE_DCC", "0", 1);
@@ -40,6 +40,32 @@ int main(int argc, char **argv) {
     assert(!setenv("RADV_DEBUG", "nodcc,~nohiz", 1));
     assert(radv_test_apply(root) == mask && radv_test_apply(root) == mask);
     assert(!strcmp(getenv("RADV_DEBUG"), "nodcc,~nohiz,nohiz"));
+    // Legacy four-bit masks still round-trip. Selective flags do not force
+    // global no-BC mode and do not leak to other Vulkan drivers.
+    mask = (1u << RADV_TEST_BC7_SRGB) | (1u << RADV_TEST_BC_SNORM) |
+           (1u << RADV_TEST_BC5_ALIAS) | (1u << RADV_TEST_BC1_CPU) |
+           (1u << RADV_TEST_BC7_CPU);
+    unsetenv("RADV_XCLIPSE_NO_BC_EMU");
+    assert(radv_test_save(root, mask) && radv_test_load(root) == mask);
+    setenv("DM_VK_DRIVER", "libvulkan.freedreno.so", 1);
+    assert(!radv_test_apply(root) && !radv_test_cpu_mask());
+    setenv("DM_VK_DRIVER", "libvulkan.radeon.so", 1);
+    assert(radv_test_apply(root) == mask);
+    assert(!getenv("RADV_XCLIPSE_NO_BC_EMU"));
+    assert(!strcmp(getenv("RADV_XCLIPSE_BC7SRGB_RGBA8"), "1"));
+    assert(!strcmp(getenv("RADV_XCLIPSE_BCSNORM_EXACT"), "1"));
+    assert(!strcmp(getenv("RADV_XCLIPSE_BC5_ALIAS"), "0"));
+    assert(radv_test_cpu_mask() == 65u);
+    const unsigned expected[] = {1,1,2,4,1,1,2,4,8,8,16,16,64,64,32,32};
+    for (int f = 0x41; f <= 0x50; ++f) {
+        unsigned bit = expected[f - 0x41];
+        assert(radv_bc_family_bit(f) == bit);
+        assert(radv_bc_decode_required(f, 1, 65) == !!(bit & 65));
+        assert(!radv_bc_decode_required(f, 1, 0));
+        assert(radv_bc_decode_required(f, 0, 0));
+    }
+    assert(!radv_bc_decode_required(0x25, 0, 127));
+    assert(!radv_bc_decode_required(0x79, 0, 127));
     assert(radv_test_save(root, 0) && !radv_test_load(root));
     char path[620];
     assert(radv_test_path(path, sizeof path, root));
@@ -56,5 +82,5 @@ int main(int argc, char **argv) {
             exe = path / "flags"
             subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
                             "-I", str(ROOT), str(path / "flags.c"), "-o", str(exe)], check=True)
-            env = {key: value for key, value in os.environ.items() if not key.startswith("RADV_XCLIPSE_") and key != "RADV_DEBUG"}
+            env = {key: value for key, value in os.environ.items() if not key.startswith("RADV_XCLIPSE_") and key != "RADV_DEBUG" and not key.startswith("DM_VK_X_BC")}
             subprocess.run([str(exe), tmp], check=True, env=env)

@@ -667,13 +667,24 @@ static const char *const OVM_LABELS[OVM_N] = {
     [OVM_DIAG_BACK]="Back", [OVM_FLAG_DLC]="Shader cache coherency",
     [OVM_FLAG_DCC]="Color compression off", [OVM_FLAG_BC]="CPU BC decode",
     [OVM_FLAG_HIZ]="Depth compression off", [OVM_FLAGS_BACK]="Back",
+    [OVM_FLAG_BC7_SRGB]="Exact BC7 sRGB",
+    [OVM_FLAG_BC_SNORM]="Exact BC4/BC5 SNORM",
+    [OVM_FLAG_BC5_ALIAS]="Disable BC5 aliasing",
+    [OVM_FLAG_BC1_CPU]="CPU BC1 decode",
+    [OVM_FLAG_BC2_CPU]="CPU BC2 decode",
+    [OVM_FLAG_BC3_CPU]="CPU BC3 decode",
+    [OVM_FLAG_BC4_CPU]="CPU BC4 decode",
+    [OVM_FLAG_BC5_CPU]="CPU BC5 decode",
+    [OVM_FLAG_BC6H_CPU]="CPU BC6H decode",
+    [OVM_FLAG_BC7_CPU]="CPU BC7 decode",
+    [OVM_BC_PAGE_OPEN]="Selective BC decode", [OVM_BC_PAGE_BACK]="Back",
     [OVM_RESUME]="Resume", [OVM_TAB]=""
 };
 static const char *const OVM_BUTTONS[OVM_N] = {
     [OVM_EDIT]="Edit", [OVM_EXPORT]="Export", [OVM_IMPORT]="Import", [OVM_AUDIO]="Select",
     [OVM_DIAG_OPEN]="Open", [OVM_DIAG_CAPTURE]="Start", [OVM_DIAG_EXPORT]="Save ZIP", [OVM_DIAG_STOP]="Stop",
     [OVM_DIAG_FLAGS]="Open",
-    [OVM_DIAG_BACK]="Back", [OVM_FLAGS_BACK]="Back"
+    [OVM_DIAG_BACK]="Back", [OVM_FLAGS_BACK]="Back", [OVM_BC_PAGE_OPEN]="Open", [OVM_BC_PAGE_BACK]="Back"
 };
 static const char *const OVM_MODES[2] = {"Handheld", "Docked"};
 static const char *const OVM_PADS[2] = {"Position", "Label"};
@@ -705,14 +716,14 @@ __attribute__((weak)) void dm_menu_radv_note(int index, char *out, int cap) {
     (void)index;
     snprintf(out, (size_t)cap, "RADV only");
 }
-static int ov_flag_item(int item) { return item >= OVM_FLAG_DLC && item <= OVM_FLAG_HIZ; }
+static int ov_flag_item(int item) { return ov_radv_flag_index(item) >= 0; }
 static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
     const ov_canvas *cv=root;
     float p[4] = {0, 0, (float)cv->w, (float)cv->h}, r[4], v[4];
     ov_settings_view(p,v);ov_settings_row(p,0,0,0,r);
     float rh = r[3], rw = r[2], gap = rh * 0.28f, sh = rh * 0.52f, sw = sh * 1.65f;
     int tab = ((unsigned)st >> 29) & 3, sel = (st >> 4 & 15) - 1, op = st >> 9 & 127;
-    int page = (st & OVM_OUTPUT_STATE) ? OVM_OUTPUT_PAGE : (st & OVM_FLAGS_STATE) ? OVM_FLAGS_PAGE : (st & OVM_DIAG_STATE) ? OVM_DIAG_TAB : tab;
+    int page = ov_menu_page(st, tab);
     scroll=ov_settings_clamp(page,scroll);
     // Draw partially visible rows in a bounded subcanvas. Text, controls and
     // antialiasing share its clip; header, tab bar and Resume cannot be overdrawn.
@@ -722,7 +733,7 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
     float tab_scale=small_scale;
     for(int t=0;t<OVM_TABS;t++)tab_scale=fminf(tab_scale,m3_fit_scale(OVM_TAB_NAMES[t],small_scale,rw/OVM_TABS-rh*0.22f));
     cv_rrect(cv,0,0,p[2],p[3],rh*0.48f,C_BG);
-    const char *title=page==OVM_OUTPUT_PAGE?"Output resolution":page==OVM_FLAGS_PAGE?"RADV test flags":page==OVM_DIAG_TAB?"Diagnostics":"Game settings";
+    const char *title=page==OVM_OUTPUT_PAGE?"Output resolution":page==OVM_BC_PAGE?"Selective BC decode":page==OVM_FLAGS_PAGE?"RADV test flags":page==OVM_DIAG_TAB?"Diagnostics":"Game settings";
     const char *subtitle="PAUSED";
     float title_y=r[1]*0.53f, title_size=rh*0.32f/PF_CAP;
     float status_size=small_scale*0.86f;
@@ -835,7 +846,7 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
                 snprintf(value, sizeof value, "%s", dm_menu_rs_live()?"Vulkan renderer":"Unavailable");
             } else if (it == OVM_DIAG_STATUS) dm_menu_diag_note(value, sizeof value);
             else if(it==OVM_DIAG_SNAPSHOT || it==OVM_DIAG_DELAY)dm_menu_diag_option(it==OVM_DIAG_DELAY,value,sizeof value);
-            else if (ov_flag_item(it)) dm_menu_radv_note(it - OVM_FLAG_DLC, value, sizeof value);
+            else if (ov_flag_item(it)) dm_menu_radv_note(ov_radv_flag_index(it), value, sizeof value);
             else snprintf(value, sizeof value, "%s", dm_vk_driver_status());
             const int action = it==OVM_DRS || it == OVM_DRIVER || it == OVM_OUTPUT_HEIGHT || it == OVM_OUTPUT_CUSTOM || it == OVM_FSR || it == OVM_FG_MULT || it == OVM_FG_PRESET || it == OVM_RATE || it==OVM_DIAG_SNAPSHOT || it==OVM_DIAG_DELAY || ov_flag_item(it);
             float trailing=action?m3_text_w(">",small_scale)+rh*0.16f:0;

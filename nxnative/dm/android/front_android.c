@@ -703,12 +703,13 @@ static _Atomic int g_sv_st, g_sv_n;                   // Export save: its outcom
 static _Atomic int g_diag_status, g_diag_ver, g_diag_flags_page;
 static _Atomic int g_diag_level=CAPTURE_SCALING,g_diag_delay;
 static _Atomic unsigned g_radv_pending, g_radv_applied;
+_Static_assert(OVM_FLAG_BC7_CPU - OVM_FLAG_BC7_SRGB + 4 == RADV_TEST_COUNT - 1, "RADV menu flag count");
 const char *dm_vk_driver_status(void);
 enum { DIAG_IDLE, DIAG_ARMED, DIAG_EXPORTING, DIAG_EXPORTED, DIAG_FAILED, DIAG_STOPPED };
 static void diag_changed(void) { atomic_fetch_add_explicit(&g_diag_ver, 1, memory_order_relaxed); dm_overlay_redraw(); }
 static int menu_active_tab(void) {
     int sub = atomic_load(&g_diag_flags_page);
-    return sub == 3 ? OVM_OUTPUT_PAGE : sub == 2 ? OVM_FLAGS_PAGE : sub == 1 ? OVM_DIAG_TAB : atomic_load(&g_menu_tab);
+    return sub == 4 ? OVM_BC_PAGE : sub == 3 ? OVM_OUTPUT_PAGE : sub == 2 ? OVM_FLAGS_PAGE : sub == 1 ? OVM_DIAG_TAB : atomic_load(&g_menu_tab);
 }
 static void radv_test_report(FILE *file) {
     fprintf(file, "radv_test_mask_applied=%u\nradv_test_mask_staged=%u\n",
@@ -717,13 +718,14 @@ static void radv_test_report(FILE *file) {
         char property[PROP_VALUE_MAX] = {0};
         const char *value = getenv(radv_test_flags[i].env);
         if (!value || !*value) {
-            __system_property_get(radv_test_flags[i].property, property);
+            if (radv_test_flags[i].property) __system_property_get(radv_test_flags[i].property, property);
             value = property[0] ? property : "(driver default)";
         }
         fprintf(file, "%s=%s\n", radv_test_flags[i].env, value);
     }
 }
 void dm_menu_radv_note(int index, char *out, int cap) {
+    if (index < 0 || index >= RADV_TEST_COUNT) { if (cap > 0) *out = 0; return; }
     unsigned bit = 1u << index;
     unsigned pending = atomic_load(&g_radv_pending) & bit;
     unsigned active = atomic_load(&g_radv_applied) & bit;
@@ -782,7 +784,7 @@ int dm_menu_state(void) {
            atomic_load(&g_set_fg) << 19 | atomic_load(&g_sv_st) << 20 |
            ((atomic_load(&g_sv_n) + atomic_load(&g_menu_cfg_ver) + atomic_load(&g_diag_ver)) & 3) << 24 |
            (sub == 1 || sub == 2 ? OVM_DIAG_STATE : 0) | (sub == 2 ? OVM_FLAGS_STATE : 0) |
-           (sub == 3 ? OVM_OUTPUT_STATE : 0) |
+           (sub == 3 ? OVM_OUTPUT_STATE : sub == 4 ? OVM_BC_PAGE_STATE : 0) |
            atomic_load(&g_menu_tab) << 29;
 }
 int dm_vivid_enabled(void) { return atomic_load(&g_set_vivid); }
@@ -1118,9 +1120,12 @@ static void menu_do(int item) {
     } else if (item == OVM_DIAG_FLAGS || item == OVM_FLAGS_BACK) {
         atomic_store(&g_diag_flags_page, item == OVM_DIAG_FLAGS ? 2 : 1);
         atomic_store(&g_menu_hi, -1);
-    } else if (item >= OVM_FLAG_DLC && item <= OVM_FLAG_HIZ) {
+    } else if (item == OVM_BC_PAGE_OPEN || item == OVM_BC_PAGE_BACK) {
+        atomic_store(&g_diag_flags_page, item == OVM_BC_PAGE_OPEN ? 4 : 2);
+        atomic_store(&g_menu_hi, -1);
+    } else if (ov_radv_flag_index(item) >= 0) {
         if (!radv_test_driver(dm_vk_driver_status())) return;
-        unsigned next = atomic_load(&g_radv_pending) ^ (1u << (item - OVM_FLAG_DLC));
+        unsigned next = atomic_load(&g_radv_pending) ^ (1u << ov_radv_flag_index(item));
         if (radv_test_save(g_root, next)) atomic_store(&g_radv_pending, next);
         else LOG("[RED] [diagnostics] could not save RADV test flags");
         diag_changed();
