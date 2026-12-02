@@ -11,7 +11,7 @@
 #   settings.txt   the pause menu's first-launch defaults (the profile's setting rows, then the port's: --touch); the installer never replaces the player's own
 #   nx2a-data.json what the pack is: the game, the package, the version, the device features the profile requires (android.tsv requires), which the installer checks
 # Big trees use hard links when possible (relative symbolic links for denied private hard links), avoiding extra copies; the pack is rebuilt when changed.
-import json, os, shutil, time
+import errno, json, os, shutil, time
 from pathlib import Path
 from porter.revision import PLAYER_API_REVISION
 
@@ -36,6 +36,10 @@ def link_or_copy(src, dst, require_links=False):
                               f'hard-link: {e}; symbolic link: {symlink_error}') from symlink_error
             return
         # Pack assets are byte payloads; removable storage may reject chmod/copystat.
+        need = src.stat().st_size
+        free = shutil.disk_usage(dst.parent).free
+        if need > free:
+            raise OSError(errno.ENOSPC, f'not enough output storage: {need:,} bytes needed, {free:,} free', str(dst))
         shutil.copyfile(src, dst)
 
 
@@ -270,8 +274,13 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     Returns the manifest"""
     package = package or profile.package
     if romfs_at: romfs = None   # the RomFS is read from that folder, not from the pack
-    tmp = dst.with_name(dst.name + '.partial')
-    shutil.rmtree(tmp, ignore_errors=True)   # the half-made pack of a killed port: it may be gone already, and one that vanishes while it is removed must not stop the port
+    stage = dst.with_name(dst.name + '.partial')
+    # Keep completed files from old and interrupted exports. Metadata is built
+    # separately so existing payload files cannot masquerade as generated metadata.
+    tmp = dst.with_name(dst.name + '.partial.meta')
+    if stage.is_symlink() or tmp.is_symlink():
+        raise OSError(f'unsafe symlink at data pack staging: {stage}')
+    shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     # List the file-backed inputs before staging. If a prior standalone
     # companion still matches, keep its directory and its manifest hash.
@@ -279,16 +288,23 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     for what, src, sub in (('the rewritten modules', patched, 'mods'), ('the RomFS', romfs, 'RomFS'), ('the DLC', aoc, 'aoc'), ('the system data', sysdata, 'sysdata')):
         if not src: continue
         if progress: progress(what)
-        for root, _, names in os.walk(src):
-            for name in names:
+        for root, dirs, names in os.walk(src):
+            dirs.sort()
+            for name in sorted(names):
                 path = Path(root) / name
                 payload[(Path(sub) / path.relative_to(src)).as_posix()] = path
+                if progress and len(payload) % 512 == 0:
+                    progress(f'indexing {what}: {len(payload):,} files')
     if shaders: payload['shaders.dmsv'] = shaders
     if shaders and temporal_shaders: payload['temporal-shaders.json'] = temporal_shaders
     for name, src in (files or {}).items():
         payload[name] = Path(src)
     n = len(payload)
-    b = sum(path.stat().st_size for path in payload.values())
+    b = 0
+    for i, path in enumerate(payload.values(), 1):
+        b += path.stat().st_size
+        if progress and i % 512 == 0:
+            progress(f'counting assets: {i:,}/{n:,} files, {b / 2**30:.2f} GiB')
     for name, body in (text or {}).items(): (tmp / name).write_text(body, encoding='utf-8', newline='\n'); n += 1; b += len(body.encode('utf-8'))
     base = pack_base or str(dst)   # where the pack lives on the device: its own folder (the app's mode); the PC tool's install puts it in the app's files folder
     rows = [f'# Written by nx2android\'s porter for {profile.name} ({profile.id}); KEY=VALUE per line, read by the app at launch',
@@ -320,6 +336,7 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
         progress('checking the previous companion data')
     if pack_base == '.' and not require_links and reusable_companion(dst, man, tmp, payload):
         shutil.rmtree(tmp)
+        if stage.is_dir(): shutil.rmtree(stage)
         for index in man['dlc']:
             (dst / 'aoc' / str(index)).mkdir(parents=True, exist_ok=True)
         if progress: progress('reused the previous companion data')
@@ -331,21 +348,62 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
         for index in man['dlc']:
             (dst / 'aoc' / str(index)).mkdir(parents=True, exist_ok=True)
         shutil.rmtree(tmp)
+        if stage.is_dir(): shutil.rmtree(stage)
         return man
     if romfs is not None and (dst / ROMFS).is_dir() and Path(romfs).samefile(dst / ROMFS):
         # The source is already the destination (verified previous companion or
         # direct extraction). Never fall back to copying it into another tree.
         shutil.rmtree(tmp)
         raise OSError(f'cannot publish companion RomFS in place: {dst}; existing data preserved')
-    for name, src in payload.items():
-        if name in (files or {}):
-            dest = tmp / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, dest)
+    stage.mkdir(parents=True, exist_ok=True)
+    metadata = {f.relative_to(tmp).as_posix(): f for f in tmp.rglob('*') if f.is_file() and f.name != MANIFEST}
+    desired = set(payload) | set(metadata)
+    # This is private, unpublished staging owned by this export. Never follow
+    # directory symlinks or trust a legacy manifest in it.
+    for root, dirs, names in os.walk(stage, topdown=False, followlinks=False):
+        for name in names:
+            f = Path(root) / name
+            if f.relative_to(stage).as_posix() not in desired:
+                f.unlink()
+        for name in dirs:
+            d = Path(root) / name
+            if d.is_symlink():
+                d.unlink()
+            elif not any(d.iterdir()):
+                d.rmdir()
+    reused = done = total_bytes = 0
+    assets = {**payload, **metadata}
+    for name, src in assets.items():
+        rel = Path(name)
+        if rel.is_absolute() or '..' in rel.parts:
+            raise ValueError(f'unsafe data pack asset name: {name}')
+        target = stage / rel
+        if _same_payload_file(src, target):
+            reused += 1
         else:
-            link_or_copy(src, tmp / name, require_links=require_links)
+            # A truncated or stale staging file is not an owned source.
+            target.unlink(missing_ok=True)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            pending = target.with_name(target.name + '.nx2a.partial')
+            pending.unlink(missing_ok=True)
+            try:
+                if name in (files or {}) or name in metadata:
+                    shutil.copyfile(src, pending)
+                else:
+                    link_or_copy(src, pending, require_links=require_links)
+                os.replace(pending, target)
+            finally:
+                pending.unlink(missing_ok=True)
+        done += 1
+        total_bytes += src.stat().st_size
+        if progress and (done == 1 or done % 128 == 0 or done == len(assets)):
+            progress(f'staging assets: {done:,}/{len(assets):,} files, {total_bytes / 2**30:.2f} GiB, {reused:,} reused')
     for index in man['dlc']:
-        (tmp / 'aoc' / str(index)).mkdir(parents=True, exist_ok=True)
+        (stage / 'aoc' / str(index)).mkdir(parents=True, exist_ok=True)
+    # The final manifest only becomes valid after every asset is verified.
+    os.replace(tmp / MANIFEST, stage / MANIFEST)
+    shutil.rmtree(tmp)
+    tmp = stage
     # the exported saves (the player's backups) are not the build's own: the pack is rebuilt whole, so they are put aside and put back
     keep = dst.with_name(dst.name + '.saves-keep')
     shutil.rmtree(keep, ignore_errors=True)

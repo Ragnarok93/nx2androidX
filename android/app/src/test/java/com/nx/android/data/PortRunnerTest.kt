@@ -16,6 +16,16 @@ class PortRunnerTest {
             experimental, aliasHeadroom, noLsfg, sharedFont, firmware, mtReplay, deviceLanguage, vulkanDriver)
 
     @Test
+    fun `only successful noncancelled builds discard private products`() {
+        assertTrue(PortRunner.shouldDiscardWorkspace(0, false))
+        for (code in listOf(null, 1, 130, 137, 143)) {
+            assertFalse(PortRunner.shouldDiscardWorkspace(code, false))
+        }
+        assertFalse(PortRunner.shouldDiscardWorkspace(0, true))
+        assertFalse(PortRunner.shouldDiscardWorkspace(143, true))
+    }
+
+    @Test
     fun `media recovery is explicitly opt in`() {
         assertFalse(args(-1).contains("--allow-damaged-media"))
         val a = PortRunner.portArgs("/sdcard/game.nsp", "/keys/prod.keys", false, false, false, -1, false, allowDamagedMedia = true)

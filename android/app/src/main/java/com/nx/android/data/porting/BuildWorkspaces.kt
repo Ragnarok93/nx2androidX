@@ -31,6 +31,13 @@ class BuildWorkspaces(private val root: File) {
         return workspace
     }
 
+    /** Save bounded diagnostics without reclaiming resumable build products. */
+    @Synchronized
+    fun retain(workspace: File, diagnostics: File, onWarning: (String) -> Unit) {
+        runCatching { preserveStageLogs(workspace, diagnostics) }
+            .onFailure { onWarning("Could not preserve stage logs: ${it.message}") }
+    }
+
     /** Record the intent before removing anything, so a later launch can retry a partial cleanup. */
     @Synchronized
     fun discard(workspace: File, diagnostics: File?, onWarning: (String) -> Unit) {

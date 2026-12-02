@@ -953,12 +953,12 @@ class Port:
             return
         stem = app_stem(self.g, o.app_name or self.g.get('name', ''))
         dst = o.out / f'{stem}-data'
-        # The packer already discards this uncommitted directory. Do it before
-        # extraction, not after the expensive compilation, to reclaim space.
+        # An interrupted pack may contain hours of copied assets. Let the
+        # packer verify and resume it rather than deleting it on a retry.
         partial = dst.with_name(dst.name + '.partial')
         if partial.is_dir() and not partial.is_symlink():
-            shutil.rmtree(partial)
-            say(f'removed abandoned companion staging: {partial}')
+            say(f'preserving resumable companion staging: {partial}')
+            return
         if self.previous_companion is not None:
             return
         extracted = self.work / 'extract' / self.pkg_ver

@@ -56,8 +56,13 @@ class PortRunner(
             } finally {
                 val requestedCancel = cancelled
                 val interrupted = !requestedCancel && isInterruptedExit(code)
-                if (!interrupted && workspace != null) {
-                    workspaces.discard(workspace, diagnostics) { onLine("[RED] $it") }
+                if (workspace != null) {
+                    if (shouldDiscardWorkspace(code, requestedCancel)) {
+                        workspaces.discard(workspace, diagnostics) { onLine("[RED] $it") }
+                    } else {
+                        workspaces.retain(workspace, diagnostics) { onLine("[RED] $it") }
+                        onLine("Build products retained for retry: ${workspace.absolutePath}")
+                    }
                 }
                 onEnd(interrupted, requestedCancel)
             }
@@ -85,6 +90,9 @@ class PortRunner(
          * The player's own overrides: the system font (a .ttf; empty = the app's own, which has the CJK
          * glyphs), the firmware dump's system content folder (empty = none) and the multithread replay.
          */
+        internal fun shouldDiscardWorkspace(code: Int?, cancelled: Boolean): Boolean =
+            code == 0 && !cancelled
+
         internal fun isInterruptedExit(code: Int?): Boolean = code == 130 || code == 137 || code == 143 || code == 129
 
         fun portArgs(gameFile: String, keys: String, touch: Boolean, fps60: Boolean,
