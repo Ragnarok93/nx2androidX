@@ -887,3 +887,7 @@ The sorted pool index now finds the removed and moved indices by lower-bound add
 
 ### Small-pool slab reservation
 A newly allocated slab reserves its creator's first slot while still private, then publishes the slab and both allocation/usage counters under the existing slab mutex. This avoids a second search and prevents competing callers from consuming every slot before the original request reserves one. Existing slabs still require completed retirement fences; allocation failure retains the original separate-backing fallback. No slab dimensions, budget, mapping or synchronization policy changes.
+
+
+### Bounded asynchronous pool summaries
+Only noncritical busy-window pool summaries are dispatched to a process-lifetime 64-entry, 1024-byte-per-line diagnostic queue. The producer never waits on the queue mutex or the log sink; saturation/lock contention drops records, with loss counts emitted by the worker on subsequent output. Startup failure leaves these optional summaries unavailable (reported once); fatal logs and crash tracing retain their synchronous paths. Export makes a best-effort 100 ms drain before the existing stderr flush. The queue is not a lossless event recorder; delayed records may be interleaved with synchronous lines and an abrupt process kill may lose queued records. No graphics scheduling or memory-budget changes.

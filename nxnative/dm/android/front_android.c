@@ -1027,6 +1027,7 @@ static void diag_export_request(void) {
     atomic_store(&g_diag_status, DIAG_EXPORTING);
     ANativeActivity *a = g_act;
     if (!a || !a->vm || !a->clazz) goto failed;
+    { void dm_vk_diag_async_drain(void); dm_vk_diag_async_drain(); }
     fflush(stderr); // best-effort snapshot of the current run before SAF selection
     JNIEnv *E = jni_attach(a);
     if (!E) goto failed;
@@ -1956,6 +1957,7 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
     snprintf(p, sizeof p, "%s/log.txt", g_root); rename(p, prev);
     if (!freopen(p, "w", stderr)) __android_log_print(ANDROID_LOG_ERROR, "dmhost", "cannot write %s", p);
     setvbuf(stderr, NULL, _IOLBF, 0);
+    { void dm_vk_diag_async_start(void); dm_vk_diag_async_start(); }
     unsigned stale_capture_failures=vk_diag_rotate_session(g_root);
     if (stale_capture_failures) LOG("[RED] [diagnostics] could not separate %u prior capture files",stale_capture_failures);
     dm_crash_trace_start(g_root);

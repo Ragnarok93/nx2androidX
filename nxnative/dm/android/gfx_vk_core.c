@@ -23,6 +23,7 @@
 #include "gfx_vk_replay_work.h"
 #include "gfx_vk_replay_spans.h"
 #include "gfx_vk_submit_timing.h"
+#include "gfx_vk_diag_async.h"
 #include "gfx_vk_fg_pressure.h"
 #include "spatial_upscaler.h"
 #include "gfx_vk_quality_recovery.h"
@@ -55,6 +56,16 @@ vkdev_t V;
 pthread_mutex_t g_vk_queue_mu = PTHREAD_MUTEX_INITIALIZER;   // VkQueue access is externally synchronized: submissions and presents
 // Existing queue mutex protects producers and the nonblocking 600-present snapshot.
 extern int vk_pass_dump_user_active(void);
+static vk_diag_async g_vk_diag_async=VK_DIAG_ASYNC_INIT;
+static void vk_diag_sink(const char *line) { VKLOG("%s",line); }
+void dm_vk_diag_async_start(void) {
+    if (!vk_diag_async_start(&g_vk_diag_async,vk_diag_sink))
+        VKLOG("[diagnostics] asynchronous summary writer unavailable");
+}
+void dm_vk_diag_async_drain(void) {
+    if (!vk_diag_async_drain(&g_vk_diag_async))
+        __android_log_print(ANDROID_LOG_WARN,"dmhost","diagnostic summary drain incomplete");
+}
 static vk_submit_timing g_replay_submit_timing[2]; // final, early split
 void vk_replay_submit_report(uint64_t source) {
     vk_submit_timing window[2];
@@ -1279,8 +1290,8 @@ static void pool_note(int kind, uint64_t bytes, uint64_t ns, uint64_t lock_ns, u
         g_pn_t0 = now; g_pn_hit0 = hit; g_pn_slab0 = su; memset(g_pn_n, 0, sizeof g_pn_n); memset(g_pn_b, 0, sizeof g_pn_b); memset(g_pn_ns, 0, sizeof g_pn_ns);
     }
     pthread_mutex_unlock(&g_pn_mu);
-    if (*b) VKLOG("%s", b);
-    if (*detail) VKLOG("%s", detail);
+    if (*b) vk_diag_async_put(&g_vk_diag_async,b);
+    if (*detail) vk_diag_async_put(&g_vk_diag_async,detail);
 }
 // The pool's buffer is made before the write lock is taken, and the entry only put in under it: the hardware buffer (a binder call to the allocator service), the copy
 // into it and the driver's import take milliseconds each, and every lookup waits on the lock (vk_pool_of: each buffer binding of each draw on the replay thread, and the
