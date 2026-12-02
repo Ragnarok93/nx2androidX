@@ -503,6 +503,42 @@ static uint32_t g_pool_gen;   // bumped under the write lock when a pool is adde
 // cache was 18% of the profiler's samples of Super Mario Bros. Wonder's replay in its first level (a draw looks up more pools than the cache holds); with the
 // search its world map's replay took 4.2 ms a frame instead of 4.6-4.9
 static uint16_t g_pool_ord[MAXPOOL];
+enum { POOL_SPAN_BLOCK = 32 };
+// Conservative bounds of dense-table blocks, protected by g_pool_mu. Keep
+// table order (including duplicate starts) and test exact overlap on a hit.
+static struct { uint64_t lo, hi; } g_pool_span[(MAXPOOL + POOL_SPAN_BLOCK - 1) / POOL_SPAN_BLOCK];
+static void pool_span_append(int k) {
+    int b = k / POOL_SPAN_BLOCK;
+    if (k % POOL_SPAN_BLOCK == 0) { g_pool_span[b].lo = g_pool[k].lo; g_pool_span[b].hi = g_pool[k].hi; }
+    else {
+        if (g_pool[k].lo < g_pool_span[b].lo) g_pool_span[b].lo = g_pool[k].lo;
+        if (g_pool[k].hi > g_pool_span[b].hi) g_pool_span[b].hi = g_pool[k].hi;
+    }
+}
+static void pool_span_rebuild(int b) {
+    int first = b * POOL_SPAN_BLOCK, last = first + POOL_SPAN_BLOCK;
+    if (last > g_npool) last = g_npool;
+    g_pool_span[b].lo = UINT64_MAX; g_pool_span[b].hi = 0;
+    for (int k = first; k < last; k++) pool_span_append(k);
+}
+// After the dense-table swap/removal: only the destination and former tail
+// blocks can change, so maintenance examines at most two bounded blocks.
+static void pool_span_removed(int k) {
+    int b = k / POOL_SPAN_BLOCK, tail = g_npool / POOL_SPAN_BLOCK;
+    pool_span_rebuild(b);
+    if (tail != b) pool_span_rebuild(tail);
+}
+static inline int pool_overlap_next(int j, uint64_t lo, uint64_t hi) {
+    while (j < g_npool) {
+        int b = j / POOL_SPAN_BLOCK, end = (b + 1) * POOL_SPAN_BLOCK;
+        if (end > g_npool) end = g_npool;
+        if (g_pool_span[b].lo >= hi || g_pool_span[b].hi <= lo) { j = end; continue; }
+        for (; j < end; j++) {
+            if (g_pool[j].lo < hi && g_pool[j].hi > lo) return j;
+        }
+    }
+    return g_npool;
+}
 // The index kept in order one pool at a time (sorting it whole at every add is O(n log n) a pool, which thousands of pools made slow): pool k (just appended) goes in at its place
 static void pool_ord_insert(int k) {
     int lo = 0, hi = k; uint64_t a = g_pool[k].lo;
@@ -1348,7 +1384,7 @@ static void pool_add_one(const void *mem, uint64_t size, uint64_t base, uint64_t
     // g_lazy_mu, so not while pool_back maps that pool around the pools inside it (lock order: g_lazy_mu, g_nest_mu, g_pool_mu)
     int near = 0;   // 1: it overlaps another pool; 3: one of them is lazy, with no buffer yet
     pthread_rwlock_rdlock(&g_pool_mu);
-    for (int j = 0; j < g_npool; j++) if (g_pool[j].base != base && g_pool[j].lo < p->hi && g_pool[j].hi > p->lo) {
+    for (int j = pool_overlap_next(0, p->lo, p->hi); j < g_npool; j = pool_overlap_next(j+1, p->lo, p->hi)) if (g_pool[j].base != base) {
         near |= __atomic_load_n(&g_pool[j].lazy, __ATOMIC_ACQUIRE) == 1 ? 3 : 1;
         if (g_pool[j].end - g_pool[j].base > end - base) __atomic_store_n(&g_pool[j].has_inner, 1, __ATOMIC_RELEASE);   // nested guest pool: cached outer ranges are stale
         else if (g_pool[j].end - g_pool[j].base < end - base) p->has_inner = 1;   // outer created after its inner pool
@@ -1359,7 +1395,8 @@ static void pool_add_one(const void *mem, uint64_t size, uint64_t base, uint64_t
     int inner = 0;   // inside another pool: made as one step against that pool's remap (see "Pools inside pools")
     pthread_mutex_lock(&g_nest_mu);
     pthread_rwlock_rdlock(&g_pool_mu);
-    for (int j = 0; j < g_npool && !inner; j++) inner = g_pool[j].zero_copy && g_pool[j].base != base && g_pool[j].lo < p->hi && g_pool[j].hi > p->lo;
+    for (int j = pool_overlap_next(0, p->lo, p->hi); j < g_npool; j = pool_overlap_next(j+1, p->lo, p->hi))
+        if (g_pool[j].zero_copy && g_pool[j].base != base) { inner = 1; break; }
     uint64_t *inr=NULL;int inn=0;
     int collect_rc=inner && p->has_inner ? pool_collect_inner_locked(p,&inr,&inn) : 0;
     pthread_rwlock_unlock(&g_pool_mu);
@@ -1383,7 +1420,7 @@ static void pool_add_one(const void *mem, uint64_t size, uint64_t base, uint64_t
     pthread_rwlock_wrlock(&g_pool_mu);
     if (g_npool == MAXPOOL) { pthread_rwlock_unlock(&g_pool_mu); die("[vk] too many memory pools"); }
     { static uint64_t ser; p->serial = ++ser; }
-    g_pool[g_npool] = q; pool_ord_insert(g_npool++); __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);
+    g_pool[g_npool] = q; pool_ord_insert(g_npool++); pool_span_append(g_npool-1); __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);
     g_nshadow_pool += q.shadow != NULL;
     int np = g_npool;
     pthread_rwlock_unlock(&g_pool_mu);
@@ -1473,7 +1510,7 @@ void mtl_pool_del(const void *mem) {
         pthread_mutex_lock(&g_lazy_mu); pthread_mutex_lock(&g_nest_mu); pthread_rwlock_wrlock(&g_pool_mu);   // (lock order: g_lazy_mu, g_nest_mu, g_pool_mu)
         int i = 0; while (i < g_npool && g_pool[i].base != (uint64_t)(uintptr_t)mem) i++;
         if (i == g_npool) { pthread_rwlock_unlock(&g_pool_mu); pthread_mutex_unlock(&g_nest_mu); pthread_mutex_unlock(&g_lazy_mu); return; }
-        vkpool_t p = g_pool[i]; pool_ord_remove(i); g_pool[i] = g_pool[--g_npool]; __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);
+        vkpool_t p = g_pool[i]; pool_ord_remove(i); g_pool[i] = g_pool[--g_npool]; pool_span_removed(i); __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);
         g_nshadow_pool -= p.shadow != NULL;
         vkpool_t span = p;
         int nested, inlazy;
