@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.nx.android.feature.upgrade.InstalledGameApks
 import java.io.File
@@ -145,6 +146,22 @@ class UpgradeApks @Inject constructor(@ApplicationContext private val context: C
             "Android would reject version code ${archive.versionCode}. The installed game uses version code $installed."
         }
     }
+
+    /** Installation can need more than the APK size, and reclaimable space is dynamic.
+     * Never infer a signature failure or guarantee install admission from this estimate. */
+    internal fun installSpaceEstimate(apk: File, archive: ApkIdentity): UpgradeInstallSpace? = runCatching {
+        val storage = context.getSystemService(StorageManager::class.java) ?: return@runCatching null
+        val installed = try {
+            pm.getApplicationInfo(archive.packageName, 0)
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        }
+        // An update normally stays on the existing package's volume. For a new
+        // install, internal storage is only an estimate; PackageInstaller decides.
+        val volumePath = installed?.sourceDir?.let(::File) ?: Environment.getDataDirectory()
+        val uuid = storage.getUuidForPath(volumePath)
+        UpgradeInstallSpace.evaluate(apk.length(), storage.getAllocatableBytes(uuid), installed != null)
+    }.getOrNull()
 
     fun verifyResult(target: UpgradeTarget, output: ApkIdentity, gameUpdate: Boolean) {
         check(output.packageName == target.identity.packageName) { "The upgraded APK package ID changed." }

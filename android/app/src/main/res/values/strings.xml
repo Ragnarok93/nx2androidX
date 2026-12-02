@@ -27,6 +27,10 @@
     <string name="upgrade_build_game">Build updated APK</string>
     <string name="upgrade_game_running">Building and packaging the game update…</string>
     <string name="upgrade_install">Install update</string>
+    <string name="upgrade_install_space_title">Low installation storage</string>
+    <string name="upgrade_install_space_existing">Android reports %1$s allocatable on the installed game volume. The update APK is %2$s. Installation may need additional staging and optimization space. Free space on that volume before retrying. Android makes the final installation decision.</string>
+    <string name="upgrade_install_space_internal">Android reports %1$s allocatable on internal storage. The APK is %2$s. Installation may need additional staging and optimization space. This is an estimate; Android selects the installation volume.</string>
+    <string name="upgrade_install_space_continue">Continue to installer</string>
     <string name="upgrade_allow_installs">Allow app installation from nx2android, then tap Install update again.</string>
     <string name="upgrade_key_explanation">New ports use a reproducible public title signer. Only install trusted APKs. Older ports need their original signing key or seed.</string>
     <string name="upgrade_restore_key">Restore original signing key</string>

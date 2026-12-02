@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
@@ -383,19 +384,45 @@ class MainActivity : ComponentActivity() {
         val apk = File(runtime.apkOutput)
         lifecycleScope.launch {
             runCatching {
-                withContext(Dispatchers.IO) {
-                    upgradeApks.verifyResult(request.target, upgradeApks.archiveIdentity(apk), request.game != null)
+                val estimate = withContext(Dispatchers.IO) {
+                    val identity = upgradeApks.archiveIdentity(apk)
+                    upgradeApks.verifyResult(request.target, identity, request.game != null)
+                    upgradeApks.installSpaceEstimate(apk, identity)
                 }
                 if (!packageManager.canRequestPackageInstalls()) {
                     toast(locale.str(R.string.upgrade_allow_installs))
                     startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
                 } else {
-                    val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", apk)
-                    startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    if (estimate == null) AppLog.line("[upgrade] installation volume estimate unavailable")
+                    else AppLog.line("[upgrade] install storage estimate: apk_bytes=${estimate.apkBytes} allocatable_bytes=${estimate.allocatableBytes} installed_volume=${estimate.installedVolume}")
+                    if (estimate?.low == true) {
+                        val available = Formatter.formatFileSize(this@MainActivity, estimate.allocatableBytes)
+                        val apkSize = Formatter.formatFileSize(this@MainActivity, estimate.apkBytes)
+                        val message = if (estimate.installedVolume) R.string.upgrade_install_space_existing
+                            else R.string.upgrade_install_space_internal
+                        android.app.AlertDialog.Builder(this@MainActivity)
+                            .setTitle(locale.str(R.string.upgrade_install_space_title))
+                            .setMessage(locale.str(message, available, apkSize))
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .setPositiveButton(locale.str(R.string.upgrade_install_space_continue)) { _, _ ->
+                                runCatching { launchUpgradeInstaller(apk) }.onFailure(::reportUpgradeInstallFailure)
+                            }.show()
+                    } else launchUpgradeInstaller(apk)
                 }
-            }.onFailure { toast(it.message ?: locale.str(R.string.upgrade_failed)) }
+            }.onFailure(::reportUpgradeInstallFailure)
         }
+    }
+
+    private fun launchUpgradeInstaller(apk: File) {
+        check(apk.isFile && apk.canRead()) { locale.str(R.string.lib_artifact_missing_state) }
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apk)
+        startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    }
+
+    private fun reportUpgradeInstallFailure(error: Throwable) {
+        AppLog.line("[RED] Upgrade installer handoff failed: ${error.message}")
+        toast(error.message ?: locale.str(R.string.upgrade_failed))
     }
 
     private fun exportApk(apk: File, companion: File? = null) {
