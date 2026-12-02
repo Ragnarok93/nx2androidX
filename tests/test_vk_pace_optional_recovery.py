@@ -25,7 +25,7 @@ static int g_swap=1,g_pace_on=1;
 static uint64_t g_refresh_ns=10000000,g_pace_anchor=1000000000;
 static uint64_t g_pace_target,g_pace_ideal,g_pace_n,g_pace_resync,g_pace_slip,g_pace_ready,g_pace_horizon;
 static uint32_t g_pace_id;
-static int g_pace_source_recovery;
+static int g_pace_source_recovery, fifo_recovery;
 static uint64_t now=1000000000;
 static uint64_t mono_ns(void) { return now; }
 static uint64_t pace_snap(uint64_t t) { return vk_pace_snap(t,g_refresh_ns,g_pace_anchor); }
@@ -57,6 +57,9 @@ int main(void) {
     assert(!g_pace_target&&!g_pace_ideal);
     g_pace_source_recovery=0;
     assert(output(1,0,47,0,now,.01)>now); // timed cadence resumes
+    fifo_recovery=1;
+    seed();assert(!output(1,0,48,0,now,1./60.)&&!g_pace_target&&!g_pace_ideal);
+    fifo_recovery=0;assert(output(1,0,49,0,now,1./60.)>now);
     const unsigned rates[]={30,40,60}, panels[]={60,90,120};
     for(unsigned i=0;i<3;i++) for(unsigned j=0;j<3;j++) {
         double period=1.0/rates[i];
@@ -137,6 +140,8 @@ int main(void) {
 #include <stdint.h>
 #include <stdatomic.h>
 #include "gfx_vk_source_continuity.h"
+#include "gfx_vk_native_fifo.h"
+static vk_native_fifo_guard g_native_fifo;
 static uint64_t g_pace_target=10,g_pace_ideal=10;
 static _Atomic uint64_t g_hud_last_ns=42;
 static int g_pace_source_recovery;
@@ -149,7 +154,9 @@ int main(void) {
     g_pace_source_recovery=0;
     reset(DM_RECON_SOURCE_GAP);
     assert(g_pace_source_recovery && g_hud_last_ns==42);
+    g_native_fifo.enabled=g_native_fifo.active=1;
     reset(DM_RECON_SOURCE_PAUSE|DM_RECON_SOURCE_GAP);
+    assert(!g_native_fifo.enabled&&!g_native_fifo.active);
     assert(!g_pace_source_recovery && !g_pace_target && !g_pace_ideal && !g_hud_last_ns);
     reset(DM_RECON_SOURCE_GEOMETRY);
     assert(!g_pace_source_recovery);

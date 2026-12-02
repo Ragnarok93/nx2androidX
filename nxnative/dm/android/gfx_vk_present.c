@@ -1697,9 +1697,6 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     vk_native_fifo_mode(&g_native_fifo, fifo_candidate, g_pace_id + 1);
     if (period >= 0) pace_poll();
     int fifo_recovery = fifo_candidate && g_native_fifo.active && g_pace_on;
-    if (fifo_recovery && (++g_native_fifo_outputs % 600 == 1))
-        VKLOG("[perf] NATIVE_FIFO_OUTPUTS source=%llu count=%llu",
-              (unsigned long long)source_ticket, (unsigned long long)g_native_fifo_outputs);
     uint64_t remaining_ns = 0;
     int dependency_timed = period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery;
     vk_replay_dependency dependency = {0};
@@ -1780,6 +1777,9 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
 #endif
     r = vkQueuePresentKHR(V.q, &pi);
     uint64_t stall_present = mono_ns();
+    if (fifo_recovery && r >= 0 && (++g_native_fifo_outputs % 600 == 1))
+        VKLOG("[perf] NATIVE_FIFO_OUTPUTS source=%llu count=%llu",
+              (unsigned long long)source_ticket, (unsigned long long)g_native_fifo_outputs);
     if (V.has_dtiming && r >= 0) present_time_map(ptm.presentID,ticket,source_ticket,stall_present,ptm.desiredPresentTime);
     pthread_mutex_unlock(&g_vk_queue_mu);
     if (source_ticket && period >= 0 && decision.action >= VK_PACE_DEADLINE_REBASE &&
