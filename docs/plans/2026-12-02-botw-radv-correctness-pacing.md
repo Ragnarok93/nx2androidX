@@ -46,6 +46,21 @@ globally force CPU BC decode or disable all compression. Test alias
 knobs individually, including BC5/BC7 alias behavior; preserve current
 DCC compatibility until a resource-level comparison supports a change.
 
+## BC4 block-view capability correction
+
+On RADV with BC4_UNORM carried by BC3, query the exact image creation
+combination. Only when the block-compatible request is explicitly
+unsupported, use a separately verified sampled backing without the
+block attachment/extended usage flags. Allow the existing stand-in
+for eligible 2D BC4 resources in mode 1; preserve mode 0, other BC
+families, and all other drivers. BC4 via EAC can alias its original
+plane, so do not extend the raw-block copy path to that carrier.
+A rejected/disabled stand-in must not be passed as a compressed
+color attachment. Full-chain 2D resources that do not fit a stand-in
+remain unsupported and are reported instead of pretending the
+attachment is valid. This is an API-contract correction, not proof
+of the stamina wheel's root cause.
+
 ## Remaining device experiments
 
 - A/B 128/256/512 draws per command buffer and ordinary pass-boundary

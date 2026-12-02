@@ -6,6 +6,7 @@
 //   Version 1 keeps every image in VK_IMAGE_LAYOUT_GENERAL after its first use, ordered by whole-pipeline barriers.
 #include "gfx_vk.h"
 #include "radv_test_flags.h"
+#include "gfx_vk_bc4_view_policy.h"
 #include "gfx_vk_view_ranges.h"
 #include "spatial_upscaler.h"
 #include "gfx_vk_resolution_ownership.h"
@@ -332,6 +333,24 @@ static vkimg_t *img_new_description(const tex_t *t, const vkfmt_t *f, int unboun
             if (im->fmt_cls[1]) fl[nfl++] = im->fmt_cls[1];
             fli.viewFormatCount = nfl; }
         ci.flags &= ~(VkImageCreateFlags)VK_IMAGE_CREATE_EXTENDED_USAGE_BIT; if (nfl == 1) ci.flags &= ~(VkImageCreateFlags)VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    }
+    // JimVulkan emulates BC4 with a separate BC3 sampling plane. Its
+    // format query rejects block-texel attachment views: negotiate a legal
+    // sampled image before allocating, then use the existing block stand-in.
+    if (vk_bc4_carrier_policy(V.driver_id == VK_DRIVER_ID_MESA_RADV,
+            f->vk == VK_FORMAT_BC4_UNORM_BLOCK && !f->dec, getenv("RADV_XCLIPSE_BC4_BC3"))) {
+        int backing = vk_bc4_plain_image(&ci, V.pd, vkGetPhysicalDeviceImageFormatProperties);
+        if (backing < 0) {
+            VKRED_ONCE(128, "RADV BC4 backing unsupported: %ux%ux%u mips %u layers %u",
+                       im->w, im->h, im->d, im->levels, im->layers);
+            free(im); return NULL;
+        }
+        if (backing > 0) {
+            static _Atomic unsigned reports;
+            if (atomic_fetch_add(&reports, 1) < 8)
+                VKLOG("RADV BC4: negotiated sampled backing without block attachment flag (%ux%ux%u mips %u)",
+                      im->w, im->h, im->d, im->levels);
+        }
     }
     im->usage = ci.usage; im->cflags = ci.flags;
     VkResult r = vkCreateImage(V.dev, &ci, NULL, &im->img);
@@ -2226,7 +2245,11 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
     // Captain Toad), so a profile turns it on where it was seen to help (Breath of the Wild's android.tsv); a player can try it on another with an env.txt line
     { static int mode = -1; if (mode < 0) { const char *e = getenv("DM_VK_BC_DRAW"); mode = e ? atoi(e) : 0; }
       const vkfmt_t *cf = vk_fmt(im->nvn_format); uint32_t bw = 0, bh = 0;
-      if (as_attachment && vw && vw->set_format && bc_standin_ok(im, cf, f, mode, &bw, &bh)) {
+      const int bc4_plain = as_attachment && cf && cf->vk == VK_FORMAT_BC4_UNORM_BLOCK && !cf->dec &&
+          vk_bc4_carrier_policy(V.driver_id == VK_DRIVER_ID_MESA_RADV, 1, getenv("RADV_XCLIPSE_BC4_BC3")) &&
+          !(im->cflags & VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT);
+      int draw_mode = vk_bc4_standin_mode(mode, bc4_plain, !bc4_plain);
+      if (as_attachment && vw && vw->set_format && bc_standin_ok(im, cf, f, draw_mode, &bw, &bh)) {
           if (!im->bc_draw && !im->bc_tried) {
               im->bc_tried = 1;
               tex_t ct = *t; ct.d.format = vw->format; ct.d.width = (int)bw; ct.d.height = (int)bh;
@@ -2234,7 +2257,17 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
               if (d) { d->bc_of = im; im->bc_draw = d; }
               static int n; if (n++ < 8) VKLOG("block-compressed image %ux%ux%u, %u levels (nvn format %#x), drawn into through views of format %#x: %s", im->w, im->h, im->d, im->levels, im->nvn_format, vw->format,
                                                d ? "its passes draw into a stand-in in blocks, filled from it before each and copied into it after (DM_VK_BC_DRAW)" : "the stand-in could not be made: drawn into itself"); }
-          if (im->bc_draw) { im = im->bc_draw; im->bc_lv = lv0; im->bc_ly = ly0; im->bc_nly = nly; im->gpu_w = 1; if (img_out) *img_out = im; } } }
+          if (im->bc_draw) { im = im->bc_draw; im->bc_lv = lv0; im->bc_ly = ly0; im->bc_nly = nly; im->gpu_w = 1; if (img_out) *img_out = im; } }
+      if (bc4_plain && !im->bc_of && vw && vw->set_format && f && !f->compressed && cf->bpb == f->bpb) {
+          // A compressed fallback view is not a valid color attachment.
+          // Do not pretend a rejected or disabled stand-in was successful.
+          static _Atomic unsigned reports;
+          if (atomic_fetch_add(&reports, 1) < 8)
+              VKLOG("[RED] RADV BC4 block attachment unavailable: %ux%ux%u mips %u level %u mode %d",
+                    im->w, im->h, im->d, im->levels, lv0, mode);
+          return VK_NULL_HANDLE;
+      }
+    }
     int target = vw && vw->set_target ? vw->target : im->target;
     VkImageViewType type = vtype_of(target);
     // what the shader declares wins over the object's target (a 2D render target sampled as an array, a cube face read as 2D)
