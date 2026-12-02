@@ -10,6 +10,7 @@
 #include "front.h"
 #include "front_profile.h"
 #include "radv_test_flags.h"
+#include "radv_config_snapshot.h"
 #include "gfx_vk_diag_session_files.h"
 #include "dm_input.h"
 #include "overlay_layout.h"
@@ -712,7 +713,58 @@ static int menu_active_tab(void) {
     int sub = atomic_load(&g_diag_flags_page);
     return sub == 4 ? OVM_BC_PAGE : sub == 3 ? OVM_OUTPUT_PAGE : sub == 2 ? OVM_FLAGS_PAGE : sub == 1 ? OVM_DIAG_TAB : atomic_load(&g_menu_tab);
 }
+// Reference knob defaults for the official v1.9.0 source, not detected driver
+// capabilities. These inputs are recorded before driver creation; no changes
+// are applied by this reporter. The persisted test-mask ABI is untouched.
+static const char *const radv_reference_defaults[RADV_TEST_COUNT]={
+    [RADV_TEST_DLC]="0",[RADV_TEST_DCC]="1",[RADV_TEST_BC]="0",
+    [RADV_TEST_HIZ]="unset",[RADV_TEST_BC7_SRGB]="0",[RADV_TEST_BC_SNORM]="0",
+    [RADV_TEST_BC5_ALIAS]="1",[RADV_TEST_BC1_CPU]="runtime-only",
+    [RADV_TEST_BC2_CPU]="runtime-only",[RADV_TEST_BC3_CPU]="runtime-only",
+    [RADV_TEST_BC4_CPU]="runtime-only",[RADV_TEST_BC5_CPU]="runtime-only",
+    [RADV_TEST_BC6H_CPU]="runtime-only",[RADV_TEST_BC7_CPU]="runtime-only",
+    [RADV_TEST_BC4_BC3]="0",
+};
+static const struct { const char *env,*property,*reference_default; } radv_extra_inputs[]={
+    {"RADV_XCLIPSE_TFQ","debug.radv_xclipse_tfq","1"},
+    {"RADV_XCLIPSE_BC7_ALIAS","debug.radv_xclipse_bc7_alias","1"},
+    {"RADV_XCLIPSE_DCC_SMALL","debug.radv_xclipse_dcc_small","1"},
+};
+enum { RADV_EXTRA_COUNT=sizeof radv_extra_inputs/sizeof radv_extra_inputs[0] };
+static pthread_mutex_t g_radv_startup_mu=PTHREAD_MUTEX_INITIALIZER;
+static radv_config_value g_radv_startup[RADV_TEST_COUNT+RADV_EXTRA_COUNT];
+static int g_radv_startup_valid,g_radv_startup_filename_match;
+static void radv_read_startup_input(radv_config_value *out,const char *env,const char *property) {
+    char prop[PROP_VALUE_MAX]={0};
+    const char *value=getenv(env);
+    if((!value||!*value)&&property) __system_property_get(property,prop);
+    radv_config_read(out,value,prop);
+}
+static void radv_startup_inputs_take(void) {
+    pthread_mutex_lock(&g_radv_startup_mu);
+    g_radv_startup_filename_match=radv_test_driver(getenv("DM_VK_DRIVER"));
+    for(unsigned i=0;i<RADV_TEST_COUNT;i++)
+        radv_read_startup_input(&g_radv_startup[i],radv_test_flags[i].env,radv_test_flags[i].property);
+    for(unsigned i=0;i<RADV_EXTRA_COUNT;i++)
+        radv_read_startup_input(&g_radv_startup[RADV_TEST_COUNT+i],radv_extra_inputs[i].env,radv_extra_inputs[i].property);
+    g_radv_startup_valid=1;
+    pthread_mutex_unlock(&g_radv_startup_mu);
+}
+static void radv_startup_inputs_report(FILE *file) {
+    radv_config_value snapshot[RADV_TEST_COUNT+RADV_EXTRA_COUNT];
+    pthread_mutex_lock(&g_radv_startup_mu);
+    int valid=g_radv_startup_valid,filename_match=g_radv_startup_filename_match;
+    if(valid) memcpy(snapshot,g_radv_startup,sizeof snapshot);
+    pthread_mutex_unlock(&g_radv_startup_mu);
+    fprintf(file,"radv_startup_inputs_available=%d\nradv_startup_radv_filename_match=%d\n",valid,filename_match);
+    if(!valid) return;
+    for(unsigned i=0;i<RADV_TEST_COUNT;i++)
+        radv_config_write(file,radv_test_flags[i].env,radv_reference_defaults[i]?radv_reference_defaults[i]:"unknown",&snapshot[i]);
+    for(unsigned i=0;i<RADV_EXTRA_COUNT;i++)
+        radv_config_write(file,radv_extra_inputs[i].env,radv_extra_inputs[i].reference_default,&snapshot[RADV_TEST_COUNT+i]);
+}
 static void radv_test_report(FILE *file) {
+    radv_startup_inputs_report(file);
     fprintf(file, "radv_test_mask_applied=%u\nradv_test_mask_staged=%u\n",
             atomic_load(&g_radv_applied), atomic_load(&g_radv_pending));
     for (unsigned i = 0; i < RADV_TEST_COUNT; i++) {
@@ -2006,6 +2058,7 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
     unsigned requested = radv_test_load_default(g_root, recommended);
     atomic_store(&g_radv_pending, requested);
     atomic_store(&g_radv_applied, radv_test_apply_mask(requested));
+    radv_startup_inputs_take();
     if (recommended) LOG("[profile] S25 FE/RADV: recommended BC4/BC3 and DCC-off mask=%u selected=%u", recommended, requested);
     if (radv_test_driver(getenv("DM_VK_DRIVER"))) radv_test_report(stderr);
     // User-supplied Lossless.dll may live alongside imported game data.
