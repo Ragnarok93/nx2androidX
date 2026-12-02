@@ -867,3 +867,7 @@ Normal gameplay retains aggregate replay/GPU clocks, presentation feedback and g
 
 ### Uniform shadow overlap memo and BC copy audit
 The deferred uniform update list is versioned by `g_ubd_gen`. The existing 64-entry replay-owned shadow memo now records exact negative overlap results as well as existing positive shadow bindings, avoiding repeated list scans before both kinds of cache hit. List mutation/landing invalidates by generation; collisions compare the full address and size; `DM_VK_X_NOSHC` still bypasses reuse. No new GPU allocation or wait is introduced. The existing FIFO guard already rejects wrapped presentation margins above one second; the regression uses captured wrapped values. BC draw tests cover the observed 262x40 partial-edge BC4 copy region in both directions. These tests do not establish the remaining square-artifact cause.
+
+
+### Direct uniform update source binding
+A pending inline update already has immutable GPU-readable scratch storage. On a shadow cache miss, find the newest intersecting deferred update. Bind its scratch range directly only if it fully covers the requested interval and the resulting offset satisfies the device's uniform-buffer alignment. Later partial writes, unaligned offsets, and the explicit no-shadow-cache A/B setting retain the ordered overlay copy. Update generation and submission retirement remain the lifetime boundaries; actual shadow byte counters exclude direct bindings. No descriptor lifetime or synchronization policy changes.

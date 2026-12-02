@@ -2437,6 +2437,14 @@ void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst) {
     for (int i = first; i < g_nubd; i++) { uint64_t lo = g_ubd[i].lo > a ? g_ubd[i].lo : a, hi = g_ubd[i].hi < a + n ? g_ubd[i].hi : a + n;
         if (lo < hi) memcpy(dst + (lo - a), g_ubd[i].p + (lo - g_ubd[i].lo), hi - lo); }
 }
+// The last intersecting pending update determines whether a read can use
+// that update's immutable scratch range directly, without an overlay copy.
+static int vk_ubd_newest_overlap(uint64_t a, uint64_t n) {
+    if (!n || n > UINT64_MAX-a) return -1;
+    for (int i=g_nubd; i-- > 0;)
+        if (g_ubd[i].lo < a+n && a < g_ubd[i].hi) return i;
+    return -1;
+}
 // a uniform binding [a, a + n) that deferred updates overlap: its shadow (0 when none overlaps). Shadows are kept per (address, size) until the next update.
 int vk_ubd_shadow(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) {
     if (!g_nubd) return 0;
@@ -2449,12 +2457,24 @@ int vk_ubd_shadow(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) {
         if (!c[k].overlaps) return 0;
         *buf = c[k].b; *off = c[k].o; return 1;
     }
-    if (!vk_ubd_overlaps(a, n)) {
+    int latest = vk_ubd_newest_overlap(a, n);
+    if (latest < 0) {
         c[k].a = a; c[k].n = n; c[k].gen = g_ubd_gen; c[k].overlaps = 0;
         return 0;
     }
-    uint8_t *d = vk_scratch(n, V.props.limits.minUniformBufferOffsetAlignment, buf, off); vk_ubd_read(a, n, d); g_ubd_bytes += n;
-    c[k].a = a; c[k].n = n; c[k].gen = g_ubd_gen; c[k].b = *buf; c[k].o = *off; c[k].overlaps = 1; g_ubd_shadows++;
+    const ubd_t *u = &g_ubd[latest];
+    VkDeviceSize al = V.props.limits.minUniformBufferOffsetAlignment;
+    // A covering latest write supersedes every older byte, including
+    // in-flight updates. Scratch has uniform-buffer usage and remains
+    // immutable until its owning submission retires. Never reuse a partial
+    // or unaligned binding, and retain the explicit shadow-cache A/B bypass.
+    if (!g_x_noshc && u->sb && a >= u->lo && n <= u->hi-a &&
+        a-u->lo <= UINT64_MAX-u->so && al && (u->so+(a-u->lo))%al == 0) {
+        *buf = u->sb; *off = u->so+(a-u->lo);
+    } else {
+        uint8_t *d = vk_scratch(n, V.props.limits.minUniformBufferOffsetAlignment, buf, off); vk_ubd_read(a, n, d); g_ubd_bytes += n; g_ubd_shadows++;
+    }
+    c[k].a = a; c[k].n = n; c[k].gen = g_ubd_gen; c[k].b = *buf; c[k].o = *off; c[k].overlaps = 1;
     return 1;
 }
 void mtl_sub_index(const uint64_t *h, int n) { (void)h; (void)n; }

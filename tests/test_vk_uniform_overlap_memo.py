@@ -1,4 +1,4 @@
-"""Uniform shadow cache must skip redundant scans without changing binding results."""
+"""Exercise the production uniform shadow lookup, direct range and overlay fallback."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,44 +9,59 @@ ROOT = Path(__file__).resolve().parents[1]
 class UniformOverlapMemo(unittest.TestCase):
     def test_exact_range_and_generation(self):
         source=(ROOT/'nxnative/dm/android/gfx_vk_core.c').read_text()
+        start=source.index('static int vk_ubd_newest_overlap(')
+        search=source[start:source.index('\n}',start)+2]
         start=source.index('int vk_ubd_shadow(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) {')
         fn=source[start:source.index('\n}',start)+2]
         fixture=r'''
 #include <stdint.h>
 #include <assert.h>
+#include <string.h>
 typedef uint64_t VkBuffer, VkDeviceSize;
-static int g_nubd=1; int g_x_noshc;
+typedef struct {uint64_t lo,hi; VkBuffer sb; VkDeviceSize so; const uint8_t *p; uint8_t *own;} ubd_t;
+static ubd_t g_ubd[4]; static int g_nubd=1; int g_x_noshc;
 static uint64_t g_ubd_gen=1,g_ubd_bytes,g_ubd_shadows;
-static unsigned scans,copies; static uint64_t lo=100,hi=120;
-static struct {struct {struct {uint64_t minUniformBufferOffsetAlignment;} limits;} props;} V;
-static int vk_ubd_overlaps(uint64_t a,uint64_t n){scans++;return a<hi&&lo<a+n;}
+static unsigned scans,copies;
+static struct {struct {struct {uint64_t minUniformBufferOffsetAlignment;} limits;} props;} V={{{16}}};
+#define vk_ubd_newest_overlap actual_overlap
+'''
+        middle=r'''
+#undef vk_ubd_newest_overlap
+static int vk_ubd_newest_overlap(uint64_t a,uint64_t n){scans++;return actual_overlap(a,n);}
 static void *vk_scratch(uint64_t n,uint64_t al,VkBuffer *b,VkDeviceSize *o){
     static uint8_t storage[64];assert(n<=sizeof storage);(void)al;*b=42;*o=++copies*64;return storage;
 }
-static void vk_ubd_read(uint64_t a,uint64_t n,uint8_t *d){(void)a;(void)n;(void)d;}
+static void vk_ubd_read(uint64_t a,uint64_t n,uint8_t *d){(void)a;memset(d,0,n);}
 '''
         cases=r'''
 int main(void){VkBuffer b=99;VkDeviceSize o=99;
+    g_ubd[0]=(ubd_t){.lo=100,.hi=164,.sb=77,.so=32};
     assert(!vk_ubd_shadow(200,8,&b,&o)); assert(b==99&&o==99);
     for(unsigned i=0;i<100;i++)assert(!vk_ubd_shadow(200,8,&b,&o));
     assert(scans==1);
-    assert(vk_ubd_shadow(100,8,&b,&o));assert(b==42&&o==64);
+    assert(vk_ubd_shadow(100,8,&b,&o));assert(b==77&&o==32&&copies==0);
     for(unsigned i=0;i<100;i++)assert(vk_ubd_shadow(100,8,&b,&o));
-    assert(scans==2&&copies==1&&o==64);
-    lo=200;hi=220;g_ubd_gen++;assert(vk_ubd_shadow(200,8,&b,&o));assert(copies==2);
-    assert(!vk_ubd_shadow(100,8,&b,&o));assert(scans==4);
-    g_x_noshc=1;assert(vk_ubd_shadow(200,8,&b,&o));assert(copies==3&&scans==5);
-    assert(vk_ubd_shadow(200,8,&b,&o));assert(copies==4&&scans==6);
-    g_x_noshc=0;g_nubd=0;assert(!vk_ubd_shadow(200,8,&b,&o));assert(scans==6);
-    // A colliding address must not reuse a cached positive/negative result.
-    g_nubd=1;g_ubd_gen++;assert(vk_ubd_shadow(200,8,&b,&o));
-    assert(!vk_ubd_shadow(200+4096,8,&b,&o));
-    assert(vk_ubd_shadow(200,8,&b,&o));assert(copies==6);
+    assert(scans==2&&copies==0&&o==32);
+    assert(vk_ubd_shadow(116,8,&b,&o));assert(b==77&&o==48&&copies==0);
+    assert(vk_ubd_shadow(104,8,&b,&o));assert(b==42&&copies==1);
+    assert(vk_ubd_shadow(160,8,&b,&o));assert(b==42&&copies==2);
+    g_ubd[1]=(ubd_t){.lo=102,.hi=104,.sb=88,.so=64};g_nubd=2;g_ubd_gen++;
+    assert(vk_ubd_shadow(100,8,&b,&o));assert(b==42&&copies==3);
+    g_ubd[2]=(ubd_t){.lo=100,.hi=108,.sb=89,.so=80};g_nubd=3;g_ubd_gen++;
+    assert(vk_ubd_shadow(100,8,&b,&o));assert(b==89&&o==80&&copies==3);
+    g_x_noshc=1;assert(vk_ubd_shadow(100,8,&b,&o));assert(b==42&&copies==4);
+    assert(vk_ubd_shadow(100,8,&b,&o));assert(copies==5);
+    g_x_noshc=0;g_nubd=0;g_ubd_gen++;assert(!vk_ubd_shadow(100,8,&b,&o));
+    g_nubd=1;g_ubd_gen++;assert(vk_ubd_shadow(100,8,&b,&o));assert(b==77&&copies==5);
+    assert(!vk_ubd_shadow(100+4096,8,&b,&o));
+    assert(vk_ubd_shadow(100,8,&b,&o));assert(b==77&&copies==5);
+    assert(g_ubd_bytes==40&&g_ubd_shadows==5);
+    assert(actual_overlap(100,0)==-1&&actual_overlap(UINT64_MAX-3,8)==-1);
     return 0;
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:
-            p=Path(tmp)/'case.c';p.write_text(fixture+fn+cases)
+            p=Path(tmp)/'case.c';p.write_text(fixture+search+middle+fn+cases)
             exe=p.with_suffix('')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
                             str(p),'-o',str(exe)],check=True)
