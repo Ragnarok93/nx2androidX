@@ -18,6 +18,7 @@ class RadvTestFlags(unittest.TestCase):
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include "nxnative/dm/android/radv_test_flags.h"
+#include "nxnative/dm/android/gfx_vk_bc_pressure.h"
 
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -66,6 +67,20 @@ int main(int argc, char **argv) {
     }
     assert(!radv_bc_decode_required(0x25, 0, 127));
     assert(!radv_bc_decode_required(0x79, 0, 127));
+    const uint64_t mib = 1ull << 20;
+    assert(nx_bc_pressure_low(761 * 1024, 1, 4000000001ull));
+    assert(!nx_bc_pressure_low(1024 * 1024, 1, 2));
+    assert(!nx_bc_pressure_low(761 * 1024, 1, 5000000002ull));
+    assert(!nx_bc_pressure_low(0, 1, 2));
+    assert(!nx_bc_pressure_low(761 * 1024, 5, 2));
+    assert(nx_bc_scratch_trim(32*mib, 0, 0, 8*mib, 0));
+    assert(!nx_bc_scratch_trim(32*mib, 1, 0, 8*mib, 0));
+    assert(nx_bc_scratch_trim(32*mib, 1, 0, 8*mib, 1));
+    assert(!nx_bc_scratch_trim(8*mib, 1, 8*mib, 8*mib, 1));
+    assert(nx_bc_scratch_trim(8*mib, 1, 16*mib, 8*mib, 1));
+    assert(nx_bc_image_block_empty(64, 64));
+    assert(!nx_bc_image_block_empty(64, 63));
+    assert(!nx_bc_image_block_empty(0, 0));
     assert(radv_test_save(root, 0) && !radv_test_load(root));
     char path[620];
     assert(radv_test_path(path, sizeof path, root));

@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include "gfx_vk.h"
 #include "radv_test_flags.h"
+#include "gfx_vk_bc_pressure.h"
 #include "crash_trace.h"
 #include "gfx_vk_img_alloc_plan.h"
 #include "nvn_hmap.h"
@@ -144,6 +145,9 @@ static VkBool32 *featx(featx_t *x, uint32_t n, VkStructureType s) { static VkBoo
 static void completion_start(void);
 static void memlog_start(void);
 static void zcf_pressure_start(void);
+static void bc_img_blocks_pressure(int pressure);
+static _Atomic uint64_t g_bc_available_kb, g_bc_available_ns;
+static _Atomic uint64_t g_bc_scratch_bytes;
 static void slots_init(void);
 static VKAPI_ATTR VkBool32 VKAPI_CALL vk_validation_msg(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type, const VkDebugUtilsMessengerCallbackDataEXT *d, void *u) {
     (void)type; (void)u;   // each distinct message ID logged its first 3 times
@@ -778,6 +782,12 @@ static void *zcf_pressure_main(void *unused) {
         }
         fclose(f);
         fg_pressure_publish(total?available:0);
+        if (!V.has_bc || V.bc_cpu_mask) {
+            uint64_t now = mem_diag_ns();
+            atomic_store_explicit(&g_bc_available_kb, total ? available : 0, memory_order_relaxed);
+            atomic_store_explicit(&g_bc_available_ns, now, memory_order_release);
+            bc_img_blocks_pressure(nx_bc_pressure_low(total ? available : 0, now, now));
+        }
         if (!trim || !total || !available) continue;  // incomplete /proc data is not pressure
         uint64_t budget = vk_pool_reuse_budget_update(&recovery,
             atomic_load_explicit(&g_zcf_budget,memory_order_relaxed),available,total);
@@ -1599,7 +1609,7 @@ static VkQueryPool g_budget_q;
 enum { CQ = 64 };
 static VkQueryPool g_cq;
 #define SCRATCH_BLOCK (8u << 20)
-typedef struct { VkBuffer b; VkDeviceMemory m; uint8_t *p; VkDeviceSize size, used; } scratch_blk;
+typedef struct { VkBuffer b; VkDeviceMemory m; uint8_t *p; VkDeviceSize size, used, allocation; } scratch_blk;
 typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; int q; } post_op;   // q: a timestamp counter's query in g_cq, or -1
 struct vksub {
     VkCommandPool pool; VkCommandBuffer up, main; int up_used;
@@ -1799,26 +1809,26 @@ static void slot_recycle(vksub_t *s) {   // the GPU has passed this slot's last 
     // CPU-decoded images can leave large upload slabs in every ring slot.
     // Reclaim only after this slot's existing completion wait; normal native
     // BC playback retains the original scratch allocator behavior.
-    if ((!V.has_bc || V.bc_cpu_mask) && s->nblk) {
-        dm_fg_heap_snapshot heap = vk_fg_heap_snapshot();
-        uint64_t now = mem_diag_ns();
-        int pressure = heap.sampled_ns && now >= heap.sampled_ns &&
-            now - heap.sampled_ns <= 2000000000ull &&
-            heap.os_available && heap.os_available < (1024ull << 20);
+    if ((!V.has_bc || V.bc_cpu_mask) && s->nblk && vk_fence_done() >= s->fence) {
+        // The alternate GPU-only wait is insufficient to free CPU-visible
+        // memory if the completion worker has not published this fence.
+        uint64_t stamp = atomic_load_explicit(&g_bc_available_ns, memory_order_acquire);
+        uint64_t available = atomic_load_explicit(&g_bc_available_kb, memory_order_relaxed);
+        int pressure = nx_bc_pressure_low(available, stamp, mem_diag_ns());
         VkDeviceSize kept = 0, freed = 0;
         int n = 0;
         for (int i = 0; i < s->nblk; ++i) {
             scratch_blk b = s->blk[i];
             // Large slabs unused by the last submission have no immediate
             // reuse value. Under pressure keep at most 16 MiB per slot.
-            if ((!b.used && b.size > SCRATCH_BLOCK) ||
-                (pressure && (b.size > (16ull << 20) || kept > (16ull << 20) - b.size))) {
+            if (nx_bc_scratch_trim(b.allocation, b.used, kept, SCRATCH_BLOCK, pressure)) {
                 vkUnmapMemory(V.dev, b.m);
                 vkDestroyBuffer(V.dev, b.b, NULL);
                 vkFreeMemory(V.dev, b.m, NULL);
-                freed += b.size;
+                freed += b.allocation;
+                atomic_fetch_sub_explicit(&g_bc_scratch_bytes, b.allocation, memory_order_relaxed);
             } else {
-                kept += b.size;
+                kept += b.allocation;
                 b.used = 0;
                 s->blk[n++] = b;
             }
@@ -1827,7 +1837,7 @@ static void slot_recycle(vksub_t *s) {   // the GPU has passed this slot's last 
         if (freed >= (8ull << 20))
             VKLOG("BC scratch trim: freed=%llu kept=%llu pressure=%d available=%llu",
                   (unsigned long long)freed, (unsigned long long)kept,
-                  pressure, (unsigned long long)heap.os_available);
+                  pressure, (unsigned long long)(available * 1024));
     } else for (int i = 0; i < s->nblk; i++) s->blk[i].used = 0;
     for (int i = 0; i < s->ndp; i++) vkResetDescriptorPool(V.dev, s->dp[i], 0);
     s->dp_cur = 0; s->dp_counted = -1;
@@ -1905,6 +1915,8 @@ void *vk_scratch(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSize
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, vk_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0)};
     VKCHK(vkAllocateMemory(V.dev, &ai, NULL, &b->m)); VKCHK(vkBindBufferMemory(V.dev, b->b, b->m, 0));
     void *m; VKCHK(vkMapMemory(V.dev, b->m, 0, VK_WHOLE_SIZE, 0, &m)); b->p = m;
+    b->allocation = req.size;
+    if (!V.has_bc || V.bc_cpu_mask) atomic_fetch_add_explicit(&g_bc_scratch_bytes, req.size, memory_order_relaxed);
     b->used = n; *buf = b->b; *off = 0; return b->p;
 }
 // Deferred GPU object destruction never waits on a game/replay thread.
@@ -1974,6 +1986,50 @@ enum { IMG_CLASSES = 18, IMG_BLOCK = 32 << 20 };
 typedef struct imgblk { VkDeviceMemory m; VkDeviceSize stride; uint32_t type, cls, nslot, nfree; uint64_t bits[128]; struct imgblk *next; } imgblk;   // bits: 1 = slot free
 typedef struct { imgblk *b; uint32_t slot; } imgsub;
 static imgblk *g_imgblk[IMG_CLASSES]; static pthread_mutex_t g_imgblk_mu = PTHREAD_MUTEX_INITIALIZER;
+// Suballocations are returned only after image destruction by retirement.
+// Detach exclusively empty blocks under the allocator lock and free outside.
+static void bc_img_blocks_pressure(int pressure) {
+    uint64_t reserved = 0, occupied = 0, freed = 0;
+    imgblk *retired = NULL;
+    if (pthread_mutex_trylock(&g_imgblk_mu)) return;
+    for (unsigned c = 0; c < IMG_CLASSES; ++c) {
+        imgblk **p = &g_imgblk[c];
+        while (*p) {
+            imgblk *b = *p;
+            uint64_t bytes = (uint64_t)b->nslot * b->stride;
+            if (pressure && nx_bc_image_block_empty(b->nslot, b->nfree)) {
+                *p = b->next;
+                b->next = retired;
+                retired = b;
+                freed += bytes;
+            } else {
+                reserved += bytes;
+                occupied += (uint64_t)(b->nslot - b->nfree) * b->stride;
+                p = &b->next;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_imgblk_mu);
+    while (retired) {
+        imgblk *b = retired;
+        retired = b->next;
+        vkFreeMemory(V.dev, b->m, NULL);
+        free(b);
+    }
+    // These are different ownership layers: cache requirements overlap slabs.
+    uint64_t live[7], peak[7];
+    vk_bc_cache_requirements(live, peak);
+    VKLOG("BC memory: available_kb=%llu pressure=%d scratch_alloc=%llu image_slabs=%llu slab_occupied=%llu slab_freed=%llu",
+          (unsigned long long)atomic_load_explicit(&g_bc_available_kb, memory_order_relaxed), pressure,
+          (unsigned long long)atomic_load_explicit(&g_bc_scratch_bytes, memory_order_relaxed),
+          (unsigned long long)reserved, (unsigned long long)occupied, (unsigned long long)freed);
+    VKLOG("BC cache requirement bytes: BC1=%llu BC2=%llu BC3=%llu BC4=%llu BC5=%llu BC6H=%llu BC7=%llu",
+          (unsigned long long)live[0], (unsigned long long)live[1], (unsigned long long)live[2],
+          (unsigned long long)live[3], (unsigned long long)live[4], (unsigned long long)live[5], (unsigned long long)live[6]);
+    VKLOG("BC cache peak requirement bytes: BC1=%llu BC2=%llu BC3=%llu BC4=%llu BC5=%llu BC6H=%llu BC7=%llu",
+          (unsigned long long)peak[0], (unsigned long long)peak[1], (unsigned long long)peak[2],
+          (unsigned long long)peak[3], (unsigned long long)peak[4], (unsigned long long)peak[5], (unsigned long long)peak[6]);
+}
 static VkDeviceSize img_class_size(int c) { return (c & 1 ? 6144ull : 4096ull) << (c >> 1); }   // 4K, 6K, 8K, 12K, 16K, 24K, ... 2M
 VkDeviceMemory vk_image_memory(const VkMemoryRequirements *req, uint32_t type, VkDeviceSize *off, void **sub) {
     *off = 0; *sub = NULL;

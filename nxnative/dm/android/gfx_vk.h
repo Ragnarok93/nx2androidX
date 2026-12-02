@@ -148,6 +148,7 @@ struct vkimg {
     uint64_t pkg_hash;              // hash of the guest bytes it was last uploaded from: pages written around it with its own bytes unchanged keep what the GPU wrote (gfx_vk_tex.c vk_tex)
     const uint8_t *pkg_mem; size_t pkg_len; uint64_t pkg_used; int pkg_released;   // its storage, the present it was last drawn at, protection given up (vk_tex_sweep)
     uint64_t pkg_vgen; int pkg_sparse;   // a texture of a sparse virtual pool (read through its page table, nvn_sparse_copy): the mapping generation at its upload
+    uint64_t bc_requirement_bytes;  // decoded binding requirement while in texture cache
     uint64_t used;                  // the present it was last looked up at (vk_tex: evict_overlaps)
     int looked;                     // looked up inside a submission once (vk_tex: its first use, when its content is decided; a lookup outside one records nothing)
     uint64_t rt_last, rt_frames;     // as an attachment: 1 + the present it was last drawn in, and in how many presents in a row up to it (gfx_vk_exec.c async_pipe)
@@ -254,6 +255,7 @@ void vk_rs_note(vkimg_t *im, uint32_t flags);
 void vk_rs_note_group(vkimg_t *const *images, unsigned count);
 vkimg_t *vk_tex_for_present(const tex_t *t);
 vkimg_t *vk_rs_copy_source(const tex_t *t); // certified whole-display transfer only
+void vk_bc_cache_requirements(uint64_t live[7], uint64_t peak[7]);
 vkimg_t *vk_tex(const tex_t *t);                                 // the image of a texture object (created, uploaded or refreshed as needed)
 void vk_lrz_forget(vkimg_t *im);                                 // an image is being dropped: the pass code forgets it (gfx_vk_exec.c)
 int vk_window_bottom_up(void);                                   // the game draws in lower-left origin mode: its window image is stored bottom-up (gfx_vk_exec.c)

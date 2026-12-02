@@ -364,6 +364,7 @@ static vkimg_t *img_new_description(const tex_t *t, const vkfmt_t *f, int unboun
     if (!(im->mem = vk_image_memory(&req, vk_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT), &moff, &im->sub))) {
         VKRED_ONCE(11, "image memory allocation failed (%llu bytes)", (unsigned long long)req.size); vkDestroyImage(V.dev, im->img, NULL); free(im); return NULL; }
     VKCHK(vkBindImageMemory(V.dev, im->img, im->mem, moff));
+    if (f->dec) im->bc_requirement_bytes = req.size;
     im->layout = VK_IMAGE_LAYOUT_UNDEFINED;
     return im;
 }
@@ -992,7 +993,7 @@ static uint32_t ro_note_locked(vkimg_t *im, uint32_t flags) {
     if (!g_ro && !(g_ro=calloc(1,sizeof *g_ro))) { g_ro_oom=1; return 0; }
     const vkfmt_t *fmt=vk_fmt(im->nvn_format);
     if (!im->pool || im->target!=NVN_TEXTURE_TARGET_2D || im->d!=1 || im->layers!=1 ||
-        im->levels!=1 || im->samples!=1 || !fmt || fmt->compressed || fmt->is_int ||
+        im->levels!=1 || im->samples!=1 || !fmt || fmt->compressed || fmt->dec || fmt->is_int ||
         im->bc_of || im->bc_draw || im->family_closed) flags|=NX_RO_INTRINSIC;
     if (im->packaged || im->lin_mem || (im->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) flags|=NX_RO_HOST;
     if (im->flags & NVN_TEXTURE_FLAGS_IMAGE) flags|=NX_RO_STORAGE;
@@ -1399,8 +1400,30 @@ extern uint64_t g_tex_frame;   // presents so far, for the packaged textures' la
 // after 20 minutes) and Android's low-memory killer ended the game. A new image takes over: the images of the same pool over its memory that were not looked up in the
 // last EVICT_KEEP presents go (their memory now holds another texture; one drawn again is made and filled again). Called with g_img_mu held
 enum { EVICT_KEEP = 60 };
-static uint64_t g_img_n, g_img_bytes, g_img_evicted;   // live images and their bytes, images evicted so far (vk_tex_sweep's line)
-static void img_drop(vkimg_t *im) { if (im->rs_backing) rs_active_drop(im); if (vk_rs_tracking()) { ro_drop(im); if (im->bc_draw) ro_drop(im->bc_draw); } if (im->bc_draw) { vkimg_t *d = im->bc_draw; vk_lrz_forget(d); vk_tex_view_drop_all(d); if (d->sub) vk_defer_free_image_sub(d->img, d->sub); else vk_defer_free_image(d->img, d->mem); free(d); }
+static uint64_t g_img_n, g_img_bytes, g_img_evicted;   // live images and their guest bytes
+static _Atomic uint64_t g_bc_cache_live[7], g_bc_cache_peak[7];
+void vk_bc_cache_requirements(uint64_t live[7], uint64_t peak[7]) {
+    for (unsigned i=0; i<7; ++i) {
+        live[i] = atomic_load_explicit(&g_bc_cache_live[i], memory_order_relaxed);
+        peak[i] = atomic_load_explicit(&g_bc_cache_peak[i], memory_order_relaxed);
+    }
+}
+// Cache mutation is serialized by g_img_mu; monitoring never takes that lock.
+static void bc_cache_charge(const vkimg_t *im, int add) {
+    if (!im->bc_requirement_bytes) return;
+    unsigned bit = radv_bc_family_bit(im->nvn_format);
+    if (!bit) return;
+    unsigned i = (unsigned)__builtin_ctz(bit);
+    if (!add) {
+        atomic_fetch_sub_explicit(&g_bc_cache_live[i], im->bc_requirement_bytes, memory_order_relaxed);
+        return;
+    }
+    uint64_t bytes = atomic_fetch_add_explicit(&g_bc_cache_live[i], im->bc_requirement_bytes, memory_order_relaxed)
+        + im->bc_requirement_bytes;
+    if (bytes > atomic_load_explicit(&g_bc_cache_peak[i], memory_order_relaxed))
+        atomic_store_explicit(&g_bc_cache_peak[i], bytes, memory_order_relaxed);
+}
+static void img_drop(vkimg_t *im) { bc_cache_charge(im, 0); if (im->rs_backing) rs_active_drop(im); if (vk_rs_tracking()) { ro_drop(im); if (im->bc_draw) ro_drop(im->bc_draw); } if (im->bc_draw) { vkimg_t *d = im->bc_draw; vk_lrz_forget(d); vk_tex_view_drop_all(d); if (d->sub) vk_defer_free_image_sub(d->img, d->sub); else vk_defer_free_image(d->img, d->mem); free(d); }
     vk_lrz_forget(im); if (im->lin_mem) nvn_dirty_release(im->lin_mem, im->lin_len); if (im->packaged && !im->pkg_released && im->pkg_mem) nvn_dirty_release(im->pkg_mem, im->pkg_len); g_img_n--; g_img_bytes -= im->size > 0 ? (uint64_t)im->size : 0; alias_unlink(im); vk_tex_view_drop_all(im); if (im->rs_backing) vk_rs_variant_retire(im->rs_backing); else if (im->present_backing) vk_rs_variant_retire(im->present_backing); else if (im->sub) vk_defer_free_image_sub(im->img, im->sub); else vk_defer_free_image(im->img, im->mem); free(im); }
 // g_img_mu held. Remove only discarded content; never blit it back to
 // logical dimensions. Retire the physical allocation by the normal fence.
@@ -1883,6 +1906,7 @@ static vkimg_t *vk_tex_lookup(const tex_t *t, int sampled) {
         im = img_new(t, vk_fmt(k.d.format)); if (!im) { pthread_mutex_unlock(&g_img_mu); return NULL; }
         if (k.family) im->family_formats = texture_family_bit(t->d.format);
         im->pool = k.pool; im->off = t->off; im->size = (int64_t)t->L.size; im->flags = t->d.flags; g_img_n++; g_img_bytes += t->L.size;
+        bc_cache_charge(im, 1);
         plain_alias_record_layout(im, t, f);
         if (vk_rs_provenance()) im->rs_guest_addr=rs_guest_address(t);
         if (keyed) { alias_link(im); nvn_hm_put(&g_by_key, &k, im); } else nvn_hm_put(&g_by_serial, &t->serial, im);
