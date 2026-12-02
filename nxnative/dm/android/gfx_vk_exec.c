@@ -3278,7 +3278,9 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     uint64_t initial_clear_revision = g_guest_clear_revision;
     uint64_t clear_revision = vk_tex_plain_alias_enabled() ? initial_clear_revision : 0;
     uint64_t gtex = g_tex_gen, gsamp = __atomic_load_n(&g_samp_gen, __ATOMIC_ACQUIRE); uint32_t gpool = vk_pool_gen();   // before collecting: a change racing it (game thread) leaves the memo outdated
-    VkDescriptorSet set = VK_NULL_HANDLE; struct { uint32_t b, o; int i; } dp[96]; int nd = 0; uint64_t tb0 = tick();
+    VkDescriptorSet set = VK_NULL_HANDLE; struct { uint32_t b, o; int i; } dp[96]; int nd = 0;
+    const int diag_timing = g_prof_on || vk_pass_dump_user_active();
+    uint64_t tb0 = diag_timing ? tick() : 0;
     VkWriteDescriptorSet w[96]; VkDescriptorBufferInfo bi[96]; VkDescriptorImageInfo ii[96 * 4]; VkBufferView bv[128]; uint32_t nw = 0, nii = 0, nbv = 0;
     rs_stage_collect rs; int rs_support=-1;
     if (g_rs_replay && vk_rs_cache_has_scaled()) { memset(&rs,0,sizeof rs); g_rs_collect=&rs; }
@@ -3476,7 +3478,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         else if (x->pTexelBufferView) VKLOG("  stage %d binding %u type %d: texel buffer view %p", st, x->dstBinding, x->descriptorType, (void *)x->pTexelBufferView[0]);
     }
     // the set's content, then an earlier identical set of this submission or a new one
-    uint64_t tb1 = tick(); g_ns_set_build += tb1 - tb0;
+    uint64_t tb1 = diag_timing ? tick() : 0; if (diag_timing) g_ns_set_build += tb1 - tb0;
     uint64_t key[SET_KEY_WORDS]; size_t nk = set_key(key, s->dsl, w, nw);
     uint64_t h = fnv(0xcbf29ce484222325ull, key, nk * sizeof *key);
     if (g_set_key_epoch != g_set_epoch) { g_set_key_used = 0; g_set_key_epoch = g_set_epoch; }
@@ -3484,7 +3486,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     // set_key includes the layout handle, and the lookup compares the full key.
     vk_set_cache_entry *entry = cacheable ?
         vk_set_cache_find(g_setc, SETC, g_set_keys, g_set_epoch, h, key, nk, &set) : NULL;
-    uint64_t tb2 = tick(); g_ns_set_hash += tb2 - tb1;
+    uint64_t tb2 = diag_timing ? tick() : 0; if (diag_timing) g_ns_set_hash += tb2 - tb1;
     if (set) { g_set_hits++; }
     else { set = vk_alloc_set(s->dsl); g_set_new++;
         for (uint32_t i = 0; i < nw; i++) w[i].dstSet = set;
@@ -3494,7 +3496,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             *entry = (vk_set_cache_entry){h, g_set_epoch, set, g_set_key_used, nk};
             g_set_key_used += nk;
         } else if (cacheable) g_set_key_bypass++;
-        g_ns_set_new += tick() - tb2; }
+        if (diag_timing) g_ns_set_new += tick() - tb2; }
     // verify: the same content (hash), integer-texel bindings and dynamic offsets as the memo gave. A lone difference in dofs alone can be a driver segment
     // copied again after its g_drvc entry was taken by another (the memo's copy is as good); anything repeated is a dependency the memo misses
     if (verify && (h != g_smemo[st].h || g_num_um != vum || g_num_im != vim || memcmp(vd, dofs, sizeof *dofs * (size_t)s->ndyn))) { g_set_memo_bad++; static int n;
@@ -4077,7 +4079,8 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
         !g_bis_on && g_bis_trace < 0 && !dbg_draw() && V.has_dynrender && V.timestamp_bits;
     if (!prepare_draw_pass(defer_pass)) { g_vkst.skip_rt++; return 0; }
     if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) g_tracing = 1;
-    uint64_t t0 = tick();
+    const int diag_timing = g_prof_on || vk_pass_dump_user_active();
+    uint64_t t0 = diag_timing ? tick() : 0;
     VkCommandBuffer cb = vk_cmd();
     if (g_no_cull < 0) g_no_cull = getenv("DM_VK_NOCULL") != NULL;
     pkey k; memset(&k, 0, sizeof k);
@@ -4170,7 +4173,7 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
     g_var_now = var;
     VkDescriptorSet sets[5] = {0};
     uint32_t dofs[5][96], ndofs = 0, dall[3 * 96];
-    uint64_t t1d = tick();
+    uint64_t t1d = diag_timing ? tick() : 0;
     g_guest_source_ok = g_guest_sampler_caps = g_guest_uniform_ok = 0;
     g_guest_scene.image = VK_NULL_HANDLE;
     g_guest_sample_view=VK_NULL_HANDLE;
@@ -4227,7 +4230,7 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
         } else g_order_kept++;
     }
     if (guest_admitted) k.guest_filter = spatial_guest_replay_mode(guest_mode,g_guest_sampler_caps,0);
-    uint64_t tdesc = tick() - t1d; g_vkst.ns_desc += tdesc; if (g_prof_on) g_prof_ns[5] += tdesc;
+    uint64_t tdesc = diag_timing ? tick() - t1d : 0; if (diag_timing) g_vkst.ns_desc += tdesc; if (g_prof_on) g_prof_ns[5] += tdesc;
     if (g_tracing) {
         VKLOG("  pipeline: topology %u restart %u discard %u cull %u front %u mode %u clamp %u bias %u; depth test %u write %u func %u stencil %u; attributes %u bindings %u; colour %u (format %u) samples %u a2c %u; blend enable %#x logic %u/%u; fragment depth variant %u (depth written by a shader at present %llu, now %llu)",
               k.topo, k.restart, k.raster_discard, k.cull, k.front, k.mode, k.depth_clamp, k.bias_en, k.dt, k.dw, k.df, k.st, k.nattr, k.nbind, k.ncol, k.cfmt[0], k.samples, k.a2c, k.blend_en, k.logic_en, k.logic_op,
@@ -4286,7 +4289,7 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
             last_key = k.key[1]; last_reason = guest_rejection; last_frame = g_tex_frame;
         }
     }
-    uint64_t t1 = tick(); g_vkst.ns_pipe += t1 - t0 - tdesc;
+    if (diag_timing) g_vkst.ns_pipe += tick() - t0 - tdesc;
     if (!p) { g_vkst.skip_pipe++; return 0; }
     g_guest_filter_bound = spatial_guest_report_mode(k.guest_filter);
     // A per-pass trace of the *actual* Vulkan raster/depth pipeline state.

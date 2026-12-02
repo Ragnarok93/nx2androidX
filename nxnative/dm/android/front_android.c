@@ -10,6 +10,7 @@
 #include "front.h"
 #include "front_profile.h"
 #include "radv_test_flags.h"
+#include "gfx_vk_diag_session_files.h"
 #include "dm_input.h"
 #include "overlay_layout.h"
 #include "android_profile.h"
@@ -1955,6 +1956,8 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
     snprintf(p, sizeof p, "%s/log.txt", g_root); rename(p, prev);
     if (!freopen(p, "w", stderr)) __android_log_print(ANDROID_LOG_ERROR, "dmhost", "cannot write %s", p);
     setvbuf(stderr, NULL, _IOLBF, 0);
+    unsigned stale_capture_failures=vk_diag_rotate_session(g_root);
+    if (stale_capture_failures) LOG("[RED] [diagnostics] could not separate %u prior capture files",stale_capture_failures);
     dm_crash_trace_start(g_root);
     setenv("DM_ROOT", g_root, 1);
     snprintf(p, sizeof p, "%s/RomFS", g_root); setenv("DM_ROMFS", p, 0);

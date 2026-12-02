@@ -1415,9 +1415,9 @@ static uint64_t pace_desired(double period, uint64_t remaining_ns, uint64_t comp
     *decision = (vk_pace_decision){0};
     if (!V.has_dtiming || !g_swap) return 0;
     g_pace_n++;
-    if (g_pace_n % 600 == 0) VKLOG("[perf] display timing: %llu frames, %llu resyncs, %llu shown a vsync or more after their time (cumulative)%s",
+    if (g_pace_n % 600 == 0 && vk_pass_dump_user_active()) VKLOG("[perf] display timing: %llu frames, %llu resyncs, %llu shown a vsync or more after their time (cumulative)%s",
                                    (unsigned long long)g_pace_n, (unsigned long long)g_pace_resync, (unsigned long long)g_pace_slip, g_pace_on ? "" : "; off (DM_VK_PACE=0)");
-    if (g_pace_n % 600 == 0) VKLOG("[perf] display dependency pacing: %llu retired dependency estimates, %llu horizon rebases (cumulative)",
+    if (g_pace_n % 600 == 0 && vk_pass_dump_user_active()) VKLOG("[perf] display dependency pacing: %llu retired dependency estimates, %llu horizon rebases (cumulative)",
         (unsigned long long)g_pace_ready, (unsigned long long)g_pace_horizon);
     if (!g_pace_on || !g_refresh_ns || !g_pace_anchor || !isfinite(period) || period <= 0 || period > 1.0) { g_pace_target = g_pace_ideal = 0; return 0; }
     // The earliest vsync this frame can make: its GPU work (submitted just before), the blit, then the latch a vsync before it is shown. When the cadence's next vsync is
@@ -1597,7 +1597,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { VKRED_ONCE(90, "vkAcquireNextImageKHR: %d", r); return 0; }
     // An acquired image must now be consumed even if the deadline expires.
     uint64_t stall_acquire = mono_ns();
-    if (source_ticket && period >= 0 && stall_acquire - acquire_start >= 25000000ull) {
+    if (vk_pass_dump_user_active() && source_ticket && period >= 0 && stall_acquire - acquire_start >= 25000000ull) {
         static uint64_t window;
         static unsigned reports;
         uint64_t bucket = source_ticket / 600;
@@ -1778,11 +1778,11 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
 #endif
     r = vkQueuePresentKHR(V.q, &pi);
     uint64_t stall_present = mono_ns();
-    if (fifo_recovery && r >= 0 && (++g_native_fifo_outputs % 600 == 1))
-        VKLOG("[perf] NATIVE_FIFO_OUTPUTS source=%llu count=%llu",
-              (unsigned long long)source_ticket, (unsigned long long)g_native_fifo_outputs);
     if (V.has_dtiming && r >= 0) present_time_map(ptm.presentID,ticket,source_ticket,stall_present,ptm.desiredPresentTime);
     pthread_mutex_unlock(&g_vk_queue_mu);
+    if (fifo_recovery && r >= 0 && (++g_native_fifo_outputs % 600 == 1) && vk_pass_dump_user_active())
+        VKLOG("[perf] NATIVE_FIFO_OUTPUTS source=%llu count=%llu",
+              (unsigned long long)source_ticket, (unsigned long long)g_native_fifo_outputs);
     if (source_ticket && period >= 0 && decision.action >= VK_PACE_DEADLINE_REBASE &&
         vk_pass_dump_user_active())
         VKLOG("[perf] PACE_REBASE source=%llu id=%u kind=%s reason=%s grid_ns=%llu earliest_ns=%llu desired_ns=%llu dependency_ns=%llu refresh_ns=%llu wsi_result=%d compose_ns=%llu compose_measured=%d",
@@ -1807,7 +1807,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     }
     // Slow calls are attributed individually; no per-frame log traffic or
     // GPU wait is added for healthy presentation.
-    if (stall_present - stall_start >= 50000000ull)
+    if (vk_pass_dump_user_active() && stall_present - stall_start >= 50000000ull)
         VKLOG("[perf] PRESENT_STALL ticket=%llu kind=%s total=%.2f fence=%.2f acquire=%.2f record=%.2f poll=%.2f lock=%.2f submit=%.2f pace=%.2f present=%.2f result=%d",
             (unsigned long long)source_ticket, period < 0 ? "redraw" : with_meta ? "real" : "generated",
             (stall_present-stall_start)/1e6, (stall_fence-stall_start)/1e6,
@@ -2497,32 +2497,36 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     vkimg_t *im = vk_tex_for_present(t);
     static uint64_t no_img, undrawn, shown;
     if (n == 600) { void crash_handlers_check(const char *when); crash_handlers_check("after 600 presents"); }
+    static unsigned captured_frames;
+    if (vk_pass_dump_user_active()) ++captured_frames; else captured_frames=0;
     if (n % 600 == 0) {
+        const int report_window = captured_frames >= 600;
+        captured_frames=0;
         extern struct { uint64_t draws, skip_prog, skip_rt, skip_pipe, passes, folded, dispatches, pipes_built, rt_kept, ns_exec, ns_desc, ns_pipe, max_pass_draws; } g_vkst; extern uint64_t g_ubd_landed, g_ubd_superseded, g_ubd_shadows, g_ubd_bytes, g_ns_submit, g_gpu_ns, g_pkg_n, g_pkg_bytes, g_pkg_ns, g_set_hits, g_set_new, g_set_key_bypass, g_ubd_racy, g_ns_set_build, g_ns_set_hash, g_ns_set_new, g_set_memo, g_set_memo_bad;
         static uint64_t psb, psh, psn, pe, pd, pp, ps, pb, pdr, pg, pkn, pkb, pkt, psm;
-        VKLOG("replay up to present %llu: draws %llu, skipped (no program %llu, no target %llu, no pipeline %llu), passes %llu, clears folded %llu, dispatches %llu, pipelines %llu; presents shown %llu, no image %llu, never drawn %llu; uniform updates landed %llu (superseded %llu, shadows %llu, CPU reads racing a GPU write %llu), same targets kept %llu, most draws in one pass %llu",
+        if (report_window) VKLOG("replay up to present %llu: draws %llu, skipped (no program %llu, no target %llu, no pipeline %llu), passes %llu, clears folded %llu, dispatches %llu, pipelines %llu; presents shown %llu, no image %llu, never drawn %llu; uniform updates landed %llu (superseded %llu, shadows %llu, CPU reads racing a GPU write %llu), same targets kept %llu, most draws in one pass %llu",
               (unsigned long long)n, (unsigned long long)g_vkst.draws, (unsigned long long)g_vkst.skip_prog, (unsigned long long)g_vkst.skip_rt, (unsigned long long)g_vkst.skip_pipe,
               (unsigned long long)g_vkst.passes, (unsigned long long)g_vkst.folded, (unsigned long long)g_vkst.dispatches, (unsigned long long)g_vkst.pipes_built,
               (unsigned long long)shown, (unsigned long long)no_img, (unsigned long long)undrawn, (unsigned long long)g_ubd_landed, (unsigned long long)g_ubd_superseded, (unsigned long long)g_ubd_shadows, (unsigned long long)g_ubd_racy, (unsigned long long)g_vkst.rt_kept, (unsigned long long)g_vkst.max_pass_draws);
         double nd = g_vkst.draws > pdr ? (double)(g_vkst.draws - pdr) / 600 : 0;
-        VKLOG("replay per frame (last 600): %.0f draws, replay %.2f ms (descriptor sets %.2f, pipeline keys %.2f), queue submit %.2f ms, uniform shadows %.0f KB; GPU busy %.2f ms; texture uploads %.1f (%.2f MB, %.2f ms); descriptor sets reused %llu, new %llu, key arena bypasses %llu (collecting %.2f ms, hashing %.2f, new ones %.2f), kept per stage %.0f a frame (memo differences %llu)",
+        if (report_window) VKLOG("replay per frame (last 600): %.0f draws, replay %.2f ms (descriptor sets %.2f, pipeline keys %.2f), queue submit %.2f ms, uniform shadows %.0f KB; GPU busy %.2f ms; texture uploads %.1f (%.2f MB, %.2f ms); descriptor sets reused %llu, new %llu, key arena bypasses %llu (collecting %.2f ms, hashing %.2f, new ones %.2f), kept per stage %.0f a frame (memo differences %llu)",
               nd, (g_vkst.ns_exec - pe) / 6e8, (g_vkst.ns_desc - pd) / 6e8, (g_vkst.ns_pipe - pp) / 6e8, (g_ns_submit - ps) / 6e8, (g_ubd_bytes - pb) / 600.0 / 1024, (__atomic_load_n(&g_gpu_ns,__ATOMIC_RELAXED) - pg) / 6e8, (g_pkg_n - pkn) / 600.0, (g_pkg_bytes - pkb) / 600.0 / 1048576, (g_pkg_ns - pkt) / 6e8, (unsigned long long)g_set_hits, (unsigned long long)g_set_new, (unsigned long long)g_set_key_bypass, (g_ns_set_build - psb) / 6e8, (g_ns_set_hash - psh) / 6e8, (g_ns_set_new - psn) / 6e8,
               (g_set_memo - psm) / 600.0, (unsigned long long)g_set_memo_bad);
         { extern uint64_t g_graphics_demand_builds, g_graphics_demand_ns;
           static uint64_t builds, ns;
-          VKLOG("graphics pipelines (last 600): %llu built on demand, %.2f ms creating",
+          if (report_window) VKLOG("graphics pipelines (last 600): %llu built on demand, %.2f ms creating",
                 (unsigned long long)(g_graphics_demand_builds - builds),
                 (g_graphics_demand_ns - ns) / 1e6);
           builds = g_graphics_demand_builds; ns = g_graphics_demand_ns; }
         { extern uint64_t g_compute_attempts, g_compute_failed, g_compute_compile_ns, g_compute_wait_ns;
           static uint64_t attempts, failed, compile, wait;
-          VKLOG("compute (last 600): %llu attempted, %llu skipped, %.2f ms compiling, %.2f ms waiting for same-key prewarm",
+          if (report_window) VKLOG("compute (last 600): %llu attempted, %llu skipped, %.2f ms compiling, %.2f ms waiting for same-key prewarm",
                 (unsigned long long)(g_compute_attempts - attempts), (unsigned long long)(g_compute_failed - failed),
                 (g_compute_compile_ns - compile) / 1e6, (g_compute_wait_ns - wait) / 1e6);
           attempts = g_compute_attempts; failed = g_compute_failed;
           compile = g_compute_compile_ns; wait = g_compute_wait_ns; }
         { extern uint64_t g_order_kept, g_order_ended; static uint64_t pk, pn;   // gfx_vk_exec.c g_order_keep
-          if (g_order_kept + g_order_ended > pk + pn) VKLOG("order-only barriers per frame (last 600): %.1f kept inside their pass, %.1f ended it", (g_order_kept - pk) / 600.0, (g_order_ended - pn) / 600.0);
+          if (report_window && g_order_kept + g_order_ended > pk + pn) VKLOG("order-only barriers per frame (last 600): %.1f kept inside their pass, %.1f ended it", (g_order_kept - pk) / 600.0, (g_order_ended - pn) / 600.0);
           pk = g_order_kept; pn = g_order_ended; }
         void vk_replay_submit_report(uint64_t); vk_replay_submit_report(n);
         void vk_pass_report(void); vk_pass_report();
@@ -2546,7 +2550,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         if (physical.backing) input = &physical;
     }
     vk_replay_work_cpu_boundary(n,replay_ns,replay_cpu_known,active_cpu_ns,active_cpu_known);
-    if(vk_pass_dump_user_active()||n%600==0||replay_ns>=50000000)
+    if(vk_pass_dump_user_active())
         VKLOG("[perf] REPLAY_CPU source=%llu elapsed_ns=%llu active_ns=%llu active_known=%d",
             (unsigned long long)n,(unsigned long long)replay_ns,
             (unsigned long long)active_cpu_ns,active_cpu_known);
