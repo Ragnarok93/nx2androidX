@@ -58,7 +58,7 @@ int main(void) {
 #include <stdlib.h>
 #include "gfx_vk_retire_queue.h"
 
-typedef void *VkBuffer, *VkImage, *VkDeviceMemory, *VkImageView, *VkBufferView;
+typedef void *VkBuffer, *VkImage, *VkDeviceMemory, *VkImageView, *VkBufferView, *VkPipeline;
 typedef void vk_rs_variant;
 typedef void zcf_retired;
 static struct { void *dev; } V;
@@ -67,6 +67,7 @@ static pthread_cond_t g_df_cv = PTHREAD_COND_INITIALIZER;
 static vk_retire_queue g_df;
 static _Atomic uint64_t g_pool_retiring_bytes;
 static int calls;
+static VkPipeline expected_pipeline;
 static void die(const char *msg) { (void)msg; abort(); }
 static void vkDestroyBuffer(void *dev, VkBuffer buffer, void *allocator) {
     (void)dev; (void)allocator;
@@ -75,6 +76,11 @@ static void vkDestroyBuffer(void *dev, VkBuffer buffer, void *allocator) {
 static void vkFreeMemory(void *dev, VkDeviceMemory memory, void *allocator) {
     (void)dev; (void)allocator;
     assert(memory && calls++ == 1 && atomic_load(&g_pool_retiring_bytes) == 4096);
+}
+static void vkDestroyPipeline(void *dev, VkPipeline pipeline, void *allocator) {
+    assert(dev == V.dev && allocator == NULL);
+    assert(pipeline && pipeline == expected_pipeline && calls++ == 2);
+    assert(!atomic_load(&g_pool_retiring_bytes));
 }
 #define vkDestroyImage(...) abort()
 #define vkDestroyImageView(...) abort()
@@ -88,15 +94,26 @@ DESTROY
 
 int main(void) {
     vk_retire_begin(&g_df, 7);
-    int buffer, memory;
+    int buffer, memory, pipeline;
     df_add_charged(0, &buffer, &memory, 4096);
     assert(atomic_load(&g_pool_retiring_bytes) == 4096);
+    vk_retire_begin(&g_df, 8);
+    expected_pipeline = &pipeline;
+    df_add_charged(7, &pipeline, NULL, 0);
     assert(!vk_retire_pop(&g_df, 6));
     vk_retire_entry *entry = vk_retire_pop(&g_df, 7);
     assert(entry && atomic_load(&g_pool_retiring_bytes) == 4096);
     df_destroy(entry);
     assert(calls == 2 && !atomic_load(&g_pool_retiring_bytes));
     free(entry);
+    assert(!vk_retire_pop(&g_df, 7));
+    assert(calls == 2);
+    entry = vk_retire_pop(&g_df, 8);
+    assert(entry && entry->kind == 7 && entry->a == expected_pipeline);
+    df_destroy(entry);
+    assert(calls == 3 && !atomic_load(&g_pool_retiring_bytes));
+    free(entry);
+    assert(!g_df.head && !g_df.tail);
     return 0;
 }
 '''.replace('ENQUEUE', extract('static void df_add_charged(')).replace(
