@@ -28,6 +28,8 @@ class CubeViews(unittest.TestCase):
 #include <pthread.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <stdatomic.h>
+#include "nxnative/dm/android/gfx_vk_bc4_view_policy.h"
 #include "nxnative/dm/gfx/nvn/nvn_obj.h"
 #include "nxnative/dm/android/gfx_vk_pool_handle.h"
 #include "nxnative/dm/android/gfx_vk_view_ranges.h"
@@ -47,7 +49,7 @@ static void capture_red(const char *fmt, ...) {
         code += between(header, 'typedef struct vkimg vkimg_t;', '// Replay thread, outside any render pass.')
         code += between(header, 'typedef struct __attribute__((packed)) { uint8_t kind, desc, dim, flags;', '_Static_assert(sizeof(dmsv_bind)')
         code += r'''
-static struct { VkDevice dev; VkPhysicalDevice pd; } V;
+static struct { VkDevice dev; VkPhysicalDevice pd; VkDriverId driver_id; } V;
 static uint64_t g_wseq, g_tex_gen=1, g_set_epoch=1, g_x_logfs;
 static int g_var_now, g_tracing, g_pd_state, g_pd_effects, g_pd_full, g_sub_pass;
 static uint64_t g_pd_capture_id;
@@ -57,8 +59,8 @@ static void vk_rs_note(vkimg_t *im, uint32_t flags) { (void)im; (void)flags; abo
 static void *g_rs_collect;
 static void resolution_note_binding(int st, const dmsv_bind *b, vkimg_t *im, int storage) { (void)st; (void)b; (void)im; (void)storage; abort(); }
 static void resolution_collect_sample(int st, const dmsv_bind *b, vkimg_t *im, int storage) { (void)st; (void)b; (void)im; (void)storage; abort(); }
-static void surface_descriptor(const vkimg_t *im, VkImageView view, int stage, int binding, unsigned element, int storage) {
-    (void)im; (void)view; (void)stage; (void)binding; (void)element; (void)storage;
+static void surface_descriptor(const vkimg_t *im, VkImageView view, int stage, int binding, unsigned element, int storage, VkComponentMapping swizzle) {
+    (void)im; (void)view; (void)stage; (void)binding; (void)element; (void)storage; (void)swizzle;
     abort();
 }
 static int vk_tex_trace_alias(vkimg_t *im, uint64_t shader, unsigned stage, unsigned binding,
@@ -111,6 +113,14 @@ void vk_texdump_note(vkimg_t *im) { (void)im; }
 static void vk_defer_free_view(VkImageView v) { (void)v; }
 static void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice p, VkFormat f, VkFormatProperties *out) {
     (void)p; (void)f; *out=(VkFormatProperties){.optimalTilingFeatures=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT};
+}
+/* This fixture tests uncompressed native views. A BC4-specific capability
+ * query here would be an unintended change in the native path. */
+static VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties(
+    VkPhysicalDevice pd, VkFormat format, VkImageType type, VkImageTiling tiling,
+    VkImageUsageFlags usage, VkImageCreateFlags flags, VkImageFormatProperties *props) {
+    (void)pd; (void)format; (void)type; (void)tiling; (void)usage; (void)flags; (void)props;
+    abort();
 }
 static VkResult vkCreateImageView(VkDevice d, const VkImageViewCreateInfo *ci, const VkAllocationCallbacks *a, VkImageView *out) {
     (void)d; (void)a; last_view=*ci; *out=(VkImageView)(uintptr_t)(++view_calls); return VK_SUCCESS;

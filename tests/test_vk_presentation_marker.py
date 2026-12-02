@@ -20,7 +20,7 @@ class PresentationMarker(unittest.TestCase):
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-typedef union {uint32_t words[4];float floats[4];} VkClearValue;
+#include <vulkan/vulkan_core.h>
 enum {SC_ROWS=32};
 static struct {FILE *usage;unsigned rows,dropped;} g_sc;
 '''+fields+helper+r'''
@@ -29,6 +29,10 @@ int main(void) {
 '''+header+r'''
     surface_binding_t b={.present=40,.submission=9,.w=1920,.h=1080,.samples=1,
         .aspect=1,.mips=1,.layers=1,.image=7,.write_sequence=8};
+    b.view_swizzle=(VkComponentMapping){VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_ZERO,
+        VK_COMPONENT_SWIZZLE_ONE,VK_COMPONENT_SWIZZLE_A};
+    b.view_swizzle_valid=1;
+    b.bc_parent_image=0x1234; b.bc_parent_nvn_format=0x49;
     surface_write_row("color",&b,-1,0,NULL,"metadata");
     const int crop[4]={11,22,1777,999};
     surface_present_identity(&b,crop,77);
@@ -41,7 +45,7 @@ int main(void) {
 '''
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);(p/'case.c').write_text(harness)
-            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',str(p/'case.c'),'-o',str(p/'case')],check=True)
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'nxnative/dm/third_party/vulkan-headers/include'),str(p/'case.c'),'-o',str(p/'case')],check=True)
             result=subprocess.run([str(p/'case')],check=True,capture_output=True,text=True)
         rows=list(csv.DictReader(io.StringIO(result.stdout),delimiter='\t'))
         self.assertEqual(len(rows),3)
@@ -49,6 +53,10 @@ int main(void) {
         self.assertEqual([r['real_ticket'] for r in rows],['0','77','78'])
         self.assertEqual([r['present'] for r in rows],['40']*3)
         self.assertEqual(rows[1]['pass'],'-202')
+        self.assertEqual(rows[0]['view_swizzle_valid'],'1')
+        self.assertEqual(rows[0]['view_swizzle'],'3,1,2,6')
+        self.assertEqual(rows[0]['bc_parent_image'],'1234')
+        self.assertEqual(rows[0]['bc_parent_nvn_format'],'49')
         keys=['present_crop_'+k for k in ('x','y','w','h')]
         self.assertEqual([rows[1][k] for k in keys],['11','22','1777','999'])
         self.assertEqual([rows[2][k] for k in keys],['0','0','1920','1080'])
