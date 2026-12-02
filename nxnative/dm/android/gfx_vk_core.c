@@ -32,6 +32,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <stdatomic.h>
+#include <stdarg.h>
 #include <string.h>
 #include <math.h>
 #include <sys/mman.h>
@@ -58,6 +59,17 @@ pthread_mutex_t g_vk_queue_mu = PTHREAD_MUTEX_INITIALIZER;   // VkQueue access i
 extern int vk_pass_dump_user_active(void);
 static vk_diag_async g_vk_diag_async=VK_DIAG_ASYNC_INIT;
 static void vk_diag_sink(const char *line) { VKLOG("%s",line); }
+// Only source-tagged, noncritical timing summaries use this lossy path.
+// Keep detailed capture records and failure/crash diagnostics synchronous.
+static void vk_diag_summary(const char *fmt, ...) __attribute__((format(printf,1,2)));
+static void vk_diag_summary(const char *fmt, ...) {
+    if (!atomic_load_explicit(&g_vk_diag_async.ready,memory_order_acquire)) return;
+    char line[VK_DIAG_ASYNC_LINE];
+    va_list ap; va_start(ap,fmt);
+    int n=vsnprintf(line,sizeof line,fmt,ap);
+    va_end(ap);
+    if (n>=0) vk_diag_async_put(&g_vk_diag_async,line);
+}
 void dm_vk_diag_async_start(void) {
     if (!vk_diag_async_start(&g_vk_diag_async,vk_diag_sink))
         VKLOG("[diagnostics] asynchronous summary writer unavailable");
@@ -78,7 +90,7 @@ void vk_replay_submit_report(uint64_t source) {
     for (unsigned i=0;i<2;i++) {
         vk_submit_timing *p=&window[i];
         if (!p->calls) continue;
-        VKLOG("[perf] REPLAY_SUBMIT_WINDOW source=%llu kind=%s calls=%llu cbs=%llu lock_ns=%llu driver_ns=%llu max_lock_ns=%llu max_driver_ns=%llu",
+        vk_diag_summary("[perf] REPLAY_SUBMIT_WINDOW source=%llu kind=%s calls=%llu cbs=%llu lock_ns=%llu driver_ns=%llu max_lock_ns=%llu max_driver_ns=%llu",
             (unsigned long long)source,i?"early":"final",(unsigned long long)p->calls,(unsigned long long)p->cbs,
             (unsigned long long)p->lock_ns,(unsigned long long)p->driver_ns,
             (unsigned long long)p->max_lock_ns,(unsigned long long)p->max_driver_ns);
@@ -1931,7 +1943,7 @@ static void vk_cmd_split_(void) {
             vk_submit_timing_add(&g_replay_submit_timing[1],submit_start,submit_lock,submit_end,n);
             pthread_mutex_unlock(&g_vk_queue_mu);
             if (submit_end-submit_start>=25000000ull && vk_pass_dump_user_active())
-                VKLOG("[perf] REPLAY_PART_STALL source=%llu lock_ns=%llu driver_ns=%llu",
+                vk_diag_summary("[perf] REPLAY_PART_STALL source=%llu lock_ns=%llu driver_ns=%llu",
                       (unsigned long long)vk_replay_current_source(),
                       (unsigned long long)(submit_lock-submit_start), (unsigned long long)(submit_end-submit_lock));
             if (r) { void vk_crumbs_report(void); vk_crumbs_report(); die("[vk] vkQueueSubmit (part): %d (device lost?)", r); }
@@ -2192,7 +2204,7 @@ static void begin_segment(int continuing) {
     pthread_mutex_lock(&g_sub_lock);
     uint64_t lock_ns=mem_diag_ns()-lock_start;
     if (lock_ns>=25000000ull && vk_pass_dump_user_active())
-        VKLOG("[perf] REPLAY_SUB_LOCK source=%llu wait_ns=%llu",(unsigned long long)vk_replay_current_source(),(unsigned long long)lock_ns);
+        vk_diag_summary("[perf] REPLAY_SUB_LOCK source=%llu wait_ns=%llu",(unsigned long long)vk_replay_current_source(),(unsigned long long)lock_ns);
     // the next slot of the ring (g_cur is -1 between submissions, so it cannot say where the ring is: every submission took slot 0 and waited in slot_recycle
     // for the one before to finish on the GPU, which kept the replay of a frame from overlapping the GPU work of the last)
     static int next; int slot = next; next = (next + 1) % NSLOT; vksub_t *s = &g_slot[slot];
@@ -2200,7 +2212,7 @@ static void begin_segment(int continuing) {
     slot_recycle(s);
     uint64_t recycle_ns=mem_diag_ns()-recycle_start;
     if (recycle_ns>=50000000ull && vk_pass_dump_user_active())
-        VKLOG("[perf] REPLAY_SLOT_STALL slot=%d fence=%llu total=%.2f source=%llu",slot,(unsigned long long)s->fence,recycle_ns/1e6,(unsigned long long)vk_replay_current_source());
+        vk_diag_summary("[perf] REPLAY_SLOT_STALL slot=%d fence=%llu total=%.2f source=%llu",slot,(unsigned long long)s->fence,recycle_ns/1e6,(unsigned long long)vk_replay_current_source());
     // Do not publish a recycled slot (or its future fence) until the old
     // submission and command-buffer/descriptor reset have completed.
     pthread_mutex_lock(&g_df_mu);
@@ -2744,7 +2756,7 @@ uint64_t mtl_sub_commit(void) {
     pthread_mutex_unlock(&g_vk_queue_mu);
     g_ns_submit+=submit_end-submit_start;
     if (submit_end-submit_start>=50000000ull && vk_pass_dump_user_active())
-        VKLOG("[perf] REPLAY_SUBMIT_STALL frame=%llu fence=%llu lock=%.2f submit=%.2f cbs=%u result=%d",
+        vk_diag_summary("[perf] REPLAY_SUBMIT_STALL frame=%llu fence=%llu lock=%.2f submit=%.2f cbs=%u result=%d",
             (unsigned long long)__atomic_load_n(&g_cur_frame,__ATOMIC_RELAXED),
             (unsigned long long)f,(submit_lock-submit_start)/1e6,(submit_end-submit_lock)/1e6,ncb,r);
     if (r) { void vk_crumbs_report(void); vk_crumbs_report(); die("[vk] vkQueueSubmit: %d (device lost?)", r); }

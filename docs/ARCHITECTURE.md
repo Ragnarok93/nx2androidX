@@ -891,3 +891,7 @@ A newly allocated slab reserves its creator's first slot while still private, th
 
 ### Bounded asynchronous pool summaries
 Only noncritical busy-window pool summaries are dispatched to a process-lifetime 64-entry, 1024-byte-per-line diagnostic queue. The producer never waits on the queue mutex or the log sink; saturation/lock contention drops records, with loss counts emitted by the worker on subsequent output. Startup failure leaves these optional summaries unavailable (reported once); fatal logs and crash tracing retain their synchronous paths. Export makes a best-effort 100 ms drain before the existing stderr flush. The queue is not a lossless event recorder; delayed records may be interleaved with synchronous lines and an abrupt process kill may lose queued records. No graphics scheduling or memory-budget changes.
+
+
+### Source-tagged replay summary dispatch
+The bounded diagnostic writer also accepts the five replay submission-window and stall summaries, formatted into a fixed-size local buffer before nonblocking admission. Each retains its source/frame and fence fields; asynchronous text order is not authoritative relative to synchronous output. Keep detailed REPLAY_CPU records, legacy multi-line 600-frame reports, explicit profiling, device-loss errors and crash breadcrumbs on their existing paths. Do not enqueue capture TSVs in this lossy queue. Formatting and accounting are still performed on the originating thread; only sink I/O is decoupled.

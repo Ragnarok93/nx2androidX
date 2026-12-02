@@ -46,15 +46,22 @@ int main(void) {
 #include <stdint.h>
 #include <stdarg.h>
 #include <errno.h>
+#include <stdio.h>
+#include <string.h>
 #include "gfx_vk_submit_timing.h"
 static vk_submit_timing g_replay_submit_timing[2];
-static int g_vk_queue_mu, capture, busy, blocking, tries, locked, logs;
+static int g_vk_queue_mu, capture, busy, blocking, tries, locked, logs, direct_logs;
 int vk_pass_dump_user_active(void){return capture;}
 int pthread_mutex_lock(int *m){(void)m;blocking++;locked=1;return 0;}
 int pthread_mutex_trylock(int *m){(void)m;tries++;if(busy)return EBUSY;locked=1;return 0;}
 int pthread_mutex_unlock(int *m){(void)m;assert(locked);locked=0;return 0;}
-static void log_line(const char *fmt,...){(void)fmt;assert(!locked);logs++;}
-#define VKLOG(...) log_line(__VA_ARGS__)
+static void vk_diag_summary(const char *fmt,...){
+    char line[1024]; va_list ap; va_start(ap,fmt);
+    vsnprintf(line,sizeof line,fmt,ap); va_end(ap);
+    assert(!locked); assert(strstr(line,"source=4"));
+    assert(strstr(line,logs==0?"kind=final calls=5":"kind=early calls=3")); logs++;
+}
+#define VKLOG(...) do {direct_logs++; if(0)vk_diag_summary(__VA_ARGS__);} while(0)
 '''
         cases=r'''
 int main(void){
@@ -67,7 +74,7 @@ int main(void){
     assert(!blocking&&!logs&&tries==3&&!g_replay_submit_timing[0].calls);
     capture=1;g_replay_submit_timing[0].calls=5;g_replay_submit_timing[1].calls=3;
     vk_replay_submit_report(4);
-    assert(!blocking&&logs==2&&tries==4&&!g_replay_submit_timing[0].calls&&!g_replay_submit_timing[1].calls);
+    assert(!blocking&&!direct_logs&&logs==2&&tries==4&&!g_replay_submit_timing[0].calls&&!g_replay_submit_timing[1].calls);
     vk_replay_submit_report(5);assert(logs==2&&tries==5);
     return 0;
 }
@@ -79,3 +86,14 @@ int main(void){
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
                             '-I',str(android),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=5)
+
+
+    def test_only_noncritical_replay_summaries_are_queued(self):
+        android=ROOT/'nxnative/dm/android'
+        core=(android/'gfx_vk_core.c').read_text()
+        for tag in ('REPLAY_SUBMIT_WINDOW','REPLAY_PART_STALL','REPLAY_SUB_LOCK',
+                    'REPLAY_SLOT_STALL','REPLAY_SUBMIT_STALL'):
+            self.assertIn('vk_diag_summary("[perf] '+tag+' ',core)
+        self.assertIn('die("[vk] vkQueueSubmit:',core)
+        present=(android/'gfx_vk_present.c').read_text()
+        self.assertIn('VKLOG("[perf] REPLAY_CPU ',present)
