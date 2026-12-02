@@ -2795,6 +2795,11 @@ NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *buf, const NVNbufferBuilder *b) 
     if (bb->size > bb->pool->size - (uint64_t)bb->off) {
         // Do not enlarge the pool or clamp the guest-visible buffer size.
         LOG("[RED] BufferInitialize: past the end of the pool (offset %#llx size %#llx pool %#llx)", (unsigned long long)bb->off, (unsigned long long)bb->size, (unsigned long long)bb->pool->size);
+        static _Atomic unsigned oversize_traces;
+        if (atomic_fetch_add_explicit(&oversize_traces, 1, memory_order_relaxed) < 8) {
+            LOG("[nvn] oversized buffer metadata origin: pool %p flags %#x", (const void *)bb->pool, bb->pool->flags);
+            void dm_backtrace(uint64_t fp); dm_backtrace((uint64_t)__builtin_frame_address(0));
+        }
     }
 #else
     if ((uint64_t)bb->off + bb->size > bb->pool->size) LOG("[RED] BufferInitialize: past the end of the pool (offset %#llx size %#llx pool %#llx)", (unsigned long long)bb->off, (unsigned long long)bb->size, (unsigned long long)bb->pool->size);

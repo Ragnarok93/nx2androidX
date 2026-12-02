@@ -28,7 +28,8 @@ typedef struct { uint32_t magic; const pool_t *pool; int64_t off; uint64_t size;
 typedef buf_builder_t NVNbufferBuilder;
 typedef buf_t NVNbuffer;
 typedef int NVNboolean;
-static void dm_backtrace(uint64_t fp) { (void)fp; }
+static unsigned backtraces;
+static void dm_backtrace(uint64_t fp) { (void)fp; ++backtraces; }
 '''
         cases = r'''
 int main(void) {
@@ -39,6 +40,9 @@ int main(void) {
     /* Metadata only: do not access beyond the declared pool. */
     assert(nvnBufferInitialize(&out,&b));
     assert(out.pool==&pool && out.off==0 && out.size==0x40000);
+    assert(backtraces==1); // accepted oversized metadata gets a bounded origin trace too
+    for (unsigned i=0;i<20;i++) assert(nvnBufferInitialize(&out,&b));
+    assert(backtraces==8);
     out.magic=0;
     b.off=-1; b.size=1;
     assert(!nvnBufferInitialize(&out,&b));

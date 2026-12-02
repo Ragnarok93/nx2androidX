@@ -851,3 +851,7 @@ namespace's default library paths — the app's native library folder is the onl
 app's private host folder, where the host itself lives, is none of them, so a loader copied there is never found).
 Its four hooks travel with the host instead: the host hands the loader the folder it sits in, and the loader looks
 the hooks up there.
+
+
+### BOTW Xclipse compatibility and replay attribution
+On SM-S731-series devices with the custom RADV driver and BOTW title ID 01007EF00011E000, the first-run debug recommendation is BC4 via BC3 and DCC off, based on device A/B evidence. An explicit saved flag mask (including zero) wins; external environment/property values that contradict a recommendation suppress it. The BC4 carrier switch is exposed in the existing RADV menu. CPU BC decode is not enabled by this profile. Clear external Android properties before comparing menu-default versus forced settings. RADV graphics replay additionally uses a fixed 128-entry exact-key memo for completed immutable graphics pipelines, after the existing last-key check; no pending/failed pipeline is memoized, and collision misses use the original locked map. Slow successful swapchain acquisition events are source-correlated and rate-limited. Oversized NVN buffer metadata receives a bounded guest-origin trace without changing the guest-visible size or allowing new GPU accesses. These changes do not establish a stamina-wheel or driver DCC root-cause fix.

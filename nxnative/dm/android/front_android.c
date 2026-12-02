@@ -703,7 +703,7 @@ static _Atomic int g_sv_st, g_sv_n;                   // Export save: its outcom
 static _Atomic int g_diag_status, g_diag_ver, g_diag_flags_page;
 static _Atomic int g_diag_level=CAPTURE_SCALING,g_diag_delay;
 static _Atomic unsigned g_radv_pending, g_radv_applied;
-_Static_assert(OVM_FLAG_BC7_CPU - OVM_FLAG_BC7_SRGB + 4 == RADV_TEST_COUNT - 1, "RADV menu flag count");
+_Static_assert(OVM_FLAG_BC4_BC3 - OVM_FLAG_BC7_SRGB + 4 == RADV_TEST_COUNT - 1, "RADV menu flag count");
 const char *dm_vk_driver_status(void);
 enum { DIAG_IDLE, DIAG_ARMED, DIAG_EXPORTING, DIAG_EXPORTED, DIAG_FAILED, DIAG_STOPPED };
 static void diag_changed(void) { atomic_fetch_add_explicit(&g_diag_ver, 1, memory_order_relaxed); dm_overlay_redraw(); }
@@ -1989,8 +1989,13 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
         else if (selection != DM_DRIVER_LEGACY) LOG("[driver] Runtime selection: %s", selection == DM_DRIVER_SYSTEM ? "system" : selected);
     }
     tune_ffrs_s25fe_radv();
-    atomic_store(&g_radv_pending, radv_test_load(g_root));
-    atomic_store(&g_radv_applied, radv_test_apply(g_root));
+    char radv_model[PROP_VALUE_MAX] = {0};
+    __system_property_get("ro.product.model", radv_model);
+    unsigned recommended = radv_test_profile(gid && *gid ? gid : DM_GAME_ID, radv_model, getenv("DM_VK_DRIVER"));
+    unsigned requested = radv_test_load_default(g_root, recommended);
+    atomic_store(&g_radv_pending, requested);
+    atomic_store(&g_radv_applied, radv_test_apply_mask(requested));
+    if (recommended) LOG("[profile] BOTW S25 FE/RADV: recommended BC4/BC3 and DCC-off mask=%u selected=%u", recommended, requested);
     if (radv_test_driver(getenv("DM_VK_DRIVER"))) radv_test_report(stderr);
     // User-supplied Lossless.dll may live alongside imported game data.
     // Do not bundle copyrighted DLLs without the user's own provided file.

@@ -23,6 +23,24 @@ class RadvTestFlags(unittest.TestCase):
 int main(int argc, char **argv) {
     assert(argc == 2);
     const char *root = argv[1];
+    unsigned compatibility = (1u << RADV_TEST_DCC) | (1u << RADV_TEST_BC4_BC3);
+    assert(radv_test_profile("01007EF00011E000", "SM-S731U", "vulkan.radeon.so") == compatibility);
+    assert(!radv_test_profile("01007EF00011E000", "SM-S731U", "vulkan.freedreno.so"));
+    assert(!radv_test_profile("01007EF00011E000", "SM-G986U1", "vulkan.radeon.so"));
+    assert(!radv_test_profile("0100606026F12000", "SM-S731U", "vulkan.radeon.so"));
+    assert(!radv_test_profile(NULL, "SM-S731U", "vulkan.radeon.so"));
+    assert(radv_test_load_default(root, compatibility) == compatibility);
+    setenv("RADV_XCLIPSE_DCC", "1", 1);
+    assert(radv_test_profile("01007EF00011E000", "SM-S731U", "vulkan.radeon.so") == (1u << RADV_TEST_BC4_BC3));
+    unsetenv("RADV_XCLIPSE_DCC");
+    assert(radv_test_save(root, 0) && !radv_test_load_default(root, compatibility));
+    assert(radv_test_save(root, compatibility));
+    setenv("DM_VK_DRIVER", "vulkan.radeon.so", 1);
+    assert(radv_test_apply(root) == compatibility);
+    assert(!strcmp(getenv("RADV_XCLIPSE_BC4_BC3"), "1"));
+    assert(!strcmp(getenv("RADV_XCLIPSE_DCC"), "0"));
+    assert(!radv_test_cpu_mask() && !getenv("RADV_XCLIPSE_NO_BC_EMU"));
+    assert(radv_test_save(root, 0));
     unsigned mask = (1u << RADV_TEST_DLC) | (1u << RADV_TEST_BC);
     assert(!radv_test_load(root) && radv_test_save(root, mask));
     assert(radv_test_load(root) == mask && !radv_test_save(root, 1u << RADV_TEST_COUNT));
@@ -89,6 +107,7 @@ int main(int argc, char **argv) {
     fputs("1 extra data", corrupt);
     fclose(corrupt);
     assert(!radv_test_load(root));
+    assert(!radv_test_load_default(root, compatibility)); // corrupt saved state does not silently enable flags
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:

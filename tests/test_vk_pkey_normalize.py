@@ -15,7 +15,25 @@ class VkPkeyNormalize(unittest.TestCase):
         stop = src.index('} pkey;', start) + len('} pkey;')
         code = '#include <stdint.h>\n#include <string.h>\n#include <assert.h>\n' + src[start:stop] + r'''
 #include "gfx_vk_pkey_normalize.h"
+typedef uintptr_t VkPipeline;
+#include "gfx_vk_pkey_memo.h"
 int main(void) {
+    vk_pkey_memo memo = {0};
+    pkey x = {0}, y = {0};
+    x.key[0]=123; x.key[1]=456; x.ncol=1; x.cfmt[0]=37;
+    y=x; y.bl[0].src=7; // same short hash, unequal full key
+    assert(!vk_pkey_memo_get(&memo, &x));
+    vk_pkey_memo_put(&memo, &x, 42);
+    assert(vk_pkey_memo_get(&memo, &x)==42);
+    assert(!vk_pkey_memo_get(&memo, &y));
+    vk_pkey_memo_put(&memo, &y, 43);
+    assert(vk_pkey_memo_get(&memo, &y)==43);
+    assert(!vk_pkey_memo_get(&memo, &x));
+    vk_pkey_memo_put(&memo, &x, 42);
+    assert(vk_pkey_memo_get(&memo, &x)==42);
+    y=x; y.key[1]=999;
+    assert(!vk_pkey_memo_get(&memo, &y));
+    assert(!vk_pkey_memo_get(&memo, &(pkey){0}));
     pkey a = {0};
     a.ncol = 3; a.cfmt[0] = 37; a.cfmt[2] = 37; a.dfmt = 129;
     a.wmask[0] = 15; a.wmask[2] = 3; a.blend_en = 4;

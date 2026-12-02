@@ -677,6 +677,7 @@ static const char *const OVM_LABELS[OVM_N] = {
     [OVM_FLAG_BC5_CPU]="CPU BC5 decode",
     [OVM_FLAG_BC6H_CPU]="CPU BC6H decode",
     [OVM_FLAG_BC7_CPU]="CPU BC7 decode",
+    [OVM_FLAG_BC4_BC3]="BC4 via BC3",
     [OVM_BC_PAGE_OPEN]="Selective BC decode", [OVM_BC_PAGE_BACK]="Back",
     [OVM_RESUME]="Resume", [OVM_TAB]=""
 };
@@ -1584,6 +1585,19 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { VKRED_ONCE(90, "vkAcquireNextImageKHR: %d", r); return 0; }
     // An acquired image must now be consumed even if the deadline expires.
     uint64_t stall_acquire = mono_ns();
+    if (source_ticket && period >= 0 && stall_acquire - acquire_start >= 25000000ull) {
+        static uint64_t window;
+        static unsigned reports;
+        uint64_t bucket = source_ticket / 600;
+        if (bucket != window) { window = bucket; reports = 0; }
+        if (reports < 8) {
+            ++reports;
+            VKLOG("[perf] PRESENT_ACQUIRE_SLOW source=%llu kind=%s elapsed_ns=%llu timeout_ns=%llu refresh_ns=%llu attempts=%u",
+                  (unsigned long long)source_ticket, optional ? "generated" : "real",
+                  (unsigned long long)(stall_acquire-acquire_start), (unsigned long long)acquire_wait,
+                  (unsigned long long)vk_refresh_cycle_ns(), acquire_attempts);
+        }
+    }
     int turned = g_pre != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;   // composed into g_rot.img, then copied turned into the swapchain image
     VkImage tgt = turned ? g_rot.img : g_simg[idx]; VkImageView tview = turned ? g_rot.view : g_sview[idx];
     VkCommandBuffer cb = g_pcb[k];

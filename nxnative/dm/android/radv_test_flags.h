@@ -2,6 +2,7 @@
 #define DM_RADV_TEST_FLAGS_H
 
 #include <stdio.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -9,7 +10,7 @@
 #include <sys/system_properties.h>
 #endif
 
-enum { RADV_TEST_DLC, RADV_TEST_DCC, RADV_TEST_BC, RADV_TEST_HIZ, RADV_TEST_BC7_SRGB, RADV_TEST_BC_SNORM, RADV_TEST_BC5_ALIAS, RADV_TEST_BC1_CPU, RADV_TEST_BC2_CPU, RADV_TEST_BC3_CPU, RADV_TEST_BC4_CPU, RADV_TEST_BC5_CPU, RADV_TEST_BC6H_CPU, RADV_TEST_BC7_CPU, RADV_TEST_COUNT };
+enum { RADV_TEST_DLC, RADV_TEST_DCC, RADV_TEST_BC, RADV_TEST_HIZ, RADV_TEST_BC7_SRGB, RADV_TEST_BC_SNORM, RADV_TEST_BC5_ALIAS, RADV_TEST_BC1_CPU, RADV_TEST_BC2_CPU, RADV_TEST_BC3_CPU, RADV_TEST_BC4_CPU, RADV_TEST_BC5_CPU, RADV_TEST_BC6H_CPU, RADV_TEST_BC7_CPU, RADV_TEST_BC4_BC3, RADV_TEST_COUNT };
 static const struct {
     const char *env, *property, *test_value;
 } radv_test_flags[RADV_TEST_COUNT] = {
@@ -27,6 +28,7 @@ static const struct {
     {"DM_VK_X_BC5_CPU", NULL, "1"},
     {"DM_VK_X_BC6_CPU", NULL, "1"},
     {"DM_VK_X_BC7_CPU", NULL, "1"},
+    {"RADV_XCLIPSE_BC4_BC3", "debug.radv_xclipse_bc4_bc3", "1"},
 };
 
 // The NVN BC formats are not ordered by family. Keep the guest format as
@@ -67,16 +69,38 @@ static inline int radv_test_path(char *path, size_t cap, const char *root) {
     return n > 0 && (size_t)n < cap;
 }
 
-static inline unsigned radv_test_load(const char *root) {
+// Device/title-specific recommendation. Explicit external values win over
+// the first-run defaults. Persisted player masks are authoritative thereafter.
+static inline unsigned radv_test_profile(const char *title, const char *model, const char *driver) {
+    if (!title || strcmp(title, "01007EF00011E000") || !model ||
+        strncmp(model, "SM-S731", 7) || !radv_test_driver(driver)) return 0;
+    unsigned mask = (1u << RADV_TEST_DCC) | (1u << RADV_TEST_BC4_BC3);
+    for (unsigned i=0; i<RADV_TEST_COUNT; ++i) {
+        if (!(mask & (1u << i))) continue;
+        const char *v = getenv(radv_test_flags[i].env);
+#ifdef __ANDROID__
+        char prop[PROP_VALUE_MAX] = {0};
+        if ((!v || !*v) && radv_test_flags[i].property &&
+            __system_property_get(radv_test_flags[i].property, prop) > 0) v = prop;
+#endif
+        if (v && *v && strcmp(v, radv_test_flags[i].test_value)) mask &= ~(1u << i);
+    }
+    return mask;
+}
+
+static inline unsigned radv_test_load_default(const char *root, unsigned defaults) {
     char path[620];
-    FILE *file = radv_test_path(path, sizeof path, root) ? fopen(path, "r") : NULL;
-    if (!file) return 0;
+    if (!radv_test_path(path, sizeof path, root)) return 0;
+    FILE *file = fopen(path, "r");
+    if (!file) return errno == ENOENT ? defaults : 0;
     unsigned mask = 0;
     char extra;
     if (fscanf(file, "%u %c", &mask, &extra) != 1 || mask >= (1u << RADV_TEST_COUNT)) mask = 0;
     fclose(file);
     return mask;
 }
+
+static inline unsigned radv_test_load(const char *root) { return radv_test_load_default(root, 0); }
 
 static inline int radv_test_save(const char *root, unsigned mask) {
     char path[620], temp[640];
@@ -118,9 +142,8 @@ static inline int radv_test_disable_hiz(void) {
 
 // Apply before opening the driver: RADV reads these at instance/device
 // creation or caches them at shader compilation. Live changes would mix modes.
-static inline unsigned radv_test_apply(const char *root) {
+static inline unsigned radv_test_apply_mask(unsigned mask) {
     if (!radv_test_driver(getenv("DM_VK_DRIVER"))) return 0;
-    unsigned mask = radv_test_load(root);
     for (unsigned i = 0; i < RADV_TEST_COUNT; i++) {
         if (!(mask & (1u << i))) continue;
         int failed = i == RADV_TEST_HIZ ? radv_test_disable_hiz() :
@@ -129,5 +152,6 @@ static inline unsigned radv_test_apply(const char *root) {
     }
     return mask;
 }
+static inline unsigned radv_test_apply(const char *root) { return radv_test_apply_mask(radv_test_load(root)); }
 
 #endif
