@@ -8,6 +8,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class NativeFifo(unittest.TestCase):
+    def test_framegen_declaration_visible_before_fifo_gate(self):
+        source = (ROOT/'nxnative/dm/android/gfx_vk_present.c').read_text()
+        header = (ROOT/'nxnative/dm/android/dm_framegen.h').read_text()
+        self.assertIn('int dm_fg_wants_input(void);', header)
+        self.assertLess(source.index('#include "dm_framegen.h"'),
+                        source.index('dm_fg_wants_input()'))
+
     def test_feedback_gate_and_lifecycle(self):
         code = r'''
 #include <assert.h>

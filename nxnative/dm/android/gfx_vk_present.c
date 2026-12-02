@@ -38,6 +38,7 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_replay_work.h"
 #include "gfx_vk_pace_policy.h"
 #include "gfx_vk_native_fifo.h"
+#include "dm_framegen.h"
 static dm_recon_menu_status g_menu_recon;
 static dm_fg_menu_status g_menu_fg;
 static dm_recon_continuity g_recon_source;
@@ -1864,7 +1865,6 @@ static void shot(vkimg_t *im, uint64_t n) {
     free(row); fclose(f);
     VKLOG("frame %llu written to %s (%ux%u)", (unsigned long long)n, path, w, h);
 }
-#include "dm_framegen.h"
 // Replay publishes at most one candidate before the next NVN present.
 static struct {
     vk_reconstruction_input input;
