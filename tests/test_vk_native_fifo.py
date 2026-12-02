@@ -15,11 +15,24 @@ class NativeFifo(unittest.TestCase):
         self.assertLess(source.index('#include "dm_framegen.h"'),
                         source.index('dm_fg_wants_input()'))
 
+    def test_generated_and_real_share_opt_in_feedback(self):
+        source = (ROOT/'nxnative/dm/android/gfx_vk_present.c').read_text()
+        self.assertIn('if (out->source && out->desired_ns == pt[i].desiredPresentTime', source)
+        self.assertIn('vk_native_fifo_candidate(radv_acquire, source_ticket, period)', source)
+        self.assertNotIn('!dm_fg_wants_input() &&\n        !optional', source)
+
     def test_feedback_gate_and_lifecycle(self):
         code = r'''
 #include <assert.h>
 #include "gfx_vk_native_fifo.h"
 int main(void) {
+    assert(vk_native_fifo_candidate(1,42,1./30.));
+    assert(vk_native_fifo_candidate(1,42,1./40.));
+    assert(vk_native_fifo_candidate(1,42,1./60.));
+    assert(vk_native_fifo_candidate(1,42,1./120.));
+    assert(!vk_native_fifo_candidate(0,42,1./60.));
+    assert(!vk_native_fifo_candidate(1,0,1./60.));
+    assert(!vk_native_fifo_candidate(1,42,-1));
     vk_native_fifo_guard g={0};
     uint64_t r=8333333,d=100000000,e=d+12500000;
     assert(!vk_native_fifo_feedback(&g,1,d,e,e,25000000,r));
@@ -36,6 +49,11 @@ int main(void) {
     for(unsigned i=0;i<15;++i) assert(!vk_native_fifo_feedback(&g,8+i,d,e,e+2*r,25000000,r));
     for(unsigned i=23;i<34;++i) assert(!vk_native_fifo_feedback(&g,i,d,e,e,25000000,r));
     assert(vk_native_fifo_feedback(&g,34,d,e,e,25000000,r));
+    vk_native_fifo_mode(&g,0,35);
+    vk_native_fifo_mode(&g,1,35);
+    for(unsigned i=35;i<51;i++) assert(!vk_native_fifo_feedback(&g,i,d,e,e,UINT64_MAX,r));
+    for(unsigned i=51;i<62;i++) assert(!vk_native_fifo_feedback(&g,i,d,e,e,25000000,r));
+    assert(vk_native_fifo_feedback(&g,62,d,e,e,25000000,r));
     return 0;
 }
 '''

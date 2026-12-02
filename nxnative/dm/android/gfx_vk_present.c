@@ -1386,7 +1386,7 @@ static void pace_poll(void) {
             const dm_display_output *out=present_time_record(pt[i].presentID,pt[i].actualPresentTime);
             if (pt[i].actualPresentTime > g_pace_anchor) g_pace_anchor = pt[i].actualPresentTime;
             if(!out)continue; // duplicate or expired mapping is not new pressure
-            if (out->ticket && out->desired_ns == pt[i].desiredPresentTime &&
+            if (out->source && out->desired_ns == pt[i].desiredPresentTime &&
                 vk_native_fifo_feedback(&g_native_fifo, pt[i].presentID, pt[i].desiredPresentTime,
                     pt[i].earliestPresentTime, pt[i].actualPresentTime, pt[i].presentMargin, g_refresh_ns)) {
                 g_pace_target = g_pace_ideal = 0;
@@ -1531,7 +1531,14 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
                         int flip_y, double period, uint64_t ticket, int with_meta,
                         uint64_t source_ticket,uint64_t optional_deadline_ns, const char **optional_reason, VkFence source_dependency) {
     int optional = optional_reason != NULL;
+    const char *native_fifo = V.driver_id == VK_DRIVER_ID_MESA_RADV ? getenv("DM_VK_NATIVE_FIFO_RECOVERY") : NULL;
+    int radv_acquire = native_fifo && !strcmp(native_fifo,"1");
+    static uint64_t radv_optional_backoff;
     if (optional) {
+        if (radv_acquire && mono_ns() < radv_optional_backoff) {
+            *optional_reason = "generated RADV acquire cooldown";
+            return 0;
+        }
         *optional_reason = "generated present rejected";
         if (!g_swap || !dm_present_optional_wait(mono_ns(), optional_deadline_ns, period)) {
             *optional_reason = "generated deadline or unavailable swapchain";
@@ -1568,6 +1575,9 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     uint64_t acquire_wait = optional ? dm_present_optional_wait(stall_fence, optional_deadline_ns, period) :
         dm_present_required_wait(vk_refresh_cycle_ns());
     if (optional && !acquire_wait) { *optional_reason = "generated deadline"; return 0; }
+    // A positive optional timeout returned after 62.77 ms on Xclipse.
+    // Do not ask that WSI to wait for an optional image.
+    if (optional && radv_acquire) acquire_wait = 0;
     unsigned acquire_attempts = 1;
     uint64_t acquire_start = mono_ns();
     uint32_t idx; VkResult r = vkAcquireNextImageKHR(V.dev, g_swap, acquire_wait, g_acq[k], VK_NULL_HANDLE, &idx);
@@ -1579,6 +1589,16 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         }
         ++acquire_attempts;
         r = vkAcquireNextImageKHR(V.dev, g_swap, acquire_wait, g_acq[k], VK_NULL_HANDLE, &idx);
+    }
+    if (radv_acquire && source_ticket && period > 0) {
+        uint64_t backoff = dm_present_radv_backoff_until(acquire_start, mono_ns(), optional, vk_refresh_cycle_ns());
+        if (backoff) {
+            radv_optional_backoff = backoff;
+            if (vk_pass_dump_user_active())
+                VKLOG("[perf] RADV_OPTIONAL_BACKOFF source=%llu kind=%s until_ns=%llu",
+                      (unsigned long long)source_ticket, optional ? "generated" : "real",
+                      (unsigned long long)backoff);
+        }
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR && period >= 0)
         present_acquire_rejected(source_ticket, with_meta, acquire_start, acquire_attempts, r);
@@ -1689,13 +1709,11 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 1, &g_acq[k], &ws, 1, &cb, 1, &g_done_sem[idx]};
     extern pthread_mutex_t g_vk_queue_mu;
     uint64_t stall_record = mono_ns();
-    // Preserve explicit timing for generated output, non-60 targets,
-    // and all profiles without this device-tested experiment enabled.
-    const char *native_fifo = getenv("DM_VK_NATIVE_FIFO_RECOVERY");
-    int fifo_candidate = native_fifo && !strcmp(native_fifo,"1") &&
-        V.driver_id == VK_DRIVER_ID_MESA_RADV && !dm_fg_wants_input() &&
-        !optional && with_meta && ticket && period > .016 && period < .0175;
-    vk_native_fifo_mode(&g_native_fifo, fifo_candidate, g_pace_id + 1);
+    // Both generated and real outputs use the same compositor. Do not
+    // discard accumulated mismatch evidence at each interpolation batch.
+    int fifo_candidate = vk_native_fifo_candidate(radv_acquire, source_ticket, period);
+    if (source_ticket && period > 0)
+        vk_native_fifo_mode(&g_native_fifo, fifo_candidate, g_pace_id + 1);
     if (period >= 0) pace_poll();
     int fifo_recovery = fifo_candidate && g_native_fifo.active && g_pace_on;
     uint64_t remaining_ns = 0;

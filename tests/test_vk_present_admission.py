@@ -20,6 +20,8 @@ class PresentAdmission(unittest.TestCase):
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
 #ifdef NEW_ADMISSION
 #include "gfx_vk_present_admission.h"
 #endif
@@ -35,11 +37,15 @@ class PresentAdmission(unittest.TestCase):
 #define VKRED_ONCE(...) ((void)0)
 typedef int VkImage, VkResult, vkimg_t, VkFence;
 typedef struct {uint32_t width,height;} VkExtent2D;
-static struct {int dev;} V;
+static struct {int dev,driver_id;} V;
+#define VK_DRIVER_ID_MESA_RADV 3
+static int radv_opt_in;
+static const char *fake_getenv(const char *name){return radv_opt_in && !strcmp(name,"DM_VK_NATIVE_FIFO_RECOVERY") ? "1" : NULL;}
+#define getenv fake_getenv
 static int g_present_failed,g_swap=1,g_pfence[8],g_acq[8];
 static unsigned g_pi;
 static VkExtent2D g_sext={1920,1080};
-static uint64_t now=1000000000, fence_timeout, acquire_timeout;
+static uint64_t now=1000000000, fence_timeout, acquire_timeout, acquire_delay;
 static unsigned acquire_calls, fence_calls, recreates, retired;
 static int g_native_consumers;
 static int wait_result, acquire_result, last_rejection;
@@ -62,12 +68,12 @@ static void present_cost_retire(unsigned slot){assert(slot<8);}
 static void present_acquire_rejected(uint64_t source, int real, uint64_t start,
                                      unsigned attempts, VkResult result) {
     (void)real;
-    assert(source == 42 && start == now);
+    assert(source == 42 && start <= now);
     last_rejection = result;
     rejected_attempts = attempts;
 }
 static int vkAcquireNextImageKHR(int d,int sw,uint64_t timeout,int s,int f,uint32_t *idx){
-    (void)d;(void)sw;(void)s;(void)f;acquire_calls++;acquire_timeout=timeout;
+    (void)d;(void)sw;(void)s;(void)f;acquire_calls++;acquire_timeout=timeout;now+=acquire_delay;
     if(acquire_result==VK_SUCCESS||acquire_result==VK_SUBOPTIMAL_KHR)*idx=0;
     return acquire_result;
 }
@@ -134,6 +140,25 @@ int main(void){
         }
     }
     assert(dm_present_recovery_period(1./60.,0,0,0,now,now)==1./60.);
+    // The RADV opt-in must not affect Adreno or required acquisitions.
+    V.driver_id=VK_DRIVER_ID_MESA_RADV; radv_opt_in=1;
+    acquire_result=VK_NOT_READY; deadline=now+5000000;
+    assert(!attempt(1,deadline,&why) && acquire_timeout==0);
+    acquire_delay=62000000; acquire_result=VK_SUCCESS;
+    assert(attempt(1,deadline,&why) && acquire_timeout==0); // acquired image must be consumed
+    acquire_delay=0; called=acquire_calls; fences=fence_calls;
+    assert(!attempt(1,now+5000000,&why) && acquire_calls==called && fence_calls==fences);
+    assert(!strcmp(why,"generated RADV acquire cooldown"));
+    assert(attempt(0,0,NULL) && acquire_timeout>=50000000);
+    now+=150000000;
+    assert(attempt(1,now+5000000,&why) && acquire_timeout==0);
+    acquire_delay=30000000;
+    assert(attempt(0,0,NULL)); acquire_delay=0; called=acquire_calls;
+    assert(!attempt(1,now+5000000,&why) && acquire_calls==called);
+    V.driver_id=0;
+    assert(attempt(1,now+5000000,&why) && acquire_timeout>0);
+    V.driver_id=VK_DRIVER_ID_MESA_RADV; radv_opt_in=0;
+    assert(attempt(1,now+5000000,&why) && acquire_timeout>0);
     puts("finite WSI timeout, predictive admission, and chronological real interval: PASS");
 }
 '''

@@ -2,8 +2,11 @@
 #include <stdint.h>
 #include <string.h>
 
-// Only a native, fixed ~60 Hz source may opt into the fallback. This is
-// an output scheduling policy, not a GPU wait or permission to drop frames.
+// Opt-in RADV output scheduling policy, not a GPU wait or permission to
+// drop real frames. Observe generated and real output on the same WSI grid.
+static inline int vk_native_fifo_candidate(int enabled, uint64_t source, double period) {
+    return enabled && source && period >= 1.0/144.0 && period <= 0.1;
+}
 typedef struct {
     uint32_t first, last;
     uint16_t late_mask;
@@ -29,7 +32,7 @@ static inline int vk_native_fifo_feedback(vk_native_fifo_guard *g, uint32_t id,
     // Evidence that the compositor could not offer the requested slot,
     // despite positive ready margin and an actual display at its earliest.
     int late = earliest > desired && earliest - desired > refresh / 2 &&
-        actual >= earliest && actual - earliest < refresh / 4 && margin >= refresh / 2;
+        actual >= earliest && actual - earliest < refresh / 4 && margin >= refresh / 2 && margin <= UINT64_C(1000000000);
     g->late_mask = (uint16_t)((g->late_mask << 1) | late);
     if (g->count < 16) ++g->count;
     if (g->count == 16 && __builtin_popcount((unsigned)g->late_mask) >= 12) {

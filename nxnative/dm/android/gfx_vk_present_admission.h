@@ -17,6 +17,16 @@ static inline uint64_t dm_present_optional_wait(uint64_t now, uint64_t deadline,
     uint64_t interval = (uint64_t)(hold * 1e9), remaining = deadline-now;
     return remaining < interval ? remaining : interval;
 }
+// Even a zero-timeout acquire can overrun inside an Android WSI driver.
+ // Back off optional output briefly after observed contention; never block
+ // a real source or discard an already acquired image.
+static inline uint64_t dm_present_radv_backoff_until(uint64_t start, uint64_t end, int optional, uint64_t refresh) {
+    if (end < start) return 0;
+    if (refresh < 4000000 || refresh > 40000000) refresh = 8333333;
+    uint64_t limit = optional ? refresh : (2*refresh > 20000000 ? 2*refresh : 20000000);
+    if (end-start <= limit) return 0;
+    return end > UINT64_MAX-150000000 ? UINT64_MAX : end+150000000;
+}
 // The real source gets a larger finite WSI opportunity; never request an
 // unbounded acquisition on a stalled or detached compositor.
 static inline uint64_t dm_present_required_wait(uint64_t refresh) {
