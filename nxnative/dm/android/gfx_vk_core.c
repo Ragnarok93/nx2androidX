@@ -26,6 +26,7 @@
 #include "spatial_upscaler.h"
 #include "gfx_vk_quality_recovery.h"
 #include <android/hardware_buffer.h>
+#include <android/log.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <stdatomic.h>
@@ -205,6 +206,7 @@ void vk_init(void) {
     // of the Kingdom 1.4.3 that also replays NVN on Vulkan, measured its Great Sky Island forest at GPU 16-17 ms a frame on Turnip on an Adreno 830 (docs/FPS-2026-10-31.md),
     // against 22-27 ms here on Qualcomm's driver. A driver that does not load, or offers no Vulkan 1.3 GPU, leaves the system's
     const char *drv = getenv("DM_VK_DRIVER"); void *lib = NULL; int custom_driver_loaded = 0;
+    __android_log_print(ANDROID_LOG_INFO, "nx2a-vulkan", "Requested driver: %s", drv && *drv ? drv : "system");
     if (drv && *drv) {
         Dl_info di; char dir[512] = "", dirs[520] = "";   // the APK's extracted libraries (mkapk.py: extractNativeLibs), where adrenotools finds its hooks
         if (dladdr((void *)vk_init, &di) && di.dli_fname && strrchr(di.dli_fname, '/')) {
@@ -236,6 +238,7 @@ void vk_init(void) {
     } else snprintf(g_vk_driver_status, sizeof g_vk_driver_status, "%s",
                     drv && *drv ? "System (fallback)" : "System");
     VKLOG("[driver] ACTIVE: %s; requested: %s", g_vk_driver_status, drv && *drv ? drv : "system");
+    __android_log_print(ANDROID_LOG_INFO, "nx2a-vulkan", "Active loader: %s", g_vk_driver_status);
     atomic_store_explicit(&g_vk_driver_status_ready, 1, memory_order_release);
     vkCreateInstance = (PFN_vkCreateInstance)p_vkGetInstanceProcAddr(NULL, "vkCreateInstance");
     const char *iext[] = {"VK_KHR_surface", "VK_KHR_android_surface", "VK_EXT_debug_utils"};
@@ -246,6 +249,7 @@ void vk_init(void) {
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, validate ? 1u : 0u, layers, validate ? 3u : 2u, iext};
     VkResult ir = vkCreateInstance(&ici, NULL, &V.inst);
     if (ir && validate) { VKLOG("[RED] validation layer not available (%d): running without it", ir); validate = 0; ici.enabledLayerCount = 0; ici.enabledExtensionCount = 2; ir = vkCreateInstance(&ici, NULL, &V.inst); }
+    if (ir < 0) __android_log_print(ANDROID_LOG_ERROR, "nx2a-vulkan", "vkCreateInstance failed: %d", ir);
     VKCHK(ir);
     if (validate) {
         PFN_vkCreateDebugUtilsMessengerEXT mk = (PFN_vkCreateDebugUtilsMessengerEXT)p_vkGetInstanceProcAddr(V.inst, "vkCreateDebugUtilsMessengerEXT");

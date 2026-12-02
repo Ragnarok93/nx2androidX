@@ -32,6 +32,7 @@ import com.nx.android.core.ui.components.Section
 import com.nx.android.core.ui.components.SwitchRow
 import com.nx.android.domain.ALIAS_AUTO
 import com.nx.android.domain.GameConfig
+import com.nx.android.domain.drivers.Driver
 import com.nx.android.domain.buildAliasChoices
 import com.nx.android.feature.filepicker.PickerMode
 import com.nx.android.feature.filepicker.PickerRequest
@@ -48,6 +49,7 @@ internal fun buildVariablesSummary(config: GameConfig): String {
         stringResource(R.string.builds_alias_short, config.aliasHeadroom).takeIf { config.aliasHeadroom != ALIAS_AUTO },
         stringResource(R.string.builds_shared_font_short, File(config.sharedFont).name).takeIf { config.sharedFont.isNotBlank() },
         stringResource(R.string.builds_mt_replay).takeIf { config.mtReplay },
+        (stringResource(R.string.driver_section) + ": " + File(config.vulkanDriver).name).takeIf { config.vulkanDriver.isNotBlank() },
     )
     return names.ifEmpty { listOf(stringResource(R.string.builder_no_overrides)) }.joinToString(" · ")
 }
@@ -55,6 +57,7 @@ internal fun buildVariablesSummary(config: GameConfig): String {
 @Composable
 fun RecompilationVariablesScreen(
     builds: BuildsViewModel,
+    installedDrivers: List<Driver>,
     onRequest: (PickerRequest) -> Unit,
     onInvalidFont: () -> Unit,
     onReview: () -> Unit,
@@ -63,6 +66,7 @@ fun RecompilationVariablesScreen(
     val running = builds.port.running
     val cfg = if (running) builds.port.history.firstOrNull { it.id == builds.port.buildId }?.config else builds.draft
     var aliasOpen by rememberSaveable { mutableStateOf(false) }
+    var driverOpen by rememberSaveable { mutableStateOf(false) }
     val locale = LocalAppLocale.current
     BuilderPage {
         Text(stringResource(when {
@@ -117,6 +121,14 @@ fun RecompilationVariablesScreen(
                 VariableSwitch(R.string.builds_mt_replay, stringResource(R.string.builds_mt_replay_hint), cfg.mtReplay, hasDraft) { value ->
                     builds.changeVariables { it.copy(mtReplay = value) }
                 }
+                HorizontalDivider()
+                val selectedDriver = installedDrivers.firstOrNull { it.library.absolutePath == cfg.vulkanDriver }
+                BuilderListRow(
+                    stringResource(R.string.driver_section),
+                    selectedDriver?.label ?: cfg.vulkanDriver.takeIf(String::isNotBlank)?.let { File(it).name }
+                        ?: stringResource(R.string.driver_system_default),
+                    onClick = if (hasDraft) ({ driverOpen = true }) else null,
+                )
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -126,6 +138,27 @@ fun RecompilationVariablesScreen(
             CapsuleButton(stringResource(if (running) R.string.builder_view_build else R.string.builder_review), onReview)
         }
     }
+    if (driverOpen && hasDraft && cfg != null) AlertDialog(
+        onDismissRequest = { driverOpen = false },
+        title = { Text(stringResource(R.string.driver_choose)) },
+        text = {
+            val choices = listOf("" to stringResource(R.string.driver_system_default)) +
+                installedDrivers.map { it.library.absolutePath to it.label }
+            Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState())) {
+                choices.forEach { (path, label) ->
+                    ListItem(
+                        headlineContent = { Text(label) },
+                        leadingContent = { RadioButton(selected = path == cfg.vulkanDriver, onClick = null) },
+                        modifier = Modifier.fillMaxWidth().selectable(path == cfg.vulkanDriver, role = Role.RadioButton) {
+                            builds.changeVariables { it.copy(vulkanDriver = path) }
+                            driverOpen = false
+                        },
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { driverOpen = false }) { Text(stringResource(R.string.common_cancel)) } },
+    )
     if (aliasOpen && hasDraft && cfg != null) AlertDialog(
         onDismissRequest = { aliasOpen = false },
         title = { Text(stringResource(R.string.builds_alias_headroom)) },

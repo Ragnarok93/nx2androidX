@@ -456,7 +456,7 @@ private fun MainScreen(
                                 Tab.SETTINGS -> SettingsScreen(onboarding, installedDrivers, drivers, storage,
                                     actions, onRequest, onDrivers, settingsSection, { settingsSection = it }, theme, onTheme)
                                 Tab.DEBUG -> if (variablesOpen) {
-                                    RecompilationVariablesScreen(builds, onRequest,
+                                    RecompilationVariablesScreen(builds, installedDrivers, onRequest,
                                         onInvalidFont = { actions.onToast(locale.str(R.string.builder_font_invalid)) },
                                         onReview = { select(Tab.BUILD) })
                                 } else {

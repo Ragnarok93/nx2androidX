@@ -23,6 +23,19 @@ class StandaloneDriverCatalogueTests(unittest.TestCase):
         self.assertLess(src.index("stage.renameTo(target)"), src.index('commit("drivers/" + id'))
         self.assertIn("if (!committed && stage != null)", src)
 
+    def test_bootstrap_exposes_driver_recovery_before_native_start(self):
+        bootstrap = (ROOT / "java/org/nx2a/BootstrapActivity.java").read_text()
+        self.assertIn("new DriverDocuments(this, true,", bootstrap)
+        self.assertIn("driverDocuments.onResult(requestCode, resultCode, data)", bootstrap)
+        screen = bootstrap.split("void launchGame(", 1)[1].split("private void startGame(", 1)[0]
+        self.assertIn("drivers.setOnClickListener(v -> driverDocuments.choose())", screen)
+        self.assertIn("play.setOnClickListener(v -> startGame(verifiedDataPath))", screen)
+        self.assertNotIn("startActivity(intent)", screen)
+        start = bootstrap.split("private void startGame(", 1)[1]
+        self.assertLess(start.index("driverDocuments.isBusy()"), start.index("startActivity(intent)"))
+        self.assertIn("private final Activity activity;", self.java)
+        self.assertIn('prelaunch ? "Not started" : GameActivity.activeVulkanDriver()', self.java)
+
     def test_old_packages_and_system_remain_selectable(self):
         self.assertIn("private List<DriverEntry> installed(", self.java)
         self.assertIn('current.startsWith(prefix)', self.java)

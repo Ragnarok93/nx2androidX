@@ -108,11 +108,14 @@ class PortRunnerTest {
     }
 
     @Test
-    fun `legacy selected RADV library is not embedded in a newly exported game`() {
-        val selected = "/data/user/0/com.nx.android/files/drivers/RADV/libvulkan_radeon.so"
-        val args = args(-1, vulkanDriver = selected)
-        assertFalse(args.contains("--vulkan-driver"))
-        assertFalse(args.contains(selected))
+    fun `explicit custom driver becomes the standalone APK default`() {
+        for (selected in listOf("/data/user/0/com.nx.android/files/drivers/RADV/libvulkan_radeon.so",
+            "/data/user/0/com.nx.android/files/drivers/Turnip Z/vulkan.freedreno.so")) {
+            val command = args(-1, vulkanDriver = selected)
+            val index = command.indexOf("--vulkan-driver")
+            assertTrue(index >= 0)
+            assertEquals(selected, command[index + 1])
+        }
     }
 
     @Test

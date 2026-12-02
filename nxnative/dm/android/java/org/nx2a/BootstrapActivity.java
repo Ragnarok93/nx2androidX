@@ -11,6 +11,10 @@ import android.view.Gravity;
 import android.view.ViewTreeObserver;
 import android.view.ViewGroup;
 import android.widget.TextView;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Toast;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -32,6 +36,9 @@ public final class BootstrapActivity extends Activity {
     private boolean firstFrameDrawn;
     private boolean pendingLaunch;
     private String pendingDataPath;
+    private boolean readyForLaunch;
+    private TextView driverStatus;
+    private final DriverDocuments driverDocuments = new DriverDocuments(this, true, this::refreshDriverStatus);
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -99,17 +106,68 @@ public final class BootstrapActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (driverDocuments.onResult(requestCode, resultCode, data)) return;
         CompanionImporter.onActivityResult(this, requestCode, resultCode, data);
     }
 
     void launchGame(String verifiedDataPath) {
-        if (launching || isFinishing() || isDestroyed()) return;
+        if (readyForLaunch || launching || isFinishing() || isDestroyed()) return;
         if (!firstFrameDrawn) {
             pendingLaunch = true;
             pendingDataPath = verifiedDataPath;
             return;
         }
         pendingLaunch = false;
+        readyForLaunch = true;
+        // Do not enter the native runtime until the user can choose a compatible
+        // driver. A native exit kills the process, so this recovery screen is
+        // deliberately available on every launch, including existing installs.
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER_HORIZONTAL);
+        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+        panel.setPadding(pad, pad, pad, pad);
+        panel.setBackgroundColor(Color.rgb(22, 22, 24));
+        TextView title = new TextView(this);
+        title.setText("Ready to play");
+        title.setTextSize(24);
+        title.setTextColor(Color.WHITE);
+        panel.addView(title);
+        driverStatus = new TextView(this);
+        driverStatus.setTextSize(16);
+        driverStatus.setTextColor(Color.LTGRAY);
+        panel.addView(driverStatus);
+        refreshDriverStatus();
+        TextView hint = new TextView(this);
+        hint.setText("If the game closes at startup, reopen it here and choose or import a compatible Vulkan driver.");
+        hint.setTextColor(Color.LTGRAY);
+        panel.addView(hint);
+        Button drivers = new Button(this);
+        drivers.setText("Vulkan driver / Import ZIP or SO");
+        drivers.setAllCaps(false);
+        drivers.setOnClickListener(v -> driverDocuments.choose());
+        panel.addView(drivers);
+        Button play = new Button(this);
+        play.setText("Play");
+        play.setAllCaps(false);
+        play.setOnClickListener(v -> startGame(verifiedDataPath));
+        panel.addView(play);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(panel);
+        setContentView(scroll);
+    }
+
+    private void refreshDriverStatus() {
+        if (driverStatus != null) driverStatus.setText("Vulkan driver: " + driverDocuments.nextLaunchLabel());
+    }
+
+    private void startGame(String verifiedDataPath) {
+        if (!readyForLaunch || launching || isFinishing() || isDestroyed()) return;
+        if (driverDocuments.isBusy()) {
+            Toast.makeText(this, "Driver import is still in progress", Toast.LENGTH_SHORT).show();
+            return;
+        }
         launching = true;
         try {
             String activityName = "org.nx2a.GameActivity";

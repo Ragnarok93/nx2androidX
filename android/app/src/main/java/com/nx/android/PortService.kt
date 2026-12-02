@@ -150,6 +150,7 @@ class PortService : Service() {
             aliasHeadroom = intent.getIntExtra(ALIAS, ALIAS_AUTO),
             sharedFont = intent.getStringExtra(FONT) ?: "",
             mtReplay = intent.getBooleanExtra(MT, false),
+            vulkanDriver = intent.getStringExtra(DRIVER) ?: "",
             allowDamagedMedia = intent.getBooleanExtra("allowDamagedMedia", false),
         )
         val began = try { operations.beginBuild(game, cfg) } catch (e: Exception) {

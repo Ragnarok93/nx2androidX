@@ -34,9 +34,24 @@ import org.json.JSONObject;
 final class DriverDocuments {
     private static final int REQUEST = 0x6e34;
     private static final long LIMIT = 512L * 1024 * 1024;
-    private final GameActivity activity;
+    private final Activity activity;
+    private final boolean prelaunch;
+    private final Runnable changed;
     private boolean busy;
-    DriverDocuments(GameActivity activity) { this.activity = activity; }
+    DriverDocuments(GameActivity activity) { this(activity, false, () -> {}); }
+    DriverDocuments(Activity activity, boolean prelaunch, Runnable changed) {
+        this.activity = activity;
+        this.prelaunch = prelaunch;
+        this.changed = changed;
+    }
+    boolean isBusy() { return busy; }
+    String nextLaunchLabel() {
+        String current = selection();
+        if (current.isEmpty()) return "Original APK default";
+        if (current.equals("system")) return "System Vulkan";
+        for (DriverEntry entry : installed(current)) if (entry.path.equals(current)) return entry.label;
+        return "Unavailable driver (system fallback)";
+    }
     private AtomicFile marker() {
         return new AtomicFile(new File(activity.getFilesDir(), "driver-selection"));
     }
@@ -158,8 +173,7 @@ final class DriverDocuments {
         List<DriverEntry> entries = installed(current);
         entries.add(0, new DriverEntry("system", "System Vulkan"));
         entries.add(1, new DriverEntry("", "Original APK default"));
-        String next = current.isEmpty() ? "Original APK default" : current.equals("system") ? "System Vulkan" : "Unavailable driver (system fallback)";
-        for (DriverEntry entry : entries) if (entry.path.equals(current)) next = entry.label;
+        String next = nextLaunchLabel();
 
         // Explicit opaque content rather than recoloring a vendor AlertDialog window:
         // One UI may install a separate light background on its AlertDialog decor.
@@ -174,7 +188,8 @@ final class DriverDocuments {
         TextView title = text("Vulkan driver", 21, TEXT);
         title.setTypeface(null, Typeface.BOLD);
         panel.addView(title);
-        TextView status = text("Active: " + GameActivity.activeVulkanDriver() + "\nNext launch: " + next, 14, TEXT);
+        String active = prelaunch ? "Not started" : GameActivity.activeVulkanDriver();
+        TextView status = text("Active: " + active + "\nNext launch: " + next, 14, TEXT);
         status.setPadding(0, dp(8), 0, dp(8));
         panel.addView(status);
 
@@ -204,7 +219,8 @@ final class DriverDocuments {
                         commit(entry.path);
                     }
                     dialog.dismiss();
-                    toast(entry.label + " selected. Fully close and reopen the game.");
+                    changed.run();
+                    toast(entry.label + (prelaunch ? " selected. Choose Play to launch." : " selected. Fully close and reopen the game."));
                 } catch (IOException e) {
                     dialog.dismiss();
                     toast("Cannot save driver selection: " + e.getMessage());
@@ -219,7 +235,8 @@ final class DriverDocuments {
         int screenHeight = activity.getResources().getDisplayMetrics().heightPixels;
         int listHeight = Math.min(dp(44 * Math.min(entries.size(), 6)), Math.max(dp(44), screenHeight / 3));
         panel.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listHeight));
-        TextView hint = text("Changes apply after fully closing and reopening the game. Import only trusted drivers for your GPU.", 12, MUTED);
+        TextView hint = text(prelaunch ? "Choose or import a driver before Play. Import only trusted drivers for your GPU." :
+                "Changes apply after fully closing and reopening the game. Import only trusted drivers for your GPU.", 12, MUTED);
         hint.setPadding(0, dp(8), 0, dp(4));
         panel.addView(hint);
         LinearLayout actions = new LinearLayout(activity);
@@ -274,14 +291,18 @@ final class DriverDocuments {
                 if (!stage.renameTo(target)) throw new IOException("Cannot publish driver");
                 committed = true; // keep the saved import even if selecting it fails
                 commit("drivers/" + id + "/" + library);
-                final String message = library + " saved and selected. Fully close and reopen the game to activate it.";
+                final String message = library + (prelaunch ? " saved and selected. Choose Play to launch." :
+                        " saved and selected. Fully close and reopen the game to activate it.");
                 activity.runOnUiThread(() -> toast(message));
             } catch (Exception e) {
                 Log.e("nx2a-driver", "Driver import failed", e);
                 activity.runOnUiThread(() -> toast("Driver import failed: " + e.getMessage()));
             } finally {
                 if (!committed && stage != null) GameActivity.deleteTree(stage);
-                activity.runOnUiThread(() -> busy = false);
+                activity.runOnUiThread(() -> {
+                    busy = false;
+                    if (!activity.isFinishing() && !activity.isDestroyed()) changed.run();
+                });
             }
         }, "nx2a-driver-import").start();
         return true;
