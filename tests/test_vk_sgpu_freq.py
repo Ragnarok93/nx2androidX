@@ -22,6 +22,12 @@ int main(int argc,char **argv){
     assert(!vk_sgpu_freq_read(path,"missing"));
     assert(!vk_sgpu_freq_read(path,"invalid"));
     assert(!vk_sgpu_freq_read(path,"negative"));
+    assert(!vk_sgpu_freq_read(path,"negative_wrap"));
+    assert(!vk_sgpu_freq_read(path,"overflow"));
+    assert(!vk_sgpu_freq_read(path,"plus"));
+    assert(!vk_sgpu_freq_read(path,"zero"));
+    assert(!vk_sgpu_freq_read(path,"over_limit"));
+    assert(vk_sgpu_freq_read(path,"limit")==10000000000ull);
     assert(!vk_sgpu_freq_find(argv[1],path,2));
     return 0;
 }
@@ -36,9 +42,13 @@ int main(int argc,char **argv){
             (gpu/'device').mkdir()
             (gpu/'device/driver').symlink_to('/sys/bus/platform/drivers/sgpu')
             for name,value in {'cur_freq':'702000000','min_freq':'252000000',
-                    'max_freq':'1095000000','invalid':'7 junk','negative':'-7'}.items():
+                    'max_freq':'1095000000','invalid':'7 junk','negative':'-7',
+                    'negative_wrap':'-18446744073709551615','overflow':'18446744073709551616',
+                    'plus':'+702000000','zero':'0','over_limit':'10000000001',
+                    'limit':' 10000000000 '}.items():
                 (gpu/name).write_text(value+'\n')
             c=root/'case.c';c.write_text(code);exe=root/'case'
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',
+                            '-fsanitize=undefined',
                             '-I',str(ROOT/'nxnative/dm/android'),str(c),'-o',str(exe)],check=True)
             subprocess.run([str(exe),str(root)],check=True,timeout=5)
