@@ -907,7 +907,7 @@ static int slab_take(uint64_t size, slab_t **out, uint32_t *slot) {   // 1: a sl
     uint64_t pages = (size + 4095) >> 12; int c = 0; while (c < SLAB_NCLS && SLAB_PAGES[c] < pages) c++;
     if (c == SLAB_NCLS) return 0;
     uint64_t done = vk_fence_done();
-    for (int pass = 0; pass < 2; pass++) {
+    {
         pthread_mutex_lock(&g_slab_mu);
         for (slab_t *s = g_slab[c]; s; s = s->next) {
             if (!s->nfree) continue;
@@ -917,11 +917,13 @@ static int slab_take(uint64_t size, slab_t **out, uint32_t *slot) {   // 1: a sl
             }
         }
         pthread_mutex_unlock(&g_slab_mu);
-        if (pass) break;
         slab_t *s = slab_new(c); if (!s) return 0;   // every slot taken or still the GPU's: a new slab, made outside the lock
-        pthread_mutex_lock(&g_slab_mu); s->next = g_slab[c]; g_slab[c] = s; g_slab_bytes += s->allocation_bytes; pthread_mutex_unlock(&g_slab_mu);
+        // Reserve the first slot while the new slab is private. Publication
+        // cannot race another caller into consuming the requesting slot.
+        s->bits[0] &= ~1ull; s->nfree--;
+        pthread_mutex_lock(&g_slab_mu); s->next = g_slab[c]; g_slab[c] = s; g_slab_bytes += s->allocation_bytes; g_slab_used++; pthread_mutex_unlock(&g_slab_mu);
+        *out = s; *slot = 0; return 1;
     }
-    return 0;
 }
 static void slab_give(slab_t *s, uint32_t i, uint64_t fence) {
     pthread_mutex_lock(&g_slab_mu); s->fence[i] = fence; s->bits[i >> 6] |= 1ull << (i & 63); s->nfree++; pthread_mutex_unlock(&g_slab_mu);

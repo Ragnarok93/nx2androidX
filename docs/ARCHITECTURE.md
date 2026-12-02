@@ -883,3 +883,7 @@ Exact-range supersession transfers the old pending CPU-side heap allocation to t
 
 ### Pool address index removal
 The sorted pool index now finds the removed and moved indices by lower-bound address search plus an exact search of equal-address entries, before swapping the last pool into the removed slot. It shifts the remaining index entries with memmove instead of a scalar rewrite of every entry. The original ordering of equal-address entries is preserved, including nested pools. The existing table write lock and generation bump are unchanged. This reduces index maintenance work in large pool churn windows, without adding cached Vulkan allocations.
+
+
+### Small-pool slab reservation
+A newly allocated slab reserves its creator's first slot while still private, then publishes the slab and both allocation/usage counters under the existing slab mutex. This avoids a second search and prevents competing callers from consuming every slot before the original request reserves one. Existing slabs still require completed retirement fences; allocation failure retains the original separate-backing fallback. No slab dimensions, budget, mapping or synchronization policy changes.
