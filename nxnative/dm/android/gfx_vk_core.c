@@ -2155,19 +2155,44 @@ static const uint32_t DP_CAP[9] = {[VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC] =
     [VK_DESCRIPTOR_TYPE_STORAGE_IMAGE] = 2048, [VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER] = 4096, [VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER] = 2048,
     [VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER] = 32768, [VK_DESCRIPTOR_TYPE_STORAGE_BUFFER] = 4096};
 static nvn_hmap g_dsl_need = {.klen = sizeof(VkDescriptorSetLayout)}; static pthread_mutex_t g_dsl_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_dsl_revision = 1;   // published under g_dsl_mu after a real count change
 void vk_dsl_register(VkDescriptorSetLayout l, const VkDescriptorSetLayoutBinding *b, uint32_t n) {   // what one set of this layout takes, by type
-    uint32_t *need = calloc(9, sizeof *need);
-    for (uint32_t i = 0; i < n; i++) if ((uint32_t)b[i].descriptorType < 9) need[b[i].descriptorType] += b[i].descriptorCount;
-    pthread_mutex_lock(&g_dsl_mu); uint32_t *old = nvn_hm_put(&g_dsl_need, &l, need); pthread_mutex_unlock(&g_dsl_mu);
-    free(old);   // (a non-dispatchable handle may be the same value for two identical layouts: the counts are the same, the older array goes)
+    uint32_t counts[9] = {0};
+    for (uint32_t i = 0; i < n; i++) if ((uint32_t)b[i].descriptorType < 9) counts[b[i].descriptorType] += b[i].descriptorCount;
+    pthread_mutex_lock(&g_dsl_mu);
+    const uint32_t *previous = nvn_hm_get(&g_dsl_need, &l);
+    if (previous && !memcmp(previous, counts, sizeof counts)) { pthread_mutex_unlock(&g_dsl_mu); return; }
+    uint32_t *need = malloc(sizeof counts);
+    if (!need) die("[vk] descriptor layout counts allocation failed");
+    memcpy(need, counts, sizeof counts);
+    uint32_t *old = nvn_hm_put(&g_dsl_need, &l, need);
+    __atomic_add_fetch(&g_dsl_revision, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_dsl_mu);
+    free(old);
+}
+// Cache counts by value, never a pointer into the replaceable registry.
+// A hit has the same snapshot semantics as a locked read at the revision load.
+// Unknown layouts retain the old zero-count behavior but are not cached.
+static void vk_dsl_counts(VkDescriptorSetLayout l, uint32_t counts[9]) {
+    enum { DSL_MEMO = 32 };
+    static _Thread_local struct { uint64_t revision; VkDescriptorSetLayout layout; uint32_t counts[9]; } memo[DSL_MEMO];
+    uint64_t key = (uint64_t)(uintptr_t)l;
+    unsigned k = (unsigned)(((key ^ (key >> 7)) * 0x9E3779B97F4A7C15ull) >> 59);
+    uint64_t revision = __atomic_load_n(&g_dsl_revision, __ATOMIC_ACQUIRE);
+    if (memo[k].revision == revision && memo[k].layout == l) { memcpy(counts, memo[k].counts, sizeof memo[k].counts); return; }
+    pthread_mutex_lock(&g_dsl_mu);
+    const uint32_t *registered = nvn_hm_get(&g_dsl_need, &l);
+    if (registered) {
+        memcpy(counts, registered, sizeof memo[k].counts);
+        memcpy(memo[k].counts, registered, sizeof memo[k].counts);
+        memo[k].layout = l;
+        memo[k].revision = __atomic_load_n(&g_dsl_revision, __ATOMIC_RELAXED);
+    } else memset(counts, 0, sizeof memo[k].counts);
+    pthread_mutex_unlock(&g_dsl_mu);
 }
 VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
     vksub_t *s = cur();
-    uint32_t counts[9] = {0};
-    pthread_mutex_lock(&g_dsl_mu);
-    const uint32_t *registered = nvn_hm_get(&g_dsl_need, &l);
-    if (registered) memcpy(counts, registered, sizeof counts);
-    pthread_mutex_unlock(&g_dsl_mu);
+    uint32_t counts[9]; vk_dsl_counts(l, counts);
     for (;;) {
         if (s->dp_cur == s->ndp) {
             VkDescriptorPoolSize sz[9]; uint32_t nz = 0;
