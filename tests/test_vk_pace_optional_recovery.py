@@ -28,6 +28,7 @@ static uint32_t g_pace_id;
 static int g_pace_source_recovery, fifo_recovery;
 static uint64_t now=1000000000;
 static uint64_t mono_ns(void) { return now; }
+static int vk_pass_dump_user_active(void) { return 0; }
 static uint64_t pace_snap(uint64_t t) { return vk_pace_snap(t,g_refresh_ns,g_pace_anchor); }
 typedef struct { uint32_t presentID; uint64_t desiredPresentTime; } VkPresentTimeGOOGLE;
 '''+pace+r'''

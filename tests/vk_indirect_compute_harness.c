@@ -93,6 +93,7 @@ static uint64_t g_compute_attempts, g_compute_failed, g_compute_compile_ns, g_co
 static void record_demand_pipeline(uint64_t elapsed) { (void)elapsed; }
 static pthread_mutex_t g_cpipe_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t tick(void) { return 0; }
+static int vk_pass_dump_user_active(void) { return 0; }
 static uint64_t tnow(void) { return 0; }
 static unsigned builds;
 static uint64_t last_format_mask;

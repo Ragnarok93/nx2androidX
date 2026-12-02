@@ -17,8 +17,8 @@ class DescriptorHash(unittest.TestCase):
         fnv = source[source.index('static inline uint64_t fnv('):
                      source.index('static void drv_shared(')]
         cache = source[source.index('enum { SETC ='):source.index('static struct { uint64_t h, epoch; VkBuffer b;')]
-        start = source.index('    uint64_t tb1 = tick(); g_ns_set_build += tb1 - tb0;')
-        start = source.index('\n', start) + 1
+        start = source.index('    uint64_t key[SET_KEY_WORDS]; size_t nk = set_key(',
+                             source.index('static VkDescriptorSet stage_set('))
         block = source[start:source.index('    // verify: the same content', start)]
         dynamic_start = source.index('        if (s->dyn[i]) {')
         dynamic = source[dynamic_start:source.index('        nw++;', dynamic_start)]
@@ -34,7 +34,9 @@ static uint64_t g_set_epoch = 1, g_set_hits, g_set_new, g_set_key_bypass, g_ns_s
 static int g_tracing, g_x_nosetc, updates, force_collision;
 static uint64_t forced_hash;
 static struct { VkDevice dev; } V;
-static uint64_t tick(void) { return 0; }
+static int diag_timing;
+static uint64_t tick_calls;
+static uint64_t tick(void) { return ++tick_calls; }
 static VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {
     (void)layout; return (VkDescriptorSet)(uintptr_t)(g_set_new + 1);
 }
@@ -51,7 +53,7 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n) {
 static VkDescriptorSet cached(VkDescriptorSetLayout layout, VkWriteDescriptorSet *w, uint32_t nw) {
     struct { VkDescriptorSetLayout dsl; } shader = {layout}, *s = &shader;
     VkDescriptorSet set = VK_NULL_HANDLE;
-    uint64_t tb1 = 0;
+    uint64_t tb1 = diag_timing ? tick() : 0;
 ''' + block + r'''
     return set;
 }
@@ -250,7 +252,8 @@ static void texel_array_views(void) {
     assert(cached(VK_NULL_HANDLE, &w, 1) == first && g_set_hits == 1 && updates == 1);
 }
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 3);
+    diag_timing = atoi(argv[2]);
     switch (atoi(argv[1])) {
     case 0: padding_reuse(); break;
     case 1: field_changes(); break;
@@ -265,6 +268,7 @@ int main(int argc, char **argv) {
     case 10: texel_array_views(); break;
     default: abort();
     }
+    assert(diag_timing ? tick_calls > 0 : tick_calls == 0);
 }
 '''
         cls.tmp = tempfile.TemporaryDirectory(prefix='nx2a_descriptor_hash_')
@@ -279,8 +283,10 @@ int main(int argc, char **argv) {
                         str(src), '-o', str(cls.exe)], check=True, capture_output=True, text=True)
 
     def run_case(self, case):
-        result = subprocess.run([str(self.exe), str(case)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        for capture in (0, 1):
+            with self.subTest(capture=capture):
+                result = subprocess.run([str(self.exe), str(case), str(capture)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_equal_descriptors_reuse_despite_padding(self):
         self.run_case(0)

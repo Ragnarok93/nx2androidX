@@ -30,6 +30,7 @@ static uint64_t g_refresh_ns=8333333,g_pace_anchor=1000000000,g_pace_target,g_pa
 static uint64_t g_pace_n,g_pace_resync,g_pace_slip,g_pace_horizon,g_pace_ready;
 static uint64_t now=1000000000;
 static uint64_t mono_ns(void){return now;}
+static int vk_pass_dump_user_active(void){return 0;}
 static uint64_t pace_snap(uint64_t t){return vk_pace_snap(t,g_refresh_ns,g_pace_anchor);}
 ''' + body + r'''
 static vk_pace_decision decision;

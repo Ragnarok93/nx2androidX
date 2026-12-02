@@ -45,6 +45,7 @@ static int g_native_consumers;
 static int wait_result, acquire_result, last_rejection;
 static unsigned rejected_attempts;
 static uint64_t mono_ns(void){return now;}
+static int vk_pass_dump_user_active(void){return 0;}
 static uint64_t vk_refresh_cycle_ns(void){return 8333333;}
 static VkExtent2D picture_extent(int w,int h){return (VkExtent2D){(unsigned)w,(unsigned)h};}
 static void swap_destroy(void){g_swap=0;}
