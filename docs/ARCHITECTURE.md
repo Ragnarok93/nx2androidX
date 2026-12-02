@@ -879,3 +879,7 @@ The periodic replay submit snapshot tries the existing Vulkan queue mutex instea
 
 ### Pending uniform heap-copy reuse
 Exact-range supersession transfers the old pending CPU-side heap allocation to the new update instead of freeing and allocating the same size. The pending list still removes and appends the update in command order. Every update obtains fresh GPU scratch, including when a previous draw directly references its old scratch bytes. In-flight entries and retirement behavior are unchanged; disabling the heap-copy setting releases the reused allocation. No extra cache or retained memory is introduced.
+
+
+### Pool address index removal
+The sorted pool index now finds the removed and moved indices by lower-bound address search plus an exact search of equal-address entries, before swapping the last pool into the removed slot. It shifts the remaining index entries with memmove instead of a scalar rewrite of every entry. The original ordering of equal-address entries is preserved, including nested pools. The existing table write lock and generation bump are unchanged. This reduces index maintenance work in large pool churn windows, without adding cached Vulkan allocations.

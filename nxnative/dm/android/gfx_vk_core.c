@@ -486,10 +486,24 @@ static void pool_ord_insert(int k) {
     while (lo < hi) { int m = (lo + hi) / 2; if (g_pool[g_pool_ord[m]].lo <= a) lo = m + 1; else hi = m; }
     memmove(g_pool_ord + lo + 1, g_pool_ord + lo, (size_t)(k - lo) * sizeof *g_pool_ord); g_pool_ord[lo] = (uint16_t)k;
 }
-// pool i removed and the last pool (index g_npool, already decremented) moved into its place: i leaves the index and the moved pool's entry takes index i
+// Locate a specific index inside its equal-address run. The pool table
+// must still contain both original entries, under the write lock.
+static int pool_ord_find(int k) {
+    uint64_t a = g_pool[k].lo;
+    int lo = 0, hi = g_npool;
+    while (lo < hi) { int m = lo + (hi-lo)/2; if (g_pool[g_pool_ord[m]].lo < a) lo = m+1; else hi = m; }
+    for (; lo < g_npool && g_pool[g_pool_ord[lo]].lo == a; ++lo)
+        if (g_pool_ord[lo] == k) return lo;
+    return -1;
+}
+// Remove the index before swapping the last pool into its place. Preserve
+// the exact relative order of every surviving entry, including equal keys.
 static void pool_ord_remove(int i) {
-    int n = g_npool + 1, w = 0;
-    for (int r = 0; r < n; r++) { uint16_t v = g_pool_ord[r]; if (v == i) continue; g_pool_ord[w++] = v == g_npool ? (uint16_t)i : v; }
+    int last = g_npool-1, pos = pool_ord_find(i);
+    int moved = i == last ? pos : pool_ord_find(last);
+    if (pos < 0 || moved < 0) die("[vk] pool address index inconsistent");
+    if (i != last) g_pool_ord[moved] = (uint16_t)i;
+    memmove(g_pool_ord + pos, g_pool_ord + pos + 1, (size_t)(last-pos) * sizeof *g_pool_ord);
 }
 static int recv_fds(int sock, int *fds, int max) {
     char data[4096], ctl[CMSG_SPACE(sizeof(int) * 16)]; struct iovec iov = {data, sizeof data};
@@ -1434,7 +1448,7 @@ void mtl_pool_del(const void *mem) {
         pthread_mutex_lock(&g_lazy_mu); pthread_mutex_lock(&g_nest_mu); pthread_rwlock_wrlock(&g_pool_mu);   // (lock order: g_lazy_mu, g_nest_mu, g_pool_mu)
         int i = 0; while (i < g_npool && g_pool[i].base != (uint64_t)(uintptr_t)mem) i++;
         if (i == g_npool) { pthread_rwlock_unlock(&g_pool_mu); pthread_mutex_unlock(&g_nest_mu); pthread_mutex_unlock(&g_lazy_mu); return; }
-        vkpool_t p = g_pool[i]; g_pool[i] = g_pool[--g_npool]; pool_ord_remove(i); __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);
+        vkpool_t p = g_pool[i]; pool_ord_remove(i); g_pool[i] = g_pool[--g_npool]; __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);
         g_nshadow_pool -= p.shadow != NULL;
         vkpool_t span = p;
         int nested, inlazy;
