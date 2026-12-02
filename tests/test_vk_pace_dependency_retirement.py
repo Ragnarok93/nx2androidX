@@ -23,7 +23,7 @@ class DependencyRetirement(unittest.TestCase):
 typedef unsigned VkFence;
 typedef struct { uint64_t last_serial,recent_ns; unsigned pending,submits; } vk_replay_dependency;
 static struct { int dev,has_dtiming; } V={0,1};
-static int g_pace_on=1;
+static int g_pace_on=1, fifo_recovery;
 static uint64_t g_refresh_ns=10000000,done;
 static VkFence g_pace_last_fence,g_pfence[]={3};
 static unsigned ready,locked,reads,polls;
@@ -73,6 +73,12 @@ int main(void) {
     row=(vk_replay_dependency){0};
     assert(output(0,0,0,100,.025)==5000000); // unknown source is not proof
     assert(output(1,2,0,0,-1)==0 && !reads && !polls); // redraw
+    // FIFO recovery does not need an explicit presentation dependency
+    // estimate. It still publishes the submitted output fence.
+    fifo_recovery=1;
+    assert(output(1,2,0,0,1./60.)==0 && !reads && !polls);
+    fifo_recovery=0;
+    assert(output(1,2,0,0,.025)>0 && reads && polls);
     return 0;
 }
 '''

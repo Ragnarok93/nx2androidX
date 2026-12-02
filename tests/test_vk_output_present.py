@@ -16,6 +16,7 @@ class OutputPresent(unittest.TestCase):
 #include "gfx_vk_reconstruction_limits.h"
 #include "gfx_vk_output_target.h"
 #include "gfx_vk_source_continuity.h"
+#include "gfx_vk_native_fifo.h"
 #include "gfx_vk_flow_budget.h"
 #include "gfx_vk_capture_scale.h"
 #include "gfx_vk_present_admission.h"
@@ -54,6 +55,7 @@ static int g_present_failed,g_want=37,g_sfmt=37,spatial_requested,spatial_active
 static const char *spatial_reason;
 static _Atomic uint64_t g_fg_out_ns,g_hud_last_ns;
 static uint64_t g_pace_target,g_pace_ideal;
+static vk_native_fifo_guard g_native_fifo;
 static int g_pace_source_recovery;
 static unsigned fg_cancelled,temporal_cancelled;
 static int g_native_consumers;
