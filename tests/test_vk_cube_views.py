@@ -30,6 +30,7 @@ class CubeViews(unittest.TestCase):
 #include <stdarg.h>
 #include "nxnative/dm/gfx/nvn/nvn_obj.h"
 #include "nxnative/dm/android/gfx_vk_pool_handle.h"
+#include "nxnative/dm/android/gfx_vk_view_ranges.h"
 #include "nxnative/dm/gfx/nvn/nvn_hmap.h"
 #include "nxnative/dm/gfx/nvn/gfx_vk_resolution_ownership.h"
 #define VKLOG(...) ((void)0)
@@ -65,7 +66,19 @@ static int vk_tex_trace_alias(vkimg_t *im, uint64_t shader, unsigned stage, unsi
     (void)im; (void)shader; (void)stage; (void)binding; (void)submission; (void)pass; (void)capture; (void)producer;
     abort();
 }
-static void vk_tex_mark_written(vkimg_t *im) { im->wseq = ++g_wseq; im->gpu_w = 1; }
+static void vk_tex_mark_bound(vkimg_t *im) { im->wseq = ++g_wseq; im->gpu_w = 1; }
+static void vk_tex_mark_written(vkimg_t *im) { vk_tex_mark_bound(im); }
+/* Native-only view fixture: experimental alias mode is disabled. */
+static int vk_tex_plain_alias_enabled(void) { return 0; }
+static void vk_tex_plain_alias_sample(vkimg_t *im) { (void)im; }
+static void vk_tex_plain_alias_storage_hazard(vkimg_t *im) { (void)im; }
+static int vk_tex_plain_alias_compute_base(vkimg_t *im) { (void)im; abort(); }
+static void vk_tex_plain_alias_request(vkimg_t *im) { (void)im; abort(); }
+static uint64_t g_guest_clear_revision;
+static unsigned P_color_cleared,P_color_drawn;
+static VkRenderingInfo P_ri;
+static VkRenderingAttachmentInfo P_ca[8];
+static struct {vkimg_t *im;} P_att[8];
 /* No compressed aliases exist in this view fixture. Check the replay
  * publishes only after the compute producer has been marked written. */
 static unsigned alias_publish_calls;
@@ -79,7 +92,7 @@ static void surface_alias_add(const char *role, const vkimg_t *im, VkImageView v
     (void)role; (void)im; (void)v; (void)fmt; (void)range; (void)stage; (void)binding; (void)shader;
     abort();
 }
-static struct { struct { uint64_t key; } *sh[2]; } S;
+static struct { struct { uint64_t key; } *sh[2]; int pass_open; } S;
 static vkimg_t image;
 static tex_t texture;
 static view_t subview;
@@ -90,7 +103,7 @@ static int dummy_dim, dummy_arr, dummy_ms, dummy_storage, dummy_int;
 static vkfmt_t format = {.vk=VK_FORMAT_R8G8B8A8_UNORM, .kind=1, .bpb=4};
 static const vkfmt_t *vk_fmt(int f) { (void)f; return &format; }
 static vkimg_t *vk_tex_get(const tex_t *t, int sampled) { (void)t; (void)sampled; return &image; }
-static void alias_check(vkimg_t *im) { (void)im; }
+static void alias_check(vkimg_t *im,int sampled) { (void)im; (void)sampled; }
 // gfx_vk.h declares this; vk_tex_view calls it before its definition
 VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arrayed, int as_attachment, vkimg_t **img_out, VkFormat vfmt);
 static void vk_watch(const vkimg_t *im, const char *s) { (void)im; (void)s; }
@@ -133,6 +146,7 @@ static VkImageView vk_dummy_view(int dim, int arr, int ms, int storage, int is_i
         code += r'''
 static void reset(int target, unsigned w, unsigned h, unsigned layers, unsigned samples) {
     vk_tex_view_drop_all(&image); memset(g_tvc,0,sizeof g_tvc); ++g_set_epoch;
+    g_compute_image_count=0; g_compute_image_overflow=0;
     texture=(tex_t){.d={.target=target,.width=w,.height=h,.depth=layers,.levels=3,.samples=samples,.format=0x25}};
     vkimg_t *created=img_new(&texture,&format); image=*created; free(created);
     image.img=(VkImage)(uintptr_t)1; has_subview=0; view_calls=dummy_calls=lookup_calls=0;

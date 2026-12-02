@@ -88,10 +88,10 @@ class Slot0Fill(unittest.TestCase):
         # Where slot 0 holds the scratch, S.rt_col[0] is still the target the game bound there earlier (or an alias's): the sample-count check,
         # the linear target copy-back and the colour clear must each leave that slot out
         src = EXEC.read_text(encoding='utf-8')
-        self.assertLess(src.index('static vkimg_t g_s0_image;'), src.index('static void lin_back(void)'))
+        self.assertLess(src.index('static vkimg_t g_s0_image;'), src.index('static void lin_back(unsigned written)'))
         def body(start, end_marker):
             a = src.index(start); return src[a:src.index(end_marker, a)]
-        self.assertIn('im == &g_s0_image ||', body('static void lin_back(void)', '\n}\n'))
+        self.assertIn('im == &g_s0_image ||', body('static void lin_back(unsigned written)', '\n}\n'))
         self.assertIn('P_att[c->index].im == &g_s0_image', body('static void clear_color(', 'VkClearAttachment a ='))
         count = next(line for line in src.splitlines() if 'cs[i] = im2 ? im2->samples : 0' in line)
         self.assertIn('if (ca[i].imageView && P_att[i].im != &g_s0_image)', count)

@@ -41,10 +41,17 @@ typedef struct {
     VkImageUsageFlags usage;
     uint64_t pool, wseq, guest_clear_write, guest_clear_frame, guest_clear_submit;
     void *rs_backing, *bc_of;
+    int64_t off,size;
+    uint64_t content_seq,plain_alias_write;
+    unsigned content_kind;
+    struct {unsigned bpb;} plain_alias_layout;
 } vkimg_t;
-static struct { vkimg_t *im; uint32_t w, h; } P_att[1];
+enum { VK_CONTENT_GPU = 1, VK_CONTENT_CPU = 2 };
+static struct { vkimg_t *im; uint32_t w, h; VkImageSubresourceRange range; } P_att[9];
+static unsigned P_color_cleared,P_color_drawn,P_plain_alias_loaded;
+static int g_pass_wmem;
 static VkRenderingInfo P_ri;
-static VkRenderingAttachmentInfo P_ca[1];
+static VkRenderingAttachmentInfo P_ca[8];
 static struct { VkImage image; VkExtent2D extent; } g_guest_scene;
 static int g_guest_source_ok;
 static VkImageView g_guest_sample_view;
@@ -83,6 +90,7 @@ static void vkDestroyQueryPool(VkDevice dev, VkQueryPool pool, const VkAllocatio
             memo,
             "static set_memo_t g_smemo[3];",
             replay_function(code, "static int set_memo_get("),
+            replay_function(code, "static void plain_alias_store_clear("),
             replay_function(code, "static void guest_store_clear("),
             replay_function(code, "static void guest_check_source("),
             replay_function(code, "static void guest_flow_drop("),

@@ -53,6 +53,7 @@ typedef struct {uint64_t addr,size;} p_bind_buf;
  typedef struct {void *mem;struct {int flags;} d;struct {uint64_t size;} L;} tex_t;
 static struct {p_bind_buf ubo[6][16];int pass_open,ncol,rt_has_col[8];tex_t rt_col[8];} S;
 static int g_lin_back=1,g_pass_draws=1,P_cleared,ended;
+static unsigned P_color_cleared;
 static void vk_end_pass(void){ended++;S.pass_open=0;}
 WRAPPER
 typedef struct {int nbind;const dmsv_bind *b;} vkshader_t;

@@ -22,6 +22,7 @@ HEAD = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "nvn_obj.h"
 @FMT@
 @IMG@
 __attribute__((unused)) static const vkfmt_t F_BC4 = {.vk = VK_FORMAT_BC4_UNORM_BLOCK, .bpb = 8, .bw = 4, .bh = 4, .compressed = 1}, F_BC7 = {.vk = VK_FORMAT_BC7_UNORM_BLOCK, .bpb = 16, .bw = 4, .bh = 4, .compressed = 1},
@@ -30,6 +31,9 @@ __attribute__((unused)) static const vkfmt_t F_BC4 = {.vk = VK_FORMAT_BC4_UNORM_
 
 COPIES = HEAD + r'''
 @PATT@
+static unsigned P_color_cleared,P_color_drawn;
+enum { VK_CONTENT_GPU = 1, VK_CONTENT_CPU = 2 };
+static void vk_tex_note_content_write(vkimg_t *im,unsigned kind) {assert(kind==VK_CONTENT_GPU);im->content_kind=kind;im->content_seq++;}
 static const vkfmt_t *vk_fmt(int f) { return f == 0x49 ? &F_BC4 : f == 0x2c ? &F_U16 : NULL; }
 static VkDeviceSize scratch_n; static int prepared, barriers;
 static void *vk_scratch(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSize *off) { static char mem[8]; (void)align; scratch_n = n; *buf = (VkBuffer)(uintptr_t)7; *off = 4096; return mem; }
@@ -45,7 +49,8 @@ int main(void) {
     vkimg_t p = {.img = (VkImage)(uintptr_t)11, .w = 32, .h = 32, .d = 32, .layers = 1, .levels = 6, .vtype = VK_IMAGE_VIEW_TYPE_3D, .nvn_format = 0x49, .layout = VK_IMAGE_LAYOUT_GENERAL};
     vkimg_t d = {.img = (VkImage)(uintptr_t)12, .w = 8, .h = 8, .d = 32, .layers = 1, .levels = 6, .vtype = VK_IMAGE_VIEW_TYPE_3D, .nvn_format = 0x2c, .bc_of = &p};
     P_att[0].im = &d; P_att[0].bc_lv = 1; P_att[0].bc_ly = 5; P_att[0].bc_nly = 1;
-    bc_draw_back();
+    bc_draw_back(0); assert(order==0 && !p.gpu_w);
+    P_color_drawn=1; bc_draw_back(1);
     assert(order == 2 && prepared == 1 && out_img == d.img && in_img == p.img && p.gpu_w == 1 && scratch_n == 4 * 4 * 8);
     assert(out_r.bufferOffset == 4096 && out_r.imageSubresource.mipLevel == 1 && out_r.imageSubresource.baseArrayLayer == 0 && out_r.imageSubresource.layerCount == 1);
     assert(out_r.imageOffset.z == 5 && out_r.imageExtent.width == 4 && out_r.imageExtent.height == 4 && out_r.imageExtent.depth == 1);
@@ -58,14 +63,14 @@ int main(void) {
     // an image never used (its blocks undefined): no fill, the stand-in stays as it is
     p.layout = VK_IMAGE_LAYOUT_UNDEFINED; order = 0; bc_fill(&d, 1, 5, 1); assert(order == 0); p.layout = VK_IMAGE_LAYOUT_GENERAL;
     // the last level: one block for a 1x1 level
-    order = 0; P_att[0].bc_lv = 5; P_att[0].bc_ly = 0; bc_draw_back();
+    order = 0; P_att[0].bc_lv = 5; P_att[0].bc_ly = 0; bc_draw_back(1);
     assert(out_r.imageExtent.width == 1 && out_r.imageExtent.height == 1 && in_r.imageExtent.width == 1 && in_r.imageExtent.height == 1 && scratch_n == 8);
     // an array (a cube's faces): layer 3 of level 0, and an attachment that is no stand-in is left alone
     vkimg_t pa = {.img = (VkImage)(uintptr_t)21, .w = 64, .h = 64, .d = 1, .layers = 6, .levels = 1, .vtype = VK_IMAGE_VIEW_TYPE_CUBE, .nvn_format = 0x49, .layout = VK_IMAGE_LAYOUT_GENERAL};
     vkimg_t da = {.img = (VkImage)(uintptr_t)22, .w = 16, .h = 16, .d = 1, .layers = 6, .levels = 1, .vtype = VK_IMAGE_VIEW_TYPE_CUBE, .nvn_format = 0x2c, .bc_of = &pa};
     vkimg_t plain = {.img = (VkImage)(uintptr_t)31, .w = 8, .h = 8, .d = 1, .layers = 1, .levels = 1, .nvn_format = 0x2c};
     order = 0; P_att[0].im = &plain; P_att[1].im = &da; P_att[1].bc_lv = 0; P_att[1].bc_ly = 3; P_att[1].bc_nly = 1;
-    bc_draw_back();
+    P_color_drawn=2; bc_draw_back(2);
     assert(order == 2 && out_img == da.img && in_img == pa.img && scratch_n == 16 * 16 * 8);
     assert(out_r.imageSubresource.baseArrayLayer == 3 && out_r.imageSubresource.layerCount == 1 && out_r.imageOffset.z == 0 && out_r.imageExtent.width == 16 && out_r.imageExtent.depth == 1);
     assert(in_r.imageSubresource.baseArrayLayer == 3 && in_r.imageExtent.width == 64 && in_r.imageExtent.height == 64 && in_r.imageExtent.depth == 1);
@@ -108,7 +113,7 @@ def build_and_run(code, tag):
     with tempfile.TemporaryDirectory(prefix='nx2a_bc_draw_') as d:
         c = Path(d) / f'{tag}.c'; c.write_text(code, encoding='utf-8')
         exe = Path(d) / (f'{tag}.exe' if shutil.which('cc').lower().endswith('.exe') else tag)
-        subprocess.run(['cc', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers', '-I', str(ROOT / 'nxnative/dm/third_party/vulkan-headers/include'), '-o', str(exe), str(c)], check=True)
+        subprocess.run(['cc', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers', '-I', str(ROOT / 'nxnative/dm/gfx/nvn'), '-I', str(ROOT / 'nxnative/dm/gfx/nvn/include'), '-I', str(ROOT / 'nxnative/dm/gfx/tex'), '-I', str(ROOT / 'nxnative/dm/third_party/vulkan-headers/include'), '-o', str(exe), str(c)], check=True)
         return subprocess.run([str(exe)], capture_output=True, text=True)
 
 
@@ -125,7 +130,7 @@ class BcDraw(unittest.TestCase):
     def test_the_level_and_layers_a_pass_draws_are_filled_and_copied_back_as_blocks(self):
         src = (ROOT / 'nxnative/dm/android/gfx_vk_exec.c').read_text(encoding='utf-8')
         a = src.index('static struct { vkimg_t *im; VkImageView v;')
-        f = src.index('static int bc_region('); g = src.index('\n}\n', src.index('static void bc_draw_back(void) {')) + 3
+        f = src.index('static int bc_region('); g = src.index('\n}\n', src.index('static void bc_draw_back(unsigned written) {')) + 3
         r = build_and_run(self.fill(COPIES, **{'@PATT@': src[a:src.index('\n', a)], '@FN@': src[f:g]}), 'copies')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 

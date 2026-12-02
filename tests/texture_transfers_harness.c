@@ -16,7 +16,12 @@ static VkDeviceSize bound_offset;
 static int slot_cookie, create_calls, fail_n;
 #define VKRED_ONCE(...) ((void)red_calls++)
 static struct { VkDevice dev; VkPhysicalDevice pd; } V;
-static uint64_t g_tex_frame;
+static uint64_t g_tex_frame, g_guest_clear_revision;
+enum { VK_CONTENT_GPU = 1, VK_CONTENT_CPU = 2 };
+/* Alias-copy service is out of scope: these cases use non-alias images. */
+static void vk_tex_plain_alias_sync(VkCommandBuffer cb, vkimg_t *im) {(void)cb; assert(im && !im->plain_alias_layout.bpb);}
+static int vk_tex_plain_alias_compute_base(vkimg_t *im) {(void)im; abort();}
+static int vk_buf_at(uint64_t addr, uint64_t n, VkBuffer *b, VkDeviceSize *off) {(void)addr;(void)n;(void)b;(void)off;abort();}
 static tex_t src, dst;
 static vkimg_t images[16];
 static int nimages, copies, blits, resolves, retired, barriers, same_image;

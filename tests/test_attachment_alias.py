@@ -16,18 +16,20 @@ class AttachmentAlias(unittest.TestCase):
         helpers=source[start:source.index('// Render passes.',start)]
         start=source.index('static void clear_color(const p_clear_color *c)')
         clear=source[start:source.index('static void clear_ds(',start)]
+        a=source.index('static int fragment_attachment_class(VkFormat fmt) {')
+        classifier=source[a:source.index('\n}',a)+2]
         code=r'''
 #include <vulkan/vulkan_core.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
 #include <assert.h>
-typedef struct {int32_t index,mask;float rgba[4];} p_clear_color;
+#include "nvn_clear_color.h"
 typedef struct {int is_int,is_sint;} vkfmt_t;
 static struct {int pass_open,ncol;struct {uint32_t mask;} chmask;VkFormat cfmt[8];
  int rt_has_cview[8];struct {int set_format,format;} rt_cview[8];struct {struct {int format;} d;} rt_col[8];} S;
 static VkImageView P_alias_views[8];static uint8_t P_alias[8];
-static VkRenderingAttachmentInfo P_ca[8];static VkRenderingInfo P_ri;static int P_cleared,ended,clears;static uint32_t cleared_slot;
+static VkRenderingAttachmentInfo P_ca[8];static VkRenderingInfo P_ri;static int P_cleared,ended,clears;static uint32_t cleared_slot;static unsigned P_color_cleared;
 static struct {unsigned folded;} g_vkst;
 typedef struct {int w;} vkimg_t;static vkimg_t g_s0_image;static struct {vkimg_t *im;} P_att[8];
 static void vk_end_pass(void) {ended++;S.pass_open=0;}
@@ -36,14 +38,13 @@ static int pass_commit(void) {return 1;}
 static int clear_masked(const p_clear_color *c,VkRect2D r) {(void)c;(void)r;return 0;}
 static VkRect2D scissor_rect(void) {return (VkRect2D){{0,0},{100,100}};}
 static int pass_whole(VkRect2D r) {return r.extent.width==100;}
-static const vkfmt_t *vk_fmt(int format) {(void)format;return NULL;}
 static VkCommandBuffer vk_cmd(void) {return VK_NULL_HANDLE;}
 static void fake_clear(VkCommandBuffer cb,uint32_t na,const VkClearAttachment *a,uint32_t nr,const VkClearRect *r) {
  (void)cb;(void)nr;(void)r;assert(na==1);clears++;cleared_slot=a->colorAttachment;
 }
 #define vkCmdClearAttachments fake_clear
 #define VKRED_ONCE(...) ((void)0)
-''' + helpers + clear + r'''
+''' + classifier + '\n' + helpers + clear + r'''
 int main(void) {
  VkImageView views[8]={0};uint8_t map[8];views[0]=(VkImageView)(uintptr_t)1;
  views[3]=views[4]=(VkImageView)(uintptr_t)2;views[7]=(VkImageView)(uintptr_t)3;
@@ -76,7 +77,7 @@ int main(void) {
 '''
         with tempfile.TemporaryDirectory() as folder:
             src=Path(folder)/'test.c';src.write_text(code);exe=Path(folder)/'test'
-            result=subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'nxnative/dm/third_party/vulkan-headers/include'),str(src),'-o',str(exe)],capture_output=True,text=True)
+            result=subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'nxnative/dm/gfx/nvn'),'-I',str(ROOT/'nxnative/dm/third_party/vulkan-headers/include'),str(src),'-o',str(exe)],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stderr)
             result=subprocess.run([str(exe)],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stderr)

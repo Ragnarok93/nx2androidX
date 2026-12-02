@@ -1,6 +1,7 @@
 """Existing donor MRT output eligibility using the target's attachment loop."""
 from pathlib import Path
 import shutil
+import re
 import subprocess
 import tempfile
 import unittest
@@ -14,14 +15,16 @@ class FragmentOutputMasks(unittest.TestCase):
         source=(ROOT/'nxnative/dm/android/gfx_vk_exec.c').read_text(encoding='utf-8')
         begin=source.index('    // attachments and blending\n')
         end=source.index('    // Dual-source blending:',begin)
+        a=source.index('static int fragment_attachment_class(VkFormat fmt) {')
+        classifier=source[a:source.index('\n}',a)+2]
+        formats=sorted(set(re.findall(r'VK_FORMAT_[A-Z0-9_]+',classifier)))
         code=r'''
 #include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-typedef struct {int is_int;} vkfmt_t;
-static const vkfmt_t formats[]={{0},{0},{1}};
-static const vkfmt_t *vk_fmt(unsigned f){return &formats[f];}
+typedef enum {VK_FORMAT_UNDEFINED, VK_FORMAT_R8G8B8A8_UNORM, ''' + ', '.join(formats) + r'''} VkFormat;
+''' + classifier + r'''
 typedef struct {uint32_t out_locs;} shader;
 typedef struct {int w;} vkimg_t;
 static vkimg_t g_s0_image;
@@ -37,8 +40,8 @@ static void prepare(void){
 }
 int main(int argc,char **argv){assert(argc==2);int mode=atoi(argv[1]);
     shader fs={.out_locs=5};S.ncol=4;S.sh[1]=mode==1?NULL:&fs;S.color.blend_en=15;S.chmask.mask=0xffffffff;
-    for(int i=0;i<4;i++){S.cfmt[i]=1;S.rt_has_col[i]=1;S.rt_col[i].d.format=1;S.blend[i].src_rgb=1;}
-    if(mode==2){fs.out_locs=10;S.chmask.mask=0x1234;S.rt_col[3].d.format=2;}
+    for(int i=0;i<4;i++){S.cfmt[i]=VK_FORMAT_R8G8B8A8_UNORM;S.rt_has_col[i]=1;S.rt_col[i].d.format=1;S.blend[i].src_rgb=1;}
+    if(mode==2){fs.out_locs=10;S.chmask.mask=0x1234;S.rt_col[3].d.format=2;S.cfmt[3]=VK_FORMAT_R8G8B8A8_UINT;}
     if(mode==3){fs.out_locs=10;k.debug_mode=1;}
     if(mode==4)P_att[0].im=&g_s0_image;
     prepare();

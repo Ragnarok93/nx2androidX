@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class AttachmentBlend(unittest.TestCase):
     def test_blending_tracks_effective_view(self):
         src = (ROOT/'nxnative/dm/android/gfx_vk_exec.c').read_text()
-        start = src.index('static int fragment_attachment_class(')
+        start = src.index('static int fragment_attachment_class(VkFormat fmt) {')
         classifier = src[start:src.index('\n}', start)+2]
         start = src.index('    for (int i = 0; i < S.ncol; i++) {',
                           src.index('    // attachments and blending\n'))
@@ -23,8 +23,6 @@ class AttachmentBlend(unittest.TestCase):
 typedef enum {VK_FORMAT_UNDEFINED=0, VK_FORMAT_R8G8B8A8_UNORM, ''' + ', '.join(formats) + r'''} VkFormat;
 '''
         fixture += r'''
-typedef struct {int is_int;} vkfmt_t;
-static const vkfmt_t *vk_fmt(int f) {static const vkfmt_t a={0},b={1};return f?&b:&a;}
 static struct {int ncol; VkFormat cfmt[8]; void *sh[2];
     struct {uint32_t mask;} chmask; struct {uint32_t blend_en;} color;
     int rt_has_col[8]; struct {struct {int format;} d;} rt_col[8];

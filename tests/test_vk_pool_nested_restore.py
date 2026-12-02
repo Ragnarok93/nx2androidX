@@ -21,7 +21,7 @@ class PoolNestedRestore(unittest.TestCase):
         self.assertLess(finalize.index('pool_restore_pages(&span,nested)'), finalize.index('if (nested) pthread_mutex_unlock(&g_nest_mu)'))
         self.assertLess(finalize.index('pool_restore_pages(&span,nested)'), finalize.index('if (inlazy) pthread_mutex_unlock(&g_lazy_mu)'))
         harness = r'''
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include <assert.h>
 #include <stdint.h>
 #include <pthread.h>
@@ -31,6 +31,9 @@ class PoolNestedRestore(unittest.TestCase):
 #include <unistd.h>
 #include <stdio.h>
 #include <errno.h>
+#include "gfx_vk_pool_restore.h"
+/* All addresses in this nested ownership fixture are mapped. */
+static int64_t dm_alias_unmapped(uint64_t addr,size_t n) {(void)addr;(void)n;return 0;}
 typedef struct {uint64_t base,end,lo,hi,boff;int zero_copy,fd;uint64_t left;int lazy;} vkpool_t;
 static vkpool_t g_pool[8];static int g_npool;
 static pthread_rwlock_t g_pool_mu=PTHREAD_RWLOCK_INITIALIZER;
@@ -100,6 +103,6 @@ int main(void){
             case.write_text(harness)
             executable = case.with_suffix('')
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
-                            '-pthread', str(case), '-o', str(executable)], check=True)
+                            '-pthread', '-I', str(ROOT / 'nxnative/dm/android'), str(case), '-o', str(executable)], check=True)
             result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)

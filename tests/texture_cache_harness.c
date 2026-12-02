@@ -32,7 +32,16 @@ typedef struct vkimg {
     uint32_t w,h;
     uint64_t rs_guest_addr;
     uint8_t rs_presented;
+    uint64_t content_seq,wseq,plain_alias_write;
+    unsigned content_kind,plain_alias_incomplete;
+    int layout,novl;
+    struct vkimg *ovl[8];
+    nvn_texlayout plain_alias_layout;
 } vkimg_t;
+enum { VK_CONTENT_GPU = 1, VK_CONTENT_CPU = 2, VK_IMAGE_LAYOUT_GENERAL = 1 };
+/* Native cache family tests run with the experimental alias mode off. */
+static int vk_tex_plain_alias_enabled(void) {return 0;}
+static void plain_alias_record_layout(vkimg_t *im,const tex_t *t,const vkfmt_t *f) {(void)t;(void)f;assert(!im->plain_alias_layout.bpb);}
 static unsigned written,uploads,created,dropped;
 static uint64_t dirty_now=1;
 static unsigned char retired[4096];

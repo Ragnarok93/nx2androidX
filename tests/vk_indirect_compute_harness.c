@@ -42,6 +42,9 @@ static uint64_t g_prof_ns[8], g_fence, g_tex_frame;
 static int g_pd_state, g_pd_effects, g_pd_full, g_ch_enabled;
 static struct { FILE *usage; unsigned storage_count, uniform_count; int metadata_only; } g_sc;
 static unsigned g_compute_image_count;
+static int g_compute_image_overflow;
+static unsigned P_plain_alias_active,P_color_cleared,P_color_drawn;
+int vk_tex_plain_alias_enabled(void) { return 0; }
 /* Native-only replay fixture: real scaling helpers compile, but any attempt
  * to enter the scaled Vulkan backend is an unexpected test failure. */
 int g_vk_rs_tracking;
