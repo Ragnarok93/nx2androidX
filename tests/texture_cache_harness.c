@@ -1,6 +1,9 @@
 // Execute the production cache lookup, upload decisions, eviction and pool drop.
 // The GPU boundary stores one representative byte; this is not a Vulkan device test.
+#define _POSIX_C_SOURCE 200809L
 #include "nvn_obj.h"
+#include <stdatomic.h>
+#include "radv_test_flags.h"
 #include "nvn_hmap.h"
 #include "gfx_vk_resolution_active.h"
 #include "gfx_vk_resolution_preflight.h"
@@ -28,6 +31,7 @@ typedef struct vkimg {
     struct vkimg *bc_draw; // No compressed-format stand-in in this family fixture.
     unsigned family_formats,family_closed;
     int format,content,nvn_format;
+    uint64_t bc_requirement_bytes;
     struct vk_rs_variant *rs_backing, *present_backing; // never adopted in this cache-only fixture
     uint32_t w,h;
     uint64_t rs_guest_addr;

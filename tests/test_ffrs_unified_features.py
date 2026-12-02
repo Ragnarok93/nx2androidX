@@ -11,9 +11,13 @@ class FinalFantasyResonanceUnifiedFeatures(unittest.TestCase):
         front = (ANDROID / "front_android.c").read_text()
         raster = (ANDROID / "gfx_vk_present.c").read_text()
         self.assertIn("#define OVM_TABS 4", header)
-        self.assertIn("#define OVM_PAGES (OVM_TABS + 3)", header)
+        self.assertIn("#define OVM_PAGES (OVM_TABS + 4)", header)
+        self.assertIn("OVM_BC_PAGE = OVM_TABS + 3", header)
+        self.assertIn("OVM_BC_PAGE_STATE", header)
+        self.assertIn("ov_menu_page(st, tab)", raster)
+        self.assertIn("OVM_BC_PAGE", front)
         self.assertIn("OVM_OUTPUT_PAGE = OVM_TABS + 2", header)
-        self.assertIn("OVM_OUTPUT_STATE", raster)
+        self.assertIn("OVM_OUTPUT_STATE", header)
         self.assertIn("OVM_OUTPUT_PAGE", front)
         for k in ("OVM_FSR", "OVM_FSR_SHARP", "OVM_RATE", "OVM_DRS_MIN",
                   "OVM_DIAG_OPEN", "OVM_DIAG_CAPTURE", "OVM_DIAG_EXPORT",
@@ -24,7 +28,7 @@ class FinalFantasyResonanceUnifiedFeatures(unittest.TestCase):
         self.assertIn("diag_capture_arm(", front)
         self.assertIn("menu_drs_toggle(", front)
         self.assertIn("menu_rate_step(", front)
-        self.assertIn("OVM_DIAG_STATE", raster)
+        self.assertIn("OVM_DIAG_STATE", header)
 
     def test_graphics_translator_and_cpu_bc_fallback_remain_present(self):
         root = ROOT / "nxnative/dm"

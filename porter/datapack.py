@@ -402,7 +402,11 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
         (stage / 'aoc' / str(index)).mkdir(parents=True, exist_ok=True)
     # The final manifest only becomes valid after every asset is verified.
     os.replace(tmp / MANIFEST, stage / MANIFEST)
-    shutil.rmtree(tmp)
+    try:
+        shutil.rmtree(tmp)
+    except FileNotFoundError:
+        if tmp.exists():
+            raise
     tmp = stage
     # the exported saves (the player's backups) are not the build's own: the pack is rebuilt whole, so they are put aside and put back
     keep = dst.with_name(dst.name + '.saves-keep')

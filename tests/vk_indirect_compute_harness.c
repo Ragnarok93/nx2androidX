@@ -5,6 +5,7 @@
 #include <string.h>
 #include "runtime.h"
 #include "gfx_vk_retire_queue.h"
+#include "gfx_vk_bc_pressure.h"
 #include "gfx_vk_replay_spans.h"
 #include "gfx_vk_set_cache.h"
 #include "gfx_vk_prewarm_admission.h"
@@ -23,7 +24,9 @@ static vk_prewarm_admission g_prewarm_admission=VK_PREWARM_ADMISSION_INIT;
 #define NSLOT 2
 #define MAIN_CBS 4
 #define MAXPOOL 8
-vkdev_t V;
+vkdev_t V = {.has_bc = 1};
+static _Atomic uint64_t g_bc_available_ns, g_bc_available_kb, g_bc_scratch_bytes;
+static uint64_t mem_diag_ns(void) { return 0; }
 #define DEFINE(f) PFN_##f f;
 VK_FNS(DEFINE) VK_DEV_FNS(DEFINE)
 /* STATE */

@@ -66,7 +66,7 @@ int main(void) {
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);(p/'test.c').write_text(code,encoding='utf-8')
             exe=p/('test.exe' if os.name=='nt' else 'test')
-            args=[cc,'-std=c11','-fsanitize=address,undefined','-I'+str(W/'nxnative/dm/gfx/nvn'),'-I'+str(W/'nxnative/dm/gfx/nvn/include'),'-I'+str(W/'nxnative/dm/gfx/tex'),str(p/'test.c'),*extra_sources,'-o',str(exe)]
+            args=[cc,'-std=c11','-fsanitize=address,undefined','-I'+str(W/'nxnative/dm/gfx/nvn'),'-I'+str(W/'nxnative/dm/gfx/nvn/include'),'-I'+str(W/'nxnative/dm/gfx/tex'),'-I'+str(W/'nxnative/dm/android'),str(p/'test.c'),*extra_sources,'-o',str(exe)]
             build=subprocess.run(args,capture_output=True,text=True)
             self.assertEqual(build.returncode,0,build.stdout+build.stderr)
             result=subprocess.run([str(exe)],capture_output=True,text=True,env=env)

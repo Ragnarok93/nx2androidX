@@ -29,11 +29,13 @@ def harness():
 #include <vulkan/vulkan_core.h>
 #include <assert.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "gfx_vk_pool_handle.h"
-static struct { VkDevice dev; VkPhysicalDeviceProperties props; } V;
+static struct { VkDevice dev; VkPhysicalDeviceProperties props; int has_bc; unsigned bc_cpu_mask; } V = {.has_bc = 1};
+static _Atomic uint64_t g_bc_scratch_bytes;
 typedef struct { int stage, index; uint64_t addr, size; } p_bind_buf;
 static struct { p_bind_buf ssbo[6][16], ubo[6][16]; uint64_t tex[6][256], img[6][8], samp[6][128]; uint32_t raw_tex[6][256], raw_img[6][8], raw_samp[6][128]; } S;
 static uint32_t g_dispatch[3], g_draw_binst;
