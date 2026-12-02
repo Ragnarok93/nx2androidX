@@ -875,3 +875,7 @@ A pending inline update already has immutable GPU-readable scratch storage. On a
 
 ### Nonblocking replay diagnostic reports
 The periodic replay submit snapshot tries the existing Vulkan queue mutex instead of waiting behind presentation. If busy, counters remain available for a later successful snapshot, so a reported window can span more than 600 presents. A successful snapshot clears counters even in quiet mode; output is suppressed unless user capture is active. Replay submit/slot/lock stall log lines are capture-gated. Aggregate submission accounting, queue ownership, GPU fences, device-loss reports and governor inputs remain unchanged. This does not replace general synchronous logging with an asynchronous logger.
+
+
+### Pending uniform heap-copy reuse
+Exact-range supersession transfers the old pending CPU-side heap allocation to the new update instead of freeing and allocating the same size. The pending list still removes and appends the update in command order. Every update obtains fresh GPU scratch, including when a previous draw directly references its old scratch bytes. In-flight entries and retirement behavior are unchanged; disabling the heap-copy setting releases the reused allocation. No extra cache or retained memory is introduced.
