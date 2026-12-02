@@ -35,3 +35,47 @@ int main(void) {
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',
                             '-I',str(android),str(c),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=5)
+
+    def test_report_never_waits_for_presentation(self):
+        android=ROOT/'nxnative/dm/android'
+        source=(android/'gfx_vk_core.c').read_text()
+        start=source.index('void vk_replay_submit_report(uint64_t source) {')
+        report=source[start:source.index('\n}',start)+2]
+        fixture=r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <errno.h>
+#include "gfx_vk_submit_timing.h"
+static vk_submit_timing g_replay_submit_timing[2];
+static int g_vk_queue_mu, capture, busy, blocking, tries, locked, logs;
+int vk_pass_dump_user_active(void){return capture;}
+int pthread_mutex_lock(int *m){(void)m;blocking++;locked=1;return 0;}
+int pthread_mutex_trylock(int *m){(void)m;tries++;if(busy)return EBUSY;locked=1;return 0;}
+int pthread_mutex_unlock(int *m){(void)m;assert(locked);locked=0;return 0;}
+static void log_line(const char *fmt,...){(void)fmt;assert(!locked);logs++;}
+#define VKLOG(...) log_line(__VA_ARGS__)
+'''
+        cases=r'''
+int main(void){
+    g_replay_submit_timing[0].calls=4;
+    busy=1;capture=0;vk_replay_submit_report(1);
+    assert(!blocking&&!logs&&tries==1&&g_replay_submit_timing[0].calls==4);
+    capture=1;vk_replay_submit_report(2);
+    assert(!blocking&&!logs&&tries==2&&g_replay_submit_timing[0].calls==4);
+    busy=0;capture=0;vk_replay_submit_report(3);
+    assert(!blocking&&!logs&&tries==3&&!g_replay_submit_timing[0].calls);
+    capture=1;g_replay_submit_timing[0].calls=5;g_replay_submit_timing[1].calls=3;
+    vk_replay_submit_report(4);
+    assert(!blocking&&logs==2&&tries==4&&!g_replay_submit_timing[0].calls&&!g_replay_submit_timing[1].calls);
+    vk_replay_submit_report(5);assert(logs==2&&tries==5);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'case.c'
+            p.write_text(fixture+report+cases)
+            exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                            '-I',str(android),str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=5)

@@ -871,3 +871,7 @@ The deferred uniform update list is versioned by `g_ubd_gen`. The existing 64-en
 
 ### Direct uniform update source binding
 A pending inline update already has immutable GPU-readable scratch storage. On a shadow cache miss, find the newest intersecting deferred update. Bind its scratch range directly only if it fully covers the requested interval and the resulting offset satisfies the device's uniform-buffer alignment. Later partial writes, unaligned offsets, and the explicit no-shadow-cache A/B setting retain the ordered overlay copy. Update generation and submission retirement remain the lifetime boundaries; actual shadow byte counters exclude direct bindings. No descriptor lifetime or synchronization policy changes.
+
+
+### Nonblocking replay diagnostic reports
+The periodic replay submit snapshot tries the existing Vulkan queue mutex instead of waiting behind presentation. If busy, counters remain available for a later successful snapshot, so a reported window can span more than 600 presents. A successful snapshot clears counters even in quiet mode; output is suppressed unless user capture is active. Replay submit/slot/lock stall log lines are capture-gated. Aggregate submission accounting, queue ownership, GPU fences, device-loss reports and governor inputs remain unchanged. This does not replace general synchronous logging with an asynchronous logger.

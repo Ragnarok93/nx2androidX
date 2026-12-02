@@ -53,13 +53,17 @@ const char *dm_vk_driver_status(void) {
 vkdev_t V;
 #include "gfx_vk_pipeline_cache.inc"
 pthread_mutex_t g_vk_queue_mu = PTHREAD_MUTEX_INITIALIZER;   // VkQueue access is externally synchronized: submissions and presents
-// Existing queue mutex protects both producers and the 600-present snapshot.
+// Existing queue mutex protects producers and the nonblocking 600-present snapshot.
+extern int vk_pass_dump_user_active(void);
 static vk_submit_timing g_replay_submit_timing[2]; // final, early split
 void vk_replay_submit_report(uint64_t source) {
     vk_submit_timing window[2];
-    pthread_mutex_lock(&g_vk_queue_mu);
+    // Diagnostics must not wait behind vkQueuePresentKHR. Retain counters
+    // when the mutex is busy; the next successful report drains the window.
+    if (pthread_mutex_trylock(&g_vk_queue_mu) != 0) return;
     for (unsigned i=0;i<2;i++) window[i]=vk_submit_timing_take(&g_replay_submit_timing[i]);
     pthread_mutex_unlock(&g_vk_queue_mu);
+    if (!vk_pass_dump_user_active()) return;
     for (unsigned i=0;i<2;i++) {
         vk_submit_timing *p=&window[i];
         if (!p->calls) continue;
@@ -1899,7 +1903,7 @@ static void vk_cmd_split_(void) {
             uint64_t submit_end=mem_diag_ns();
             vk_submit_timing_add(&g_replay_submit_timing[1],submit_start,submit_lock,submit_end,n);
             pthread_mutex_unlock(&g_vk_queue_mu);
-            if (submit_end-submit_start>=25000000ull)
+            if (submit_end-submit_start>=25000000ull && vk_pass_dump_user_active())
                 VKLOG("[perf] REPLAY_PART_STALL source=%llu lock_ns=%llu driver_ns=%llu",
                       (unsigned long long)vk_replay_current_source(),
                       (unsigned long long)(submit_lock-submit_start), (unsigned long long)(submit_end-submit_lock));
@@ -2160,7 +2164,7 @@ static void begin_segment(int continuing) {
     uint64_t lock_start=mem_diag_ns();
     pthread_mutex_lock(&g_sub_lock);
     uint64_t lock_ns=mem_diag_ns()-lock_start;
-    if (lock_ns>=25000000ull)
+    if (lock_ns>=25000000ull && vk_pass_dump_user_active())
         VKLOG("[perf] REPLAY_SUB_LOCK source=%llu wait_ns=%llu",(unsigned long long)vk_replay_current_source(),(unsigned long long)lock_ns);
     // the next slot of the ring (g_cur is -1 between submissions, so it cannot say where the ring is: every submission took slot 0 and waited in slot_recycle
     // for the one before to finish on the GPU, which kept the replay of a frame from overlapping the GPU work of the last)
@@ -2168,7 +2172,7 @@ static void begin_segment(int continuing) {
     uint64_t recycle_start=mem_diag_ns();
     slot_recycle(s);
     uint64_t recycle_ns=mem_diag_ns()-recycle_start;
-    if (recycle_ns>=50000000ull)
+    if (recycle_ns>=50000000ull && vk_pass_dump_user_active())
         VKLOG("[perf] REPLAY_SLOT_STALL slot=%d fence=%llu total=%.2f source=%llu",slot,(unsigned long long)s->fence,recycle_ns/1e6,(unsigned long long)vk_replay_current_source());
     // Do not publish a recycled slot (or its future fence) until the old
     // submission and command-buffer/descriptor reset have completed.
@@ -2707,7 +2711,7 @@ uint64_t mtl_sub_commit(void) {
     vk_submit_timing_add(&g_replay_submit_timing[0],submit_start,submit_lock,submit_end,ncb);
     pthread_mutex_unlock(&g_vk_queue_mu);
     g_ns_submit+=submit_end-submit_start;
-    if (submit_end-submit_start>=50000000ull)
+    if (submit_end-submit_start>=50000000ull && vk_pass_dump_user_active())
         VKLOG("[perf] REPLAY_SUBMIT_STALL frame=%llu fence=%llu lock=%.2f submit=%.2f cbs=%u result=%d",
             (unsigned long long)__atomic_load_n(&g_cur_frame,__ATOMIC_RELAXED),
             (unsigned long long)f,(submit_lock-submit_start)/1e6,(submit_end-submit_lock)/1e6,ncb,r);
