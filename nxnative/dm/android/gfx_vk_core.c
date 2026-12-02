@@ -10,6 +10,7 @@
 #include "gfx_vk.h"
 #include "radv_test_flags.h"
 #include "gfx_vk_bc_pressure.h"
+#include "gfx_vk_sgpu_freq.h"
 #include "crash_trace.h"
 #include "gfx_vk_img_alloc_plan.h"
 #include "nvn_hmap.h"
@@ -774,6 +775,8 @@ static void fg_pressure_publish(uint64_t available_kb) {
 static void *zcf_pressure_main(void *unused) {
     int trim=(int)(uintptr_t)unused; crash_thread_init();
     vk_pool_recovery recovery={0};
+    char sgpu_path[1024]={0}; int sgpu_probed=0;
+    extern int vk_pass_dump_user_active(void);
     for (;;) {
         sleep(2);
         FILE *f = fopen("/proc/meminfo", "r"); if (!f) continue;
@@ -786,6 +789,24 @@ static void *zcf_pressure_main(void *unused) {
         }
         fclose(f);
         fg_pressure_publish(total?available:0);
+        // Sample only while capturing, on the Samsung RADV device.
+        // Missing/denied sysfs nodes are not a reason to request root.
+        if (V.props.vendorID==0x144d && V.driver_id==VK_DRIVER_ID_MESA_RADV &&
+            vk_pass_dump_user_active()) {
+            if (!sgpu_probed) {
+                sgpu_probed=1;
+                if (!vk_sgpu_freq_find("/sys/class/devfreq",sgpu_path,sizeof sgpu_path))
+                    VKLOG("[perf] SGPU_FREQ unavailable (no readable identified devfreq node)");
+            }
+            if (sgpu_path[0]) {
+                uint64_t cur=vk_sgpu_freq_read(sgpu_path,"cur_freq");
+                uint64_t min=vk_sgpu_freq_read(sgpu_path,"min_freq");
+                uint64_t max=vk_sgpu_freq_read(sgpu_path,"max_freq");
+                VKLOG("[perf] SGPU_FREQ monotonic_ns=%llu cur_hz=%llu min_hz=%llu max_hz=%llu valid=%d",
+                      (unsigned long long)mem_diag_ns(),(unsigned long long)cur,
+                      (unsigned long long)min,(unsigned long long)max,cur!=0);
+            }
+        }
         if (!V.has_bc || V.bc_cpu_mask) {
             uint64_t now = mem_diag_ns();
             atomic_store_explicit(&g_bc_available_kb, total ? available : 0, memory_order_relaxed);
