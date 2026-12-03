@@ -2338,10 +2338,14 @@ static int bc_standin_ok(const vkimg_t *im, const vkfmt_t *cf, const vkfmt_t *vf
 VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arrayed, int as_attachment, vkimg_t **img_out, VkFormat vfmt) {
     const int role = as_attachment==VK_VIEW_STORAGE || vfmt ? VK_VIEW_STORAGE : as_attachment ? VK_VIEW_ATTACHMENT : VK_VIEW_SAMPLE;
     as_attachment = role==VK_VIEW_ATTACHMENT;
-    vkimg_t *im = vk_tex_get(t, !as_attachment && !vfmt); if (img_out) *img_out = im;
+    const vkfmt_t *base = vfmt ? vk_fmt(t->d.format) : NULL;
+    const int reinterpret = vfmt && (!base || base->vk != vfmt);
+    // Explicitly requiring the original format must not change the
+    // preexisting native storage lookup/alias behavior.
+    vkimg_t *im = vk_tex_get(t, !as_attachment && !reinterpret); if (img_out) *img_out = im;
     if (!im) return VK_NULL_HANDLE;
     if (as_attachment) { if (!im->plain_alias_layout.bpb) vk_tex_mark_bound(im); }
-    else if (im->novl) alias_check(im, !vfmt);
+    else if (im->novl) alias_check(im, !reinterpret);
     vk_watch(im, as_attachment ? "attachment" : "sampled or image");
     if (!as_attachment) { void vk_texdump_note(vkimg_t *im); vk_texdump_note(im); }
     const vkfmt_t *f = vk_fmt(vw && vw->set_format ? vw->format : t->d.format); if (!f) f = vk_fmt(t->d.format);

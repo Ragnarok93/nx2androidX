@@ -106,7 +106,8 @@ static VkImageView dummy;
 static int dummy_dim, dummy_arr, dummy_ms, dummy_storage, dummy_int;
 static vkfmt_t format = {.vk=VK_FORMAT_R8G8B8A8_UNORM, .kind=1, .bpb=4};
 static const vkfmt_t *vk_fmt(int f) { (void)f; return &format; }
-static vkimg_t *vk_tex_get(const tex_t *t, int sampled) { (void)t; (void)sampled; return &image; }
+static int last_sampled_lookup;
+static vkimg_t *vk_tex_get(const tex_t *t, int sampled) { (void)t; last_sampled_lookup=sampled; return &image; }
 static void alias_check(vkimg_t *im,int sampled) { (void)im; (void)sampled; }
 // gfx_vk.h declares this; vk_tex_view calls it before its definition
 VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arrayed, int as_attachment, vkimg_t **img_out, VkFormat vfmt);
@@ -271,7 +272,7 @@ int main(int argc, char **argv) {
     image.fixed_fmt=1;image.fmt_cls[0]=image.fmt_cls[1]=0;
     image.usage|=VK_IMAGE_USAGE_STORAGE_BIT;
     tex_desc_for(0,&rgba_uint,1,&info,0,1);
-    assert(info.imageView!=dummy&&last_view.format==VK_FORMAT_R8G8B8A8_UINT);
+    assert(info.imageView!=dummy&&last_view.format==VK_FORMAT_R8G8B8A8_UINT&&last_sampled_lookup);
     int native_views=view_calls;
     tex_desc_for(0,&r_uint,1,&info,0,1);
     assert(info.imageView==dummy&&dummy_spv==33&&view_calls==native_views);
@@ -281,7 +282,7 @@ int main(int argc, char **argv) {
     assert(info.imageView==dummy&&view_calls==native_views);
     image.cflags|=VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     tex_desc_for(0,&r_uint,1,&info,0,1);
-    assert(info.imageView!=dummy&&last_view.format==VK_FORMAT_R32_UINT);
+    assert(info.imageView!=dummy&&last_view.format==VK_FORMAT_R32_UINT&&!last_sampled_lookup);
     format.vk=VK_FORMAT_R8G8B8A8_UNORM;format.is_int=0;
     assert(tex_desc_for(0,&rgba_uint,0,&info,0,1)==0);
     assert(info.imageView==dummy&&dummy_spv==32);
