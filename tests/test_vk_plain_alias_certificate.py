@@ -32,7 +32,7 @@ typedef struct {struct {int x,y;} offset;struct {unsigned width,height;} extent;
 typedef struct {unsigned aspectMask,baseMipLevel,levelCount,baseArrayLayer,layerCount;} VkImageSubresourceRange;
 typedef struct {unsigned bpb;} nvn_texlayout;
 typedef struct {uint64_t pool;int64_t off,size;unsigned fmt,levels,layers,d,samples,w,h;int rs_backing,bc_of;nvn_texlayout plain_alias_layout;
-uint64_t wseq,guest_clear_frame,guest_clear_write,guest_clear_submit,content_seq,plain_alias_write;unsigned content_kind;} vkimg_t;
+uint64_t wseq,guest_clear_frame,guest_clear_write,guest_clear_submit,guest_clear_content,content_seq,plain_alias_write;unsigned content_kind;} vkimg_t;
 static struct {vkimg_t *im;VkImageSubresourceRange range;} P_att[9];
 static struct {unsigned imageView,loadOp,storeOp,resolveImageView;} P_ca[8];
 static struct {VkRect2D renderArea;unsigned layerCount,colorAttachmentCount;void *pDepthAttachment,*pStencilAttachment;} P_ri;
@@ -64,7 +64,7 @@ int main(void){
     setup();P_color_cleared=1;guest_store_clear();assert(a.plain_alias_write==3 && !b.plain_alias_write);
     setup();P_ri.renderArea.extent.width=16;guest_store_clear();assert(!a.plain_alias_write && !b.plain_alias_write);
     setup();c=a;P_att[8].im=&c;P_ri.pDepthAttachment=&c;guest_store_clear();assert(!a.plain_alias_write && b.plain_alias_write==4);
-    setup();P_ri.colorAttachmentCount=1;P_att[1].im=NULL;guest_store_clear();assert(a.plain_alias_write==3 && a.guest_clear_write==3);
+    setup();P_ri.colorAttachmentCount=1;P_att[1].im=NULL;guest_store_clear();assert(a.plain_alias_write==3 && a.guest_clear_write==3 && a.guest_clear_content==10);
     setup();P_ca[0].loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;P_color_cleared=0;P_color_drawn=1;P_plain_alias_loaded=1;
     guest_store_clear();assert(a.plain_alias_write==3 && !b.plain_alias_write);
     setup();P_ca[0].loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;P_color_cleared=0;P_color_drawn=1;
