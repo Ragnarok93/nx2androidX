@@ -3,8 +3,7 @@ package com.nx.android.core.ui.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -17,7 +16,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 internal val LocalBuilderTheme = staticCompositionLocalOf { false }
 
@@ -42,6 +44,12 @@ private val Dark = darkColorScheme(
     outline = Color(0xff8a8a95), outlineVariant = Color(0xff424249),
 )
 
+private val BuilderTypography = Typography(
+    displaySmall = TextStyle(fontSize = 36.sp, lineHeight = 44.sp, fontWeight = FontWeight.SemiBold),
+    headlineSmall = TextStyle(fontSize = 26.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold),
+    titleLarge = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Medium),
+)
+
 object BuilderSpacing {
     val screen = 16.dp
     val section = 16.dp
@@ -56,7 +64,6 @@ enum class BuilderThemeMode {
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun BuilderTheme(mode: BuilderThemeMode, content: @Composable () -> Unit) {
     val dark = when (mode) {
@@ -74,9 +81,9 @@ fun BuilderTheme(mode: BuilderThemeMode, content: @Composable () -> Unit) {
             }
         }
     }
-    MaterialExpressiveTheme(
+    MaterialTheme(
         colorScheme = colors,
-        typography = Typography(),
+        typography = BuilderTypography,
         shapes = Shapes(medium = RoundedCornerShape(18.dp), large = RoundedCornerShape(28.dp)),
     ) {
         CompositionLocalProvider(LocalBuilderTheme provides true, LocalContentColor provides colors.onBackground) {
