@@ -1299,6 +1299,7 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: thi
 // slack). The pause menu's redraws carry no time. DM_VK_PACE=0 (live) presents without times
 static _Atomic uint64_t g_refresh_published;
 static uint64_t g_refresh_ns, g_pace_target, g_pace_ideal, g_pace_anchor, g_pace_n, g_pace_resync, g_pace_slip;
+static uint32_t g_pace_anchor_first;
 static uint64_t g_pace_horizon, g_pace_ready;
 static vk_native_fifo_guard g_native_fifo;
 static uint64_t g_native_fifo_outputs;
@@ -1354,7 +1355,7 @@ void dm_present_sample(uint64_t out[5]) {
     out[3] = atomic_load_explicit(&g_hud_span_n, memory_order_relaxed);
     out[4] = vk_refresh_cycle_ns();
 }
-static void pace_reset(void) { memset(&g_native_fifo,0,sizeof g_native_fifo); g_pace_target = g_pace_ideal = g_pace_anchor = g_refresh_ns = 0; g_pace_last_fence = VK_NULL_HANDLE; g_pace_source_recovery = 0; atomic_store(&g_refresh_published,0); }
+static void pace_reset(void) { memset(&g_native_fifo,0,sizeof g_native_fifo); g_pace_target = g_pace_ideal = g_pace_anchor = g_refresh_ns = 0; g_pace_anchor_first = g_pace_id + 1; g_pace_last_fence = VK_NULL_HANDLE; g_pace_source_recovery = 0; atomic_store(&g_refresh_published,0); }
 static uint64_t pace_snap(uint64_t t) {   // the first vsync at or after t on the grid through the anchor
     return vk_pace_snap(t,g_refresh_ns,g_pace_anchor);
 }
@@ -1377,17 +1378,23 @@ static void pace_poll(void) {
                 vk_pace_refresh_update(&g_refresh_ns,rc.refreshDuration)) {
                 atomic_store(&g_refresh_published,g_refresh_ns);
                 VKLOG("[perf] display timing: refresh %.3f ms", g_refresh_ns / 1e6);
-                g_pace_target = g_pace_ideal = 0;
+                g_pace_target = g_pace_ideal = g_pace_anchor = 0;
+                g_pace_anchor_first = g_pace_id + 1;
                 vk_native_fifo_refresh_epoch(&g_native_fifo,g_pace_id + 1);
             }
         }
     }
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t np = 16;
-    if (vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &np, pt) >= 0)
+    if (vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &np, pt) >= 0) {
+        uint64_t feedback_now=mono_ns();
         for (uint32_t i = 0; i < np; i++) {
+            if (!vk_pace_feedback_time_valid(pt[i].actualPresentTime,feedback_now)) {
+                ++g_pres_ids.invalid; continue;
+            }
             const dm_display_output *out=present_time_record(pt[i].presentID,pt[i].actualPresentTime);
-            if (pt[i].actualPresentTime > g_pace_anchor) g_pace_anchor = pt[i].actualPresentTime;
-            if(!out)continue; // duplicate or expired mapping is not new pressure
+            if(!out)continue; // duplicate or expired mapping cannot advance the grid
+            vk_pace_anchor_update(&g_pace_anchor,g_pace_anchor_first,
+                pt[i].presentID,pt[i].actualPresentTime,feedback_now);
             if (out->source && out->desired_ns == pt[i].desiredPresentTime &&
                 vk_native_fifo_feedback(&g_native_fifo, pt[i].presentID, pt[i].desiredPresentTime,
                     pt[i].earliestPresentTime, pt[i].actualPresentTime, pt[i].presentMargin, g_refresh_ns)) {
@@ -1411,6 +1418,7 @@ static void pace_poll(void) {
                     (unsigned long long)pt[i].earliestPresentTime,(unsigned long long)pt[i].presentMargin,
                     pt[i].presentMargin <= UINT64_C(1000000000));
         }
+    }
 }
 // Compute the deadline after queue submission, using the polled display grid.
 static uint64_t pace_desired(double period, uint64_t remaining_ns, uint64_t compose_ns,

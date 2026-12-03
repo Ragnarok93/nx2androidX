@@ -2,12 +2,26 @@
 #include <stdint.h>
 #include <string.h>
 static inline int vk_pace_refresh_update(uint64_t *refresh, uint64_t sample) {
-    if (sample <= 1000000) return 0;
+    // Reject impossible game-display intervals before arithmetic or publication.
+    if (sample <= UINT64_C(1000000) || sample > UINT64_C(1000000000)) return 0;
     uint64_t was=*refresh;
     uint64_t diff=sample>was?sample-was:was-sample;
     if (was && diff < (was+99)/100) return 0;
     *refresh=sample;
     return 1;
+}
+// GOOGLE_display_timing reports past presentation times on the monotonic
+// clock. Future/zero values cannot establish display progress.
+static inline int vk_pace_feedback_time_valid(uint64_t actual,uint64_t now) {
+    return actual && actual <= now;
+}
+// A mapped output from the current refresh epoch may advance the grid.
+// A delayed report still counts as display delivery, not as a new grid.
+static inline int vk_pace_anchor_update(uint64_t *anchor,uint32_t first,
+        uint32_t id,uint64_t actual,uint64_t now) {
+    if ((uint32_t)(id-first)>=UINT32_C(0x80000000) ||
+        !vk_pace_feedback_time_valid(actual,now) || actual<=*anchor) return 0;
+    *anchor=actual;return 1;
 }
 static inline uint64_t vk_pace_snap(uint64_t t, uint64_t r, uint64_t a) {
     if (t <= a) return a - (a-t)/r*r;
