@@ -159,7 +159,7 @@ static struct {
     dm_fg_coordination coordination;
     uint64_t coordination_ns, source_ns;
     int fixed_base;
-    struct {uint64_t serial,workload,ticket; double elapsed;int accepted;} shadow_rows[8];
+    dm_fg_shadow_row shadow_rows[DM_FG_SHADOW_ROWS];
     double command_retry_at;
     unsigned fi;
     lsfg_pacer pacer; uint64_t count; uint32_t warm_streak;
@@ -449,26 +449,28 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     }
     // Register only work submitted by this source. A timing result can
     // belong to an older batch even while the current source submits none.
-    if (d.submission_serial) {
-        unsigned i = d.submission_serial % 8;
-        F.shadow_rows[i].serial = d.submission_serial;
-        F.shadow_rows[i].workload = workload;
-        F.shadow_rows[i].ticket = ticket;
-        F.shadow_rows[i].elapsed = d.measured_ms / 1000.0;
-        F.shadow_rows[i].accepted = real ? generated : 0;
-    }
+    if (d.submission_serial)
+        dm_fg_shadow_register(F.shadow_rows,d.submission_serial,workload,ticket,
+            d.measured_ms/1000.0,real?generated:0);
     dm_fg_timing s=d.timing;
-    if (!s.valid) {dm_fg_governor_gap(&F.shadow);return;}
-    unsigned j=s.serial%8;
-    int matched=F.shadow_rows[j].serial==s.serial && F.shadow_rows[j].workload==workload &&
-        F.shadow_rows[j].ticket && ticket>=F.shadow_rows[j].ticket && ticket-F.shadow_rows[j].ticket<=8;
-    if (!matched) {report->status="unmatched timing";dm_fg_governor_gap(&F.shadow);return;}
+    if (s.valid) (void)dm_fg_shadow_store(F.shadow_rows,&s,workload,ticket,
+                                         F.timing_epoch,F.shadow.last);
+    dm_fg_shadow_row *row=dm_fg_shadow_oldest(F.shadow_rows,workload,F.shadow.last);
+    if (!row) {dm_fg_governor_gap(&F.shadow);return;}
+    // A lost or overwritten measurement must not hold the queue forever.
+    // The existing eight-source matching horizon remains unchanged.
+    if (ticket<row->ticket || ticket-row->ticket>DM_FG_SHADOW_ROWS) {
+        report->status="timing join expired";
+        F.shadow.last=row->serial;dm_fg_governor_gap(&F.shadow);return;
+    }
+    if (!row->timing.valid) {report->status="awaiting retired FG timing";return;}
+    s=row->timing;
     report->matched=1;report->matched_serial=s.serial;
-    double matched_budget=vk_source_budget_ms(F.shadow_rows[j].ticket,workload);
+    double matched_budget=vk_source_budget_ms(row->ticket,workload);
     report->budget_ms=isfinite(matched_budget)?matched_budget:0;
-    if(!isfinite(matched_budget)) {
+    if (!isfinite(matched_budget)) {
         report->status="awaiting same-source GPU timing";
-        dm_fg_governor_gap(&F.shadow);return;
+        return; // retry this exact source when its replay query retires
     }
     // Pending and retiring graphs cannot launch a third graph. Do not let
     // transition-only workload contaminate profitability or dwell evidence.
@@ -477,11 +479,11 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     uint64_t recovery_cap=recover?report->pressure.up_cap:0;
     report->recovery_allowed=recover;
     if (!recover && live) vk_quality_recovery_fg_cancel();
-    int accepted=F.shadow_rows[j].accepted==(int)s.generated && s.generated;
+    int accepted=row->accepted==(int)s.generated && s.generated;
     report->status=!accepted?"generated batch not accepted":matched_budget<=0?"GPU budget exhausted":
         s.total_ms>=.90*matched_budget?"FG cost near residual allowance":"hold";
     dm_fg_flow_request req=dm_fg_governor_observe(&F.shadow,&s,matched_budget,
-        F.shadow_rows[j].elapsed,accepted,recover);
+        row->elapsed,accepted,recover);
     report->requested_pct=req.pct;report->reason=req.reason;
     if (live && (req.reason==FG_FLOW_DOWN || req.reason==FG_FLOW_ROLLBACK))
         vk_quality_recovery_fg_cancel();

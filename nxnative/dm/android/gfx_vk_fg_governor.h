@@ -1,4 +1,5 @@
 #pragma once
+#include <stddef.h>
 #include "gfx_vk_fg_timing.h"
 #include "gfx_vk_fg_flow.h"
 
@@ -103,4 +104,39 @@ static inline dm_fg_flow_request dm_fg_governor_observe(dm_fg_governor *g,const 
         if (g->up+.000001>=4.0) return dm_fg_governor_request(g,upper,FG_FLOW_UP);
     } else dm_fg_governor_gap(g);
     return hold;
+}
+
+// Join asynchronous GPU observations with their original source, in serial
+// order. A missing replay measurement is not evidence of pressure or a gap.
+// Do not credit a later serial ahead of an unresolved older observation.
+enum { DM_FG_SHADOW_ROWS=8 };
+typedef struct {
+    uint64_t serial,workload,ticket;
+    double elapsed;
+    int accepted;
+    dm_fg_timing timing;
+} dm_fg_shadow_row;
+static inline void dm_fg_shadow_register(dm_fg_shadow_row *rows,uint64_t serial,
+        uint64_t workload,uint64_t ticket,double elapsed,int accepted) {
+    if (!serial || !ticket) return;
+    rows[serial%DM_FG_SHADOW_ROWS]=(dm_fg_shadow_row){.serial=serial,.workload=workload,
+        .ticket=ticket,.elapsed=elapsed,.accepted=accepted};
+}
+static inline int dm_fg_shadow_store(dm_fg_shadow_row *rows,const dm_fg_timing *s,
+        uint64_t workload,uint64_t ticket,uint64_t epoch,uint64_t last) {
+    if (!s->valid || s->epoch!=epoch || !s->serial || s->serial<=last) return 0;
+    dm_fg_shadow_row *r=&rows[s->serial%DM_FG_SHADOW_ROWS];
+    if (r->serial!=s->serial || r->workload!=workload || !r->ticket ||
+        ticket<r->ticket || ticket-r->ticket>DM_FG_SHADOW_ROWS) return 0;
+    r->timing=*s;return 1;
+}
+static inline dm_fg_shadow_row *dm_fg_shadow_oldest(dm_fg_shadow_row *rows,
+        uint64_t workload,uint64_t last) {
+    dm_fg_shadow_row *oldest=NULL;
+    for (unsigned i=0;i<DM_FG_SHADOW_ROWS;i++) {
+        dm_fg_shadow_row *r=&rows[i];
+        if (r->serial>last && r->workload==workload && r->ticket &&
+            (!oldest || r->serial<oldest->serial)) oldest=r;
+    }
+    return oldest;
 }
