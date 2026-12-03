@@ -14,6 +14,7 @@ class DescriptorCountCache(unittest.TestCase):
         production = source[start:source.index('// ---------------- submissions: begin', start)]
         code = r'''
 #include <assert.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

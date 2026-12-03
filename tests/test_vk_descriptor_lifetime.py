@@ -18,6 +18,7 @@ class DescriptorLifetime(unittest.TestCase):
         production = core[begin:core.index("// ---------------- submissions: begin", begin)]
         harness = r'''
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
