@@ -3433,7 +3433,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                     const view_t *v = NULL; const tex_t *t = NULL;
                     int tid = vk_host_tid(h);
                     bv[nbv + k] = tid && vk_tex_by_id(tid, &v, &t) && t && t->d.target == NVN_TEXTURE_TARGET_BUFFER && !view_num(t, NULL) ? vk_tbuf_view(t, 0) : VK_NULL_HANDLE;
-                    if (!bv[nbv + k]) bv[nbv + k] = vk_dummy_tbuf(0);
+                    if (!bv[nbv + k]) bv[nbv + k] = vk_dummy_tbuf_typed(0,0); // float-only dynamic slots
                     if (!bv[nbv + k]) {g_rs_collect=NULL;return VK_NULL_HANDLE;}
                 }
                 if (dynslots) { static int noted; if (!noted++) VKLOG("dynamic texel buffer slot arrays enabled (32 entries)"); }
@@ -3483,7 +3483,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                 (unsigned long long)h, t ? "texture" : "no texture", t ? t->d.format : 0, t ? t->d.width : 0, t ? (unsigned long long)(uintptr_t)t->mem : 0ull, bv[nbv] ? "" : " (the dummy: zeros)");
             if (g_pd_state == 1 && g_pd_full)
                 surface_texel_buffer(t, bv[nbv], st, b->binding, b->kind == RK_IMG_TBUF, snapshot != VK_NULL_HANDLE);
-            if (!bv[nbv]) bv[nbv] = vk_dummy_tbuf(b->kind == RK_IMG_TBUF);
+            if (!bv[nbv]) bv[nbv] = b->kind==RK_IMG_TBUF ? vk_dummy_storage_tbuf(b->fmt) : vk_dummy_tbuf(0);
             else {
                 const vkfmt_t *f = vk_fmt(t->d.format);
                 int num = view_num(t, NULL);
@@ -3521,7 +3521,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                 wr->descriptorType = b->desc == RD_SAMPLED ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; nw++; continue;
             } else if (b->desc == RD_TBUF || b->desc == RD_STORAGE_TBUF) {
                 if (nbv >= sizeof bv / sizeof *bv) die("[RED] [vk] texel buffer descriptor exceeds capacity");
-                bv[nbv] = vk_dummy_tbuf(b->desc == RD_STORAGE_TBUF);
+                bv[nbv] = b->desc==RD_STORAGE_TBUF ? vk_dummy_storage_tbuf(b->fmt) : vk_dummy_tbuf(0);
                 if (!bv[nbv]) {g_rs_collect=NULL;return VK_NULL_HANDLE;}
                 wr->pTexelBufferView = &bv[nbv++];
                 wr->descriptorType = b->desc == RD_TBUF ? VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER; nw++; continue; }

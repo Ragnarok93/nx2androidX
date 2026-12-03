@@ -16,7 +16,11 @@ class DummyTexelAllocation(unittest.TestCase):
 #include <pthread.h>
 #include <assert.h>
 #define VKLOG(...) ((void)0)
-static struct {VkDevice dev;} V;
+static struct {VkDevice dev;VkPhysicalDevice pd;} V;
+VkBufferView vk_dummy_tbuf_typed(int storage,int numeric);
+static VkFormat last_format;
+static int unsupported;
+static void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice p,VkFormat f,VkFormatProperties *out){(void)p;(void)f;*out=(VkFormatProperties){.bufferFeatures=unsupported?0:VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT|VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT};}
 static unsigned fail,creates,destroys,allocs,frees,binds,maps,unmaps,views;
 static unsigned char bytes[65536];
 static VkResult vkCreateBuffer(VkDevice d,const VkBufferCreateInfo *c,const VkAllocationCallbacks *a,VkBuffer *b){
@@ -44,7 +48,7 @@ static void vkUnmapMemory(VkDevice d,VkDeviceMemory m){(void)d;assert(m);++unmap
 static void vkDestroyBuffer(VkDevice d,VkBuffer b,const VkAllocationCallbacks *a){(void)d;assert(b&&!a);++destroys;}
 static void vkFreeMemory(VkDevice d,VkDeviceMemory m,const VkAllocationCallbacks *a){(void)d;assert(m&&!a&&destroys>=frees+1);++frees;}
 static VkResult vkCreateBufferView(VkDevice d,const VkBufferViewCreateInfo *c,const VkAllocationCallbacks *a,VkBufferView *v){
-    (void)d;assert(c->buffer&&c->format==VK_FORMAT_R32_UINT&&!a);++views;if(fail==6)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    (void)d;assert(c->buffer&&!a);last_format=c->format;++views;if(fail==6)return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     *v=(VkBufferView)(uintptr_t)(3+views);return VK_SUCCESS;
 }
 '''+body+r'''
@@ -58,6 +62,17 @@ int main(void){
     assert(v&&creates==6&&views==2&&vk_dummy_tbuf(0)==v&&views==2);
     assert(vk_dummy_tbuf(1)&&views==3&&creates==6);
     assert(destroys==4&&frees==2);
+    unsupported=1;assert(!vk_dummy_tbuf_typed(0,0)&&views==3);
+    unsupported=0;VkBufferView fv=vk_dummy_tbuf_typed(0,0);
+    assert(fv&&fv!=v&&last_format==VK_FORMAT_R32_SFLOAT&&views==4);
+    assert(vk_dummy_tbuf_typed(0,0)==fv&&views==4);
+    assert(vk_dummy_tbuf_typed(1,2)&&last_format==VK_FORMAT_R32_SINT&&views==5);
+    assert(vk_dummy_tbuf_typed(1,0)&&last_format==VK_FORMAT_R32_SFLOAT&&views==6);
+    assert(!vk_dummy_tbuf_typed(0,3)&&views==6&&creates==6);
+    assert(vk_dummy_storage_tbuf(3)==vk_dummy_tbuf_typed(1,0));
+    assert(vk_dummy_storage_tbuf(24)==vk_dummy_tbuf_typed(1,2));
+    assert(vk_dummy_storage_tbuf(33)==vk_dummy_tbuf(1));
+    assert(vk_dummy_storage_tbuf(0)==vk_dummy_tbuf(1)&&views==6);
     return 0;
 }
 '''
@@ -70,3 +85,12 @@ int main(void){
         e=(A/'gfx_vk_exec.c').read_text()
         self.assertIn('if (!bv[nbv + k]) {g_rs_collect=NULL;return VK_NULL_HANDLE;}',e)
         self.assertGreaterEqual(e.count('if (!bv[nbv]) {g_rs_collect=NULL;return VK_NULL_HANDLE;}'),2)
+
+    def test_known_declarations_choose_typed_fallback(self):
+        e=(A/'gfx_vk_exec.c').read_text()
+        self.assertIn('vk_dummy_tbuf_typed(0,0)',e)
+        self.assertIn('vk_dummy_storage_tbuf(b->fmt)',e)
+        t=(A/'gfx_vk_tex.c').read_text()
+        self.assertIn('case 3: return vk_dummy_tbuf_typed(1,0);',t)
+        self.assertIn('case 24: return vk_dummy_tbuf_typed(1,2);',t)
+        self.assertIn('case 33: return vk_dummy_tbuf_typed(1,1);',t)

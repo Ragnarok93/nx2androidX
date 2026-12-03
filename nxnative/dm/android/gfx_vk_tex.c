@@ -2857,11 +2857,21 @@ VkImageView vk_dummy_storage_view(int dim,int arrayed,int ms,unsigned spv) {
     }
     pthread_mutex_unlock(&mu);return v;
 }
-VkBufferView vk_dummy_tbuf(int storage) {
-    static struct {VkBuffer buffer;VkDeviceMemory memory;VkBufferView views[2];} cache;
+VkBufferView vk_dummy_tbuf(int storage) {return vk_dummy_tbuf_typed(storage,1);}
+VkBufferView vk_dummy_tbuf_typed(int storage,int numeric) {
+    static struct {VkBuffer buffer;VkDeviceMemory memory;VkBufferView views[2][3];} cache;
+    static const VkFormat formats[]={VK_FORMAT_R32_SFLOAT,VK_FORMAT_R32_UINT,VK_FORMAT_R32_SINT};
+    if ((unsigned)numeric>=3) return VK_NULL_HANDLE;
     static pthread_mutex_t mu=PTHREAD_MUTEX_INITIALIZER;
     storage=!!storage;
     pthread_mutex_lock(&mu);
+    if (cache.views[storage][numeric]) {
+        VkBufferView result=cache.views[storage][numeric];
+        pthread_mutex_unlock(&mu);return result;
+    }
+    VkFormatProperties fp;vkGetPhysicalDeviceFormatProperties(V.pd,formats[numeric],&fp);
+    const VkFormatFeatureFlags need=VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT|VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
+    if ((fp.bufferFeatures&need)!=need) goto unavailable;
     if (!cache.buffer) {
         // Publish only a bound, initialized backing. Failed allocations
         // never poison the cache; each object has one cleanup owner.
@@ -2888,17 +2898,26 @@ VkBufferView vk_dummy_tbuf(int storage) {
         vkDestroyBuffer(V.dev,b,NULL);goto unavailable;
     }
 backing_ready:
-    if(!cache.views[storage]) {
+    if(!cache.views[storage][numeric]) {
         VkBufferView v=VK_NULL_HANDLE;
         VkBufferViewCreateInfo ci={VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,NULL,0,
-            cache.buffer,VK_FORMAT_R32_UINT,0,65536};
+            cache.buffer,formats[numeric],0,65536};
         if(vkCreateBufferView(V.dev,&ci,NULL,&v)!=VK_SUCCESS) goto unavailable;
-        cache.views[storage]=v;
+        cache.views[storage][numeric]=v;
     }
-    VkBufferView result=cache.views[storage];
+    VkBufferView result=cache.views[storage][numeric];
     pthread_mutex_unlock(&mu);return result;
 unavailable:
     pthread_mutex_unlock(&mu);return VK_NULL_HANDLE;
+}
+// These are the explicitly supported R32 storage-texel declarations.
+VkBufferView vk_dummy_storage_tbuf(unsigned fmt) {
+    switch(fmt) {
+    case 3: return vk_dummy_tbuf_typed(1,0);
+    case 24: return vk_dummy_tbuf_typed(1,2);
+    case 33: return vk_dummy_tbuf_typed(1,1);
+    default: return vk_dummy_tbuf(1); // legacy unknown declarations unchanged
+    }
 }
 // Uniform and storage texel views share pools. Any direct view must meet
 // both alignments because the backing VkBuffer advertises both usages.

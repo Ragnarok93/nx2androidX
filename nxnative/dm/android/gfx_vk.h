@@ -293,6 +293,8 @@ VkImageView vk_dummy_storage_view(int dim,int arrayed,int ms,unsigned spv);
 VkSampler vk_dummy_sampler(void);
 VkSampler vk_dummy_sampler_nearest(void);
 VkBufferView vk_dummy_tbuf(int storage);
+VkBufferView vk_dummy_tbuf_typed(int storage,int numeric); // 0 float, 1 uint, 2 sint
+VkBufferView vk_dummy_storage_tbuf(unsigned fmt);
 void vk_end_pass_land(void);   // vk_end_pass, then the deferred uniform updates land (before copies, dispatches, the submission's end)
 void vk_img_barrier_all(VkCommandBuffer cb);   // version 1: one global memory barrier (all images stay in GENERAL)
 void vk_tex_prepare(VkCommandBuffer cb, vkimg_t *im);   // first use: transition from UNDEFINED to GENERAL (and upload a packaged texture)

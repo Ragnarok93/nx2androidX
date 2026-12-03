@@ -97,6 +97,8 @@ static VkImageView vk_dummy_view(int dim, int arr, int ms, int storage, int num)
 }
 static VkBuffer vk_zero_buffer(void) { return VK_NULL_HANDLE; }
 static VkBufferView vk_dummy_tbuf(int storage) { (void)storage; return missing_tbuf ? VK_NULL_HANDLE : (VkBufferView)(uintptr_t)3; }
+static VkBufferView vk_dummy_tbuf_typed(int storage,int numeric) {assert(!storage&&!numeric);return vk_dummy_tbuf(storage);}
+static VkBufferView vk_dummy_storage_tbuf(unsigned fmt) {(void)fmt;return vk_dummy_tbuf(1);}
 static VkBufferView vk_tbuf_view(const tex_t *t, int storage) { (void)t; (void)storage; return VK_NULL_HANDLE; }
 static VkDescriptorSet collect(dmsv_bind *bindings, int nbind, uint32_t want_count, VkDescriptorType want_type) {
 ''' + declarations + r'''
