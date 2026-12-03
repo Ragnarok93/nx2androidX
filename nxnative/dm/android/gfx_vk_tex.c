@@ -2788,6 +2788,54 @@ VkImageView vk_dummy_view(int dim, int arrayed, int ms, int storage, int numeric
     pthread_mutex_unlock(&mu);
     return v;
 }
+// Exact integer storage fallbacks are lazily allocated. Their contents
+// are disposable, not an alias of the rejected guest resource.
+static int dummy_storage_guest_format(unsigned spv) {
+    static const unsigned char nvn[40]={
+        [21]=0x30,[22]=0x2d,[23]=0x28,[24]=0x0c,[25]=0x18,
+        [26]=0x15,[27]=0x10,[28]=0x09,[29]=0x04,
+        [30]=0x2f,[31]=0x2c,[32]=0x27,[33]=0x0b,[34]=0x3e,
+        [35]=0x17,[36]=0x14,[37]=0x0f,[38]=0x08,[39]=0x03
+    };
+    return spv<sizeof nvn?nvn[spv]:0;
+}
+VkImageView vk_dummy_storage_view(int dim,int arrayed,int ms,unsigned spv) {
+    int nvn=dummy_storage_guest_format(spv);
+    // Do not invent unsupported multisample or cube storage resources.
+    if (!nvn||ms||dim<0||dim>2||(dim==2&&arrayed)) return VK_NULL_HANDLE;
+    const vkfmt_t *f=vk_fmt(nvn);
+    if (!f||!f->vk||vk_storage_int_fmt(f->bpb,spv)!=f->vk) return VK_NULL_HANDLE;
+    static vkimg_t *imgs[40][3][2];
+    static VkImageView views[40][3][2];
+    static pthread_mutex_t mu=PTHREAD_MUTEX_INITIALIZER;
+    arrayed=!!arrayed;
+    pthread_mutex_lock(&mu);
+    VkImageView v=views[spv][dim][arrayed];
+    if (!v) {
+        vkimg_t **pi=&imgs[spv][dim][arrayed];
+        if (!*pi) {
+            tex_t t={0};t.magic=MAGIC('T','E','X',0);t.serial=1;
+            t.d.format=nvn;t.d.width=t.d.height=t.d.depth=t.d.levels=1;
+            t.d.target=dim==0?(arrayed?3:0):dim==2?2:arrayed?4:1;
+            t.d.flags=NVN_TEXTURE_FLAGS_IMAGE;
+            *pi=img_new(&t,f);
+            if (!*pi) {pthread_mutex_unlock(&mu);return VK_NULL_HANDLE;}
+            VkCommandBuffer cb=vk_upload_cmd();vk_tex_prepare(cb,*pi);
+            VkClearColorValue z={{0}};VkImageSubresourceRange rg={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+            vkCmdClearColorImage(cb,(*pi)->img,VK_IMAGE_LAYOUT_GENERAL,&z,1,&rg);
+        }
+        vkimg_t *im=*pi;
+        if (im->fmt==f->vk&&(im->usage&VK_IMAGE_USAGE_STORAGE_BIT)) {
+            VkImageViewType type=dim==0?(arrayed?VK_IMAGE_VIEW_TYPE_1D_ARRAY:VK_IMAGE_VIEW_TYPE_1D):
+                dim==2?VK_IMAGE_VIEW_TYPE_3D:arrayed?VK_IMAGE_VIEW_TYPE_2D_ARRAY:VK_IMAGE_VIEW_TYPE_2D;
+            VkImageViewUsageCreateInfo usage={VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,NULL,VK_IMAGE_USAGE_STORAGE_BIT};
+            VkImageViewCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,&usage,0,im->img,type,im->fmt,{0},{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+            if (vkCreateImageView(V.dev,&ci,NULL,&v)==VK_SUCCESS) views[spv][dim][arrayed]=v;
+            else v=VK_NULL_HANDLE;
+        }
+    }
+    pthread_mutex_unlock(&mu);return v;
+}
 VkBufferView vk_dummy_tbuf(int storage) {
     static VkBufferView v[2]; static VkBuffer b; static VkDeviceMemory m; storage = !!storage;
     if (v[storage]) return v[storage];

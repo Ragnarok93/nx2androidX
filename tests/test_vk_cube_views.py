@@ -144,6 +144,10 @@ static VkImageView vk_dummy_view(int dim, int arr, int ms, int storage, int is_i
     ++dummy_calls; dummy_dim=dim; dummy_arr=arr; dummy_ms=ms; dummy_storage=storage; dummy_int=is_int;
     return dummy;
 }
+static unsigned dummy_spv;
+static VkImageView vk_dummy_storage_view(int dim,int arr,int ms,unsigned spv) {
+    dummy_spv=spv;return vk_dummy_view(dim,arr,ms,1,spv>=30?1:2);
+}
 '''
         code += between(tex, 'static VkImageAspectFlags aspect_of(', '// ---------------- images')
         code += between(tex, 'static unsigned layers_of(', '// storage key:')
@@ -252,6 +256,16 @@ int main(int argc, char **argv) {
     assert(vk_storage_int_fmt(4,24)==VK_FORMAT_R32_SINT);
     assert(vk_storage_int_fmt(8,32)==VK_FORMAT_UNDEFINED);
     assert(vk_storage_int_fmt(4,0)==VK_FORMAT_UNDEFINED);
+    // A format-listed backing cannot silently replace a requested R32ui
+    // view with RGBA8 UNORM. Use the exact-format fallback, not a real
+    // image falsely marked as a storage destination.
+    reset(1,32,32,1,1);
+    image.fixed_fmt=1;image.fmt_cls[0]=image.fmt_cls[1]=0;
+    image.usage|=VK_IMAGE_USAGE_STORAGE_BIT;
+    assert(tex_desc_for(0,&r_uint,1,&info,0,1)==0);
+    assert(info.imageView==dummy&&dummy_spv==33&&!image.gpu_w);
+    assert(tex_desc_for(0,&rgba_uint,0,&info,0,1)==0);
+    assert(info.imageView==dummy&&dummy_spv==32);
     // Dynamic float arrays resolve each registration once on miss, zero
     // times on a valid cached hit; no sampler lookup is needed.
     reset(1,32,32,1,1);

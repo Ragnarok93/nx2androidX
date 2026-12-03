@@ -289,6 +289,7 @@ VkSampler vk_samp_by_id(int sid);
 extern __thread VkFormat vk_view_fmt; extern __thread uint32_t vk_view_layers;   // the format and layer count of the view vk_tex_view last returned on this thread
 extern __thread VkImageSubresourceRange vk_view_range;
 VkImageView vk_dummy_view(int dim, int arrayed, int ms, int storage, int numeric); // 0 float, 1 uint, 2 sint
+VkImageView vk_dummy_storage_view(int dim,int arrayed,int ms,unsigned spv);
 VkSampler vk_dummy_sampler(void);
 VkSampler vk_dummy_sampler_nearest(void);
 VkBufferView vk_dummy_tbuf(int storage);

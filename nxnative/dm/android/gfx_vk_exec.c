@@ -3130,13 +3130,14 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         // textures keep their own views and the shader variants of gfx_vk_shader.c
         extern __thread VkFormat vk_view_fmt;
         VkFormat vf = 0; const vkfmt_t *tf = sc && !view_num(t, v) ? vk_fmt(v && v->set_format ? v->format : t->d.format) : NULL;
-        if (tf && !tf->compressed && !tf->dec && !tf->depth && !tf->stencil) {
+        if (tf && !tf->compressed && !tf->dec && !tf->depth && !tf->stencil)
             vf=vk_storage_int_fmt(tf->bpb,b->fmt);
-            // Keep the historical fallback for unsupported declarations.
-            // Exact-format dummy/admission policy is a separate concern.
-            if (!vf) vf=vk_int_fmt(tf->bpb,sc==2);
-        }
-        ii->imageView = storage ? vk_tex_storage_view(t, v, b->dim, b->flags & 1, &im, vf) : vk_tex_view(t, v, b->dim, b->flags & 1, 0, &im); if (storage && ii->imageView) note_storage_image(st, im);
+        // Do not bind a differently typed backing when integer
+        // reinterpretation is required but unavailable.
+        if (!tf || vf)
+            ii->imageView = storage ? vk_tex_storage_view(t,v,b->dim,b->flags&1,&im,vf) : vk_tex_view(t,v,b->dim,b->flags&1,0,&im);
+        if (vf && ii->imageView && vk_view_fmt!=vf) {ii->imageView=VK_NULL_HANDLE;im=NULL;}
+        if (storage && ii->imageView) note_storage_image(st,im);
         if (!storage && ii->imageView) plain_alias_pending_sample(im);
         if (trace_alias && ii->imageView && im && S.sh[st]) {
             vkimg_t producer;
@@ -3193,7 +3194,12 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         // Preserve the actual requested view class, including signed
         // integer and stencil sampling, even when the real view is refused.
         num = t ? view_num(t,v) : 0;
-        ii->imageView = vk_dummy_view(b->dim == 0xff ? 1 : b->dim, b->flags & 1, (b->flags & 2) != 0, storage, num);
+        if (storage && sc) {
+            ii->imageView=vk_dummy_storage_view(b->dim==0xff?1:b->dim,b->flags&1,(b->flags&2)!=0,b->fmt);
+            num=0;
+            static unsigned reports;
+            if (reports<16) {++reports;VKLOG("[RED] integer storage binding %u format %u: %s",b->binding,b->fmt,ii->imageView?"exact-format dummy":"unavailable");}
+        } else ii->imageView = vk_dummy_view(b->dim == 0xff ? 1 : b->dim, b->flags & 1, (b->flags & 2) != 0, storage, num);
     }
     if (!storage && !separate) ii->sampler = samp_for(st, b, h, num != 0, element);
     return num;
@@ -3456,7 +3462,9 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         case RK_IMG: case RK_IMG_UBO: {
             if (nii >= sizeof ii / sizeof *ii) die("[RED] [vk] storage image descriptor exceeds capacity");
             uint64_t h = b->kind == RK_IMG ? (b->reg >= 0 && b->reg < 32 ? S.img[st][b->reg] : 0) : mem_handle(ubo_word(st, b->reg, b->off));
-            tex_desc_for(st, b, h, &ii[nii], 0, 1); wr->pImageInfo = &ii[nii++]; wr->descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; nw++;
+            tex_desc_for(st, b, h, &ii[nii], 0, 1);
+            if (!ii[nii].imageView) {g_rs_collect=NULL;return VK_NULL_HANDLE;}
+            wr->pImageInfo = &ii[nii++]; wr->descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; nw++;
             continue; }
         case RK_TBUF: case RK_TBUF_UBO: case RK_IMG_TBUF: {
             if (nbv >= sizeof bv / sizeof *bv) die("[RED] [vk] texel buffer descriptor exceeds capacity");
@@ -4289,7 +4297,7 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
         uint64_t m0 = g_set_memo; int n0 = g_stn[st]; g_stn[st] = 0; g_coll_st = st;   // the images it is collected with (vk_watch); a memoized set keeps the last ones
         sets[S.sh[st]->set] = stage_set(st, S.sh[st], dofs[S.sh[st]->set], NULL); k.um[st] = g_num_um; k.im[st] = g_num_im; k.r32[st] = g_num_r32;
         g_coll_st = -1; if (g_set_memo != m0) g_stn[st] = n0;
-        if (g_rs_replay && !sets[S.sh[st]->set]) { g_input_collect_descriptors = g_guest_filter_check = 0; g_vkst.skip_rt++; return 0; } }
+        if (!sets[S.sh[st]->set]) { g_input_collect_descriptors = g_guest_filter_check = 0; g_vkst.skip_rt++; return 0; } }
     const char *guest_rejection = NULL;
     const int trace_guest = S.sh[1] && (g_x_logfs == S.sh[1]->key || S.sh[1]->guest_filter_certified);
     int guest_proven = g_guest_filter_check && g_guest_source_ok && g_guest_uniform_ok;
@@ -5335,7 +5343,7 @@ static void dispatch(const p_dispatch *d) {
     g_compute_image_count = 0;
     g_compute_image_overflow = 0;
     uint32_t dofs[96]; VkDescriptorSet set = stage_set(5, cs, dofs, d->ind ? &indirect_c0 : NULL);
-    if (g_rs_replay && !set) { g_compute_failed++; return; }
+    if (!set) { g_compute_failed++; return; }
     vk_tex_bc_alias_flush(cb);
     VkPipeline p = compute_pipeline_lookup(cs);
     if (p == (void *)1) {
