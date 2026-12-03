@@ -138,7 +138,9 @@ static int dm_fg_frame(vkimg_t *im,const int *rect,int flip,unsigned encoding,un
 }
 static vk_present_cpu_timing g_present_cpu[2];
 static vk_present_reject_timing g_present_reject[2][2];
-static unsigned cpu_report_calls;
+static unsigned cpu_report_calls,display_report_calls;
+static uint64_t display_report_ticket;
+static void present_display_report(uint64_t t){assert(t);display_report_calls++;display_report_ticket=t;}
 static int capture_enabled=1;
 static void present_cpu_report(void){cpu_report_calls++;}
 int vk_pass_dump_user_active(void){return capture_enabled;}
@@ -161,6 +163,7 @@ int main(void){
     assert(fg_cancelled==1&&temporal_cancelled==1&&!g_pace_source_recovery);
     assert(rec_target.width==3840&&rec_target.height==2160); // must not inherit drawable limit
     assert(rec_calls==1&&fg_calls==1&&fg_input.width==1920&&fg_input.height==1080);
+    assert(display_report_calls==1&&display_report_ticket==1);
     assert(present_calls==2&&observed[0].image==33&&observed[1].image==55);
     for(unsigned i=0;i<2;i++)assert(observed[i].w==1920&&observed[i].h==1080&&observed[i].display.width==1920&&observed[i].display.height==1080&&!observed[i].flip);
     assert(observed[0].ticket==0&&observed[1].ticket==1);
@@ -249,12 +252,13 @@ int main(void){
     assert(!dm_recon_menu_publish(&empty,1,SP_NATIVE,0,0,1920,1080));
     // Presentation instrumentation runs only at a captured source boundary.
     assert(!cpu_report_calls);
-    real(600,1);assert(cpu_report_calls==1);
+    real(600,1);assert(cpu_report_calls==1&&display_report_calls==2&&display_report_ticket==600);
     unsigned prior_capture=capture_calls;
     capture_enabled=0;g_present_cpu[0].calls=1;g_present_cpu[1].calls=2;
     g_present_reject[0][1].calls=3;g_present_reject[1][0].calls=4;
     real(601,1);
-    assert(cpu_report_calls==1&&capture_calls==prior_capture);
+    assert(cpu_report_calls==1&&capture_calls==prior_capture&&display_report_calls==2);
+    capture_enabled=1;real(602,1);assert(display_report_calls==3&&display_report_ticket==602);
     assert(!g_present_cpu[0].calls&&!g_present_cpu[1].calls);
     assert(!g_present_reject[0][1].calls&&!g_present_reject[1][0].calls);
     return 0;

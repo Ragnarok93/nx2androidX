@@ -96,7 +96,7 @@ class StandaloneGraphicsAndSaveTests(unittest.TestCase):
         # Earlier period checks may poll WSI timing, but must not count FPS.
         # Locate the actual accepted-present block, not the first period test.
         submit = src.index("r = vkQueuePresentKHR")
-        accepted_start = src.index("if (r >= 0) {", submit)
+        accepted_start = src.index("if (r >= 0) {\n        hud_count", submit)
         accepted_end = src.index("\n    }", accepted_start)
         accepted = src[accepted_start:accepted_end]
         self.assertNotIn("hud_count(", src[:accepted_start])

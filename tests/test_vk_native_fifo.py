@@ -53,10 +53,9 @@ int main(void) {
     vk_native_fifo_mode(&g,1,35);
     // Actual wrapped margins from the BOTW capture must not count as readiness.
     for(unsigned i=35;i<51;i++) assert(!vk_native_fifo_feedback(&g,i,d,e,e,
+        i==50 ? UINT64_C(18446744073698736304) :
         i&1 ? UINT64_C(18446744073705655288) : UINT64_C(18446744073707802124),r));
-    assert(!g.active);
-    // The current device capture also contains a wrapped -10.815312 ms candidate.
-    assert(!vk_native_fifo_feedback(&g,50,d,e,e,UINT64_C(18446744073698736304),r));
+    assert(!g.active&&g.count==16);
     for(unsigned i=51;i<62;i++) assert(!vk_native_fifo_feedback(&g,i,d,e,e,25000000,r));
     assert(vk_native_fifo_feedback(&g,62,d,e,e,25000000,r));
     return 0;
