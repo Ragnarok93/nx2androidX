@@ -945,6 +945,31 @@ static void vk_d24s8_unpack_upload(uint8_t *depth, uint8_t *stencil, size_t n) {
         memcpy(depth + i * 4, &z, 4);
     }
 }
+// Vulkan buffer/image transfers use a separate tight representation for
+// each depth/stencil aspect, not the packed guest texel stride.
+static void vk_d24_unpack_depth(uint8_t *depth,size_t n) {
+    for (size_t i=0;i<n;i++) {
+        uint32_t packed;memcpy(&packed,depth+i*4,4);
+        float z=(float)(packed&0xffffffu)/16777215.f;
+        memcpy(depth+i*4,&z,4);
+    }
+}
+static void vk_d24s8_unpack_native(uint8_t *depth,uint8_t *stencil,size_t n) {
+    for (size_t i=0;i<n;i++) {
+        uint32_t packed;memcpy(&packed,depth+i*4,4);
+        stencil[i]=(uint8_t)(packed>>24);
+        packed&=0xffffffu;memcpy(depth+i*4,&packed,4);
+    }
+}
+static void vk_d32s8_unpack_upload(uint8_t *depth,uint8_t *stencil,size_t n) {
+    // Forward compaction is safe: every write is below the next 8-byte
+    // source texel, with depth bits preserved exactly.
+    for (size_t i=0;i<n;i++) {
+        uint32_t bits;memcpy(&bits,depth+i*8,4);
+        stencil[i]=depth[i*8+4];
+        memcpy(depth+i*4,&bits,4);
+    }
+}
 static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
     { static int n; const char *e = getenv("DM_VK_LOG_UPLOADS"); if (e && atoi(e) && n < 60) { n++;   // which packaged textures are (re-)uploaded
         VKLOG("upload: serial %llu %ux%ux%u nvn format %#x (vk %d) target %d levels %u layers %u flags %#x stride %u size %llu mem %p, tileH*100+pkg_block_h %d%s",
@@ -993,7 +1018,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
                 for (uint32_t y = 0; y < by * z; y++) memcpy(dst + y * pitch, mem + (size_t)y * stride, pitch);
             } else if (nvn_deswizzle(&t->d, lv, ly, mem, dst, pitch)) { free(blocks); free(copy); VKRED_ONCE(13, "deswizzle refused texture format %#x target %d", t->d.format, t->d.target); return; }
             if (blocks) { dst = vk_scratch((size_t)w * h * z * f->dbpp, 16, &sb, &so); bc_decode(f, blocks, pitch, w, h, z, dst); free(blocks); }   // (BC the device lacks)
-            VkBufferImageCopy r = {so, 0, 0, {im->aspect & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, lv, ly, 1}, {0, 0, 0}, {w, h, z}};
+            VkBufferImageCopy r = {so, 0, 0, {im->aspect & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : t->d.format==0x31 ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, lv, ly, 1}, {0, 0, 0}, {w, h, z}};
             if (t->d.format == 0x35 && im->fmt == VK_FORMAT_D32_SFLOAT_S8_UINT) {
                 VkBuffer stencil_buffer; VkDeviceSize stencil_offset;
                 uint8_t *stencil = vk_scratch(slab / 4, 16, &stencil_buffer, &stencil_offset);
@@ -1002,6 +1027,18 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
                 sr.bufferOffset = stencil_offset;
                 sr.imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
                 vkCmdCopyBufferToImage(cb, stencil_buffer, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &sr);
+            } else if ((t->d.format==0x35 && im->fmt==VK_FORMAT_D24_UNORM_S8_UINT) ||
+                       (t->d.format==0x36 && im->fmt==VK_FORMAT_D32_SFLOAT_S8_UINT)) {
+                size_t n=slab/(t->d.format==0x36?8:4);
+                VkBuffer stencil_buffer;VkDeviceSize stencil_offset;
+                uint8_t *stencil=vk_scratch(n,16,&stencil_buffer,&stencil_offset);
+                if (t->d.format==0x36) vk_d32s8_unpack_upload(dst,stencil,n);
+                else vk_d24s8_unpack_native(dst,stencil,n);
+                VkBufferImageCopy sr=r;sr.bufferOffset=stencil_offset;
+                sr.imageSubresource.aspectMask=VK_IMAGE_ASPECT_STENCIL_BIT;
+                vkCmdCopyBufferToImage(cb,stencil_buffer,im->img,VK_IMAGE_LAYOUT_GENERAL,1,&sr);
+            } else if (t->d.format==0x33 && im->fmt==VK_FORMAT_D32_SFLOAT) {
+                vk_d24_unpack_depth(dst,slab/4);
             }
             vkCmdCopyBufferToImage(cb, sb, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
             if (!recorded_upload) { vk_tex_note_content_write(im, VK_CONTENT_CPU); recorded_upload = 1; }
