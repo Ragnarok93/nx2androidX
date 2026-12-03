@@ -3090,7 +3090,7 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         extern __thread VkFormat vk_view_fmt;
         VkFormat vf = 0; const vkfmt_t *tf = sc && !view_num(t, v) ? vk_fmt(v && v->set_format ? v->format : t->d.format) : NULL;
         if (tf && !tf->compressed && !tf->dec && !tf->depth && !tf->stencil) vf = vk_int_fmt(tf->bpb, sc == 2);
-        ii->imageView = vf ? vk_tex_view_as(t, v, b->dim, b->flags & 1, 0, &im, vf) : vk_tex_view(t, v, b->dim, b->flags & 1, 0, &im); if (storage && ii->imageView) note_storage_image(st, im);
+        ii->imageView = storage ? vk_tex_storage_view(t, v, b->dim, b->flags & 1, &im, vf) : vk_tex_view(t, v, b->dim, b->flags & 1, 0, &im); if (storage && ii->imageView) note_storage_image(st, im);
         if (!storage && ii->imageView) plain_alias_pending_sample(im);
         if (trace_alias && ii->imageView && im && S.sh[st]) {
             vkimg_t producer;
