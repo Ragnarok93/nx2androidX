@@ -42,6 +42,29 @@ int main(void) {
     dm_display_map(&f,0,0,104,2000,3000); // wrapped present ID
     assert(dm_display_record(&f,UINT32_MAX,2000)->ticket==103);
     r=dm_display_record(&f,0,3000);assert(r&&r->source==104&&!r->ticket);
+    assert(f.counts[0].accepted==4 && f.counts[0].displayed==3 && f.counts[0].evicted==1);
+    assert(f.counts[1].accepted==2 && f.counts[1].displayed==2);
+    assert(f.duplicate==2 && f.invalid==1 && f.unknown==3);
+    dm_display_map(&f,10,0,105,4000,5000);
+    dm_display_map(&f,10,0,105,4000,5000); // duplicate map
+    assert(f.counts[1].pending==1);
+    dm_display_map(&f,10+DM_DISPLAY_FEEDBACK_SLOTS,0,0,4000,5000); // redraw evicts generated
+    assert(f.counts[1].evicted==1 && f.counts[1].pending==0);
+    dm_display_map(&f,11,106,106,4000,5000);
+    dm_display_clear(&f);
+    assert(f.counts[0].reset==1 && !f.counts[0].pending);
+    dm_display_accept_untimed(&f,0,107);
+    dm_display_accept_untimed(&f,108,108);
+    dm_display_accept_untimed(&f,0,0); // redraw excluded
+    assert(f.counts[0].untimed==1 && f.counts[1].untimed==1);
+    dm_display_map(&f,12,0,109,6000,7000);
+    for (unsigned k=0;k<2;k++) {
+        dm_display_counts *c=&f.counts[k];
+        assert(c->accepted==c->displayed+c->pending+c->evicted+c->reset+c->untimed);
+    }
+    assert(f.counts[1].pending==1);
+    assert(dm_display_record(&f,12,7100));
+    assert(f.counts[1].pending==0 && f.counts[1].displayed==3);
 #endif
     return 0;
 }'''

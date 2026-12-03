@@ -61,4 +61,4 @@ int main(int argc, char **argv) {
             self.assertRegex(core, r"if \(dm_crash_trace_available\(\)\)\s+dm_crash_trace_record\(DM_TRACE_REPLAY_" + event)
         self.assertIn("if (source && dm_crash_trace_available())", present)
         self.assertIn("int trace_output = source_ticket && period >= 0 && dm_crash_trace_available();", present)
-        self.assertRegex(present, r"trace\.has_image = im != NULL;\s*}\s*#ifdef __ANDROID__\s*crash_trace_present\(DM_TRACE_SOURCE,")
+        self.assertRegex(present, r"trace\.source_ns = source_ns;\s*}\s*#ifdef __ANDROID__\s*crash_trace_present\(DM_TRACE_SOURCE,")

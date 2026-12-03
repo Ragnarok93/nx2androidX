@@ -1404,11 +1404,12 @@ static void pace_poll(void) {
                 pt[i].actualPresentTime > pt[i].desiredPresentTime &&
                 pt[i].actualPresentTime-pt[i].desiredPresentTime > g_refresh_ns)g_pace_slip++;
             if(vk_pass_dump_user_active()&&out->source)
-                VKLOG("[perf] DISPLAY_FEEDBACK source=%llu id=%u kind=%s accepted_ns=%llu requested_ns=%llu desired_ns=%llu actual_ns=%llu earliest_ns=%llu margin_ns=%llu",
+                VKLOG("[perf] DISPLAY_FEEDBACK source=%llu id=%u kind=%s accepted_ns=%llu requested_ns=%llu desired_ns=%llu actual_ns=%llu earliest_ns=%llu margin_ns=%llu margin_in_recovery_bound=%d",
                     (unsigned long long)out->source,out->id,out->ticket?"real":"generated",
                     (unsigned long long)out->accepted_ns,(unsigned long long)out->desired_ns,
                     (unsigned long long)pt[i].desiredPresentTime,(unsigned long long)pt[i].actualPresentTime,
-                    (unsigned long long)pt[i].earliestPresentTime,(unsigned long long)pt[i].presentMargin);
+                    (unsigned long long)pt[i].earliestPresentTime,(unsigned long long)pt[i].presentMargin,
+                    pt[i].presentMargin <= UINT64_C(1000000000));
         }
 }
 // Compute the deadline after queue submission, using the polled display grid.
@@ -1520,6 +1521,18 @@ static void present_acquire_rejected(uint64_t source, int real, uint64_t start,
 }
 // Serialized by the presentation owner, including synchronous presentation.
 static vk_present_cpu_timing g_present_cpu[2];
+static void present_display_report(uint64_t ticket) {
+    for (unsigned k=0;k<2;k++) {
+        const dm_display_counts *c=&g_pres_ids.counts[k];
+        VKLOG("[perf] DISPLAY_ACCOUNTING source=%llu kind=%s scope=process accepted=%llu displayed=%llu pending=%llu evicted=%llu reset=%llu untimed=%llu unknown_feedback=%llu duplicate_feedback=%llu invalid_feedback=%llu",
+              (unsigned long long)ticket,k?"generated":"real",
+              (unsigned long long)c->accepted,(unsigned long long)c->displayed,
+              (unsigned long long)c->pending,(unsigned long long)c->evicted,
+              (unsigned long long)c->reset,(unsigned long long)c->untimed,
+              (unsigned long long)g_pres_ids.unknown,(unsigned long long)g_pres_ids.duplicate,
+              (unsigned long long)g_pres_ids.invalid);
+    }
+}
 static void present_cpu_report(void) {
     for(unsigned k=0;k<2;k++) {
         vk_present_cpu_timing w=vk_present_cpu_timing_take(&g_present_cpu[k]);
@@ -1822,7 +1835,12 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
 #endif
     r = vkQueuePresentKHR(V.q, &pi);
     uint64_t stall_present = mono_ns();
-    if (V.has_dtiming && r >= 0) present_time_map(ptm.presentID,ticket,source_ticket,stall_present,ptm.desiredPresentTime);
+    if (r >= 0) {
+        if (V.has_dtiming)
+            present_time_map(ptm.presentID,ticket,source_ticket,stall_present,ptm.desiredPresentTime);
+        else
+            dm_display_accept_untimed(&g_pres_ids,ticket,source_ticket);
+    }
     pthread_mutex_unlock(&g_vk_queue_mu);
     if (fifo_recovery && r >= 0 && (++g_native_fifo_outputs % 600 == 1) && vk_pass_dump_user_active())
         VKLOG("[perf] NATIVE_FIFO_OUTPUTS source=%llu count=%llu",
@@ -2202,6 +2220,9 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     atomic_store(&g_fg_out_ns, out_period > 0 ? (uint64_t)(out_period * 1e9) : 0);
     atomic_store(&g_fg_images, ng > 0 ? ng + 1 : 1);
     const int capture = vk_pass_dump_user_active();
+    static int display_capture_active;
+    int display_report = capture && (!display_capture_active || ticket%60==0);
+    display_capture_active = capture;
     if(!capture) { g_present_cpu[0]=(vk_present_cpu_timing){0}; g_present_cpu[1]=(vk_present_cpu_timing){0}; memset(g_present_reject,0,sizeof g_present_reject); }
     vk_capture_scale_present_sample sample;
     if (capture) {
@@ -2326,6 +2347,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         sample.generated_accepted = accepted_generated;
         sample.fg_present_reason = !ng ? "no generated submission" : accepted_generated==ng ? "all generated accepted" : optional_reason;
         sample.fg_governor=dm_fg_last_decision().governor;
+        if(ticket && display_report) present_display_report(ticket);
         if(ticket && ticket%600==0) present_cpu_report();
         vk_capture_scale_present(ticket, sample);
     }
@@ -2393,7 +2415,7 @@ static void *present_thread(void *arg) {
         if (dm_crash_trace_available())
             crash_trace_present(DM_TRACE_SOURCE_RETIRE,
                                 e.trace.retire_ns ? e.trace.retire_ns : mono_ns(),
-                                e.n, e.lifecycle_epoch, e.im != NULL);
+                                e.n, e.lifecycle_epoch, e.trace.has_image);
 #endif
         if (e.trace.source_ns) vk_capture_scale_queue(e.n, e.trace);
     }
@@ -2416,12 +2438,12 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
     uint64_t lifecycle_epoch = dm_front_lifecycle_epoch();
     uint64_t source_ns = mono_ns();
     dm_present_queue_trace trace = {0};
+    trace.has_image = im != NULL;
     if (vk_pass_dump_user_active()) {
         trace.source_ns = source_ns;
-        trace.has_image = im != NULL;
     }
 #ifdef __ANDROID__
-    crash_trace_present(DM_TRACE_SOURCE, source_ns, n, lifecycle_epoch, im != NULL);
+    crash_trace_present(DM_TRACE_SOURCE, source_ns, n, lifecycle_epoch, trace.has_image);
 #endif
     int docked = dm_opmode() != 0, flip_y = vk_window_bottom_up();
     static int sync = -1; static pthread_once_t once = PTHREAD_ONCE_INIT;
@@ -2454,7 +2476,7 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
         if (retired && dm_crash_trace_available())
             crash_trace_present(DM_TRACE_SOURCE_RETIRE,
                                 trace.retire_ns ? trace.retire_ns : mono_ns(),
-                                n, lifecycle_epoch, im != NULL);
+                                n, lifecycle_epoch, trace.has_image);
 #endif
         if (trace.source_ns) vk_capture_scale_queue(n, trace);
         return n;
