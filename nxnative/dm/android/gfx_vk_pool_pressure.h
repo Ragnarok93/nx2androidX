@@ -4,6 +4,35 @@
 #ifndef NX2A_VK_POOL_PRESSURE_H
 #define NX2A_VK_POOL_PRESSURE_H
 #include <stdint.h>
+#include <string.h>
+// Distinguish an actual zero KiB sample from missing or malformed data.
+// Reject signed values, overflow, and incorrect units before policy admission.
+typedef struct { uint64_t available,total; unsigned seen,invalid; } vk_pool_meminfo;
+static inline void vk_pool_meminfo_line(vk_pool_meminfo *s,const char *line) {
+    unsigned bit; const char *p;
+    if (!strncmp(line,"MemAvailable:",13)) { bit=1; p=line+13; }
+    else if (!strncmp(line,"MemTotal:",9)) { bit=2; p=line+9; }
+    else return;
+    if(s->seen&bit){s->invalid=1;return;}
+    s->seen|=bit;
+    while(*p==' '||*p=='\t')++p;
+    uint64_t n=0;
+    if(*p<'0'||*p>'9'){s->invalid=1;return;}
+    while(*p>='0'&&*p<='9') {
+        unsigned digit=(unsigned)(*p++-'0');
+        if(n>(UINT64_MAX-digit)/10){s->invalid=1;return;}
+        n=n*10+digit;
+    }
+    if(*p!=' '&&*p!='\t'){s->invalid=1;return;}
+    while(*p==' '||*p=='\t')++p;
+    if(strncmp(p,"kB",2)){s->invalid=1;return;}
+    p+=2;while(*p==' '||*p=='\t'||*p=='\n'||*p=='\r')++p;
+    if(*p){s->invalid=1;return;}
+    if(bit==1)s->available=n;else s->total=n;
+}
+static inline int vk_pool_meminfo_valid(const vk_pool_meminfo *s) {
+    return s->seen==3&&!s->invalid&&s->total&&s->available<=s->total;
+}
 static inline uint64_t vk_pool_reuse_budget_bytes(uint64_t available_kb, uint64_t total_kb) {
     const uint64_t full = 384ull << 20;
     if (!total_kb) return full;

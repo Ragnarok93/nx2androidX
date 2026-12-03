@@ -856,15 +856,16 @@ static void *zcf_pressure_main(void *unused) {
     extern int vk_pass_dump_user_active(void);
     for (;;) {
         sleep(2);
-        FILE *f = fopen("/proc/meminfo", "r"); if (!f) continue;
-        char line[192]; uint64_t available = 0, total = 0;
+        FILE *f = fopen("/proc/meminfo", "r");
+        if (!f) { recovery=(vk_pool_recovery){0}; continue; }
+        char line[192]; vk_pool_meminfo mem={0};
         while (fgets(line, sizeof line, f)) {
-            unsigned long long kb;
-            if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) available = (uint64_t)kb;
-            else if (sscanf(line, "MemTotal: %llu kB", &kb) == 1) total = (uint64_t)kb;
-            if (available && total) break;
+            vk_pool_meminfo_line(&mem,line);
+            if (mem.seen==3 || mem.invalid) break;
         }
+        int valid=!ferror(f)&&vk_pool_meminfo_valid(&mem);
         fclose(f);
+        uint64_t available=valid?mem.available:0,total=valid?mem.total:0;
         fg_pressure_publish(total?available:0);
         // Sample only while capturing, on the Samsung RADV device.
         // Missing/denied sysfs nodes are not a reason to request root.
@@ -890,7 +891,9 @@ static void *zcf_pressure_main(void *unused) {
             atomic_store_explicit(&g_bc_available_ns, now, memory_order_release);
             bc_img_blocks_pressure(nx_bc_pressure_low(total ? available : 0, now, now));
         }
-        if (!trim || !total || !available) continue;  // incomplete /proc data is not pressure
+        // Invalid observations break the consecutive recovery window; a
+        // valid zero-available sample must immediately tighten the idle budget.
+        if (!trim || !valid) { recovery=(vk_pool_recovery){0}; continue; }
         uint64_t budget = vk_pool_reuse_budget_update(&recovery,
             atomic_load_explicit(&g_zcf_budget,memory_order_relaxed),available,total);
         pthread_mutex_lock(&g_zcf_mu);
