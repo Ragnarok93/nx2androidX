@@ -2722,17 +2722,25 @@ VkSampler vk_dummy_sampler(void) {
     static VkSampler s; if (s) return s;
     samp_par p = {0}; p.magf = 1; p.minf = 1; p.lod_max = 1000; p.aniso = 1; s = make_sampler(&p); return s;
 }
-// ---------------- dummies: what an unbound slot reads (zeros) ----------------
-VkImageView vk_dummy_view(int dim, int arrayed, int ms, int storage, int is_int) {
-    static VkImageView cache[4][2][2][2][2]; static vkimg_t *imgs[4][2][2][2]; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-    int d = dim == 0 ? 0 : dim == 2 ? 2 : dim == 3 ? 3 : 1; arrayed = !!arrayed; ms = !!ms && d == 1; storage = !!storage; is_int = !!is_int;
+VkSampler vk_dummy_sampler_nearest(void) {
+    static VkSampler s; static pthread_mutex_t mu=PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&mu);
-    VkImageView v = cache[d][arrayed][ms][storage][is_int];
+    if (!s) {samp_par p={0};p.lod_max=1000;p.aniso=1;s=make_sampler(&p);}
+    VkSampler result=s;pthread_mutex_unlock(&mu);return result;
+}
+// ---------------- dummies: what an unbound slot reads (zeros) ----------------
+static int dummy_numeric_class(int numeric) {return numeric==1||numeric==2?numeric:0;}
+static int dummy_guest_format(int numeric) {return numeric==2?0x28:numeric==1?0x27:0x25;}
+VkImageView vk_dummy_view(int dim, int arrayed, int ms, int storage, int numeric) {
+    static VkImageView cache[4][2][2][2][3]; static vkimg_t *imgs[4][2][2][3]; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    int d = dim == 0 ? 0 : dim == 2 ? 2 : dim == 3 ? 3 : 1; arrayed = !!arrayed; ms = !!ms && d == 1; storage = !!storage; numeric = dummy_numeric_class(numeric);
+    pthread_mutex_lock(&mu);
+    VkImageView v = cache[d][arrayed][ms][storage][numeric];
     if (!v) {
-        vkimg_t **pi = &imgs[d][ms][storage][is_int];
+        vkimg_t **pi = &imgs[d][ms][storage][numeric];
         if (!*pi) {
             tex_t t; memset(&t, 0, sizeof t); t.magic = MAGIC('T', 'E', 'X', 0); t.serial = 1;
-            t.d.format = is_int ? 0x27 : 0x25; t.d.width = t.d.height = 1; t.d.depth = d == 3 ? 12 : 6; t.d.levels = 1; t.d.samples = ms ? 4 : 0;
+            t.d.format = dummy_guest_format(numeric); t.d.width = t.d.height = 1; t.d.depth = d == 3 ? 12 : 6; t.d.levels = 1; t.d.samples = ms ? 4 : 0;
             t.d.target = d == 0 ? 3 : d == 2 ? 2 : d == 3 ? 9 : ms ? 6 : 4; t.d.flags = storage ? NVN_TEXTURE_FLAGS_IMAGE : 0;
             if (d == 2) t.d.depth = 1;
             *pi = img_new(&t, vk_fmt(t.d.format));
@@ -2744,7 +2752,7 @@ VkImageView vk_dummy_view(int dim, int arrayed, int ms, int storage, int is_int)
         VkImageViewType type = d == 0 ? (arrayed ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D) : d == 2 ? VK_IMAGE_VIEW_TYPE_3D : d == 3 ? (arrayed ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE) : (arrayed ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D);
         uint32_t nly = type == VK_IMAGE_VIEW_TYPE_CUBE ? 6 : type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY ? 12 : arrayed ? im->layers : 1;
         VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, im->img, type, im->fmt, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, nly}};
-        VKCHK(vkCreateImageView(V.dev, &ci, NULL, &v)); cache[d][arrayed][ms][storage][is_int] = v;
+        VKCHK(vkCreateImageView(V.dev, &ci, NULL, &v)); cache[d][arrayed][ms][storage][numeric] = v;
     }
     pthread_mutex_unlock(&mu);
     return v;

@@ -2924,7 +2924,7 @@ static VkSampler samp_for(int st, const dmsv_bind *b, uint64_t texh, int nearest
                                  (VkDescriptorBufferInfo){0}, description);
     } else s = samp_cached(sid, seq, nearest);
     static int nsl; if (g_tracing || (g_x_logfs && S.sh[1] && S.sh[1]->key == g_x_logfs && nsl++ < 60)) { char d[256]; void vk_samp_describe_at(int sid, uint64_t seq, char *out, size_t n); vk_samp_describe_at(sid, seq, d, sizeof d); VKLOG("  %sbinding %d: %s (texture handle %#llx, present %llu, pass %d, thread %d)", g_tracing ? "" : "logfs ", b->binding, d, (unsigned long long)texh, (unsigned long long)g_tex_frame, g_sub_pass - 1, (int)gettid()); }
-    return s ? s : vk_dummy_sampler();
+    return s ? s : nearest ? vk_dummy_sampler_nearest() : vk_dummy_sampler();
 }
 // texture views by ID within a submission: a draw's texture arrays (32 slots) looked every slot up again, each through the registry's and the view table's
 // locks (NEO: about 2 ms a frame). An entry holds while no texture ID is registered again and no view is dropped (g_tex_gen)
@@ -3184,8 +3184,10 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
     if (guest) guest_check_source(im, ii->imageView);
     if (!ii->imageView) {
         if (g_tracing) VKLOG("  texture binding %d handle %#llx id %d: no texture (%s) → a dummy view", b->binding, (unsigned long long)h, tid, !tid ? "ID 0" : g_var_now == 3 ? "variant 3" : !t ? "the ID is not registered" : "no view");
-        const vkfmt_t *f = t ? vk_fmt(t->d.format) : NULL;
-        ii->imageView = vk_dummy_view(b->dim == 0xff ? 1 : b->dim, b->flags & 1, (b->flags & 2) != 0, storage, f && f->is_int); num = f && f->is_int ? (f->is_sint ? 2 : 1) : 0;
+        // Preserve the actual requested view class, including signed
+        // integer and stencil sampling, even when the real view is refused.
+        num = t ? view_num(t,v) : 0;
+        ii->imageView = vk_dummy_view(b->dim == 0xff ? 1 : b->dim, b->flags & 1, (b->flags & 2) != 0, storage, num);
     }
     if (!storage && !separate) ii->sampler = samp_for(st, b, h, num != 0, element);
     return num;

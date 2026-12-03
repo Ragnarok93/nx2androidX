@@ -247,6 +247,14 @@ int main(int argc, char **argv) {
     assert(tex_desc_for(1,&float_image,1,&info,0,0)==1 && info.imageView!=dummy);
     assert(tex_desc_for(1,&separate,1,&info,0,0)==0 && info.imageView==dummy && !dummy_int && !info.sampler);
     assert(lookup_calls==2 && sampler_calls==1);
+    format.is_int=1;format.is_sint=1;
+    reset(1,32,32,1,1);
+    dmsv_bind signed_cube={.dim=3};
+    assert(tex_desc_for(1,&signed_cube,1,&info,0,0)==2);
+    assert(info.imageView==dummy&&dummy_int==2);
+    format.is_sint=0;
+    assert(tex_desc_for(1,&signed_cube,1,&info,0,0)==1);
+    assert(info.imageView==dummy&&dummy_int==1);
     format.is_int=0;
     // The reported failure: an ordinary 2D view already exists in the cache.
     reset(1,16,16,1,1); assert(vk_tex_view(&texture,NULL,1,0,0,NULL)); rejected(0);
