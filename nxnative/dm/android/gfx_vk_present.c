@@ -513,13 +513,13 @@ static void cv_text_plot(void *u, int x, int y) { const cv_ink *k = u; cv_blend(
 static void cv_text(const ov_canvas *cv, float x, float cy, const char *s, int scale, const uint8_t c[4]) {   // x: the left edge
     cv_ink k = {cv, c}; pf_draw(dm_overlay_font(), s, (int)(x + 0.5f), (int)(cy + PF_CAP * scale / 2.0f + 0.5f), scale, cv_text_plot, &k);
 }
-// Material 3 dark roles. The existing gamepad and FPS sprites keep their original colors.
-static const uint8_t M3_SURFACE[4] = {29, 27, 32, 255},
-    M3_CONTAINER[4] = {39, 37, 43, 255}, M3_HIGH[4] = {49, 46, 55, 255},
-    M3_PRIMARY[4] = {3, 129, 254, 255}, M3_ON_PRIMARY[4] = {255, 255, 255, 255},
-    M3_SECONDARY[4] = {31, 60, 91, 255}, M3_ON_SECONDARY[4] = {255, 255, 255, 255},
-    M3_ON_SURFACE[4] = {230, 225, 229, 255}, M3_VARIANT[4] = {202, 196, 208, 255},
-    M3_OUTLINE[4] = {147, 143, 153, 255}, M3_DIVIDER[4] = {73, 69, 79, 255},
+// The standalone Java dialogs use the same dark Material 3 roles.
+static const uint8_t M3_SURFACE[4] = {33, 33, 36, 255},
+    M3_CONTAINER[4] = {41, 41, 46, 255}, M3_HIGH[4] = {52, 52, 57, 255},
+    M3_PRIMARY[4] = {169, 202, 255, 255}, M3_ON_PRIMARY[4] = {5, 40, 88, 255},
+    M3_SECONDARY[4] = {35, 53, 82, 255}, M3_ON_SECONDARY[4] = {169, 202, 255, 255},
+    M3_ON_SURFACE[4] = {246, 246, 248, 255}, M3_VARIANT[4] = {188, 188, 197, 255},
+    M3_OUTLINE[4] = {138, 138, 149, 255}, M3_DIVIDER[4] = {66, 66, 73, 255},
     M3_ERROR[4] = {242, 184, 181, 255};
 enum { M3_CELL = 48, M3_GLYPHS = 95, M3_BASE = 35, M3_LEFT = 3 };
 static uint8_t m3_alpha[M3_GLYPHS * M3_CELL * M3_CELL];
@@ -643,7 +643,7 @@ static void cv_button_scaled(const ov_canvas *cv, const float b[4], const char *
         cv_rrect(cv, b[0]+edge, b[1]+edge, b[0]+b[2]-edge, b[1]+b[3]-edge, rad-edge, M3_CONTAINER);
     }
     float s = m3_fit_scale(l,preferred,b[2]*0.82f);
-    m3_text(cv, b[0]+(b[2]-m3_text_w(l,s))/2, b[1]+b[3]/2, l, s, fill || held ? M3_ON_PRIMARY : M3_PRIMARY);
+    m3_text(cv, b[0]+(b[2]-m3_text_w(l,s))/2, b[1]+b[3]/2, l, s, held ? M3_ON_SECONDARY : fill ? M3_ON_PRIMARY : M3_PRIMARY);
 }
 static void cv_button(const ov_canvas *cv,const float b[4],const char *l,int fill,int held) {
     cv_button_scaled(cv,b,l,fill,held,fmaxf(1,roundf(b[3]*0.40f/PF_CAP)));

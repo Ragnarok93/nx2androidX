@@ -245,6 +245,8 @@ public class GameActivity extends NativeActivity {
         worker.start();
     }
 
+    public boolean hasVulkanRecoveryLauncher() { return BootstrapActivity.isInstalled(this); }
+
     /** Used by older direct-folder exports. Companion APKs use the system picker. */
     public void chooseLegacyDataFolder(String initial) {
         runOnUiThread(() -> new GameUi(this).legacyDataFolder(initial));
@@ -282,7 +284,8 @@ public class GameActivity extends NativeActivity {
         File partial = new File(base, "nx2a-data.partial");
         File backup = new File(base, "nx2a-data.backup");
         File marker = new File(target, "nx2a-export.sha256");
-        if (target.isDirectory() && marker.isFile() && expected.equals(readText(marker).trim())) {
+        if (new File(target, "nx2a-data.json").isFile() && marker.isFile() &&
+                expected.equals(readText(marker).trim())) {
             preserveVulkanCache(base, backup);
             deleteTree(backup);  // a prior process may have died after activating the new directory
             return;

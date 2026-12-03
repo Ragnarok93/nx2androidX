@@ -10,7 +10,7 @@ class StandaloneDriverCatalogueTests(unittest.TestCase):
         self.gfx = (ROOT / "gfx_vk_present.c").read_text()
 
     def test_driver_dialog_uses_shared_game_ui(self):
-        self.assertIn("M3_PRIMARY[4] = {3, 129, 254, 255}", self.gfx)
+        self.assertIn("M3_PRIMARY[4] = {169, 202, 255, 255}", self.gfx)
         self.assertIn('ui.page("Vulkan driver"', self.java)
         self.assertIn("ui.dialog(panel, true)", self.java)
         self.assertNotIn("new AlertDialog.Builder", self.java)

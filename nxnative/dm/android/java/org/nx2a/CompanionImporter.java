@@ -29,7 +29,7 @@ import org.json.JSONObject;
  * long (>4 GiB) individual game assets via streaming FileOutputStream writes.
  */
 final class CompanionImporter {
-    private static final int REQUEST_FOLDER = 0x6e32;
+    static final int REQUEST_FOLDER = 0x6e32;
     private static final String DESCRIPTOR = "nx2a-companion.json";
     private static final String MANIFEST = "nx2a-data.json";
     private static final String RECEIPT = "nx2a-companion.sha256";
@@ -251,7 +251,8 @@ final class CompanionImporter {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         GameUi ui = new GameUi(activity);
         String description = error == null
-                ? "Choose the exported " + folder + " folder. The game will verify its contents and copy them to private storage."
+                ? "Choose " + (folder == null ? "the exported game data folder" : "the exported " + folder + " folder") +
+                  ". The game will verify its contents and copy them to private storage."
                 : error;
         LinearLayout page = ui.page(error == null ? "Choose game data folder" : "Game data not ready", description);
         Dialog dialog = ui.dialog(page, false);
@@ -275,7 +276,7 @@ final class CompanionImporter {
     static void onActivityResult(Activity activity, int requestCode, int resultCode, Intent data) {
         if (requestCode != REQUEST_FOLDER) return;
         if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
-            showFolder(activity, "game data", null);
+            showFolder(activity, null, null);
             return;
         }
         startImport(activity, data.getData());

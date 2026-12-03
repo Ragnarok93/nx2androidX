@@ -1,7 +1,10 @@
 package org.nx2a;
 
 import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.ViewTreeObserver;
@@ -16,6 +19,8 @@ import java.nio.charset.StandardCharsets;
 public final class BootstrapActivity extends Activity {
     static final String VERIFIED_DATA_PATH = "org.nx2a.VERIFIED_DATA_PATH";
     private boolean launching;
+    private boolean resumed;
+    private boolean folderPickerPending;
     private boolean firstFrameDrawn;
     private boolean dataReady;
     private String dataPath;
@@ -24,11 +29,23 @@ public final class BootstrapActivity extends Activity {
     private GameUi ui;
     private final DriverDocuments driverDocuments = new DriverDocuments(this, true, this::checkDriver);
 
+    static boolean isInstalled(Context context) {
+        try {
+            return context.getPackageManager().getActivityInfo(
+                    new ComponentName(context, BootstrapActivity.class), 0).enabled;
+        } catch (PackageManager.NameNotFoundException legacyManifest) {
+            return false;
+        }
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         ui = new GameUi(this);
         setupPromptShown = state != null && state.getBoolean("setupPromptShown");
+        folderPickerPending = state != null && state.getBoolean("folderPickerPending");
+        boolean restoringFolderPicker = folderPickerPending;
         LinearLayout status = ui.page("Preparing game data", "Checking the files required to start the game.");
+        status.addView(ui.progressBar());
         ui.showPage(status);
         // Give the Android launch splash a real frame before transferring to the
         // native surface, which may need extra time before it can draw.
@@ -41,7 +58,7 @@ public final class BootstrapActivity extends Activity {
             }
         });
         new Thread(() -> {
-            if (CompanionImporter.prepare(this)) return;
+            if (restoringFolderPicker || CompanionImporter.prepare(this)) return;
             try {
                 if (GameActivity.hasEmbeddedPack(this)) GameActivity.extractEmbeddedPack(this);
                 runOnUiThread(() -> launchGame(null));
@@ -54,11 +71,29 @@ public final class BootstrapActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("setupPromptShown", setupPromptShown);
+        state.putBoolean("folderPickerPending", folderPickerPending);
         super.onSaveInstanceState(state);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        checkDriver();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    @Override public void startActivityForResult(Intent intent, int requestCode) {
+        super.startActivityForResult(intent, requestCode);
+        if (requestCode == CompanionImporter.REQUEST_FOLDER) folderPickerPending = true;
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == CompanionImporter.REQUEST_FOLDER) folderPickerPending = false;
         if (driverDocuments.onResult(requestCode, resultCode, data)) return;
         CompanionImporter.onActivityResult(this, requestCode, resultCode, data);
     }
@@ -71,8 +106,8 @@ public final class BootstrapActivity extends Activity {
     }
 
     private void checkDriver() {
-        if (!dataReady || !firstFrameDrawn || launching || checkingDriver ||
-                isFinishing() || isDestroyed()) return;
+        if (!dataReady || !firstFrameDrawn || !resumed || launching || checkingDriver ||
+                driverDocuments.isBusy() || isFinishing() || isDestroyed()) return;
         checkingDriver = true;
         new Thread(() -> {
             try {
@@ -81,7 +116,7 @@ public final class BootstrapActivity extends Activity {
                         ? DriverStartupHistory.failure(this, state.choice) : state.problem;
                 runOnUiThread(() -> {
                     checkingDriver = false;
-                    if (isFinishing() || isDestroyed()) return;
+                    if (!resumed || isFinishing() || isDestroyed()) return;
                     if (state.incomplete()) showSetup();
                     else if (problem != null) showRecovery(problem);
                     else startGame(dataPath);

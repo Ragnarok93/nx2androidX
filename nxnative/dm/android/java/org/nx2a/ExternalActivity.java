@@ -55,6 +55,8 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
 
     public void chooseVulkanDriver() { runOnUiThread(driverDocuments::choose); }
 
+    public boolean hasVulkanRecoveryLauncher() { return BootstrapActivity.isInstalled(this); }
+
     public void chooseLegacyDataFolder(String initial) {
         runOnUiThread(() -> new GameUi(this).legacyDataFolder(initial));
     }

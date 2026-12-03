@@ -2039,6 +2039,19 @@ static void apply_fps_update(AAssetManager *mgr) {
     }
     LOG("FPS update asset: %s", mode);
 }
+static int jni_has_driver_recovery(JNIEnv *env, jobject activity) {
+    if (!env || !activity) return 0;
+    jclass clazz = (*env)->GetObjectClass(env, activity);
+    jmethodID method = clazz ? (*env)->GetMethodID(env, clazz, "hasVulkanRecoveryLauncher", "()Z") : NULL;
+    jboolean available = method ? (*env)->CallBooleanMethod(env, activity, method) : JNI_FALSE;
+    if (clazz) (*env)->DeleteLocalRef(env, clazz);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return 0;
+    }
+    return available == JNI_TRUE;
+}
+
 static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char *internal) {
     if (g_host_up) return;   // the dialog's thread and the resume can both get here
     crash_install();   // the signal handlers: the Android host has no main.c to install them, so a crash here used to kill the game silently
@@ -2091,7 +2104,8 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
         char selected[1024];
         int configured;
         int selection = dm_driver_selection(internal, selected, sizeof selected, &configured);
-        if (configured && selection == DM_DRIVER_INVALID) {
+        int recovery_available = configured && jni_has_driver_recovery(E, actctx);
+        if (recovery_available && selection == DM_DRIVER_INVALID) {
             // The Java launcher normally catches this. Do not substitute a
             // different driver if the file disappears after the handoff.
             LOG("[RED] [driver] Selected Vulkan driver changed during launch; reopen the game for recovery");
@@ -2100,7 +2114,7 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
         }
         if (selection == DM_DRIVER_CUSTOM) setenv("DM_VK_DRIVER", selected, 1);
         else if (selection == DM_DRIVER_SYSTEM || selection == DM_DRIVER_INVALID) unsetenv("DM_VK_DRIVER");
-        if (configured) {
+        if (recovery_available) {
             const char *choice = selection == DM_DRIVER_CUSTOM ? selected + strlen(internal) + 1 :
                 selection == DM_DRIVER_SYSTEM ? "system" : "apk-default";
             setenv("DM_STANDALONE_DRIVER_CHOICE", choice, 1);

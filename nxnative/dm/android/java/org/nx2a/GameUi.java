@@ -184,6 +184,14 @@ final class GameUi {
         show(dialog);
     }
 
+    ProgressBar progressBar() {
+        ProgressBar bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(true);
+        bar.setIndeterminateTintList(ColorStateList.valueOf(accent));
+        bar.setProgressTintList(ColorStateList.valueOf(accent));
+        return bar;
+    }
+
     Progress progress(String title, String description) {
         return new Progress(title, description);
     }
@@ -198,10 +206,7 @@ final class GameUi {
             detail = text(description, 16, muted);
             detail.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
             page.addView(detail);
-            bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
-            bar.setIndeterminate(true);
-            bar.setIndeterminateTintList(ColorStateList.valueOf(accent));
-            bar.setProgressTintList(ColorStateList.valueOf(accent));
+            bar = progressBar();
             page.addView(bar);
             dialog = dialog(page, false);
         }
