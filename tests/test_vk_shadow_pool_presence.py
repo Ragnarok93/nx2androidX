@@ -19,13 +19,14 @@ class ShadowPoolPresence(unittest.TestCase):
         # statements for registration, removal and presence are compiled.
         check=segment('    pthread_rwlock_rdlock(&g_pool_mu); int shadow =', '    g_shadow_pools = shadow;')
         check=check.replace('shadow |= g_pool[i].shadow != NULL', 'shadow |= (visits++, g_pool[i].shadow != NULL)')
+        span=segment('enum { POOL_SPAN_BLOCK =', '// The index kept in order')
         code=r'''
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <pthread.h>
 #define MAXPOOL 8192
-typedef struct {void *shadow; uint64_t serial;} vkpool_t;
+typedef struct {void *shadow; uint64_t serial,lo,hi;} vkpool_t;
 static vkpool_t g_pool[MAXPOOL]; static int g_npool;
 '''+decl+r'''
 static uint32_t g_pool_gen;
@@ -33,7 +34,9 @@ static pthread_rwlock_t g_pool_mu=PTHREAD_RWLOCK_INITIALIZER;
 static unsigned visits;
 static void pool_ord_insert(int k){(void)k;}
 static void pool_ord_remove(int k){(void)k;}
+'''+span+r'''
 static void add(vkpool_t q){pthread_rwlock_wrlock(&g_pool_mu);
+ q.lo=q.serial*4096; q.hi=q.lo+4096;
 '''+add+r'''
  pthread_rwlock_unlock(&g_pool_mu);}
 static void drop(int i){pthread_rwlock_wrlock(&g_pool_mu);
@@ -43,18 +46,18 @@ static int has_shadow(void){
 '''+check+r'''
  return shadow;}
 int main(void){
- for(unsigned i=0;i<4096;i++)add((vkpool_t){NULL,i+1});
+ for(unsigned i=0;i<4096;i++)add((vkpool_t){.serial=i+1});
  for(unsigned i=0;i<100;i++)assert(!has_shadow());
  printf("pool slots inspected=%u\n",visits);fflush(stdout);
  if(visits)return 6;
- add((vkpool_t){(void*)1,4097});assert(has_shadow());
+ add((vkpool_t){.shadow=(void*)1,.serial=4097});assert(has_shadow());
  drop(0);assert(has_shadow()&&g_pool[0].serial==4097);
- add((vkpool_t){(void*)2,4098});assert(has_shadow());
+ add((vkpool_t){.shadow=(void*)2,.serial=4098});assert(has_shadow());
  drop(0);assert(has_shadow()&&g_pool[0].serial==4098);
  drop(0);assert(!has_shadow());
  // Empty table, re-registration and repeated swap-removal.
  while(g_npool)drop(g_npool/2);
- assert(!has_shadow());add((vkpool_t){(void*)3,4099});assert(has_shadow());drop(0);assert(!has_shadow());
+ assert(!has_shadow());add((vkpool_t){.shadow=(void*)3,.serial=4099});assert(has_shadow());drop(0);assert(!has_shadow());
  puts("shadow presence, insertion, last-entry swap, and removal PASS");
 }
 '''
