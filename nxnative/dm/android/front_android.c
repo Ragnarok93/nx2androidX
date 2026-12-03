@@ -58,19 +58,32 @@ AAssetManager *dm_front_assets(void) { return g_act ? g_act->assetManager : NULL
 static pthread_mutex_t g_win_mu = PTHREAD_MUTEX_INITIALIZER;
 static ANativeWindow *g_win;
 ANativeWindow *dm_front_window(void) { pthread_mutex_lock(&g_win_mu); ANativeWindow *w = g_win; pthread_mutex_unlock(&g_win_mu); return w; }
+// The replay thread must not dereference the present worker's borrowed
+// window. Retain under the front lock only when a rate vote is needed.
+static uint64_t g_rate_window_generation=1;
+ANativeWindow *dm_front_window_vote_ref(uint64_t *seen,int changed) {
+    pthread_mutex_lock(&g_win_mu);
+    ANativeWindow *w=g_win;
+    if (w && (changed || *seen!=g_rate_window_generation)) {
+        ANativeWindow_acquire(w);
+        *seen=g_rate_window_generation;
+    } else w=NULL;
+    pthread_mutex_unlock(&g_win_mu);
+    return w;
+}
 __attribute__((weak)) void vk_window_lost(void) {}   // the backend lets go of the window's swapchain before the window goes
-static void on_window_created(ANativeActivity *a, ANativeWindow *w) { (void)a; pthread_mutex_lock(&g_win_mu); g_win = w; pthread_mutex_unlock(&g_win_mu); }
-static void on_window_destroyed(ANativeActivity *a, ANativeWindow *w) { (void)a; (void)w; pthread_mutex_lock(&g_win_mu); g_win = NULL; pthread_mutex_unlock(&g_win_mu); vk_window_lost(); }
+static void on_window_created(ANativeActivity *a, ANativeWindow *w) { (void)a; pthread_mutex_lock(&g_win_mu); g_win = w; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu); }
+static void on_window_destroyed(ANativeActivity *a, ANativeWindow *w) { (void)a; (void)w; pthread_mutex_lock(&g_win_mu); g_win = NULL; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu); vk_window_lost(); }
 // the player's window (jni_android.h): the reference passes over from Java (ANativeWindow_fromSurface), and
 // dropping it destroys the swapchain before it returns, so the Surface can go while the game stays up
 static ANativeWindow *g_jwin;
 void dm_java_window_take(ANativeWindow *w) {
     if (!w) return;
     ANativeWindow_acquire(w);
-    pthread_mutex_lock(&g_win_mu); g_jwin = w; g_win = w; pthread_mutex_unlock(&g_win_mu);
+    pthread_mutex_lock(&g_win_mu); g_jwin = w; g_win = w; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu);
 }
 void dm_java_window_drop(void) {
-    pthread_mutex_lock(&g_win_mu); ANativeWindow *w = g_jwin; g_jwin = NULL; g_win = NULL; pthread_mutex_unlock(&g_win_mu);
+    pthread_mutex_lock(&g_win_mu); ANativeWindow *w = g_jwin; g_jwin = NULL; g_win = NULL; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu);
     vk_window_lost();
     if (w) ANativeWindow_release(w);
 }

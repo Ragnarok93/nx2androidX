@@ -1321,8 +1321,12 @@ static double window_fps(double period) { uint64_t out_ns = atomic_load(&g_fg_ou
 // Whether the window's rate has to be asked for again: a higher rate at once, a lower one only after the current one held for 60 presents (a panel that changes its
 // mode for every vote flickers, and the game that switches its own present interval would send it back and forth)
 static int window_rate_changed(double fps, double *rate_fps, double *want_fps, uint64_t *want_since, uint64_t presents) {
-    if (fps != *want_fps) { *want_fps = fps; *want_since = presents; }
-    if (fps == *rate_fps) return 0;
+    // Ignore numerical jitter of a few hundredths of a Hz, but retain
+    // distinct rates (including 59.94 versus 60) and the lower-rate hold.
+    const double tolerance=0.05;
+    if (!(fps>0) || !isfinite(fps)) return 0;
+    if (*want_fps==0 || fabs(fps-*want_fps)>tolerance) { *want_fps = fps; *want_since = presents; }
+    if (*rate_fps>0 && fabs(fps-*rate_fps)<=tolerance) return 0;
     if (fps > *rate_fps) { *rate_fps = fps; return 1; }
     if (presents - *want_since >= 60) { *rate_fps = fps; return 1; }
     return 0;
@@ -2552,7 +2556,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     // The rate asked for is the frame generation's output rate while it is on: the panel has to carry the extra images, and with the game's own rate the panel
     // stays at 60 Hz, where two images do not fit into one refresh (the FIFO swapchain carries one a refresh) — the present thread then runs at half the game's
     // rate and the game waits behind it: the game slows down
-    static ANativeWindow *rate_win; static double rate_fps, want_fps; static uint64_t want_since;
+    static uint64_t rate_window_generation; static double rate_fps, want_fps; static uint64_t want_since;
     int dm_graphics_target_fps(void);
     int unlocked = dm_graphics_target_fps() == -1;
     double fps = unlocked ? 0.0 : window_fps(wperiod);
@@ -2561,10 +2565,12 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         changed = rate_fps != 0.0;
         rate_fps = want_fps = 0.0; want_since = g_presents;
     } else changed = window_rate_changed(fps, &rate_fps, &want_fps, &want_since, g_presents);
-    if (g_win && (g_win != rate_win || changed)) {
-        rate_win = g_win;
+    ANativeWindow *dm_front_window_vote_ref(uint64_t *seen,int changed);
+    ANativeWindow *rate_win=dm_front_window_vote_ref(&rate_window_generation,changed);
+    if (rate_win) {
         if (!changed) rate_fps = fps;
-        dm_perf_window(g_win, fps);
+        dm_perf_window(rate_win, fps);
+        ANativeWindow_release(rate_win);
         atomic_store(&g_refresh_polls, 300);   // the panel follows the vote after a few frames: read its refresh often for a while
     }
     uint64_t n = ++g_presents;

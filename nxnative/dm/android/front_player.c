@@ -70,6 +70,19 @@ static pthread_mutex_t g_win_mu = PTHREAD_MUTEX_INITIALIZER;
 static ANativeWindow *g_win, *g_external_win;
 static _Atomic int g_external_active;
 ANativeWindow *dm_front_window(void) { pthread_mutex_lock(&g_win_mu); ANativeWindow *w = g_external_win ? g_external_win : g_win; pthread_mutex_unlock(&g_win_mu); return w; }
+// The replay thread must not dereference the present worker's borrowed
+// window. Retain under the front lock only when a rate vote is needed.
+static uint64_t g_rate_window_generation=1;
+ANativeWindow *dm_front_window_vote_ref(uint64_t *seen,int changed) {
+    pthread_mutex_lock(&g_win_mu);
+    ANativeWindow *w=g_external_win ? g_external_win : g_win;
+    if (w && (changed || *seen!=g_rate_window_generation)) {
+        ANativeWindow_acquire(w);
+        *seen=g_rate_window_generation;
+    } else w=NULL;
+    pthread_mutex_unlock(&g_win_mu);
+    return w;
+}
 static ANativeWindow *phone_window(void) { pthread_mutex_lock(&g_win_mu); ANativeWindow *w = g_win; pthread_mutex_unlock(&g_win_mu); return w; }
 int dm_external_active(void) { return atomic_load(&g_external_active); }
 __attribute__((weak)) void vk_window_lost(void) {}   // the backend lets go of the window's swapchain before the window goes
@@ -77,10 +90,10 @@ static ANativeWindow *g_jwin;
 void dm_java_window_take(ANativeWindow *w) {
     if (!w) return;
     ANativeWindow_acquire(w);
-    pthread_mutex_lock(&g_win_mu); g_jwin = w; g_win = w; pthread_mutex_unlock(&g_win_mu);
+    pthread_mutex_lock(&g_win_mu); g_jwin = w; g_win = w; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu);
 }
 void dm_java_window_drop(void) {
-    pthread_mutex_lock(&g_win_mu); ANativeWindow *w = g_jwin; g_jwin = NULL; g_win = NULL; pthread_mutex_unlock(&g_win_mu);
+    pthread_mutex_lock(&g_win_mu); ANativeWindow *w = g_jwin; g_jwin = NULL; g_win = NULL; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu);
     vk_window_lost();
     if (w) ANativeWindow_release(w);
 }
@@ -90,7 +103,7 @@ void dm_java_window_drop(void) {
 // display is gone: the game goes back to the phone's window.
 void dm_external_window_set(ANativeWindow *w) {
     if (w) ANativeWindow_acquire(w);   // our own reference (the caller releases its own, as dm_java_window_take's caller does)
-    pthread_mutex_lock(&g_win_mu); ANativeWindow *old = g_external_win; g_external_win = w; atomic_store(&g_external_active, w != NULL); pthread_mutex_unlock(&g_win_mu);
+    pthread_mutex_lock(&g_win_mu); ANativeWindow *old = g_external_win; g_external_win = w; ++g_rate_window_generation; atomic_store(&g_external_active, w != NULL); pthread_mutex_unlock(&g_win_mu);
     dm_touch_set(NULL, 0);   // the game's touches go away with the old window (the phone's touches are the gamepad's from now on)
     vk_window_lost();   // the swapchain belongs to the old window: it is built again on the new one
     if (old) ANativeWindow_release(old);
