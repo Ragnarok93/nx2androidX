@@ -47,6 +47,11 @@ int main(void){
     assert(dm_flow_feedback_external(&f,10,2,5.));
     assert(!dm_flow_feedback_external(&f,10,2,0.));
     dm_flow_feedback_read(&f,13,2,&v);
+    // External work alone cannot justify a larger budget: display timing
+    // can retire after the FG and reconstruction queries.
+    assert(!dm_guest_flow_cost_observe(&costs,&p,&v,13,2,replay));assert(!p.last_sample);
+    assert(dm_flow_feedback_display(&f,10,2,1.));
+    dm_flow_feedback_read(&f,13,2,&v);
     // 16.667 - (10-4) - 5 - 1 = 4.667: 4ms temporal is affordable.
     assert(dm_guest_flow_cost_observe(&costs,&p,&v,13,2,replay)==1);
     assert(p.last_sample==10&&p.affordable==1&&!p.slow);
@@ -62,6 +67,26 @@ int main(void){
     assert(dm_guest_flow_cost_observe(&costs,&p,&v,30,2,replay)==1&&p.slow==2);
     dm_guest_flow_cost_record(&costs,30,3,3.333f,4.);++p.generation;
     assert(!dm_guest_flow_cost_observe(&costs,&p,&v,38,2,replay));assert(p.last_sample==22);
+    // At expiry a missing display measurement may shrink, never enlarge,
+    // the nominal allowance. A genuine complete join can still enlarge it.
+    dm_flow_budget p2={.valid=1,.generation=7,.backoff=120};p2.key.cadence_us=17000;
+    dm_guest_flow_costs partial={0};
+    dm_flow_feedback_publish(&f,40,2,16667,0);
+    assert(dm_flow_feedback_external(&f,40,2,0.));
+    dm_guest_flow_cost_record(&partial,40,7,3.333f,4.);
+    replay_ticket=40;total_ms=7.;
+    dm_flow_feedback_read(&f,47,2,&v);
+    assert(!dm_guest_flow_cost_observe(&partial,&p2,&v,47,2,replay));
+    dm_flow_feedback_read(&f,48,2,&v);
+    assert(dm_guest_flow_cost_observe(&partial,&p2,&v,48,2,replay)==1);
+    assert(p2.last_sample==40&&p2.slow==1&&!p2.affordable);
+    dm_flow_feedback_publish(&f,50,2,16667,0);
+    assert(dm_flow_feedback_external(&f,50,2,5.));
+    dm_guest_flow_cost_record(&partial,50,7,3.333f,2.);
+    replay_ticket=50;total_ms=13.;
+    dm_flow_feedback_read(&f,58,2,&v);
+    assert(dm_guest_flow_cost_observe(&partial,&p2,&v,58,2,replay)==1);
+    assert(p2.last_sample==50&&p2.slow==2&&!p2.affordable);
     dm_source_budget_clear(&b);assert(isnan(dm_source_budget_guest_external(&b,10,&epoch)));
 #endif
 }

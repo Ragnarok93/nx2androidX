@@ -34,8 +34,14 @@ static inline unsigned dm_guest_flow_cost_observe(dm_guest_flow_costs *q,dm_flow
             // The measured pass is inside replay. Remove it exactly once to
             // compute its replacement allowance, then charge external work.
             double period=f->cadence_us/1000.0;
-            double left=period-(total-r->ms)-f->external_ms-(f->display_known?f->display_ms:1.);
-            double limit=period*.4;
+            // Missing display timing is not a measured 1 ms interval.
+            // Keep the sample until the bounded matching horizon expires.
+            // On expiry, the measured subset may reduce the nominal budget,
+            // but only a complete join may justify expanding it.
+            if(!f->display_known&&age<DM_FLOW_FEEDBACK_AGE)break;
+            double left=period-(total-r->ms)-f->external_ms;
+            if(f->display_known)left-=f->display_ms;
+            double limit=f->display_known?period*.4:r->nominal;
             allowance=(float)(left<=.001?.001:left<limit?left:limit);
             known=1;break;
         }
