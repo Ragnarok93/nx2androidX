@@ -108,6 +108,16 @@ static inline void dm_flow_budget_pressure(dm_flow_budget *p, uint64_t ticket, i
     if (p->pressure >= 8) dm_flow_budget_overload(p, ticket);
 }
 
+// A critical memory observation is not just a normal cadence-pressure
+// sample. Optional work must not allocate or record while it persists,
+// even when the workload has no history or its cooldown is not yet armed.
+static inline int dm_flow_budget_block_critical(dm_flow_budget *p,uint64_t ticket,int critical) {
+    if (!critical) return 0;
+    dm_flow_budget_pressure(p,ticket,1);
+    p->recovery_quiet=0;
+    return 1;
+}
+
 static inline void dm_flow_budget_observe(dm_flow_budget *p, uint64_t generation,
         uint64_t sample_ticket, uint64_t decision_ticket, float budget_ms, double cost_ms) {
     if (!p->valid || p->retry_after || generation != p->generation ||

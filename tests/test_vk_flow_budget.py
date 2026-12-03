@@ -58,7 +58,29 @@ static void check_cadence_pressure(void) {
     assert(dm_flow_cadence_estimate(1.0 / 60, 30).period_us == 33333);
 }
 
+static void check_critical_veto(void) {
+    dm_flow_budget p = {0};
+    dm_flow_workload k = {.iw=1280,.ih=720,.ow=1920,.oh=1080,.cadence_us=25000};
+    // Critical memory is a hard veto even before the first workload exists.
+    assert(dm_flow_budget_block_critical(&p,1,1) && !p.valid);
+    dm_flow_budget_set_workload(&p,&k);
+    assert(!dm_flow_budget_block_critical(&p,2,0));
+    assert(dm_flow_budget_block_critical(&p,2,1) && p.pressure==2);
+    assert(dm_flow_budget_block_critical(&p,2,1) && p.pressure==2);
+    assert(dm_flow_budget_block_critical(&p,3,1));
+    assert(dm_flow_budget_block_critical(&p,4,1));
+    assert(dm_flow_budget_block_critical(&p,5,1) && p.retry_after==125);
+    for(uint64_t i=96;i<=125;i++) dm_flow_budget_pressure(&p,i,0);
+    assert(dm_flow_budget_recovery_due(&p,125));
+    assert(dm_flow_budget_block_critical(&p,125,1));
+    assert(!dm_flow_budget_recovery_due(&p,125) && p.retry_after==125);
+    for(uint64_t i=126;i<=155;i++) dm_flow_budget_pressure(&p,i,0);
+    assert(!dm_flow_budget_block_critical(&p,155,0));
+    assert(dm_flow_budget_allow(&p,155));
+}
+
 int main(void) {
+    check_critical_veto();
     check_cadence_pressure();
     dm_flow_budget p = {0};
     dm_flow_workload key = {.iw=1280, .ih=720, .ow=1920, .oh=1080,
@@ -159,6 +181,13 @@ int main(void) {
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
                             '-I', str(ANDROID), str(root / 'case.c'), '-o', str(root / 'case')], check=True)
             subprocess.run([str(root / 'case')], check=True, timeout=10)
+
+
+    def test_replay_checks_critical_memory_before_resource_creation(self):
+        s=(ANDROID/'gfx_vk_exec.c').read_text().split('static VkDescriptorSet guest_flow_record(',1)[1].split('static int prepare_draw(',1)[0]
+        self.assertLess(s.index('dm_flow_budget_block_critical('),s.index('vk_gsr2_create_replay('))
+        self.assertLess(s.index('dm_flow_budget_block_critical('),s.index('vk_gsr2_record_replay('))
+        self.assertEqual(s.count('vk_fg_pressure_snapshot()'),1)
 
 
 if __name__ == '__main__':

@@ -3996,6 +3996,9 @@ static VkDescriptorSet guest_flow_record(VkCommandBuffer cb, uint64_t stream) {
     const uint64_t source_ticket=vk_replay_current_source();
     const uint64_t lifecycle_epoch=dm_front_lifecycle_epoch();
     if(!source_ticket||(lifecycle_epoch&1u))return VK_NULL_HANDLE;
+    dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
+    if(dm_flow_budget_block_critical(&guest_flow.policy,source_ticket,dm_recon_pressure_critical(&pressure)))
+        return VK_NULL_HANDLE; // keep native/spatial draw; no optional temporal allocation
     const uint64_t done = vk_fence_done();
     if (guest_flow.input.width != iw.width || guest_flow.input.height != iw.height ||
         guest_flow.output.width != ow.width || guest_flow.output.height != ow.height) {
@@ -4056,9 +4059,8 @@ static VkDescriptorSet guest_flow_record(VkCommandBuffer cb, uint64_t stream) {
         source_ticket,lifecycle_epoch,vk_replay_source_ms);
     if(!was_retry&&guest_flow.policy.retry_after)
         guest_flow.policy.last_pressure=source_ticket; // older feedback predates this decision
-    dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
     uint64_t evidence=dm_flow_feedback_apply(&guest_flow.policy,&guest_flow.feedback,source_ticket,
-        lifecycle_epoch,guest_flow.feedback_since,backlog>=2||dm_recon_pressure_critical(&pressure));
+        lifecycle_epoch,guest_flow.feedback_since,backlog>=2);
     if(slot==VK_GSR2_SLOTS||backlog>=2||ticket<guest_flow.retry_after)return VK_NULL_HANDLE;
     // Cooldown recovery is gated by the newest actually observed source, not
     // the current replay counter. This may conservatively delay a probe by
