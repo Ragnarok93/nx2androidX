@@ -726,12 +726,14 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
     uint32_t fu = (uint32_t)fd >> 8 & 255u, fi = (uint32_t)fd >> 16 & 255u;
     int dual = fd >> 1 & 1; fd &= 1;   // bits 8..23: integer attachment locations
     if (s->stage != 1) fu = fi = 0;
+    const uint64_t typed=um|im|r32;
+    if (dual && s->stage != 1) dual = 0;
+    if (!s->spv) return (typed || dual || fu || fi) ? VK_NULL_HANDLE : s->mod;
     if (fu | fi) { uint32_t fm = nx_spv_float_outputs(s->spv, s->nspv); fu &= fm; fi &= fm; }
     if (fu | fi) xo &= ~(1u << 31); // never use an unchecked alternate module for an integer target
     if (fd && (s->stage != 1 || s->depth_repl)) fd = 0;
-    if (dual && s->stage != 1) dual = 0;
-    if (fd || dual) xo &= ~(1u << 31); // required output variants take precedence over debug alternate code
-    if (!s->spv) return dual ? VK_NULL_HANDLE : s->mod;
+    if (fd || dual || typed) xo &= ~(1u << 31); // required variants take precedence over debug alternate code
+    const int required=!!(typed || dual || fu || fi);
     if (!(um | im | r32 | xo | (uint32_t)fd | (uint32_t)dual | fu | fi)) return s->mod;
     int variant = fd | (dual << 1) | (int)(fu << 8) | (int)(fi << 16);
     if (xo == 1u << 31) {   // DM_VK_SPV_ALT
@@ -750,10 +752,23 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
         bind[nb] = s->b[i].binding;
         kind[nb++] = (um >> i & 1 ? 1 : im >> i & 1 ? 2 : 0) | (r32 >> i & 1 ? SPVI_R32 : 0);
     }
-    uint32_t nw = s->nspv, *w = nb ? spv_int_images(s->spv, s->nspv, bind, kind, nb, &nw) : NULL; VkShaderModule m = dual ? VK_NULL_HANDLE : s->mod;
+    // A reflected binding index outside the shader cannot be retyped.
+    const unsigned reflected=s->nbind>0?(unsigned)s->nbind:0;
+    if ((reflected<64 && (typed>>reflected)) || (typed && !nb)) {
+        shader_variant_publish(s,um,im,r32,xo,variant,VK_NULL_HANDLE);
+        pthread_mutex_unlock(&g_sh_mu);return VK_NULL_HANDLE;
+    }
+    uint32_t nw = s->nspv, *w = nb ? spv_int_images(s->spv, s->nspv, bind, kind, nb, &nw) : NULL;
+    // Integer resource types must match the bound image view. Refusing a
+    // failed required variant is safer than submitting a mismatched module.
+    VkShaderModule m = required ? VK_NULL_HANDLE : s->mod;
     if (xo && (w || !nb)) { uint32_t n2 = 0, *w2 = spv_add_outputs(w ? w : s->spv, nw, xo, &n2); free(w); w = w2; nw = n2;
         if (w && s->stage == 0) { uint32_t n3 = 0, *w3 = spv_vs_init(w, nw, &n3); if (w3) { free(w); w = w3; nw = n3; } } }   // the added outputs start as (0, 0, 0, 1) too
-    if (fd && (w || !(nb || xo))) { uint32_t n2 = 0, *w2 = spv_frag_depth(w ? w : s->spv, nw, &n2); free(w); w = w2; nw = n2; }
+    if (fd && (w || !(nb || xo))) {
+        uint32_t n2=0,*w2=spv_frag_depth(w?w:s->spv,nw,&n2);
+        if (w2) {free(w);w=w2;nw=n2;}
+        else {VKLOG("[RED] shader %016llx: optional fragment-depth rewrite unavailable",(unsigned long long)s->key);fd=0;}
+    }
     if (dual && (w || !(nb || xo || fd))) { uint32_t n2 = 0, *w2 = spv_dual(w ? w : s->spv, nw, &n2); free(w); w = w2; nw = n2; }
     if (fu | fi) {
         char why[160] = {0}; size_t n2 = 0;
@@ -768,7 +783,7 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
         VKLOG("shader %016llx: retyped integer outputs %#x/%#x", (unsigned long long)s->key, fu, fi);
     }
     if (w) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, (size_t)nw * 4, w};
-        if (vkCreateShaderModule(V.dev, &ci, NULL, &m)) { m = (fu | fi | (uint32_t)dual) ? VK_NULL_HANDLE : s->mod; VKLOG("[RED] shader %016llx: its variant was refused (bindings %#llx / %#llx, outputs %#x, fragment depth %d, dual source %d)", (unsigned long long)s->key, (unsigned long long)um, (unsigned long long)im, xo, fd, dual); }
+        if (vkCreateShaderModule(V.dev, &ci, NULL, &m)) { m = required ? VK_NULL_HANDLE : s->mod; VKLOG("[RED] shader %016llx: its variant was refused (bindings %#llx / %#llx, outputs %#x, fragment depth %d, dual source %d)", (unsigned long long)s->key, (unsigned long long)um, (unsigned long long)im, xo, fd, dual); }
         else VKLOG("shader %016llx: variant for bindings %#llx (uint texels) %#llx (int texels), R32 storage %#llx, outputs added %#x, fragment depth written %d, dual source %d", (unsigned long long)s->key, (unsigned long long)um, (unsigned long long)im, (unsigned long long)r32, xo, fd, dual);
         free(w); }
     else VKLOG("[RED] shader %016llx: no variant could be made (bindings %#llx / %#llx, outputs %#x, fragment depth %d, dual source %d)", (unsigned long long)s->key, (unsigned long long)um, (unsigned long long)im, xo, fd, dual);

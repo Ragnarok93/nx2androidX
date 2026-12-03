@@ -51,7 +51,7 @@ int main(void){
 
     def test_variant_and_compute_integration(self):
         s=(A/'gfx_vk_shader.c').read_text()
-        self.assertIn('if (fd || dual) xo &= ~(1u << 31)',s)
+        self.assertIn('if (fd || dual || typed) xo &= ~(1u << 31)',s)
         self.assertIn('shader_variant_find(s,um,im,r32,xo,variant,&cached)',s)
         self.assertIn('shader_variant_publish(s,um,im,r32,xo,variant,VK_NULL_HANDLE)',s)
         e=(A/'gfx_vk_exec.c').read_text().split('static VkPipeline compute_build(',1)[1].split('// Record a small set',1)[0]

@@ -46,9 +46,9 @@ int main(void){
 
     def test_production_admission(self):
         s=(A/'gfx_vk_shader.c').read_text()
-        self.assertIn('VkShaderModule m = dual ? VK_NULL_HANDLE : s->mod;',s)
-        self.assertIn('m = (fu | fi | (uint32_t)dual) ? VK_NULL_HANDLE : s->mod',s)
-        self.assertIn('if (!s->spv) return dual ? VK_NULL_HANDLE : s->mod;',s)
+        self.assertIn('VkShaderModule m = required ? VK_NULL_HANDLE : s->mod;',s)
+        self.assertIn('m = required ? VK_NULL_HANDLE : s->mod',s)
+        self.assertIn('if (!s->spv) return (typed || dual || fu || fi) ? VK_NULL_HANDLE : s->mod;',s)
         e=(A/'gfx_vk_exec.c').read_text().split('static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshader_t *const stg_in[3]) {',1)[1]
         self.assertLess(e.index('!V.has_dual_src_blend'),e.index('vkCreateGraphicsPipelines'))
         self.assertIn('i!=0 || !k->dual',e)
