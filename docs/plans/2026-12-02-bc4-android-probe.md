@@ -48,19 +48,20 @@ are official defaults. Record the full command, driver archive SHA, env
 and output. A shell namespace or SELinux failure is not a rendering failure;
 an app-process probe may still be needed. Do not alter SELinux or use root.
 
-Eight cases cover 262x40 BC4, six individual mips of 32x32x32, and a six-layer
-array. Each volume case initializes all six mips in the same image, edits
+Ten cases cover 262x40 BC4, six individual mips of 32x32x32, a six-layer
+array, and 16x8 BC4/BC5 SNORM. Each volume case initializes all six mips in the same image, edits
 one selected slice range in one mip and checks the raw contents of every mip.
 Pixel checks exercise both UNORM endpoint orders and interpolated indices. The
 262x40 case changes the partially covered edge block using an integer color
-attachment clear and samples through a logical red-to-green swizzle. Volume and
-array cases use transfer patches. A one-code-value sampling tolerance covers
-integer interpolation rounding. Default RADV uses a re-encoded EAC carrier,
+attachment clear and samples through a logical red-to-green swizzle. Volume, array and signed cases use transfer patches. Signed pixel checks compare
+texel fetches and linear midpoints across neighboring columns, including block
+boundaries and clamp-to-edge. The fetch tolerance is one code value. Linear midpoint tolerance adds half a
+code value for final rounding. Default RADV uses a re-encoded EAC carrier,
 so record discrepancies against the logical BC4 reference and compare the
 BC3 profile before attributing them to writeback. Raw compressed bytes must
 match exactly in both configurations.
 
 The host custom-loader shim exercises dispatch and identity rejection. On-device
 execution is needed to validate Android adrenotools and the selected driver.
-Signed formats, linear filtering and actual guest shader draws remain separate
-probes.
+Actual guest shader draws, repeated use, aliasing, CPU refresh and depth/stencil
+remain separate probes.

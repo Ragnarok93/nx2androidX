@@ -22,6 +22,25 @@ void main(){
 }
 """
 
+SIGNED_SHADER = """#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D source;
+layout(set=0,binding=1,std430) buffer Output {uint values[];} output_data;
+uint pack_sample(vec2 value){
+    uvec2 quantized=uvec2(round(clamp(value,-1.0,1.0)*127.0)+127.0);
+    return quantized.r | (quantized.g<<8);
+}
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size=textureSize(source,0);
+    if(any(greaterThanEqual(p,size)))return;
+    // Midpoint across two neighboring columns; the final column clamps.
+    vec2 uv=(vec2(p)+vec2(1.0,0.5))/vec2(size);
+    output_data.values[p.y*size.x+p.x]=pack_sample(texelFetch(source,p,0).rg)
+        | (pack_sample(textureLod(source,uv,0.0).rg)<<16);
+}
+"""
+
 VOLUME_SHADER = """#version 450
 layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
 layout(set=0,binding=0) uniform SAMPLER_TYPE source;
@@ -48,6 +67,7 @@ def main():
         (b / "bc_region.inc").write_text(region)
         shaders = {
             "bc_sample": SHADER,
+            "bc_sample_signed": SIGNED_SHADER,
             "bc_sample_3d": VOLUME_SHADER.replace("SAMPLER_TYPE", "sampler3D"),
             "bc_sample_array": VOLUME_SHADER.replace("SAMPLER_TYPE", "sampler2DArray"),
         }
