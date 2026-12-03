@@ -10,7 +10,9 @@
 | Build resources and runtime dialogs | [`293df056af7a`](https://github.com/Ragnarok93/nx2androidX/commit/293df056af7acae9e28129beffb9d6f8c9265630) |
 | Launcher lifecycle and native colors | [`4b49b6f92fc8`](https://github.com/Ragnarok93/nx2androidX/commit/4b49b6f92fc83a96941af897dc45600b60025342) |
 | Source under test | [`4feadbd613dc`](https://github.com/Ragnarok93/nx2androidX/commit/4feadbd613dc4e80b48ba8303e0416d9ade7ea42) on `fix/android-app-stability-20261203` |
-| Candidate Android build | [47203899427](https://github.com/Ragnarok93/nx2androidX/actions/runs/47203899427), in progress at this checkpoint |
+| Candidate Android build | [47203899427](https://github.com/Ragnarok93/nx2androidX/actions/runs/47203899427), successful |
+| Signed builder APK | [nx2android-android-apk](https://github.com/Ragnarok93/nx2androidX/actions/runs/47203899427/artifacts/15773599558) |
+| BC4 Android diagnostic | [nx2a-android-bc4-driver-probe](https://github.com/Ragnarok93/nx2androidX/actions/runs/47203899427/artifacts/15772203869) |
 
 ## Resolved defects and verification
 
@@ -41,12 +43,13 @@
 
 The builder uses public Material 3 theme APIs with the existing blue color roles and Expressive typography and shapes. The pinned Material3 1.4.0 hides the Expressive theme entry point in Kotlin, as confirmed by the earlier signed build. The revised theme keeps the pinned dependency. Exported games use a small Java view layer and the existing native renderer. The Java UI avoids packaging builder Compose dependencies. Full visual acceptance includes TalkBack, large text, display scaling, portrait and landscape insets, contrast, light and dark appearances, and controller focus across all native menus.
 
-The host suite completed 1,430 tests with 16 skips after replacing fixed white-label assertions with a foreground and background contrast test. Local LeakSanitizer leak detection was disabled because the executor runs under tracing. The candidate GitHub workflow runs the suite and native smoke checks using its own SDK and toolchain.
+The host suite completed 1,430 tests with 16 skips after replacing fixed white-label assertions with a foreground and background contrast test. Local LeakSanitizer leak detection was disabled because the executor runs under tracing. The candidate GitHub workflow completed 1,453 Python tests with 13 skips, the builder’s debug JVM tests, the Vulkan software raster and SPIR-V validation jobs, and the Android native link and JNI symbol checks. The standalone native smoke build reported ELF build ID `c374ffb63e11879a`. The signed APK passed certificate and source stamp verification. Its SHA-256 is `3aebe2bdaea132bf706620aa5247a0ab4be07d6492e8915f25294b71d785cf42`.
 
 ## Measurements
 
 | Metric | Baseline | Candidate | Scope |
 | --- | ---: | ---: | --- |
+| Signed builder APK | 369,493,552 B | 369,507,524 B | GitHub Actions signed outputs. Increase of 13,972 B. |
 | Standalone runtime DEX | 122,672 B | 142,188 B | Same Java compiler, Android API 35, D8 9.5.34, min API 29. Increase of 19,516 B. |
 | Embedded first-run archive bytes read | Two full archive passes | One full archive pass | Archive fixture confirms the final digest includes trailing ZIP data. |
 | Synthetic embedded extraction | — | 128 MiB extracted with a 16 MiB JVM heap limit | Content hash and extracted byte count verified on the host. This is a streaming regression check. |
