@@ -2790,7 +2790,10 @@ VkImageView vk_dummy_view(int dim, int arrayed, int ms, int storage, int numeric
             t.d.format = dummy_guest_format(numeric); t.d.width = t.d.height = 1; t.d.depth = d == 3 ? 12 : 6; t.d.levels = 1; t.d.samples = ms ? 4 : 0;
             t.d.target = d == 0 ? 3 : d == 2 ? 2 : d == 3 ? 9 : ms ? 6 : 4; t.d.flags = storage ? NVN_TEXTURE_FLAGS_IMAGE : 0;
             if (d == 2) t.d.depth = 1;
-            *pi = img_new(&t, vk_fmt(t.d.format));
+            const vkfmt_t *f=vk_fmt(t.d.format);
+            if (!f || !(*pi=img_new(&t,f))) {
+                pthread_mutex_unlock(&mu);return VK_NULL_HANDLE;
+            }
             VkCommandBuffer cb = vk_upload_cmd(); vk_tex_prepare(cb, *pi);
             VkClearColorValue z = {{0}}; VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
             if (!ms) vkCmdClearColorImage(cb, (*pi)->img, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &rg);
@@ -2799,7 +2802,9 @@ VkImageView vk_dummy_view(int dim, int arrayed, int ms, int storage, int numeric
         VkImageViewType type = d == 0 ? (arrayed ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D) : d == 2 ? VK_IMAGE_VIEW_TYPE_3D : d == 3 ? (arrayed ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE) : (arrayed ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D);
         uint32_t nly = type == VK_IMAGE_VIEW_TYPE_CUBE ? 6 : type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY ? 12 : arrayed ? im->layers : 1;
         VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, im->img, type, im->fmt, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, nly}};
-        VKCHK(vkCreateImageView(V.dev, &ci, NULL, &v)); cache[d][arrayed][ms][storage][numeric] = v;
+        if (vkCreateImageView(V.dev,&ci,NULL,&v)==VK_SUCCESS)
+            cache[d][arrayed][ms][storage][numeric]=v;
+        else v=VK_NULL_HANDLE; // retained backing can retry the view later
     }
     pthread_mutex_unlock(&mu);
     return v;

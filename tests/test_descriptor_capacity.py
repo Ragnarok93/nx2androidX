@@ -45,6 +45,8 @@ class DescriptorCapacity(unittest.TestCase):
 ''' + between(header, 'enum { RK_SUPPORT', '_Static_assert(sizeof(dmsv_bind)') + r'''
 static struct { uint64_t tex[6][256], img[6][32], samp[6][32], tex_sseq[6][256]; } S;
 static uint64_t g_tex_sseq, g_num_um, g_num_im;
+static void *g_rs_collect;
+static int missing_image,missing_sampler;
 // GCC: the harness keeps the address of stage_set's scratch array to check the writes into it, and reads it only while that call runs
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic ignored "-Wdangling-pointer"
@@ -77,11 +79,11 @@ static uint64_t c2_handle(int st, int o) { (void)st; (void)o; return 11; }
 static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImageInfo *d, unsigned element, int storage) {
     (void)st; (void)h; (void)element;
     assert(d >= images && d < images + image_capacity);
-    *d = (VkDescriptorImageInfo){storage || b->kind==RK_TEXD ? VK_NULL_HANDLE : (VkSampler)(uintptr_t)2,
-                               (VkImageView)(uintptr_t)9, VK_IMAGE_LAYOUT_GENERAL};
+    *d = (VkDescriptorImageInfo){storage || b->kind==RK_TEXD || missing_sampler ? VK_NULL_HANDLE : (VkSampler)(uintptr_t)2,
+                               missing_image ? VK_NULL_HANDLE : (VkImageView)(uintptr_t)9, VK_IMAGE_LAYOUT_GENERAL};
     return 0;
 }
-static VkSampler vk_dummy_sampler(void) { return (VkSampler)(uintptr_t)2; }
+static VkSampler vk_dummy_sampler(void) { return missing_sampler ? VK_NULL_HANDLE : (VkSampler)(uintptr_t)2; }
 // The capacity fixture never enables dynamic slots; registry lookup is an external boundary.
 static VkSampler samp_cached(int id, uint64_t seq, int nearest) {
     assert(id == 0 && seq == 0 && nearest == 0); return VK_NULL_HANDLE;
@@ -91,12 +93,12 @@ static int vk_tex_by_id(int id, const view_t **v, const tex_t **t) {
 }
 static int view_num(const tex_t *t, const view_t *v) { (void)t; (void)v; return 0; }
 static VkImageView vk_dummy_view(int dim, int arr, int ms, int storage, int num) {
-    (void)dim; (void)arr; (void)ms; (void)storage; (void)num; return (VkImageView)(uintptr_t)9;
+    (void)dim; (void)arr; (void)ms; (void)storage; (void)num; return missing_image ? VK_NULL_HANDLE : (VkImageView)(uintptr_t)9;
 }
 static VkBuffer vk_zero_buffer(void) { return VK_NULL_HANDLE; }
 static VkBufferView vk_dummy_tbuf(int storage) { (void)storage; return VK_NULL_HANDLE; }
 static VkBufferView vk_tbuf_view(const tex_t *t, int storage) { (void)t; (void)storage; return VK_NULL_HANDLE; }
-static void collect(dmsv_bind *bindings, int nbind, uint32_t want_count, VkDescriptorType want_type) {
+static VkDescriptorSet collect(dmsv_bind *bindings, int nbind, uint32_t want_count, VkDescriptorType want_type) {
 ''' + declarations + r'''
     (void)bi; (void)bv;
     memset(ii, 0xa5, sizeof ii); images = ii; image_capacity = sizeof ii / sizeof *ii; view_mode = 0;
@@ -123,6 +125,7 @@ static void collect(dmsv_bind *bindings, int nbind, uint32_t want_count, VkDescr
         }
     }
     prefix = nii; untouched_tail();
+    return (VkDescriptorSet)(uintptr_t)1;
 }
 static void run(int kind, int desc, unsigned count, unsigned before, int refuse,
                 unsigned want_count, VkDescriptorType want_type) {
@@ -134,10 +137,10 @@ static void run(int kind, int desc, unsigned count, unsigned before, int refuse,
     }
     b[n++] = (dmsv_bind){.kind=(uint8_t)kind, .desc=(uint8_t)desc, .count=(uint16_t)count, .off=-1};
     prefix = before; expect_reject = refuse; rejected = 0;
-    if (!setjmp(rejected_jump)) collect(b, n, want_count, want_type);
+    if (!setjmp(rejected_jump)) assert(collect(b, n, want_count, want_type));
     assert(rejected == refuse);
 }
-static void collect_tbuf(dmsv_bind *bindings, int nbind, uint32_t want_count) {
+static VkDescriptorSet collect_tbuf(dmsv_bind *bindings, int nbind, uint32_t want_count) {
 ''' + declarations + r'''
     (void)bi;
     memset(bv, 0xa5, sizeof bv); views = bv; view_capacity = sizeof bv / sizeof *bv; view_mode = 1;
@@ -155,6 +158,7 @@ static void collect_tbuf(dmsv_bind *bindings, int nbind, uint32_t want_count) {
     assert(last->descriptorCount == want_count && last->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER);
     assert(last->pTexelBufferView == bv + vprefix);
     vprefix = nbv; untouched_view_tail();
+    return (VkDescriptorSet)(uintptr_t)1;
 }
 static void run_tbuf(unsigned count, unsigned before, int refuse, unsigned want_count) {
     dmsv_bind b[96]; int n = 0;
@@ -165,12 +169,22 @@ static void run_tbuf(unsigned count, unsigned before, int refuse, unsigned want_
     }
     b[n++] = (dmsv_bind){.kind=RK_TEXD, .desc=RD_TBUF, .count=(uint16_t)count, .off=-1};
     vprefix = before; expect_reject = refuse; rejected = 0;
-    if (!setjmp(rejected_jump)) collect_tbuf(b, n, want_count);
+    if (!setjmp(rejected_jump)) assert(collect_tbuf(b, n, want_count));
     assert(rejected == refuse);
 }
 int main(int argc, char **argv) {
     assert(argc == 2);
     int mode = atoi(argv[1]);
+    if(mode==6){
+        dmsv_bind b={.kind=RK_TEX,.count=1,.desc=RD_SAMPLED};
+        missing_image=1;g_rs_collect=&b;assert(!collect(&b,1,1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)&&!g_rs_collect);
+        b.kind=RK_TEXD;g_rs_collect=&b;assert(!collect(&b,1,1,VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)&&!g_rs_collect);
+        b.kind=RK_IMG;g_rs_collect=&b;assert(!collect(&b,1,1,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)&&!g_rs_collect);
+        b.kind=RK_UNKNOWN;g_rs_collect=&b;assert(!collect(&b,1,1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)&&!g_rs_collect);
+        missing_image=0;missing_sampler=1;b.kind=RK_TEX;g_rs_collect=&b;assert(!collect(&b,1,1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)&&!g_rs_collect);
+        b.kind=RK_SAMPD;g_rs_collect=&b;assert(!collect(&b,1,1,VK_DESCRIPTOR_TYPE_SAMPLER)&&!g_rs_collect);
+        return 0;
+    }
     int kinds[] = {RK_TEX, RK_TEX_UBO, RK_TEX_C2A, RK_TEXD, RK_SAMPD, RK_IMG, RK_IMG_UBO, RK_UNKNOWN, RK_UNKNOWN};
     int descs[] = {RD_SAMPLED, RD_SAMPLED, RD_SAMPLED, RD_IMAGE, RD_SAMPLER, RD_STORAGE, RD_STORAGE, RD_SAMPLED, RD_STORAGE};
     VkDescriptorType types[] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -238,6 +252,9 @@ int main(int argc, char **argv) {
 
     def test_texel_buffer_array_keeps_count_and_capacity_limits(self):
         self.run_case(5)
+
+    def test_unavailable_image_or_sampler_aborts_collection(self):
+        self.run_case(6)
 
 
 if __name__ == '__main__':
