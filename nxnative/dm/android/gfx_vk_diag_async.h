@@ -37,15 +37,20 @@ static inline void *vk_diag_async_worker(void *arg) {
     for (;;) {
         char line[VK_DIAG_ASYNC_LINE];
         pthread_mutex_lock(&q->mu);
-        while (!q->count) pthread_cond_wait(&q->cv,&q->mu);
-        memcpy(line,q->lines[q->head],sizeof line);
-        q->head=(q->head+1)%VK_DIAG_ASYNC_CAP; --q->count; q->writing=1;
+        while (!q->count && !atomic_load_explicit(&q->dropped,memory_order_relaxed))
+            pthread_cond_wait(&q->cv,&q->mu);
+        int have_line=q->count!=0;
+        if (have_line) {
+            memcpy(line,q->lines[q->head],sizeof line);
+            q->head=(q->head+1)%VK_DIAG_ASYNC_CAP; --q->count;
+        }
+        q->writing=1;
         pthread_mutex_unlock(&q->mu);
         uint64_t lost=atomic_exchange_explicit(&q->dropped,0,memory_order_relaxed);
         if (lost) {
             char notice[96]; snprintf(notice,sizeof notice,"ASYNC_DIAG dropped=%llu",(unsigned long long)lost); q->sink(notice);
         }
-        q->sink(line);
+        if (have_line) q->sink(line);
         pthread_mutex_lock(&q->mu); q->writing=0; pthread_cond_broadcast(&q->cv); pthread_mutex_unlock(&q->mu);
     }
     return NULL;
@@ -62,7 +67,10 @@ static inline int vk_diag_async_drain(vk_diag_async *q) {
     struct timespec end; if (clock_gettime(CLOCK_REALTIME,&end)) return 0;
     end.tv_nsec+=100000000L; if(end.tv_nsec>=1000000000L){++end.tv_sec;end.tv_nsec-=1000000000L;}
     if(pthread_mutex_trylock(&q->mu)) return 0;
-    while(q->count||q->writing) {
+    while(q->count||q->writing||atomic_load_explicit(&q->dropped,memory_order_relaxed)) {
+        // A contended producer can drop the last record without signalling.
+        // Wake the worker to report the loss, even with an empty data queue.
+        if (!q->writing) pthread_cond_broadcast(&q->cv);
         if(pthread_cond_timedwait(&q->cv,&q->mu,&end)) {pthread_mutex_unlock(&q->mu);return 0;}
     }
     pthread_mutex_unlock(&q->mu);return 1;
