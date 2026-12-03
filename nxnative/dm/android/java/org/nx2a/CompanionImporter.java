@@ -1,8 +1,7 @@
 package org.nx2a;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.ProgressDialog;
+import android.app.Dialog;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -11,9 +10,8 @@ import android.net.Uri;
 import android.os.StatFs;
 import android.provider.DocumentsContract;
 import android.util.Log;
+import android.widget.LinearLayout;
 
-import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -133,8 +131,26 @@ final class CompanionImporter {
         }
     }
 
+    // Embedded and companion imports stage into the same private directory.
+    static final Object PACK_LOCK = new Object();
+
     static boolean prepare(Activity activity) {
         if (!exists(activity)) return false;
+        if (activity instanceof BootstrapActivity) {
+            prepareCompanion(activity);
+        } else {
+            new Thread(() -> prepareCompanion(activity), "nx2a-companion-prepare").start();
+        }
+        return true;
+    }
+
+    private static void prepareCompanion(Activity activity) {
+        synchronized (PACK_LOCK) {
+            prepareLocked(activity);
+        }
+    }
+
+    private static boolean prepareLocked(Activity activity) {
         final boolean bootstrap = activity instanceof BootstrapActivity;
         final JSONObject info;
         try {
@@ -149,8 +165,10 @@ final class CompanionImporter {
             if (cached(root, info.getString("manifest_sha256"))) {
                 preservePlayerSettings(activity, root);
                 GameActivity.preserveVulkanCache(activity.getFilesDir(), backup);
-                if (bootstrap) ((BootstrapActivity) activity).launchGame(null);
-                else GameActivity.embeddedPackReady();
+                if (bootstrap) activity.runOnUiThread(() -> ((BootstrapActivity) activity).launchGame(null));
+                else activity.runOnUiThread(() -> {
+                    if (!activity.isFinishing() && !activity.isDestroyed()) GameActivity.embeddedPackReady();
+                });
                 return true;
             }
             // The bootstrap checks zero-copy paths without calling native code.
@@ -161,9 +179,9 @@ final class CompanionImporter {
                     File folder = new File(verified);
                     File manifest = new File(folder, MANIFEST);
                     if (!folder.isDirectory() || !folder.canWrite() || !manifest.isFile()
-                            || !info.getString("manifest_sha256").equals(digestFile(manifest))
-                            || !GameActivity.companionPackReady(folder.getCanonicalPath()))
+                            || !info.getString("manifest_sha256").equals(digestFile(manifest)))
                         throw new IOException("Cannot start the game from the verified data folder");
+                    openPublicPack(activity, folder.getCanonicalPath());
                     return true;
                 }
             }
@@ -187,12 +205,12 @@ final class CompanionImporter {
                             probe = File.createTempFile(".nx2a-write-", ".tmp", folder);
                             preservePlayerSettings(activity, folder);
                             if (bootstrap) {
-                                ((BootstrapActivity) activity).launchGame(folder.getCanonicalPath());
+                                String verified = folder.getCanonicalPath();
+                                activity.runOnUiThread(() -> ((BootstrapActivity) activity).launchGame(verified));
                                 return true;
                             }
-                            if (GameActivity.companionPackReady(folder.getCanonicalPath()))
-                                return true;
-                            Log.w("nx2a-companion", "Native player could not use the public pack; importing privately");
+                            openPublicPack(activity, folder.getCanonicalPath());
+                            return true;
                         }
                     } catch (IOException | SecurityException inaccessible) {
                         // The APK is valid; only direct shared-storage access is
@@ -210,51 +228,68 @@ final class CompanionImporter {
             failure(activity, "Cannot read game-data instructions", error);
             return true;
         }
-        new AlertDialog.Builder(activity)
-            .setTitle("Import game data")
-            .setMessage("Android does not allow this game to read the exported shared folder directly. " +
-                    "Select the " + info.optString("folder") + " folder using Android's system " +
-                    "file picker. Its contents will be verified and imported into the game's " +
-                    "private storage. This requires additional free storage for the game data; " +
-                    "nx2android is not needed to play.")
-            .setPositiveButton("Choose data folder", (d, which) -> {
-                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION |
-                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-                try {
-                    activity.startActivityForResult(picker, REQUEST_FOLDER);
-                } catch (Exception error) {
-                    failure(activity, "Cannot open the system folder picker", error);
-                }
-            })
-            .setNegativeButton("Exit", (d, which) -> activity.finish())
-            .setCancelable(false).show();
+        String lastTree = activity.getSharedPreferences("companion-source", Context.MODE_PRIVATE)
+                .getString(info.optString("manifest_sha256"), null);
+        activity.runOnUiThread(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            if (lastTree != null) startImport(activity, Uri.parse(lastTree));
+            else showFolder(activity, info.optString("folder"), null);
+        });
         return true;
+    }
+
+    private static void openPublicPack(Activity activity, String path) {
+        activity.runOnUiThread(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()
+                    && !GameActivity.companionPackReady(path)) {
+                showFolder(activity, "game data", "The runtime could not open the verified game data. Choose the folder to import a private copy.");
+            }
+        });
+    }
+
+    private static void showFolder(Activity activity, String folder, String error) {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        GameUi ui = new GameUi(activity);
+        String description = error == null
+                ? "Choose the exported " + folder + " folder. The game will verify its contents and copy them to private storage."
+                : error;
+        LinearLayout page = ui.page(error == null ? "Choose game data folder" : "Game data not ready", description);
+        Dialog dialog = ui.dialog(page, false);
+        ui.action(page, "Choose data folder", true, () -> {
+            dialog.dismiss();
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            try {
+                activity.startActivityForResult(picker, REQUEST_FOLDER);
+            } catch (Exception failure) {
+                failure(activity, "Cannot open the system folder picker", failure);
+            }
+        });
+        ui.action(page, "Close", false, () -> {
+            dialog.dismiss();
+            activity.finish();
+        });
+        ui.show(dialog);
     }
 
     static void onActivityResult(Activity activity, int requestCode, int resultCode, Intent data) {
         if (requestCode != REQUEST_FOLDER) return;
         if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
-            activity.finish();
+            showFolder(activity, "game data", null);
             return;
         }
-        Uri tree = data.getData();
-        try {
-            activity.getContentResolver().takePersistableUriPermission(
-                    tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } catch (SecurityException ignored) {
-            // The picker also grants a temporary read permission for this import.
-        }
-        ProgressDialog progress = new ProgressDialog(activity);
-        progress.setTitle("Importing game data");
-        progress.setMessage("Checking selected folder…");
-        progress.setIndeterminate(true);
-        progress.setCancelable(false);
+        startImport(activity, data.getData());
+    }
+
+    private static void startImport(Activity activity, Uri tree) {
+        GameUi.Progress progress = new GameUi(activity).progress("Importing game data", "Checking selected folder…");
         progress.show();
         new Thread(() -> {
             try {
                 JSONObject info = descriptor(activity);
-                importFolder(activity, tree, info, progress);
+                synchronized (PACK_LOCK) {
+                    importFolder(activity, tree, info, progress);
+                }
                 activity.runOnUiThread(() -> {
                     if (activity.isFinishing() || activity.isDestroyed()) return;
                     progress.dismiss();
@@ -267,17 +302,7 @@ final class CompanionImporter {
                 activity.runOnUiThread(() -> {
                     if (activity.isFinishing() || activity.isDestroyed()) return;
                     progress.dismiss();
-                    new AlertDialog.Builder(activity)
-                        .setTitle("Game data not ready")
-                        .setMessage(error.getMessage() == null ? error.toString() : error.getMessage())
-                        .setPositiveButton("Choose folder again", (d, which) -> {
-                            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                            picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION |
-                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-                            activity.startActivityForResult(picker, REQUEST_FOLDER);
-                        })
-                        .setNegativeButton("Exit", (d, which) -> activity.finish())
-                        .setCancelable(false).show();
+                    showFolder(activity, "game data", error.getMessage() == null ? error.toString() : error.getMessage());
                 });
             }
         }, "nx2a-companion-import").start();
@@ -344,12 +369,13 @@ final class CompanionImporter {
 
     private static final class CopyState {
         final Activity activity;
-        final ProgressDialog dialog;
+        final GameUi.Progress dialog;
+        final byte[] buffer = new byte[1 << 20];
         final long expected;
         final long allowance;
         long written;
         long lastReported;
-        CopyState(Activity activity, ProgressDialog dialog, long expected) {
+        CopyState(Activity activity, GameUi.Progress dialog, long expected) {
             this.activity = activity;
             this.dialog = dialog;
             this.expected = expected;
@@ -362,9 +388,12 @@ final class CompanionImporter {
             if (written - lastReported >= (64L << 20)) {
                 lastReported = written;
                 long count = written;
-                activity.runOnUiThread(() -> dialog.setMessage(
-                    String.format(Locale.US, "Importing %.2f / %.2f GiB",
-                        count / 1073741824.0, expected / 1073741824.0)));
+                int percent = expected > 0 ? (int) Math.min(99, 100.0 * count / expected) : -1;
+                activity.runOnUiThread(() -> {
+                    if (!activity.isFinishing() && !activity.isDestroyed())
+                        dialog.update(String.format(Locale.US, "Importing %.2f / %.2f GiB",
+                                count / 1073741824.0, expected / 1073741824.0), percent);
+                });
             }
         }
     }
@@ -392,14 +421,12 @@ final class CompanionImporter {
                 } else {
                     try (InputStream raw = activity.getContentResolver().openInputStream(uri)) {
                         if (raw == null) throw new IOException("Cannot open " + name);
-                        try (InputStream input = new BufferedInputStream(raw);
-                             BufferedOutputStream output = new BufferedOutputStream(new FileOutputStream(next))) {
-                            byte[] buffer = new byte[1 << 20];
+                        try (FileOutputStream output = new FileOutputStream(next)) {
                             int n;
-                            while ((n = input.read(buffer)) != -1) {
+                            while ((n = raw.read(state.buffer)) != -1) {
                                 if (n == 0) continue;
                                 state.add(n);
-                                output.write(buffer, 0, n);
+                                output.write(state.buffer, 0, n);
                             }
                         }
                     }
@@ -409,14 +436,25 @@ final class CompanionImporter {
     }
 
     private static void importFolder(Activity activity, Uri tree, JSONObject info,
-                                     ProgressDialog progress) throws Exception {
+                                     GameUi.Progress progress) throws Exception {
         String expected = info.getString("manifest_sha256");
+        File installed = new File(activity.getFilesDir(), "nx2a-data");
+        if (cached(installed, expected)) return;
         Uri source = selectFolder(activity, tree, info);
         Uri manifest = child(activity, tree, source, MANIFEST, false);
         if (manifest == null) throw new IOException("Selected folder has no game manifest");
         try (InputStream in = activity.getContentResolver().openInputStream(manifest)) {
             if (in == null || !expected.equals(digest(in)))
                 throw new IOException("That data folder does not match this exported APK");
+        }
+        // Keep a valid SAF choice for recovery after a killed process. A
+        // provider without persistable access can still complete this import.
+        try {
+            activity.getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            activity.getSharedPreferences("companion-source", Context.MODE_PRIVATE).edit()
+                    .clear().putString(expected, tree.toString()).commit();
+        } catch (SecurityException unavailable) {
+            Log.w("nx2a-companion", "The document provider did not offer persistent access", unavailable);
         }
         File base = activity.getFilesDir();
         File target = new File(base, "nx2a-data");
@@ -467,8 +505,7 @@ final class CompanionImporter {
 
     private static void failure(Activity activity, String title, Exception error) {
         Log.e("nx2a-companion", title, error);
-        new AlertDialog.Builder(activity).setTitle(title)
-            .setMessage(error.getMessage() == null ? error.toString() : error.getMessage())
-            .setPositiveButton("Close", (d, which) -> activity.finish()).setCancelable(false).show();
+        activity.runOnUiThread(() -> new GameUi(activity).message(title,
+                error.getMessage() == null ? error.toString() : error.getMessage(), "Close", activity::finish));
     }
 }

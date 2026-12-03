@@ -2,7 +2,6 @@ package org.nx2a;
 
 import android.app.NativeActivity;
 import android.app.Activity;
-import android.app.ProgressDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -220,10 +219,7 @@ public class GameActivity extends NativeActivity {
     static void prepareEmbeddedPack(Activity activity) {
         if (CompanionImporter.prepare(activity)) return; // large APK + data: SAF first-run importer
         if (!hasEmbeddedPack(activity)) return;  // old desktop APKs retain the native folder picker
-        ProgressDialog dialog = new ProgressDialog(activity);
-        dialog.setMessage("Preparing game data…");
-        dialog.setIndeterminate(true);
-        dialog.setCancelable(false);
+        GameUi.Progress dialog = new GameUi(activity).progress("Preparing game data", "Verifying bundled files…");
         dialog.show();
         Thread worker = new Thread(() -> {
             try {
@@ -238,10 +234,9 @@ public class GameActivity extends NativeActivity {
                 activity.runOnUiThread(() -> {
                     if (activity.isFinishing() || activity.isDestroyed()) return;
                     dialog.dismiss();
-                    Toast.makeText(activity, "Game data extraction failed: " +
-                            (error.getMessage() == null ? error.toString() : error.getMessage()),
-                            Toast.LENGTH_LONG).show();
-                    activity.finish();
+                    new GameUi(activity).message("Game data extraction failed",
+                            error.getMessage() == null ? error.toString() : error.getMessage(),
+                            "Close", activity::finish);
                 });
             }
         }, "nx2a-pack-extract");
@@ -256,6 +251,12 @@ public class GameActivity extends NativeActivity {
     @Override protected void onDestroy() { keyboard.pause(true); super.onDestroy(); }
 
     static void extractEmbeddedPack(Context activity) throws Exception {
+        synchronized (CompanionImporter.PACK_LOCK) {
+            extractEmbeddedPackLocked(activity);
+        }
+    }
+
+    private static void extractEmbeddedPackLocked(Context activity) throws Exception {
         // Legacy split-folder APKs do not carry this marker; keep their NativeActivity data-folder flow intact.
         try (InputStream marker = activity.getAssets().open("nx2a-export-mode")) {
             if (marker.read() < 0) throw new IOException("empty export marker");

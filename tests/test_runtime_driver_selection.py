@@ -14,8 +14,11 @@ HARNESS = r'''
 int main(int argc, char **argv) {
     char path[1024] = "";
     if (argc != 2) return 1;
-    int selected = dm_driver_selection(argv[1], path, sizeof path);
-    printf("%d\n%s\n", selected, selected == DM_DRIVER_CUSTOM ? path : "");
+    int configured = -1;
+    int selected = dm_driver_selection(argv[1], path, sizeof path, &configured);
+    printf("%d\n%s\n%d\n", selected, selected == DM_DRIVER_CUSTOM ? path : "", configured);
+    if (configured && !dm_driver_record_failure(argv[1], "system", "Vulkan driver startup failed"))
+        return 2;
     return 0;
 }
 '''
@@ -43,12 +46,12 @@ class DriverSelectionTest(unittest.TestCase):
             library.parent.mkdir(parents=True)
             library.write_bytes(b"driver")
             marker.write_text(relative + "\n")
-            self.assertEqual(selected(), ["2", str(library)])
+            self.assertEqual(selected(), ["2", str(library), "0"])
             pack = root / "nx2a-data"
             pack.mkdir()
             shutil.rmtree(pack)
             pack.mkdir()
-            self.assertEqual(selected(), ["2", str(library)])
+            self.assertEqual(selected(), ["2", str(library), "0"])
             for invalid in ("../driver.so", "/system/lib64/libvulkan.so",
                             "drivers/" + "a"*32 + "/../bad.so",
                             "drivers/" + "a"*32 + "/missing.so", relative + "\x00hidden",
@@ -57,6 +60,16 @@ class DriverSelectionTest(unittest.TestCase):
                 self.assertEqual(selected()[0], "3", invalid)
             marker.write_text("system")
             self.assertEqual(selected()[0], "1")
+            for config, expected in (("v1\nsystem\n", ["1", "", "1"]),
+                                     ("v1\napk-default\n", ["4", "", "1"]),
+                                     ("v1\nreset\n", ["0", "", "0"]),
+                                     (f"v1\n{relative}\n", ["2", str(library), "1"])):
+                marker.write_text(config)
+                self.assertEqual(selected(), expected)
+            library.unlink()
+            self.assertEqual(selected(), ["3", "", "1"])
+            self.assertEqual((root / "driver-startup-error").read_text(), "system\nVulkan driver startup failed\n")
+            self.assertFalse((root / "driver-startup-error.pending").exists())
 
 if __name__ == "__main__":
     unittest.main()

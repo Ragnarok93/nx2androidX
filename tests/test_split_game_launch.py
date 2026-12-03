@@ -110,7 +110,7 @@ class SplitGameExportTests(unittest.TestCase):
                                    java.index("String baked = bakedDataPath(activity);"))
         guarded = java.rfind("try {", 0, manifest_hash)
         handled = java.index("catch (IOException | SecurityException inaccessible)", manifest_hash)
-        dialog = java.index('new AlertDialog.Builder(activity)', handled)
+        dialog = java.index('else showFolder(activity', handled)
         self.assertGreater(guarded, java.index("String baked = bakedDataPath(activity);"))
         self.assertGreater(handled, manifest_hash)
         self.assertGreater(dialog, handled)
@@ -131,12 +131,12 @@ class SplitGameExportTests(unittest.TestCase):
 
     def test_bootstrap_draws_before_starting_game_native_activity(self):
         java = (ROOT / "nxnative/dm/android/java/org/nx2a/BootstrapActivity.java").read_text(encoding="utf-8")
-        self.assertLess(java.index("setContentView(status"), java.index("CompanionImporter.prepare(this)"))
+        self.assertLess(java.index("ui.showPage(status)"), java.index("CompanionImporter.prepare(this)"))
         self.assertIn("intent.setClassName(getPackageName(), activityName)", java)
         self.assertIn("void launchGame(String verifiedDataPath)", java)
         self.assertIn("firstFrameDrawn = true;", java)
-        self.assertIn("if (!firstFrameDrawn)", java)
-        self.assertIn("status.post(() -> launchGame(path))", java)
+        self.assertIn("!firstFrameDrawn", java)
+        self.assertIn("status.post(BootstrapActivity.this::checkDriver)", java)
 
     def test_standalone_apk_matches_builder_legacy_runtime_target(self):
         mkapk = (ROOT / "nxnative/dm/android/apk/mkapk.py").read_text(encoding="utf-8")

@@ -2062,11 +2062,24 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
     if (!sub[0] && !g_play) {
         snprintf(g_settings_file, sizeof g_settings_file, "%s/player-settings.txt", internal);
         char selected[1024];
-        int selection = dm_driver_selection(internal, selected, sizeof selected);
+        int configured;
+        int selection = dm_driver_selection(internal, selected, sizeof selected, &configured);
+        if (configured && selection == DM_DRIVER_INVALID) {
+            // The Java launcher normally catches this. Do not substitute a
+            // different driver if the file disappears after the handoff.
+            LOG("[RED] [driver] Selected Vulkan driver changed during launch; reopen the game for recovery");
+            g_quit = 1;
+            return;
+        }
         if (selection == DM_DRIVER_CUSTOM) setenv("DM_VK_DRIVER", selected, 1);
         else if (selection == DM_DRIVER_SYSTEM || selection == DM_DRIVER_INVALID) unsetenv("DM_VK_DRIVER");
-        if (selection == DM_DRIVER_INVALID) LOG("[RED] [driver] Invalid imported selection; using system Vulkan");
-        else if (selection != DM_DRIVER_LEGACY) LOG("[driver] Runtime selection: %s", selection == DM_DRIVER_SYSTEM ? "system" : selected);
+        if (configured) {
+            const char *choice = selection == DM_DRIVER_CUSTOM ? selected + strlen(internal) + 1 :
+                selection == DM_DRIVER_SYSTEM ? "system" : "apk-default";
+            setenv("DM_STANDALONE_DRIVER_CHOICE", choice, 1);
+            setenv("DM_STANDALONE_DRIVER_CONFIG", internal, 1);
+            LOG("[driver] Runtime selection: %s", choice);
+        }
     }
     tune_ffrs_s25fe_radv();
     char radv_model[PROP_VALUE_MAX] = {0};
