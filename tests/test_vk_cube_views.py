@@ -99,7 +99,7 @@ static struct { struct { uint64_t key; } *sh[2]; int pass_open; } S;
 static vkimg_t image;
 static tex_t texture;
 static view_t subview;
-static int has_subview, view_calls, dummy_calls, lookup_calls;
+static int has_subview, view_calls, dummy_calls, lookup_calls, sampler_calls;
 static VkImageViewCreateInfo last_view;
 static VkImageUsageFlags last_usage;
 static VkImageView dummy;
@@ -138,7 +138,7 @@ static void guest_check_source(const vkimg_t *im, VkImageView view) {
     (void)im; (void)view; abort();
 }
 static VkSampler samp_for(int st, const dmsv_bind *b, uint64_t h, int n, unsigned element) {
-    (void)st; (void)b; (void)h; (void)n; (void)element; return (VkSampler)(uintptr_t)99;
+    (void)st; (void)b; (void)h; (void)n; (void)element; ++sampler_calls; return (VkSampler)(uintptr_t)99;
 }
 static VkImageView vk_dummy_view(int dim, int arr, int ms, int storage, int is_int) {
     ++dummy_calls; dummy_dim=dim; dummy_arr=arr; dummy_ms=ms; dummy_storage=storage; dummy_int=is_int;
@@ -161,7 +161,7 @@ static void reset(int target, unsigned w, unsigned h, unsigned layers, unsigned 
     g_compute_image_count=0; g_compute_image_overflow=0;
     texture=(tex_t){.d={.target=target,.width=w,.height=h,.depth=layers,.levels=3,.samples=samples,.format=0x25}};
     vkimg_t *created=img_new(&texture,&format); image=*created; free(created);
-    image.img=(VkImage)(uintptr_t)1; has_subview=0; view_calls=dummy_calls=lookup_calls=0;
+    image.img=(VkImage)(uintptr_t)1; has_subview=0; view_calls=dummy_calls=lookup_calls=sampler_calls=0;
     dummy=(VkImageView)(uintptr_t)10000;
 }
 static void rejected(int arr) {
@@ -233,6 +233,21 @@ int main(int argc, char **argv) {
     image.guest_clear_write = 9;
     assert(tex_desc_for(5,&float_image,1,&info,0,1) == 0 && lookup_calls == 1);
     assert(!image.guest_clear_write);
+    // Dynamic float arrays resolve each registration once on miss, zero
+    // times on a valid cached hit; no sampler lookup is needed.
+    reset(1,32,32,1,1);
+    dmsv_bind separate={.kind=RK_TEXD,.dim=1};
+    assert(tex_desc_for(1,&separate,1,&info,0,0)==0);
+    assert(info.imageView && info.imageView!=dummy && !info.sampler && !sampler_calls && lookup_calls==1);
+    VkImageView first=info.imageView;
+    assert(tex_desc_for(1,&separate,1,&info,1,0)==0);
+    assert(info.imageView==first && !info.sampler && !sampler_calls && lookup_calls==1);
+    // A regular integer view in the cache cannot bypass float-only admission.
+    reset(1,32,32,1,1); format.is_int=1;
+    assert(tex_desc_for(1,&float_image,1,&info,0,0)==1 && info.imageView!=dummy);
+    assert(tex_desc_for(1,&separate,1,&info,0,0)==0 && info.imageView==dummy && !dummy_int && !info.sampler);
+    assert(lookup_calls==2 && sampler_calls==1);
+    format.is_int=0;
     // The reported failure: an ordinary 2D view already exists in the cache.
     reset(1,16,16,1,1); assert(vk_tex_view(&texture,NULL,1,0,0,NULL)); rejected(0);
     assert(red_calls==1 && strstr(last_red,"[RED]") && strstr(last_red,"image 16x16x1") && strstr(last_red,"layers 1") && strstr(last_red,"cflags 0x"));

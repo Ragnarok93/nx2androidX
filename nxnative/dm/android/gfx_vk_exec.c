@@ -3065,7 +3065,10 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
     // A float storage binding and a sampled binding both have sc == 0.
     // Keep their cache classes separate so a sampled hit cannot bypass
     // marking the image as a GPU write destination.
-    int cache_class = storage ? sc + 1 : 0;
+    // Separate float texture arrays perform stricter target/type admission
+    // than ordinary combined descriptors; never reuse an unchecked view.
+    const int separate = !storage && b->kind==RK_TEXD;
+    int cache_class = storage ? sc + 1 : separate ? 4 : 0;
     int trace_surface = g_pd_state == 1 && g_pd_full;
     int trace_alias = !storage && g_pd_state == 1 && (g_pd_effects || g_pd_full);
     unsigned ck = ((unsigned)tid * 2654435761u ^ (unsigned)b->dim * 97u ^ (unsigned)(b->flags & 1) ^ (unsigned)cache_class * 0x9E37u) % TVC;
@@ -3078,12 +3081,21 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         if (!storage) plain_alias_pending_sample(g_tvc[ck].im);
         if (vk_rs_tracking()) resolution_note_binding(st,b,g_tvc[ck].im,storage);
         if (g_rs_collect) resolution_collect_sample(st,b,g_tvc[ck].im,storage);
-        if (!storage) ii->sampler = samp_for(st, b, h, g_tvc[ck].num != 0, element);
+        if (!storage && !separate) ii->sampler = samp_for(st, b, h, g_tvc[ck].num != 0, element);
         return g_tvc[ck].num;
     }
     int num = 0;
     vkimg_t *im = NULL;
-    if (tid && g_var_now != 3 && vk_tex_by_id(tid, &v, &t) && t) {
+    int found = tid && g_var_now != 3 && vk_tex_by_id(tid, &v, &t) && t;
+    if (found && separate) {
+        // Resolve the exact registration once. The old array loop looked
+        // it up before calling this routine, even on a view-cache hit.
+        int target = v && v->set_target ? v->target : t->d.target;
+        int fits = b->dim == 3 ? (t->d.width == t->d.height && (target == 8 || target == 9 || (target == 4 && t->d.depth >= 6))) :
+                   b->dim == 2 ? target == 2 : b->dim == 1 ? (target == 1 || target == 4 || target == 8 || target == 9) : (target == 0 || target == 3);
+        if (!fits || view_num(t,v)) { found=0; t=NULL; v=NULL; }
+    }
+    if (found) {
         // a storage image the shader declares as integers over a float or unorm texture of the same texel size: a view of the same image in that class, so the shader
         // reads the texels' bits (FINAL FANTASY TACTICS' UI composite loads its RGBA8 window as r32ui; through a float view its blend came out yellow and white). Integer
         // textures keep their own views and the shader variants of gfx_vk_shader.c
@@ -3147,7 +3159,7 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         const vkfmt_t *f = t ? vk_fmt(t->d.format) : NULL;
         ii->imageView = vk_dummy_view(b->dim == 0xff ? 1 : b->dim, b->flags & 1, (b->flags & 2) != 0, storage, f && f->is_int); num = f && f->is_int ? (f->is_sint ? 2 : 1) : 0;
     }
-    if (!storage) ii->sampler = samp_for(st, b, h, num != 0, element);
+    if (!storage && !separate) ii->sampler = samp_for(st, b, h, num != 0, element);
     return num;
 }
 // Reuse within a submission (the cache is emptied when it begins, vk_exec_reset): descriptor sets by their whole content (layout, and every buffer range,
@@ -3395,17 +3407,9 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                     if (!di->sampler) di->sampler = vk_dummy_sampler();
                 } else {
                     uint64_t h = dynslots ? vk_dyn_tex_slot_handle(S.tex[st],(unsigned)k,0) : 0;
-                    const view_t *v = NULL; const tex_t *t = NULL;
-                    int tid = vk_host_tid(h), fits = 0;
-                    if (tid && vk_tex_by_id(tid, &v, &t) && t) {
-                        int target = v && v->set_target ? v->target : t->d.target;
-                        fits = b->dim == 3 ? (t->d.width == t->d.height && (target == 8 || target == 9 || (target == 4 && t->d.depth >= 6))) :
-                               b->dim == 2 ? target == 2 : b->dim == 1 ? (target == 1 || target == 4 || target == 8 || target == 9) : (target == 0 || target == 3);
-                        if (view_num(t, v)) fits = 0; // these arrays declare floating-point texels
-                    }
-                    dmsv_bind vb = *b; vb.samp = RS_TEX;
-                    tex_desc_for(st, &vb, fits ? h : 0, di, (unsigned)k, 0);
-                    di->sampler = VK_NULL_HANDLE; // separate sampled image, not combined
+                    // Float-only admission and cache identity live in the
+                    // resolver. A separate image never resolves a sampler.
+                    tex_desc_for(st, b, h, di, (unsigned)k, 0);
                 }
             }
             if (dynslots) { static int noted; if (!noted++) VKLOG("dynamic texture slot arrays enabled (32 entries)"); }
