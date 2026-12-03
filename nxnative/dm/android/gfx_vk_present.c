@@ -1299,7 +1299,7 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: thi
 // slack). The pause menu's redraws carry no time. DM_VK_PACE=0 (live) presents without times
 static _Atomic uint64_t g_refresh_published;
 static uint64_t g_refresh_ns, g_pace_target, g_pace_ideal, g_pace_anchor, g_pace_n, g_pace_resync, g_pace_slip;
-static uint32_t g_pace_anchor_first;
+static uint32_t g_pace_anchor_first, g_pace_anchor_id;
 static uint64_t g_pace_horizon, g_pace_ready;
 static vk_native_fifo_guard g_native_fifo;
 static uint64_t g_native_fifo_outputs;
@@ -1397,8 +1397,9 @@ static void pace_poll(void) {
             }
             const dm_display_output *out=present_time_record(pt[i].presentID,pt[i].actualPresentTime);
             if(!out)continue; // duplicate or expired mapping cannot advance the grid
-            vk_pace_anchor_update(&g_pace_anchor,g_pace_anchor_first,
-                pt[i].presentID,pt[i].actualPresentTime,feedback_now);
+            if (vk_pace_anchor_update(&g_pace_anchor,g_pace_anchor_first,
+                pt[i].presentID,pt[i].actualPresentTime,feedback_now))
+                g_pace_anchor_id=pt[i].presentID;
             if (out->source && out->desired_ns == pt[i].desiredPresentTime &&
                 vk_native_fifo_feedback(&g_native_fifo, pt[i].presentID, pt[i].desiredPresentTime,
                     pt[i].earliestPresentTime, pt[i].actualPresentTime, pt[i].presentMargin, g_refresh_ns)) {
@@ -1435,6 +1436,14 @@ static uint64_t pace_desired(double period, uint64_t remaining_ns, uint64_t comp
     if (g_pace_n % 600 == 0 && vk_pass_dump_user_active()) VKLOG("[perf] display dependency pacing: %llu retired dependency estimates, %llu horizon rebases (cumulative)",
         (unsigned long long)g_pace_ready, (unsigned long long)g_pace_horizon);
     if (!g_pace_on || !g_refresh_ns || !g_pace_anchor || !isfinite(period) || period <= 0 || period > 1.0) { g_pace_target = g_pace_ideal = 0; return 0; }
+    // A stale grid must not reserve future WSI slots. Keep the last mapped
+    // actual time for monotonic feedback admission, but discard its phase.
+    uint64_t now=mono_ns();
+    if (!vk_pace_anchor_fresh(g_pace_anchor,now,g_pace_anchor_id,g_pace_id,
+                              (uint64_t)(period*1e9))) {
+        g_pace_target=g_pace_ideal=0;
+        return 0;
+    }
     // The earliest vsync this frame can make: its GPU work (submitted just before), the blit, then the latch a vsync before it is shown. When the cadence's next vsync is
     // earlier, the cadence restarts half a vsync further out than that, so the next frames have room for the jitter: restarting at the earliest itself made 31 long frames
     // in 4,200 (5 shown late), and going on until the target was under a vsync away made 54 in 3,600 go out late
@@ -1442,7 +1451,7 @@ static uint64_t pace_desired(double period, uint64_t remaining_ns, uint64_t comp
     if (!remaining_ns) g_pace_ready++;
     // The cadence advances unsnapped (g_pace_ideal) and only the frame's vsync is snapped: snapping each target and adding the period to it lost the fraction,
     // so a period that is not a whole number of vsyncs always rounded up (40 fps on a 60 Hz panel: 25 ms came out as 2 vsyncs every frame, 30 fps, on a Retroid Pocket 5)
-    uint64_t now = mono_ns(), t = 0;
+    uint64_t t = 0;
     if (g_pace_target) {
         g_pace_ideal += (uint64_t)(period * 1e9);
         t = vk_pace_next_grid(g_pace_ideal,g_pace_target,g_refresh_ns,g_pace_anchor);

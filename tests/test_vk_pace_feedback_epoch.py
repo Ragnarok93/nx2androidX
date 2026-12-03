@@ -31,6 +31,14 @@ int main(void) {
     assert(vk_pace_anchor_update(&anchor,UINT32_MAX,0,950,1000));
     assert(!vk_pace_anchor_update(&anchor,UINT32_MAX,UINT32_MAX-1,960,1000));
     assert(anchor==950);
+    assert(vk_pace_anchor_fresh(1000000000,1250000000,100,120,16666667));
+    assert(!vk_pace_anchor_fresh(1000000000,1500000001,100,120,16666667));
+    assert(!vk_pace_anchor_fresh(1000000000,1250000000,100,133,16666667));
+    assert(vk_pace_anchor_fresh(1000000000,1250000000,UINT32_MAX,0,25000000));
+    assert(!vk_pace_anchor_fresh(1000000000,1250000000,100,99,25000000));
+    assert(!vk_pace_anchor_fresh(1000000000,999999999,100,101,25000000));
+    assert(vk_pace_anchor_fresh(1000000000,3000000000,100,102,1000000000));
+    assert(!vk_pace_anchor_fresh(1000000000,5000000001,100,102,1000000000));
     return 0;
 }
 '''
@@ -46,3 +54,11 @@ int main(void) {
         self.assertIn('g_pace_anchor_first = g_pace_id + 1;',poll)
         self.assertLess(poll.index('if (!vk_pace_feedback_time_valid'),poll.index('present_time_record('))
         self.assertLess(poll.index('if(!out)continue;'),poll.index('vk_pace_anchor_update('))
+
+    def test_stale_grid_cannot_reserve_deadline(self):
+        source=(ANDROID/'gfx_vk_present.c').read_text()
+        poll=source.split('static void pace_poll(void) {',1)[1].split('// Compute the deadline',1)[0]
+        self.assertIn('g_pace_anchor_id=pt[i].presentID;',poll)
+        pace=source.split('static uint64_t pace_desired(',1)[1].split('// One presented image:',1)[0]
+        self.assertLess(pace.index('vk_pace_anchor_fresh('),pace.index('g_pace_ideal +='))
+        self.assertIn('g_pace_target=g_pace_ideal=0;\n        return 0;',pace)

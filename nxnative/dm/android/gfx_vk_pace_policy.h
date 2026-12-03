@@ -23,6 +23,17 @@ static inline int vk_pace_anchor_update(uint64_t *anchor,uint32_t first,
         !vk_pace_feedback_time_valid(actual,now) || actual<=*anchor) return 0;
     *anchor=actual;return 1;
 }
+// An anchor is useful only while the compositor continues to report its
+// grid. Bound by both time and output count (including wrap). A slow game
+// may legitimately present once a second; allow four of its periods.
+static inline int vk_pace_anchor_fresh(uint64_t anchor,uint64_t now,
+        uint32_t anchor_id,uint32_t next_id,uint64_t period_ns) {
+    if (!anchor || anchor>now || !period_ns || period_ns>UINT64_C(1000000000)) return 0;
+    uint32_t age=next_id-anchor_id;
+    uint64_t limit=period_ns*4;
+    if (limit<UINT64_C(500000000)) limit=UINT64_C(500000000);
+    return age && age<=32 && now-anchor<=limit;
+}
 static inline uint64_t vk_pace_snap(uint64_t t, uint64_t r, uint64_t a) {
     if (t <= a) return a - (a-t)/r*r;
     return a+(t-a+r-1)/r*r;
