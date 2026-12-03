@@ -192,6 +192,15 @@ int main(void) {
         self.assertIn('int budget_allows = wants_flow && !critical_block && g_flow.policy.valid',s)
         self.assertLess(s.index('int critical_block ='),s.index('spatial_flow_ready(iw, ih, w, h, format, crop, flip_y, physical != NULL, ticket)'))
         self.assertIn('reason = "temporal critical memory pressure"',s)
+        self.assertIn('if (critical_block && g_flow.ctx)',s)
+        trim=s.split('if (critical_block && g_flow.ctx)',1)[1].split('int recovery_due',1)[0]
+        self.assertIn('spatial_flow_release();',trim)
+        self.assertIn('if (!g_flow.ctx)',trim)
+        self.assertIn('dm_flow_budget_retire_samples(&g_flow.policy)',trim)
+        release=s.split('static void spatial_flow_release(void) {',1)[1].split('static void spatial_flow_defer',1)[0]
+        self.assertLess(release.index('g_spatial.image[i].last_use'),release.index('vk_gsr2_destroy'))
+        self.assertNotIn('UINT64_MAX',release)
+        self.assertIn('VK_TRUE, 0)',release)
 
     def test_replay_checks_critical_memory_before_resource_creation(self):
         s=(ANDROID/'gfx_vk_exec.c').read_text().split('static VkDescriptorSet guest_flow_record(',1)[1].split('static int prepare_draw(',1)[0]

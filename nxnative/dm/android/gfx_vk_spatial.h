@@ -547,6 +547,10 @@ static void spatial_report(int requested, int active, const char *reason, uint64
 static void spatial_flow_release(void) {
     if (g_flow.fence && vkWaitForFences(V.dev, 1, &g_flow.fence, VK_TRUE, 0) != VK_SUCCESS)
         return;
+    for (unsigned i = SP_FLOW0; i <= SP_FLOW1; ++i)
+        if (g_spatial.image[i].last_use &&
+            vkWaitForFences(V.dev, 1, &g_spatial.image[i].last_use, VK_TRUE, 0) != VK_SUCCESS)
+            return;
     vk_gsr2_destroy(g_flow.ctx);
     g_flow.ctx = NULL;
     g_flow.fence = VK_NULL_HANDLE;
@@ -888,6 +892,15 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
         g_spatial.flow_pressure & DM_FLOW_PRESSURE_CRITICAL);
     if (wants_flow && !critical_block)
         dm_flow_budget_pressure(&g_flow.policy, ticket, g_spatial.flow_pressure);
+    if (critical_block && g_flow.ctx) {
+        // Zero-timeout retirement probes only. Retain the overload cooldown,
+        // but do not keep idle optional images while memory is critical.
+        spatial_flow_release();
+        if (!g_flow.ctx) {
+            dm_flow_budget_retire_samples(&g_flow.policy);
+            g_flow.resource_streak=0;
+        }
+    }
     // Test the cooldown without clearing it. Only a successfully submitted
     // temporal frame can consume the recovery opportunity.
     int recovery_due = wants_flow && dm_flow_budget_recovery_due(&g_flow.policy,ticket);

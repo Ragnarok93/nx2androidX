@@ -93,7 +93,9 @@ static void vkDestroyQueryPool(VkDevice dev, VkQueryPool pool, const VkAllocatio
             replay_function(code, "static void plain_alias_store_clear("),
             replay_function(code, "static void guest_store_clear("),
             replay_function(code, "static void guest_check_source("),
+            replay_function(code, "static void guest_flow_release_resources("),
             replay_function(code, "static void guest_flow_drop("),
+            replay_function(code, "static int guest_flow_trim_critical("),
             replay_function(code, "unsigned vk_guest_reconstruction_flags("),
             replay_function(code, "void vk_guest_flow_submitted("),
         ))
@@ -289,6 +291,22 @@ int main(void) {
     sampler_contracts();
     memo_clear_revision();
     submission_ownership();
+    guest_flow.ctx = (vk_gsr2 *)(uintptr_t)1;
+    guest_flow.queries = (VkQueryPool)(uintptr_t)1;
+    guest_flow.active = 1;
+    guest_flow.retire = 15;
+    guest_flow.policy.valid = 1;
+    guest_flow.policy.generation = 7;
+    guest_flow.policy.retry_after = 200;
+    guest_flow.pending = 1;
+    assert(!guest_flow_trim_critical(15) && guest_flow.ctx);
+    guest_flow.pending = 0;
+    assert(!guest_flow_trim_critical(14) && guest_flow.ctx);
+    assert(guest_flow_trim_critical(15));
+    assert(!guest_flow.ctx && !guest_flow.queries && !guest_flow.active);
+    assert(guest_flow.policy.valid && guest_flow.policy.retry_after == 200);
+    assert(guest_flow.policy.generation == 8 && drops == 2 && query_drops == 2);
+    assert(!guest_flow_trim_critical(16) && drops == 2);
     return 0;
 }
 '''

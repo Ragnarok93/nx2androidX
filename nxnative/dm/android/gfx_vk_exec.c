@@ -3904,14 +3904,28 @@ void vk_guest_flow_display_cost(uint64_t source_ticket,uint64_t lifecycle_epoch,
     dm_flow_feedback_display(&guest_flow_feedback,source_ticket,lifecycle_epoch,ms);
 }
 
-static void guest_flow_drop(void) {
+static void guest_flow_release_resources(void) {
     vk_gsr2_destroy(guest_flow.ctx);
     guest_flow.ctx = NULL;
     if (guest_flow.queries) vkDestroyQueryPool(V.dev, guest_flow.queries, NULL);
     guest_flow.queries = VK_NULL_HANDLE;
     guest_flow.missing_timestamps = 0;
     memset(guest_flow.slots, 0, sizeof guest_flow.slots);
+    memset(&guest_flow.costs, 0, sizeof guest_flow.costs);
+}
+static void guest_flow_drop(void) {
+    guest_flow_release_resources();
     dm_flow_budget_invalidate(&guest_flow.policy);
+}
+// The replay queue's completed serial covers both the temporal producer
+// and its consuming draw. Never destroy a pending command's resources.
+static int guest_flow_trim_critical(uint64_t done) {
+    if (!guest_flow.ctx || guest_flow.pending || guest_flow.retire > done) return 0;
+    guest_flow_release_resources();
+    if (guest_flow.active) ++guest_flow.epoch;
+    guest_flow.active = 0;
+    dm_flow_budget_retire_samples(&guest_flow.policy);
+    return 1;
 }
 
 // The presentation thread receives this as a conservative hint. A submitted
@@ -3997,8 +4011,11 @@ static VkDescriptorSet guest_flow_record(VkCommandBuffer cb, uint64_t stream) {
     const uint64_t lifecycle_epoch=dm_front_lifecycle_epoch();
     if(!source_ticket||(lifecycle_epoch&1u))return VK_NULL_HANDLE;
     dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
-    if(dm_flow_budget_block_critical(&guest_flow.policy,source_ticket,dm_recon_pressure_critical(&pressure)))
+    if(dm_flow_budget_block_critical(&guest_flow.policy,source_ticket,dm_recon_pressure_critical(&pressure))) {
+        if (guest_flow_trim_critical(vk_fence_done()))
+            guest_flow.feedback_since=source_ticket;
         return VK_NULL_HANDLE; // keep native/spatial draw; no optional temporal allocation
+    }
     const uint64_t done = vk_fence_done();
     if (guest_flow.input.width != iw.width || guest_flow.input.height != iw.height ||
         guest_flow.output.width != ow.width || guest_flow.output.height != ow.height) {
