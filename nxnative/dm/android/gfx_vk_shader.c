@@ -617,6 +617,36 @@ static uint32_t *spv_dual(const uint32_t *w, uint32_t nw, uint32_t *onw) {
     memcpy(&o[at + 8], &w[at + 4], (size_t)(nw - at - 4) * 4); *onw = nw + 4;
     return o;
 }
+// Shader objects live for the device lifetime. Keep the common variants
+// inline; overflow entries own their module and remain reachable by exact key.
+// All accesses are under g_sh_mu (including negative cache entries).
+struct vk_shader_variant_extra {
+    uint64_t um,im,r32;uint32_t xo;int fd;VkShaderModule mod;
+    struct vk_shader_variant_extra *next;
+};
+static int shader_variant_find(vkshader_t *s,uint64_t um,uint64_t im,uint64_t r32,uint32_t xo,int fd,VkShaderModule *out) {
+    for(int i=0;i<s->nvar;i++) if(s->var[i].um==um&&s->var[i].im==im&&s->var[i].r32==r32&&s->var[i].xo==xo&&s->var[i].fd==fd) {
+        *out=s->var[i].mod;return 1;
+    }
+    for(struct vk_shader_variant_extra *v=s->extra_variants;v;v=v->next)
+        if(v->um==um&&v->im==im&&v->r32==r32&&v->xo==xo&&v->fd==fd) {*out=v->mod;return 1;}
+    return 0;
+}
+static VkShaderModule shader_variant_publish(vkshader_t *s,uint64_t um,uint64_t im,uint64_t r32,uint32_t xo,int fd,VkShaderModule m) {
+    if(s->nvar<(int)(sizeof s->var/sizeof s->var[0])) {
+        s->var[s->nvar++]=(typeof(s->var[0])){um,im,r32,xo,fd,m};return m;
+    }
+    struct vk_shader_variant_extra *v=malloc(sizeof *v);
+    if(!v) {
+        // No pipeline has consumed this newly built variant yet. Do not
+        // leak it or destroy the borrowed base module on metadata failure.
+        if(m&&m!=s->mod) vkDestroyShaderModule(V.dev,m,NULL);
+        VKLOG("[RED] shader variant cache metadata allocation failed");
+        return VK_NULL_HANDLE;
+    }
+    *v=(struct vk_shader_variant_extra){um,im,r32,xo,fd,m,s->extra_variants};
+    s->extra_variants=v;return m;
+}
 static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im, uint64_t r32, uint32_t xo, int fd);
 VkShaderModule vk_shader_module(vkshader_t *s, uint64_t um, uint64_t im, uint64_t r32, uint32_t xo, int fd) { extern int g_prof_on; extern uint64_t g_prof_ns[8]; struct timespec a, b; if (g_prof_on) clock_gettime(CLOCK_MONOTONIC, &a);
     VkShaderModule m = vk_shader_module_(s, um, im, r32, xo, fd); if (g_prof_on) { clock_gettime(CLOCK_MONOTONIC, &b); g_prof_ns[3] += (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)); } return m; }
@@ -628,14 +658,20 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
     if (fu | fi) xo &= ~(1u << 31); // never use an unchecked alternate module for an integer target
     if (fd && (s->stage != 1 || s->depth_repl)) fd = 0;
     if (dual && s->stage != 1) dual = 0;
+    if (fd || dual) xo &= ~(1u << 31); // required output variants take precedence over debug alternate code
     if (!(um | im | r32 | xo | (uint32_t)fd | (uint32_t)dual | fu | fi) || !s->spv) return s->mod;
     int variant = fd | (dual << 1) | (int)(fu << 8) | (int)(fi << 16);
     if (xo == 1u << 31) {   // DM_VK_SPV_ALT
-        pthread_mutex_lock(&g_sh_mu); for (int i = 0; i < s->nvar; i++) if (s->var[i].um == 0 && s->var[i].im == 0 && s->var[i].r32 == 0 && s->var[i].xo == xo) { VkShaderModule m = s->var[i].mod; pthread_mutex_unlock(&g_sh_mu); return m; }
-        VkShaderModule m = alt_module(s); if (s->nvar < 8) s->var[s->nvar++] = (typeof(s->var[0])){0, 0, 0, xo, 0, m}; pthread_mutex_unlock(&g_sh_mu); return m; }
+        pthread_mutex_lock(&g_sh_mu);
+        VkShaderModule m;
+        if (!shader_variant_find(s,0,0,0,xo,0,&m))
+            m=shader_variant_publish(s,0,0,0,xo,0,alt_module(s));
+        pthread_mutex_unlock(&g_sh_mu);return m;
+    }
     xo &= ~(1u << 31);
     pthread_mutex_lock(&g_sh_mu);
-    for (int i = 0; i < s->nvar; i++) if (s->var[i].um == um && s->var[i].im == im && s->var[i].r32 == r32 && s->var[i].xo == xo && s->var[i].fd == variant) { VkShaderModule m = s->var[i].mod; pthread_mutex_unlock(&g_sh_mu); return m; }
+    VkShaderModule cached;
+    if (shader_variant_find(s,um,im,r32,xo,variant,&cached)) {pthread_mutex_unlock(&g_sh_mu);return cached;}
     uint16_t bind[64]; uint8_t kind[64]; int nb = 0;
     for (int i = 0; i < s->nbind && i < 64; i++) if ((um | im | r32) >> i & 1) {
         bind[nb] = s->b[i].binding;
@@ -653,6 +689,7 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
         free(w); w = w2; nw = (uint32_t)n2;
         if (!w) {
             VKLOG("[RED] shader %016llx: cannot retype integer outputs %#x/%#x: %s", (unsigned long long)s->key, fu, fi, why[0]?why:"prior variant failed");
+            shader_variant_publish(s,um,im,r32,xo,variant,VK_NULL_HANDLE);
             pthread_mutex_unlock(&g_sh_mu); return VK_NULL_HANDLE;
         }
         VKLOG("shader %016llx: retyped integer outputs %#x/%#x", (unsigned long long)s->key, fu, fi);
@@ -662,7 +699,7 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
         else VKLOG("shader %016llx: variant for bindings %#llx (uint texels) %#llx (int texels), R32 storage %#llx, outputs added %#x, fragment depth written %d, dual source %d", (unsigned long long)s->key, (unsigned long long)um, (unsigned long long)im, (unsigned long long)r32, xo, fd, dual);
         free(w); }
     else VKLOG("[RED] shader %016llx: no variant could be made (bindings %#llx / %#llx, outputs %#x, fragment depth %d, dual source %d)", (unsigned long long)s->key, (unsigned long long)um, (unsigned long long)im, xo, fd, dual);
-    if (s->nvar < 8) s->var[s->nvar++] = (typeof(s->var[0])){um, im, r32, xo, variant, m};
+    m=shader_variant_publish(s,um,im,r32,xo,variant,m);
     pthread_mutex_unlock(&g_sh_mu);
     return m;
 }
