@@ -21,3 +21,12 @@ static inline void vk_pkey_normalize(pkey *k, int independent_blend) {
         if (!(k->blend_en & (1u << i))) memset(&k->bl[i], 0, sizeof k->bl[i]);
     }
 }
+
+// Historical/debug/dual-source keys may retain factors for a disabled
+// attachment. Only enabled blending reads a secondary fragment output.
+static inline int vk_pkey_secondary_blend(const pkey *k,uint32_t i) {
+    if (i>=8 || i>=k->ncol || !(k->blend_en & (1u<<i))) return 0;
+    const uint32_t f[4]={k->bl[i].src,k->bl[i].dst,k->bl[i].srca,k->bl[i].dsta};
+    for (unsigned j=0;j<4;j++) if (f[j]>=0x10 && f[j]<=0x13) return 1;
+    return 0;
+}

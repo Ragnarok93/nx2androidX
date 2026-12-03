@@ -2640,10 +2640,7 @@ static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshade
     // The translator's dual-source lowering is defined for target zero.
     // A missing second output is undefined, not a usable base-module fallback.
     for (uint32_t i=0;i<k->ncol;i++) {
-        unsigned f[4]={k->bl[i].src,k->bl[i].dst,k->bl[i].srca,k->bl[i].dsta};
-        int secondary=0;
-        for (unsigned j=0;j<4;j++) secondary |= f[j]>=0x10 && f[j]<=0x13;
-        if (secondary && (!V.has_dual_src_blend || !V.props.limits.maxFragmentDualSrcAttachments ||
+        if (vk_pkey_secondary_blend(k,i) && (!V.has_dual_src_blend || !V.props.limits.maxFragmentDualSrcAttachments ||
             i!=0 || !k->dual || !stg_in[1] || guest_fragment || (k->debug_mode&1))) {
             VKRED_ONCE(191,"unsupported dual-source blend state; refused invalid graphics pipeline");
             return (VkPipeline)1;
@@ -2720,9 +2717,17 @@ static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshade
     if (flat & 32) ds.depthTestEnable = ds.depthWriteEnable = 0;
     if (flat & 64) ds.stencilTestEnable = 0;
     VkPipelineColorBlendAttachmentState cba[8];
-    for (uint32_t i = 0; i < k->ncol; i++) cba[i] = (VkPipelineColorBlendAttachmentState){(k->blend_en >> i) & 1, bfac(k->bl[i].src), bfac(k->bl[i].dst), bop(k->bl[i].eq),
-        bfac(k->bl[i].srca), bfac(k->bl[i].dsta), bop(k->bl[i].eqa), k->wmask[i]};
-    if (flat & 4) for (uint32_t i = 0; i < k->ncol; i++) { cba[i].blendEnable = 0; cba[i].colorWriteMask = 0xf; }
+    for (uint32_t i = 0; i < k->ncol; i++) {
+        int blend = ((k->blend_en >> i) & 1) && !(flat & 4);
+        // Even ignored factors must be legal on this Vulkan device.
+        // Never emit stale SRC1 factors for a disabled attachment.
+        if (!blend) cba[i] = (VkPipelineColorBlendAttachmentState){VK_FALSE,
+            VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
+            VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
+            (flat & 4) ? 0xfu : k->wmask[i]};
+        else cba[i] = (VkPipelineColorBlendAttachmentState){VK_TRUE, bfac(k->bl[i].src), bfac(k->bl[i].dst), bop(k->bl[i].eq),
+            bfac(k->bl[i].srca), bfac(k->bl[i].dsta), bop(k->bl[i].eqa), k->wmask[i]};
+    }
     VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, k->logic_en, (VkLogicOp)k->logic_op, k->ncol, cba, {0, 0, 0, 0}};
     VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
                             VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_LINE_WIDTH,

@@ -52,4 +52,8 @@ int main(void){
         e=(A/'gfx_vk_exec.c').read_text().split('static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshader_t *const stg_in[3]) {',1)[1]
         self.assertLess(e.index('!V.has_dual_src_blend'),e.index('vkCreateGraphicsPipelines'))
         self.assertIn('i!=0 || !k->dual',e)
+        self.assertIn('if (vk_pkey_secondary_blend(k,i) &&',e)
+        self.assertIn('int blend = ((k->blend_en >> i) & 1) && !(flat & 4);',e)
+        self.assertIn('if (!blend) cba[i] = (VkPipelineColorBlendAttachmentState){VK_FALSE,',e)
+        self.assertIn('else cba[i] = (VkPipelineColorBlendAttachmentState){VK_TRUE, bfac(k->bl[i].src)',e)
         self.assertIn('V.has_dual_src_blend = en.dualSrcBlend;', (A/'gfx_vk_core.c').read_text())

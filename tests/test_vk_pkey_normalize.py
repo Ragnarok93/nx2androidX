@@ -51,6 +51,17 @@ int main(void) {
     b=a; b.dual=1; b.wmask[1]=15; b.blend_en|=2; b.bl[1].src=4; c=b; vk_pkey_normalize(&b, 1); assert(!memcmp(&b,&c,sizeof b));
     b=a; b.wmask[1]=15; b.blend_en|=2; b.bl[1].src=4; c=b; vk_pkey_normalize(&b, 0); assert(!memcmp(&b,&c,sizeof b));
     b=a; b.ncol=9; c=b; vk_pkey_normalize(&b, 1); assert(!memcmp(&b,&c,sizeof b));
+    // Disabled attachments may retain old secondary factors in historical
+    // keys and dual/debug keys (which deliberately skip normalization).
+    b=a; b.bl[0].src=0x10; b.bl[0].dsta=0x13;
+    assert(!vk_pkey_secondary_blend(&b,0));
+    b.blend_en|=1;
+    assert(vk_pkey_secondary_blend(&b,0));
+    b.bl[0].src=2; b.bl[0].dsta=1;
+    assert(!vk_pkey_secondary_blend(&b,0));
+    b.bl[2].srca=0x12;assert(vk_pkey_secondary_blend(&b,2));
+    b.blend_en&=~4u;assert(!vk_pkey_secondary_blend(&b,2));
+    assert(!vk_pkey_secondary_blend(&b,8));
     b=a; b.key[0]=42; b.fdz=1; b.guest_filter=1; b.bias_en=1; b.depth_clamp=2; c=b; vk_pkey_normalize(&b, 1); assert(!memcmp(&b,&c,sizeof b));
     return 0;
 }
