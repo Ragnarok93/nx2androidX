@@ -1,5 +1,6 @@
 """Source-level regression checks; Android device tests still required."""
 from pathlib import Path
+import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1] / "nxnative/dm/android"
@@ -14,6 +15,22 @@ class StandaloneDriverCatalogueTests(unittest.TestCase):
         self.assertIn('ui.page("Vulkan driver"', self.java)
         self.assertIn("ui.dialog(panel, true)", self.java)
         self.assertNotIn("new AlertDialog.Builder", self.java)
+
+    def test_native_action_palette_meets_text_contrast(self):
+        def luminance(role):
+            match = re.search(rf"{role}\[4\] = \{{(\d+), (\d+), (\d+), 255\}}", self.gfx)
+            self.assertIsNotNone(match, role)
+            rgb = [int(value) / 255 for value in match.groups()]
+            linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+                      for value in rgb]
+            return sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+        for text, background in (("M3_ON_PRIMARY", "M3_PRIMARY"),
+                                 ("M3_ON_SECONDARY", "M3_SECONDARY"),
+                                 ("M3_PRIMARY", "M3_CONTAINER")):
+            with self.subTest(text=text, background=background):
+                low, high = sorted((luminance(text), luminance(background)))
+                self.assertGreaterEqual((high + 0.05) / (low + 0.05), 4.5)
 
     def test_import_publishes_catalogue_before_selection(self):
         src = self.java.split("boolean onResult(", 1)[1].split("private void complete(", 1)[0]
