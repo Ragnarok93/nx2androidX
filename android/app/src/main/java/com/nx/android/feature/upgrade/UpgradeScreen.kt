@@ -3,13 +3,18 @@ package com.nx.android.feature.upgrade
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.nx.android.R
 import com.nx.android.app.AppActions
@@ -122,14 +127,21 @@ fun UpgradeScreen(selection: UpgradeSelection, runtime: RuntimeUpdateState, busy
     val pickBase = stringResource(R.string.upgrade_pick_base)
     val pickKey = stringResource(R.string.upgrade_restore_key)
     val signingKey = selection.signingKey.pickedFile()
-    val active = runtime.apkUpgrade && runtime.running
 
     fun select(file: File) {
         if (runtime.apkUpgrade) runtime.dismiss()
         selection.select(file)
     }
 
+    if (runtime.apkUpgrade && runtime.running) {
+        BuilderPage { UpgradeStatus(runtime, actions) }
+        return
+    }
+
     BuilderPage {
+        if (runtime.apkUpgrade && runtime.phase != RuntimeUpdatePhase.IDLE) {
+            UpgradeStatus(runtime, actions)
+        }
         Section(stringResource(R.string.builder_existing_port)) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = !busy, onClick = {
@@ -186,7 +198,7 @@ fun UpgradeScreen(selection: UpgradeSelection, runtime: RuntimeUpdateState, busy
                     }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(enabled = canStart, onClick = {
+                    Button(shapes = ButtonDefaults.shapes(), enabled = canStart, onClick = {
                         selection.gameUpdate = false
                         actions.onUpgradeApk(target, companion, null, signingKey, selection.fps60)
                     }) { Text(stringResource(R.string.upgrade_runtime)) }
@@ -235,46 +247,88 @@ fun UpgradeScreen(selection: UpgradeSelection, runtime: RuntimeUpdateState, busy
                 }
             }
         }
-        if (runtime.apkUpgrade && runtime.phase != RuntimeUpdatePhase.IDLE) {
-            Section(runtime.name) {
-                when (runtime.phase) {
-                    RuntimeUpdatePhase.RUNNING -> {
-                        Text(stringResource(if (runtime.apkRequest?.game != null)
-                            R.string.upgrade_game_running else R.string.upgrade_running))
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        OutlinedButton(onClick = actions.onCancelUpgrade) { Text(stringResource(R.string.common_cancel)) }
-                    }
-                    RuntimeUpdatePhase.SUCCEEDED -> {
-                        Text(stringResource(R.string.upgrade_success))
-                        Text(runtime.apkOutput, style = MaterialTheme.typography.bodySmall)
-                        if (runtime.apkData.isNotBlank()) {
-                            Text(stringResource(R.string.upgrade_companion_location, runtime.apkData),
-                                style = MaterialTheme.typography.bodySmall)
-                        }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = actions.onInstallUpgrade) { Text(stringResource(R.string.upgrade_install)) }
-                            OutlinedButton(onClick = actions.onExportUpgrade) { Text(stringResource(R.string.upgrade_export)) }
-                        }
-                    }
-                    RuntimeUpdatePhase.FAILED -> Text(runtime.reason.ifBlank {
-                        stringResource(if (runtime.interrupted) R.string.upgrade_interrupted else R.string.upgrade_failed)
-                    }, color = MaterialTheme.colorScheme.error)
-                    else -> Unit
-                }
-                if (runtime.apkLog.isNotEmpty()) {
-                    Text(stringResource(R.string.common_log), fontWeight = FontWeight.Bold)
-                    runtime.apkLog.takeLast(if (active) 8 else 12).forEach {
-                        Text(it, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        }
     }
     if (installedOpen) {
         InstalledGamesDialog(apks, onDismiss = { installedOpen = false }, onSelect = {
             installedOpen = false
             select(it)
         })
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun UpgradeStatus(runtime: RuntimeUpdateState, actions: AppActions) {
+    var logExpanded by rememberSaveable { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = colors.surfaceContainerHigh,
+    ) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (runtime.running) {
+                    ContainedLoadingIndicator(Modifier.size(44.dp))
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(runtime.name, style = MaterialTheme.typography.titleLarge)
+                    val message = when (runtime.phase) {
+                        RuntimeUpdatePhase.RUNNING -> stringResource(if (runtime.apkRequest?.game != null)
+                            R.string.upgrade_game_running else R.string.upgrade_running)
+                        RuntimeUpdatePhase.SUCCEEDED -> stringResource(R.string.upgrade_success)
+                        RuntimeUpdatePhase.FAILED -> runtime.reason.ifBlank {
+                            stringResource(if (runtime.interrupted) R.string.upgrade_interrupted else R.string.upgrade_failed)
+                        }
+                        RuntimeUpdatePhase.IDLE -> ""
+                    }
+                    if (message.isNotBlank()) Text(message,
+                        color = if (runtime.phase == RuntimeUpdatePhase.FAILED) colors.error else colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (runtime.phase == RuntimeUpdatePhase.SUCCEEDED) {
+                Text(runtime.apkOutput, style = MaterialTheme.typography.bodySmall)
+                if (runtime.apkData.isNotBlank()) {
+                    Text(stringResource(R.string.upgrade_companion_location, runtime.apkData),
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (runtime.phase) {
+                    RuntimeUpdatePhase.RUNNING -> FilledTonalButton(
+                        onClick = actions.onCancelUpgrade, shapes = ButtonDefaults.shapes(),
+                    ) { Text(stringResource(R.string.common_cancel)) }
+                    RuntimeUpdatePhase.SUCCEEDED -> {
+                        Button(onClick = actions.onInstallUpgrade, shapes = ButtonDefaults.shapes()) {
+                            Text(stringResource(R.string.upgrade_install))
+                        }
+                        OutlinedButton(onClick = actions.onExportUpgrade) { Text(stringResource(R.string.upgrade_export)) }
+                    }
+                    else -> Unit
+                }
+                if (runtime.apkLog.isNotEmpty()) {
+                    TextButton(onClick = { logExpanded = !logExpanded }) {
+                        Text(stringResource(if (logExpanded) R.string.upgrade_hide_log else R.string.upgrade_show_log))
+                        Icon(if (logExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null)
+                    }
+                }
+            }
+            if (logExpanded && runtime.apkLog.isNotEmpty()) {
+                HorizontalDivider()
+                SelectionContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        runtime.apkLog.takeLast(if (runtime.running) 8 else 12).forEach {
+                            Text(it, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

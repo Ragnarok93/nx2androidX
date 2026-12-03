@@ -100,7 +100,7 @@ class SelfContainedPipelineTests(unittest.TestCase):
         importer = (ROOT / "nxnative/dm/android/java/org/nx2a/CompanionImporter.java").read_text(encoding="utf-8")
         self.assertIn("external += ['--launcher-activity', 'org.nx2a.BootstrapActivity']", source)
         self.assertIn("nx2a-player-activity=", source)
-        self.assertIn("ui.showPage(status)", bootstrap)
+        self.assertIn("ui.showBubble(status)", bootstrap)
         self.assertIn("CompanionImporter.prepare(this)", bootstrap)
         self.assertIn("GameActivity.extractEmbeddedPack(this)", bootstrap)
         self.assertIn("launchGame(null)", importer)

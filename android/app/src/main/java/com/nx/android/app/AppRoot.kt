@@ -7,10 +7,11 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Upgrade
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.WideNavigationRail
+import androidx.compose.material3.WideNavigationRailDefaults
+import androidx.compose.material3.WideNavigationRailItem
 import androidx.compose.runtime.key
 import com.nx.android.appstate.RuntimeUpdateState
 import com.nx.android.core.ui.theme.BuilderTheme
@@ -35,7 +36,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.AlertDialog
@@ -74,6 +77,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.nx.android.R
 import com.nx.android.appstate.PortState
 import com.nx.android.appstate.OnboardingState
@@ -416,18 +420,28 @@ private fun MainScreen(
         val wide = maxWidth >= 600.dp
         val railOnSide = wide || maxHeight < 430.dp
         Row(Modifier.fillMaxSize()) {
-            if (railOnSide) NavigationRail(
-                modifier = Modifier.verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
-                containerColor = MaterialTheme.colorScheme.surface,
-                windowInsets = WindowInsets(0, 0, 0, 0),
-            ) {
-                Tab.entries.forEach { tab ->
-                    NavigationRailItem(
-                        selected = destination == tab,
-                        onClick = { select(tab) },
-                        icon = { Icon(tab.icon, contentDescription = null) },
-                        label = { Text(stringResource(tab.label)) },
-                    )
+            if (railOnSide) {
+                val labelHeight = with(LocalDensity.current) { 16.sp.toDp() }
+                WideNavigationRail(
+                    modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp)
+                        .verticalScroll(rememberScrollState())
+                        .height((60.dp + labelHeight) * Tab.entries.size + 16.dp),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    colors = WideNavigationRailDefaults.colors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                ) {
+                    Tab.entries.forEach { tab ->
+                        WideNavigationRailItem(
+                            selected = destination == tab,
+                            onClick = { select(tab) },
+                            icon = { Icon(tab.icon, contentDescription = null) },
+                            label = { Text(stringResource(tab.label)) },
+                            railExpanded = false,
+                        )
+                    }
                 }
             }
             Column(Modifier.weight(1f)) {
@@ -474,16 +488,15 @@ private fun MainScreen(
                                 0.65f to background.copy(alpha = 0.26f),
                                 1f to background,
                             )))
-                            NavigationBar(
+                            ShortNavigationBar(
                                 modifier = Modifier.onSizeChanged { pillHeight = it.height }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    .clip(MaterialTheme.shapes.large),
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.78f),
-                                tonalElevation = 0.dp,
+                                    .clip(MaterialTheme.shapes.extraLarge),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
                                 windowInsets = WindowInsets(0, 0, 0, 0),
                             ) {
                                 Tab.entries.forEach { tab ->
-                                    NavigationBarItem(
+                                    ShortNavigationBarItem(
                                         selected = destination == tab,
                                         onClick = { select(tab) },
                                         icon = { Icon(tab.icon, contentDescription = null) },

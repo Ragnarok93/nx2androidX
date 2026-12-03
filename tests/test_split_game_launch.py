@@ -131,7 +131,7 @@ class SplitGameExportTests(unittest.TestCase):
 
     def test_bootstrap_draws_before_starting_game_native_activity(self):
         java = (ROOT / "nxnative/dm/android/java/org/nx2a/BootstrapActivity.java").read_text(encoding="utf-8")
-        self.assertLess(java.index("ui.showPage(status)"), java.index("CompanionImporter.prepare(this)"))
+        self.assertLess(java.index("ui.showBubble(status)"), java.index("CompanionImporter.prepare(this)"))
         self.assertIn("intent.setClassName(getPackageName(), activityName)", java)
         self.assertIn("void launchGame(String verifiedDataPath)", java)
         self.assertIn("firstFrameDrawn = true;", java)

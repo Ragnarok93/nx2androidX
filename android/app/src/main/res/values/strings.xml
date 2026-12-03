@@ -40,6 +40,8 @@
     <string name="upgrade_pick_data">Choose companion data folder</string>
     <string name="upgrade_prepare_environment">Prepare the compiler environment from Settings first.</string>
     <string name="upgrade_running">Rebuilding and packaging the runtime only…</string>
+    <string name="upgrade_show_log">Show log</string>
+    <string name="upgrade_hide_log">Hide log</string>
     <string name="upgrade_success">Upgrade APK created. Install it over the existing game without uninstalling.</string>
     <string name="upgrade_export">Save APK to another location</string>
     <string name="upgrade_interrupted">Upgrade interrupted. The original APK is unchanged. Select the companion folder if needed and retry.</string>

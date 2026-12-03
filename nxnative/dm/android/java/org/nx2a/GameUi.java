@@ -14,6 +14,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -22,6 +23,8 @@ import android.widget.Toast;
 
 /** Shared Android-view styling for the standalone runtime's Java screens. */
 final class GameUi {
+    private static final int BUBBLE_WIDTH = 460;
+    private static final int BUBBLE_RADIUS = 28;
     final Activity activity;
     final int surface, background, foreground, muted, accent, onAccent, accentContainer, onAccentContainer;
 
@@ -62,8 +65,8 @@ final class GameUi {
     LinearLayout page(String title, String description) {
         LinearLayout column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(24), dp(24), dp(24), dp(16));
-        TextView heading = text(title, 26, foreground);
+        column.setPadding(dp(22), dp(20), dp(22), dp(18));
+        TextView heading = text(title, 24, foreground);
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         heading.setAccessibilityHeading(true);
         column.addView(heading);
@@ -75,23 +78,36 @@ final class GameUi {
         return column;
     }
 
-    ScrollView scroll(LinearLayout column) {
-        ScrollView scroll = new ScrollView(activity);
-        scroll.addView(column, new ScrollView.LayoutParams(
+    private ScrollView bubble(LinearLayout content) {
+        ScrollView scroll = new ScrollView(activity) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = dp(BUBBLE_WIDTH);
+                if (MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
+                    width = Math.min(width, MeasureSpec.getSize(widthSpec));
+                }
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightSpec);
+            }
+        };
+        scroll.setBackground(shape(surface, BUBBLE_RADIUS));
+        scroll.setClipToOutline(true);
+        scroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return scroll;
     }
 
-    void showPage(LinearLayout column) {
-        ScrollView scroll = scroll(column);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(background);
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+    void showBubble(LinearLayout content) {
+        FrameLayout backdrop = new FrameLayout(activity);
+        backdrop.setBackgroundColor(background);
+        backdrop.setOnApplyWindowInsetsListener((view, insets) -> {
             view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
-        activity.setContentView(scroll);
+        FrameLayout.LayoutParams panel = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        panel.setMargins(dp(20), dp(16), dp(20), dp(16));
+        backdrop.addView(bubble(content), panel);
+        activity.setContentView(backdrop);
     }
 
     Button action(LinearLayout column, String label, boolean primary, Runnable callback) {
@@ -114,10 +130,7 @@ final class GameUi {
 
     Dialog dialog(LinearLayout content, boolean cancelable) {
         Dialog dialog = new Dialog(activity, android.R.style.Theme_Material_Dialog_NoActionBar);
-        ScrollView scroll = scroll(content);
-        scroll.setBackground(shape(surface, 28));
-        scroll.setClipToOutline(true);
-        dialog.setContentView(scroll);
+        dialog.setContentView(bubble(content));
         dialog.setCancelable(cancelable);
         return dialog;
     }
@@ -127,7 +140,8 @@ final class GameUi {
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.setLayout(Math.min(dp(540), activity.getResources().getDisplayMetrics().widthPixels - dp(32)),
+            int availableWidth = activity.getResources().getDisplayMetrics().widthPixels;
+            window.setLayout(Math.min(dp(BUBBLE_WIDTH), Math.max(1, availableWidth - dp(40))),
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             window.setGravity(Gravity.CENTER);
         }

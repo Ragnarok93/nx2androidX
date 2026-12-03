@@ -46,7 +46,7 @@ public final class BootstrapActivity extends Activity {
         boolean restoringFolderPicker = folderPickerPending;
         LinearLayout status = ui.page("Preparing game data", "Checking the files required to start the game.");
         status.addView(ui.progressBar());
-        ui.showPage(status);
+        ui.showBubble(status);
         // Give the Android launch splash a real frame before transferring to the
         // native surface, which may need extra time before it can draw.
         status.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
@@ -135,7 +135,7 @@ public final class BootstrapActivity extends Activity {
                 "Choose System Vulkan or a compatible custom driver to start the game.");
         ui.action(page, "Choose driver", true, driverDocuments::choose);
         ui.action(page, "Close", false, this::finish);
-        ui.showPage(page);
+        ui.showBubble(page);
         if (!setupPromptShown) {
             setupPromptShown = true;
             driverDocuments.choose();
@@ -147,7 +147,7 @@ public final class BootstrapActivity extends Activity {
         ui.action(page, "Choose another driver", true, driverDocuments::choose);
         ui.action(page, "Retry", false, this::retryDriver);
         ui.action(page, "Close", false, this::finish);
-        ui.showPage(page);
+        ui.showBubble(page);
     }
 
     private void retryDriver() {
