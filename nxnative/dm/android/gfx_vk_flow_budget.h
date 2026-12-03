@@ -61,8 +61,12 @@ static inline int dm_flow_budget_recovery_due(const dm_flow_budget *p,uint64_t t
     return p->valid && p->retry_after &&
         ticket>=p->retry_after && p->last_pressure==ticket && p->recovery_quiet>=30;
 }
+// Admission is read-only until the GPU submission is accepted.
+static inline int dm_flow_budget_can_attempt(const dm_flow_budget *p,uint64_t ticket) {
+    return p->valid && (!p->retry_after || dm_flow_budget_recovery_due(p,ticket));
+}
 static inline int dm_flow_budget_allow(dm_flow_budget *p, uint64_t ticket) {
-    if (!p->valid || ticket < p->retry_after) return 0;
+    if (!dm_flow_budget_can_attempt(p,ticket)) return 0;
     if (p->retry_after) {
         if (!dm_flow_budget_recovery_due(p,ticket)) return 0;
         p->recovery_quiet = 0;

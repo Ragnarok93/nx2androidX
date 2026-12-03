@@ -3859,6 +3859,7 @@ static struct {
     vk_gsr2 *ctx;
     VkExtent2D input, output;
     uint64_t retire, ticket, epoch, retry_after;
+    uint64_t pending_budget_ticket;
     VkQueryPool queries;
     dm_flow_budget policy;
     struct {
@@ -3922,7 +3923,14 @@ void vk_guest_flow_submitted(int accepted, uint64_t fence) {
     if (guest_flow.pending) {
         int commit = accepted && guest_flow.drawn;
         vk_gsr2_commit(guest_flow.ctx, commit);
-        if (commit) g_guest_temporal_submitted = guest_flow.ticket;
+        if (commit) {
+            g_guest_temporal_submitted = guest_flow.ticket;
+            // Recording alone is not a recovery success. Only the accepted
+            // temporal consumer may clear cooldown and publish its new generation.
+            if (dm_flow_budget_allow(&guest_flow.policy,guest_flow.pending_budget_ticket))
+                guest_flow.slots[guest_flow.slot].generation=guest_flow.policy.generation;
+        }
+        guest_flow.pending_budget_ticket=0;
         guest_flow.retire = guest_flow.slots[guest_flow.slot].fence = fence;
         if (!commit) guest_flow.slots[guest_flow.slot].ticket = 0;
         guest_flow.pending = guest_flow.drawn = 0;
@@ -4047,7 +4055,7 @@ static VkDescriptorSet guest_flow_record(VkCommandBuffer cb, uint64_t stream) {
     uint64_t decision=guest_flow.policy.retry_after?evidence:source_ticket;
     if(dm_flow_budget_recovery_due(&guest_flow.policy,decision)&&!vk_quality_recovery_try(4000))
         return VK_NULL_HANDLE;
-    if(!dm_flow_budget_allow(&guest_flow.policy,decision))return VK_NULL_HANDLE;
+    if(!dm_flow_budget_can_attempt(&guest_flow.policy,decision))return VK_NULL_HANDLE;
     dm_temporal_frame frame = {.ticket = ticket, .stream = stream, .epoch = guest_flow.epoch,
         .iw = iw.width, .ih = iw.height, .ow = ow.width, .oh = ow.height,
         .inputs = DM_TEMPORAL_IMAGE_PAIR, .variants = DM_TEMPORAL_2FS, .real = 1, .memory_ok = 1};
@@ -4060,6 +4068,7 @@ static VkDescriptorSet guest_flow_record(VkCommandBuffer cb, uint64_t stream) {
     guest_flow.slots[slot].generation = guest_flow.policy.generation;
     guest_flow.slots[slot].budget_ms = budget_ms;
     guest_flow.slot = slot;
+    guest_flow.pending_budget_ticket=decision;
     guest_flow.ticket = ticket;
     guest_flow.pending = guest_flow.active = 1;
     return vk_gsr2_replay_sample(guest_flow.ctx, slot, &result);
