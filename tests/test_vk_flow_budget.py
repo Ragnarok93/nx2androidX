@@ -202,6 +202,15 @@ int main(void) {
         self.assertNotIn('UINT64_MAX',release)
         self.assertIn('VK_TRUE, 0)',release)
 
+    def test_idle_temporal_owners_are_trimmed_at_source_boundaries(self):
+        p=(ANDROID/'gfx_vk_present.c').read_text()
+        boundary=p.split('vk_replay_work_cpu_boundary(n,replay_ns,replay_cpu_known,active_cpu_ns,active_cpu_known);',1)[1]
+        self.assertLess(boundary.index('vk_guest_flow_source_trim(n);'),boundary.index('if (!im)'))
+        s=(ANDROID/'gfx_vk_spatial.h').read_text()
+        native=s.split('if (w <= (uint32_t)crop[2] && h <= (uint32_t)crop[3]) {',1)[1].split('if (ticket < g_spatial.retry_after',1)[0]
+        self.assertIn('if (g_flow.ctx && (g_spatial.flow_pressure & DM_FLOW_PRESSURE_CRITICAL))',native)
+        self.assertLess(native.index('spatial_flow_release();'),native.index('return NULL;'))
+
     def test_replay_checks_critical_memory_before_resource_creation(self):
         s=(ANDROID/'gfx_vk_exec.c').read_text().split('static VkDescriptorSet guest_flow_record(',1)[1].split('static int prepare_draw(',1)[0]
         self.assertLess(s.index('dm_flow_budget_block_critical('),s.index('vk_gsr2_create_replay('))

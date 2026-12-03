@@ -817,6 +817,10 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
 #if SP_TEMPORAL
         dm_flow_budget_invalidate(&g_flow.policy);
         g_flow.ticket = 0;
+        // Geometry-only bypasses never reach temporal admission below.
+        // On critical memory, still release any fully retired graph.
+        if (g_flow.ctx && (g_spatial.flow_pressure & DM_FLOW_PRESSURE_CRITICAL))
+            spatial_flow_release();
 #endif
 #if SP_TEMPORAL && !defined(SPATIAL_HOST_PROBE)
         if (wants_flow) vk_quality_recovery_temporal_cancel();

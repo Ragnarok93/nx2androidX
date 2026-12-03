@@ -3928,6 +3928,17 @@ static int guest_flow_trim_critical(uint64_t done) {
     return 1;
 }
 
+// Replay-owned source boundary: even a frame without a certified temporal
+// draw can retire a previously allocated graph. No wait or allocation.
+void vk_guest_flow_source_trim(uint64_t source_ticket) {
+    if (!source_ticket || !guest_flow.ctx || guest_flow.pending) return;
+    dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
+    if (dm_flow_budget_block_critical(&guest_flow.policy,source_ticket,
+            dm_recon_pressure_critical(&pressure)) &&
+        guest_flow_trim_critical(vk_fence_done()))
+        guest_flow.feedback_since=source_ticket;
+}
+
 // The presentation thread receives this as a conservative hint. A submitted
 // replay draw may have applied the slider before later composition.
 unsigned vk_guest_reconstruction_flags(void) {

@@ -77,6 +77,12 @@ static void cbuf_desc(int st, vkshader_t *s, const unsigned *b, VkDescriptorBuff
 static struct { VkDevice dev; } V;
 static int mode = SP_SGSR2, commits, last_commit, drops, query_drops;
 static uint64_t completed;
+typedef struct {int critical;} dm_fg_pressure_report;
+static int critical, pressure_checks;
+static dm_fg_pressure_report vk_fg_pressure_snapshot(void) {
+    ++pressure_checks;return (dm_fg_pressure_report){critical};
+}
+static int dm_recon_pressure_critical(const dm_fg_pressure_report *p) {return p->critical;}
 static uint64_t vk_fence_done(void) { return completed; }
 int dm_spatial_mode(void) { return mode; }
 void vk_gsr2_commit(vk_gsr2 *ctx, int accepted) { assert(ctx); ++commits; last_commit = accepted; }
@@ -96,6 +102,7 @@ static void vkDestroyQueryPool(VkDevice dev, VkQueryPool pool, const VkAllocatio
             replay_function(code, "static void guest_flow_release_resources("),
             replay_function(code, "static void guest_flow_drop("),
             replay_function(code, "static int guest_flow_trim_critical("),
+            replay_function(code, "void vk_guest_flow_source_trim("),
             replay_function(code, "unsigned vk_guest_reconstruction_flags("),
             replay_function(code, "void vk_guest_flow_submitted("),
         ))
@@ -307,6 +314,23 @@ int main(void) {
     assert(guest_flow.policy.valid && guest_flow.policy.retry_after == 200);
     assert(guest_flow.policy.generation == 8 && drops == 2 && query_drops == 2);
     assert(!guest_flow_trim_critical(16) && drops == 2);
+    vk_guest_flow_source_trim(201);
+    assert(!pressure_checks);
+    guest_flow.ctx=(vk_gsr2 *)(uintptr_t)1;
+    guest_flow.queries=(VkQueryPool)(uintptr_t)1;
+    guest_flow.retire=25;guest_flow.active=1;
+    completed=24;critical=1;
+    vk_guest_flow_source_trim(201);
+    assert(guest_flow.ctx&&pressure_checks==1&&drops==2);
+    completed=25;critical=0;
+    vk_guest_flow_source_trim(202);
+    assert(guest_flow.ctx&&pressure_checks==2);
+    critical=1;
+    vk_guest_flow_source_trim(203);
+    assert(!guest_flow.ctx&&drops==3&&query_drops==3);
+    assert(guest_flow.feedback_since==203&&guest_flow.policy.retry_after==200);
+    vk_guest_flow_source_trim(204);
+    assert(pressure_checks==3&&drops==3);
     return 0;
 }
 '''

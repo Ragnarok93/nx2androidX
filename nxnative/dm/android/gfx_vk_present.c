@@ -2644,6 +2644,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         if (physical.backing) input = &physical;
     }
     vk_replay_work_cpu_boundary(n,replay_ns,replay_cpu_known,active_cpu_ns,active_cpu_known);
+    vk_guest_flow_source_trim(n);
     if(vk_pass_dump_user_active())
         VKLOG("[perf] REPLAY_CPU source=%llu elapsed_ns=%llu active_ns=%llu active_known=%d",
             (unsigned long long)n,(unsigned long long)replay_ns,
