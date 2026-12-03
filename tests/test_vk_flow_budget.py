@@ -183,6 +183,16 @@ int main(void) {
             subprocess.run([str(root / 'case')], check=True, timeout=10)
 
 
+    def test_presentation_preserves_critical_pressure_through_headroom(self):
+        p=(ANDROID/'gfx_vk_present.c').read_text()
+        self.assertIn('if (dm_recon_pressure_critical(&pressure)) return DM_FLOW_PRESSURE_CRITICAL;',p)
+        self.assertIn('if(limit.stressed)g_spatial.flow_pressure|=DM_FLOW_PRESSURE_CADENCE;',p)
+        s=(ANDROID/'gfx_vk_spatial.h').read_text()
+        self.assertIn('g_spatial.flow_pressure & DM_FLOW_PRESSURE_CRITICAL',s)
+        self.assertIn('int budget_allows = wants_flow && !critical_block && g_flow.policy.valid',s)
+        self.assertLess(s.index('int critical_block ='),s.index('spatial_flow_ready(iw, ih, w, h, format, crop, flip_y, physical != NULL, ticket)'))
+        self.assertIn('reason = "temporal critical memory pressure"',s)
+
     def test_replay_checks_critical_memory_before_resource_creation(self):
         s=(ANDROID/'gfx_vk_exec.c').read_text().split('static VkDescriptorSet guest_flow_record(',1)[1].split('static int prepare_draw(',1)[0]
         self.assertLess(s.index('dm_flow_budget_block_critical('),s.index('vk_gsr2_create_replay('))

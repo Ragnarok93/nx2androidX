@@ -6,6 +6,8 @@
 /* The host rate limiter may impose a slower cadence than the guest interval.
  * This is an estimate of source period, not a GPU headroom measurement. */
 typedef struct { uint32_t period_us; float budget_ms; } dm_flow_cadence;
+// Preserve critical pressure independently of ordinary cadence stress.
+enum { DM_FLOW_PRESSURE_CADENCE=1, DM_FLOW_PRESSURE_CRITICAL=2 };
 static inline unsigned dm_flow_waiting_sources(unsigned occupied, int processing) {
     return occupied && processing ? occupied - 1 : occupied;
 }

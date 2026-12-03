@@ -2056,7 +2056,7 @@ static int reconstruction_pressure(dm_flow_cadence cadence, uint64_t ticket) {
     pthread_mutex_unlock(&g_pq_mu);
     if (dm_spatial_mode()==SP_SGSR2) {
         dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
-        if (dm_recon_pressure_critical(&pressure)) return 1;
+        if (dm_recon_pressure_critical(&pressure)) return DM_FLOW_PRESSURE_CRITICAL;
     }
     uint32_t cpu_us,gpu_us;
     // Only affirmative source-matched work can add pressure. Missing GPU
@@ -2168,7 +2168,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
                 dm_recon_limit limit=dm_recon_headroom_limit(&g_recon_headroom,ticket,&headroom_key,
                     cadence.period_us/1000.0,cadence.budget_ms,vk_replay_source_ms);
                 g_spatial.flow_budget_ms=limit.ms;
-                if(limit.stressed)g_spatial.flow_pressure=1;
+                if(limit.stressed)g_spatial.flow_pressure|=DM_FLOW_PRESSURE_CADENCE;
             }
         }
         vk_guest_flow_feedback(ticket,lifecycle_epoch,cadence.period_us,guest_pressure);

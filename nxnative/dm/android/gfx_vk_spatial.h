@@ -884,11 +884,14 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
     g_spatial.completion_ticket[slot] = 0;
     spatial_retire_timing(slot, ticket);
 #if SP_TEMPORAL
-    if (wants_flow) dm_flow_budget_pressure(&g_flow.policy, ticket, g_spatial.flow_pressure);
+    int critical_block = wants_flow && dm_flow_budget_block_critical(&g_flow.policy, ticket,
+        g_spatial.flow_pressure & DM_FLOW_PRESSURE_CRITICAL);
+    if (wants_flow && !critical_block)
+        dm_flow_budget_pressure(&g_flow.policy, ticket, g_spatial.flow_pressure);
     // Test the cooldown without clearing it. Only a successfully submitted
     // temporal frame can consume the recovery opportunity.
     int recovery_due = wants_flow && dm_flow_budget_recovery_due(&g_flow.policy,ticket);
-    int budget_allows = wants_flow && g_flow.policy.valid &&
+    int budget_allows = wants_flow && !critical_block && g_flow.policy.valid &&
         (!g_flow.policy.retry_after || recovery_due);
     int capable = (g_spatial.queries || g_spatial.flow_budget_ms == 0.0f) &&
         (src_features & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
@@ -912,7 +915,8 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
         mode = SP_SGSR2;
         reason = "image-driven motion";
     } else if (wants_flow) {
-        if (!recovery_allows) reason="temporal recovery deferred by competing quality probe";
+        if (critical_block) reason = "temporal critical memory pressure";
+        else if (!recovery_allows) reason="temporal recovery deferred by competing quality probe";
         else if (!budget_allows) reason = "temporal sustained overload cooldown";
         else if (!g_spatial.queries && g_spatial.flow_budget_ms > 0.0f)
             reason = "temporal timing capability unavailable";
