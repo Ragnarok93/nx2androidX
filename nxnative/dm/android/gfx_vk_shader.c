@@ -580,17 +580,30 @@ static uint32_t *spv_int_images(const uint32_t *w, uint32_t nw, const uint16_t *
 // A variant of a fragment shader that writes gl_FragDepth = gl_FragCoord.z before each return of its entry point (DepthReplacing): the same depth, tested after the
 // shader instead of by Adreno's early culling (gfx_vk_exec.c fdz says when). NULL when the shader writes its depth already or the module is not as expected
 static uint32_t *spv_frag_depth(const uint32_t *w, uint32_t nw, uint32_t *onw) {
+    if (!onw) return NULL;
+    *onw=0;
+    if (!w || nw<5 || w[0]!=0x07230203u || !w[3]) return NULL;
     spvi c = {.w = w, .fn = nw, .bound = w[3]};
     uint32_t ep = 0, epfn = 0, firsttype = 0, coord = 0, c2 = 0;
-    for (uint32_t i = 5; i < nw;) { uint32_t n = w[i] >> 16, op = w[i] & 0xffff; if (!n || i + n > nw) return NULL;
-        if (op == 15) { if (ep || n < 3 || w[i + 1] != 4) return NULL; ep = i; epfn = w[i + 2]; }   // one entry point, a Fragment one
+    // Check function bodies too, before allocating or copying rewritten words.
+    uint32_t nret=0;
+    for (uint32_t i=5;i<nw;) {
+        uint32_t n=w[i]>>16,op=w[i]&0xffff;
+        if (!n || n>nw-i || (op==54 && n!=5) || ((op==56 || op==253) && n!=1)) return NULL;
+        if (op==253) ++nret;
+        i+=n;
+    }
+    if ((uint64_t)w[3]+4096+2ull*nret+3>UINT32_MAX) return NULL;
+    for (uint32_t i = 5; i < nw;) { uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (op == 15) { if (ep || n < 4 || n>65533 || w[i + 1] != 4 || !w[i+2] || w[i+2]>=w[3]) return NULL; ep = i; epfn = w[i + 2]; }   // one entry point, a Fragment one
         if (op == 71 && n >= 4 && w[i + 2] == 11 && w[i + 3] == 22) return NULL;   // BuiltIn FragDepth: written already
         if (op == 71 && n >= 4 && w[i + 2] == 11 && w[i + 3] == 15) coord = w[i + 1];   // BuiltIn FragCoord
         if (!firsttype && ((op >= 19 && op <= 39) || (op >= 41 && op <= 52) || op == 59)) firsttype = i;   // the first type, constant or variable: the annotations end here
         if (op == 54) { c.fn = i; break; }   // the first OpFunction
         i += n; }
-    if (!ep || !firsttype || c.fn == nw) return NULL;
+    if (!ep || !firsttype || c.fn == nw || coord>=w[3]) return NULL;
     c.nt = malloc(4096 * 4);
+    if (!c.nt) return NULL;
     uint32_t o32[1] = {32}; uint32_t f32 = spvi_decl(&c, 22, o32, 1, 1), i32 = spvi_scalar(&c, 2);
     uint32_t ov4[2] = {f32, 4}; uint32_t v4 = spvi_decl(&c, 23, ov4, 2, 1);
     uint32_t op1[2] = {1, v4}, op2[2] = {1, f32}, op3[2] = {3, f32}; uint32_t pin4 = spvi_decl(&c, 32, op1, 2, 1), pinf = spvi_decl(&c, 32, op2, 2, 1), poutf = spvi_decl(&c, 32, op3, 2, 1);
@@ -599,8 +612,11 @@ static uint32_t *spv_frag_depth(const uint32_t *w, uint32_t nw, uint32_t *onw) {
     if (!c2) { c2 = c.bound++; c.nt[c.nnt++] = 4u << 16 | 43; c.nt[c.nnt++] = i32; c.nt[c.nnt++] = c2; c.nt[c.nnt++] = 2; }
     int newcoord = !coord; if (newcoord) { coord = c.bound++; c.nt[c.nnt++] = 4u << 16 | 59; c.nt[c.nnt++] = pin4; c.nt[c.nnt++] = coord; c.nt[c.nnt++] = 1; }   // OpVariable Input
     uint32_t dv = c.bound++; c.nt[c.nnt++] = 4u << 16 | 59; c.nt[c.nnt++] = poutf; c.nt[c.nnt++] = dv; c.nt[c.nnt++] = 3;   // OpVariable Output
-    uint32_t nret = 0; for (uint32_t i = c.fn; i < nw;) { uint32_t n = w[i] >> 16; if (!n) { free(c.nt); return NULL; } nret += (w[i] & 0xffff) == 253; i += n; }
-    uint32_t *o = malloc(((size_t)nw + c.nnt + 16 + 12 * nret) * 4), no = 5; memcpy(o, w, 20);
+    uint64_t words=(uint64_t)nw+c.nnt+16+12ull*nret;
+    if (words>UINT32_MAX || words>SIZE_MAX/sizeof(uint32_t)) {free(c.nt);return NULL;}
+    uint32_t *o = malloc((size_t)words*sizeof *o), no = 5;
+    if (!o) {free(c.nt);return NULL;}
+    memcpy(o, w, 20);
     for (uint32_t i = 5; i < c.fn;) { uint32_t n = w[i] >> 16;
         if (i == firsttype) { uint32_t d[8] = {4u << 16 | 71, dv, 11, 22, 4u << 16 | 71, coord, 11, 15}; memcpy(&o[no], d, (newcoord ? 8 : 4) * 4); no += newcoord ? 8 : 4; }   // BuiltIn FragDepth (FragCoord)
         if (i == ep) { o[no++] = (n + 1 + newcoord) << 16 | 15; memcpy(&o[no], &w[i + 1], (n - 1) * 4); no += n - 1; o[no++] = dv; if (newcoord) o[no++] = coord;   // the entry point lists them
