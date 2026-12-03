@@ -43,7 +43,7 @@ typedef struct {
     void *rs_backing, *bc_of;
     int64_t off,size;
     uint64_t content_seq,plain_alias_write;
-    unsigned content_kind;
+    unsigned content_kind, plain_alias_incomplete;
     struct {unsigned bpb;} plain_alias_layout;
 } vkimg_t;
 enum { VK_CONTENT_GPU = 1, VK_CONTENT_CPU = 2 };
@@ -109,8 +109,9 @@ static void source_proof(void) {
     vkimg_t scene = {.img = (VkImage)(uintptr_t)1, .fmt = VK_FORMAT_R8G8B8A8_UNORM,
         .layout = VK_IMAGE_LAYOUT_GENERAL, .w = 1728, .h = 972,
         .d = 1, .levels = 1, .layers = 1, .samples = 1, .pool = 1, .wseq = 20,
+        .off = 0, .size = 1728 * 972 * 4,
         .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
-    vkimg_t dst = {.img = (VkImage)(uintptr_t)2, .pool = 2};
+    vkimg_t dst = {.img = (VkImage)(uintptr_t)2, .pool = 2, .size = 1920 * 1080 * 4};
     g_tex_frame = 10;
     P_att[0].im = &scene;
     P_ri = (VkRenderingInfo){.renderArea = {{0, 0}, {1728, 971}}, .layerCount = 1,
@@ -158,7 +159,16 @@ static void source_proof(void) {
     scene.novl = 0;
     dst.pool = scene.pool;
     assert(!source_admitted(&scene));
+    dst.off = scene.size;
+    assert(source_admitted(&scene));
+    --dst.off;
+    assert(!source_admitted(&scene));
+    dst.off = scene.size;
+    scene.plain_alias_incomplete = 1;
+    assert(!source_admitted(&scene));
+    scene.plain_alias_incomplete = 0;
     dst.pool = 2;
+    dst.off = 0;
     assert(source_admitted(&scene));
     submitted = 5;
     vk_guest_flow_submitted(0, submitted);
