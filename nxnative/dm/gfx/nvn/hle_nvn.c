@@ -1974,6 +1974,7 @@ void mtl_res_stats(char *out, size_t n);
 void mtl_barrier_stats(uint64_t *skip, uint64_t *full);
 extern uint32_t mtl_present_qos(void);
 static uint64_t g_frame;
+static uint64_t g_pq_job_ns, g_pq_retire_ns, g_acq_drain_ns;
 static uint64_t g_acq_wait_ns, g_pq_wait_ns;   // Accumulated display-link wait / wait for the present queue to return inside acquire, recorded per frame at present (there can be several acquires within one frame)
 static uint64_t g_fs_start, g_fs_wait, g_fs_pq;   // frame step (fstep_tick): when the first acquire after a present returned (the frame's start, 0 = none yet), its pacing wait, and its present-queue wait
 uint64_t dm_nvn_frame_count(void) { return g_frame; }
@@ -2004,15 +2005,17 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     // replay on its own thread it holds the replay's and the GPU's time too, and without it the hint let the CPU clocks fall to 1 GHz (perf_android.c).
     // With the replay on its own thread the pace can be in the wait for the present's job (the replay thread held by the full present queue); the replay's
     // own time in that wait comes back to the rate as the frame's replay time (dm_perf_frame_cost)
-    uint64_t pq_ns = 0;
+    uint64_t pq_ns = 0, job_ns=0, retire_ns=0;
     uint64_t tk = *idx < 4 ? __atomic_load_n(&o->ticket[*idx], __ATOMIC_ACQUIRE) : 0;
     while (tk & ASYNC_FENCE) {   // its present still queued or replaced by a newer job
         uint64_t w0 = now_ns();
         job_wait(tk & ~ASYNC_FENCE, ~0ull);
-        pq_ns += now_ns() - w0;
+        job_ns += now_ns() - w0;
         tk = __atomic_load_n(&o->ticket[*idx], __ATOMIC_ACQUIRE);
     }
-    if (tk) { uint64_t w0 = now_ns(); mtl_present_wait(tk); pq_ns += now_ns() - w0; }
+    if (tk) { uint64_t w0 = now_ns(); mtl_present_wait(tk); retire_ns += now_ns() - w0; }
+    pq_ns=job_ns+retire_ns;
+    g_pq_job_ns+=job_ns;g_pq_retire_ns+=retire_ns;
     g_pq_wait_ns += pq_ns;
     // The sync signals when the texture is available: once the work before its last present is done, as Horizon releases a swap-chain image (not all work so far).
     // Xenoblade Chronicles 3 waits on it on the CPU right after presenting frame N, before it submits N+1: fenced "now", that wait took frame N's whole GPU tail
@@ -2022,7 +2025,11 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     // returns read or wrote something the replay of the frame before still used. Xenoblade Chronicles 3 drew whole-screen garbage while the camera turned when
     // the wait was at its next submission instead (2 of 6 recordings) or absent (2 of 8 with the versioned texture table, about half without), none in 20 with it
     // here; its work between presenting and acquiring (~13 ms a frame) still overlaps the replay. DM_NVN_ACQ_REPLAYED=0: no wait
-    { static int w = -1; if (w < 0) { const char *ar = getenv("DM_NVN_ACQ_REPLAYED"); w = !(ar && !atoi(ar)); } if (w && nvn_async()) job_wait(nvn_jobs_queued(), ~0ull); }
+    { static int w = -1; if (w < 0) { const char *ar = getenv("DM_NVN_ACQ_REPLAYED"); w = !(ar && !atoi(ar)); } if (w && nvn_async()) {
+        // This drain has a separate guest-memory correctness purpose. It is
+        // not WSI backpressure and must not be folded into the existing governor input.
+        uint64_t w0=now_ns();job_wait(nvn_jobs_queued(), ~0ull);g_acq_drain_ns+=now_ns()-w0;
+    } }
     if (s) nx_sync_publish(&g_sync_registry, sync_token(s), 2,
                            acq_now || *idx >= 4 ? nvn_fence_now() : o->done[*idx]);
     SEQ("acquire %d sync %p", *idx, (void *)s);   // The swapchain texture becomes available once the commits before this point have completed
@@ -2662,6 +2669,9 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         trow(f, "@frame_ms", fr); trow(f, "@work_ms", wk); trow(f, "@nvn_ms", nv); trow(f, "@itv", (double)present_itv(o));
         // Slow-frame attribution (taken only when DM_NVN_TSV is on): this frame's present-thread CPU time (−1 if the thread changed), CPU of all threads in the process, acquire wait accumulated per frame, present call time (same base as the GPU / on-screen present times: ms since process start)
         trow(f, "@wait_ms", g_acq_wait_ns / 1e6); trow(f, "@pq_wait_ms", g_pq_wait_ns / 1e6);
+        trow(f,"@pq_job_wait_ms",g_pq_job_ns/1e6);
+        trow(f,"@pq_retire_wait_ms",g_pq_retire_ns/1e6);
+        trow(f,"@acq_replay_drain_ms",g_acq_drain_ns/1e6);
         if (frame_rec()) {
             static pthread_t pth; static uint64_t pcpu, pproc;
             uint64_t c = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); pthread_t th = pthread_self();
@@ -2715,6 +2725,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         trow(f, "@sub_wall_ms", atomic_exchange(&g_sub_wall_ns, 0) / 1e6); trow(f, "@sub_cpu_ms", atomic_exchange(&g_sub_cpu_ns, 0) / 1e6); trow(f, "@sub_instr", (double)atomic_exchange(&g_sub_instr, 0));
     } else atomic_store(&g_nvn_ns, 0);
     g_acq_wait_ns = g_pq_wait_ns = 0;
+    g_pq_job_ns=g_pq_retire_ns=g_acq_drain_ns=0;
     if (f >= 8) { double g = mtl_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); g_hr[g_hn++ % HRN] = g; }   // GPU time is taken 8 frames late (already completed)
         { lf_rec *r = &g_lf[(f - 8) % LFN];
 #ifdef __ANDROID__
