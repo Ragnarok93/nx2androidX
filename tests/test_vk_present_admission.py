@@ -45,7 +45,7 @@ static const char *fake_getenv(const char *name){return radv_opt_in && !strcmp(n
 static int g_present_failed,g_swap=1,g_pfence[8],g_acq[8];
 static unsigned g_pi;
 static VkExtent2D g_sext={1920,1080};
-static uint64_t now=1000000000, fence_timeout, acquire_timeout, acquire_delay;
+static uint64_t now=1000000000, fence_timeout, fence_delay, acquire_timeout, acquire_delay;
 static unsigned acquire_calls, fence_calls, recreates, retired;
 static int g_native_consumers;
 static int wait_result, acquire_result, last_rejection;
@@ -58,7 +58,7 @@ static VkExtent2D picture_extent(int w,int h){return (VkExtent2D){(unsigned)w,(u
 static void swap_destroy(void){g_swap=0;}
 static int swap_make(void){recreates++;g_swap=1;return 1;}
 static int vkWaitForFences(int d,int n,int *f,int all,uint64_t timeout){
-    (void)d;(void)n;(void)f;(void)all;fence_calls++;fence_timeout=timeout;return wait_result;
+    (void)d;(void)n;(void)f;(void)all;fence_calls++;fence_timeout=timeout;now+=fence_delay;return wait_result;
 }
 static void spatial_forget_fence(int f){(void)f;}
 static void vk_native_present_retire(int *registry, VkFence fence){
@@ -105,11 +105,21 @@ int main(void){
     assert(last_rejection==VK_TIMEOUT && rejected_attempts==1 && retired==1);
     unsigned called=acquire_calls, fences=fence_calls;
     assert(!attempt(1,now,&why)&&acquire_calls==called&&fence_calls==fences&&retired==1);
+    assert(!strcmp(why,"generated deadline before fence"));
+    g_swap=0;
+    assert(!attempt(1,deadline,&why)&&acquire_calls==called&&fence_calls==fences);
+    assert(!strcmp(why,"generated no swapchain before fence"));
+    g_swap=1;
+    fence_delay=5000000;
+    assert(!attempt(1,deadline,&why)&&acquire_calls==called&&fence_calls==fences+1);
+    assert(!strcmp(why,"generated deadline after fence")&&retired==2);
+    fence_delay=0;
+    now-=5000000;
     wait_result=VK_TIMEOUT;
-    assert(!attempt(1,deadline,&why)&&acquire_calls==called&&retired==1);
+    assert(!attempt(1,deadline,&why)&&acquire_calls==called&&retired==2);
     assert(fence_rejects==1&&last_fence_rejection==VK_TIMEOUT);
     wait_result=VK_SUCCESS;acquire_result=VK_NOT_READY;
-    assert(!attempt(1,deadline,&why)&&retired==2);
+    assert(!attempt(1,deadline,&why)&&retired==3);
     acquire_result=VK_ERROR_OUT_OF_DATE_KHR;
     assert(!attempt(1,deadline,&why)&&recreates==0);
     assert(last_rejection==VK_ERROR_OUT_OF_DATE_KHR && rejected_attempts==1);

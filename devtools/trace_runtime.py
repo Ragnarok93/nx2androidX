@@ -59,6 +59,8 @@ def workload(row):
 def summarize(rows):
     intervals, enqueue, queue, retire, work = [], [], [], [], []
     real, generated, planned, temporal = [], [], [], []
+    generated_rejections = {}
+    known_generated_sources = 0
     previous = None
     for r in rows:
         t = value(r, 'ticket')
@@ -81,7 +83,18 @@ def summarize(rows):
             if d is not None:
                 dest.append(d)
         real.append(value(r, 'present_accepted'))
-        generated.append(value(r, 'generated_accepted'))
+        accepted = value(r, 'generated_accepted')
+        generated.append(accepted)
+        produced = value(r, 'generated_frames')
+        reason = r.get('fg_present_reason')
+        if produced is not None and accepted is not None and 0 <= accepted <= produced and reason not in (None, '', '-'):
+            known_generated_sources += 1
+            if accepted < produced:
+                rejection = generated_rejections.setdefault(reason, {'sources': 0, 'skipped_after': 0})
+                rejection['sources'] += 1
+                # The output loop stops at its first rejection. Its remaining
+                # generated images never make a presentation attempt.
+                rejection['skipped_after'] += produced-accepted-1
         planned.append(value(r, 'fg_planned'))
         if r.get('requested_upscaler') == 'GSR 2':
             active = r.get('active_upscaler')
@@ -92,7 +105,11 @@ def summarize(rows):
             'enqueue_wait_ms': distribution(enqueue), 'queue_wait_ms': distribution(queue),
             'cpu_retire_ms': distribution(retire), 'present_worker_ms': distribution(work),
             'present_accepted': counts(real), 'generated_accepted': counts(generated),
-            'generated_planned': counts(planned), 'gsr2_active': counts(temporal)}
+            'generated_planned': counts(planned), 'gsr2_active': counts(temporal),
+            'generated_presentation_rejections': {
+                'known_sources': known_generated_sources,
+                'by_first_rejection': dict(sorted(generated_rejections.items())),
+            }}
 
 
 def retained_execution(rows):

@@ -1560,8 +1560,12 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
             return 0;
         }
         *optional_reason = "generated present rejected";
-        if (!g_swap || !dm_present_optional_wait(mono_ns(), optional_deadline_ns, period)) {
-            *optional_reason = "generated deadline or unavailable swapchain";
+        if (!g_swap) {
+            *optional_reason = "generated no swapchain before fence";
+            return 0;
+        }
+        if (!dm_present_optional_wait(mono_ns(), optional_deadline_ns, period)) {
+            *optional_reason = "generated deadline before fence";
             return 0;
         }
     }
@@ -1596,7 +1600,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     vk_native_present_retire(&g_native_consumers,g_pfence[k]);
     uint64_t acquire_wait = optional ? dm_present_optional_wait(stall_fence, optional_deadline_ns, period) :
         dm_present_required_wait(vk_refresh_cycle_ns());
-    if (optional && !acquire_wait) { *optional_reason = "generated deadline"; return 0; }
+    if (optional && !acquire_wait) { *optional_reason = "generated deadline after fence"; return 0; }
     // A positive optional timeout returned after 62.77 ms on Xclipse.
     // Do not ask that WSI to wait for an optional image.
     if (optional && radv_acquire) acquire_wait = 0;

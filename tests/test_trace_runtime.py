@@ -16,6 +16,25 @@ class RuntimeTrace(unittest.TestCase):
         self.assertEqual(report['queue_wait_ms']['count'],0)
         self.assertIsNone(report['queue_wait_ms']['p95'])
         self.assertEqual(report['generated_accepted'],{'known':6,'count':5})
+    def test_generated_presentation_rejection_and_skipped_tail(self):
+        rows = [
+            dict(ticket='1', generated_frames='3', generated_accepted='1',
+                 fg_present_reason='generated deadline before fence'),
+            dict(ticket='2', generated_frames='1', generated_accepted='0',
+                 fg_present_reason='generated acquire deadline'),
+            dict(ticket='3', generated_frames='2', generated_accepted='2',
+                 fg_present_reason='all generated accepted'),
+            dict(ticket='4', fg_planned='3', generated_accepted='0',
+                 fg_present_reason='generated acquire deadline'),
+        ]
+        self.assertEqual(tr.summarize(rows)['generated_presentation_rejections'], {
+            'known_sources': 3,
+            'by_first_rejection': {
+                'generated acquire deadline': {'sources': 1, 'skipped_after': 0},
+                'generated deadline before fence': {'sources': 1, 'skipped_after': 1},
+            },
+        })
+
     def test_queue_intervals_and_missing_fields(self):
         rows=[{'ticket':'1','queue_source_ns':'1000000','queue_entry_ns':'2000000','queue_dequeue_ns':'5000000','queue_cpu_retire_ns':'9000000'},
               {'ticket':'2','queue_source_ns':'10000000','queue_entry_ns':'12000000','queue_dequeue_ns':'11000000','queue_cpu_retire_ns':'0'}]
