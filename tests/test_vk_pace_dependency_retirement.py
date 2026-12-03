@@ -10,7 +10,8 @@ class DependencyRetirement(unittest.TestCase):
         present = (ANDROID/'gfx_vk_present.c').read_text()
         start = present.index('static uint64_t pace_dependencies_remaining(')
         end = present.index('static void present_acquire_rejected', start)
-        helper = present[start:end]
+        # Extract only the function under test; diagnostics may follow it.
+        helper = present[start:present.index('\n}', start)+2]
         start = present.index('    uint64_t remaining_ns =', end)
         end = present.index('    const unsigned path', start)
         before = present[start:end]
