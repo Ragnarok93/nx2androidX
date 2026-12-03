@@ -2614,8 +2614,43 @@ int vk_ubd_shadow(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) {
 void mtl_sub_index(const uint64_t *h, int n) { (void)h; (void)n; }
 
 // completion: a queue of committed submissions, each with its CPU-visible effects
+enum { CPEND_INLINE_POST = 64 };
 typedef struct cpend { uint64_t fence, frame, source_ticket; int source_timing_valid;
-    unsigned budget_mains,budget_uploads,budget_group_count; vk_replay_span budget_groups[MAIN_CBS]; post_op *ops; int n; int slot, rslot; int npass; pass_meta pmeta[PASSQ]; struct cpend *next; } cpend;
+    unsigned budget_mains,budget_uploads,budget_group_count; vk_replay_span budget_groups[MAIN_CBS]; post_op *ops; int n; int slot, rslot; int npass; pass_meta pmeta[PASSQ]; struct cpend *next;
+    post_op inline_ops[CPEND_INLINE_POST];
+} cpend;
+// Normal slot reuse waits for the completion worker, not just GPU retirement.
+// Preserve the experimental GPU-only path: if a previous CPU completion is
+// still pending, use an independent record instead of overwriting it or waiting.
+static cpend g_completion_slots[NSLOT];
+static _Atomic int g_completion_busy[NSLOT];
+static cpend *completion_record_acquire(int slot,const post_op *ops,int n) {
+    if (slot<0 || slot>=NSLOT || n<0 || (size_t)n>SIZE_MAX/sizeof(post_op))
+        die("[vk] invalid completion record size or slot");
+    cpend *c;
+    if (!atomic_exchange_explicit(&g_completion_busy[slot],1,memory_order_acq_rel))
+        c=&g_completion_slots[slot];
+    else {
+        c=malloc(sizeof *c);
+        if (!c) die("[vk] completion record allocation failed");
+    }
+    c->rslot=slot;c->n=n;c->next=NULL;c->ops=NULL;
+    if (n) {
+        c->ops=n<=CPEND_INLINE_POST ? c->inline_ops : malloc((size_t)n*sizeof *c->ops);
+        if (!c->ops) die("[vk] completion post-operation allocation failed");
+        memcpy(c->ops,ops,(size_t)n*sizeof *c->ops);
+    }
+    return c;
+}
+// Called only after unlink, copyback, counter delivery and command reset.
+// The caller must not touch the record again, including its fence.
+static void completion_record_release(cpend *c) {
+    if (c->ops!=c->inline_ops) free(c->ops);
+    int slot=c->rslot;
+    if (c==&g_completion_slots[slot])
+        atomic_store_explicit(&g_completion_busy[slot],0,memory_order_release);
+    else free(c);
+}
 static cpend *g_ch, *g_ct; static pthread_mutex_t g_cmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_ccv = PTHREAD_COND_INITIALIZER;
 uint64_t guest_ns(void);
 static uint64_t gpu_ticks(void) { uint64_t g = guest_ns(); if (!g) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); g = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; } return g * 12 / 625; }
@@ -2759,8 +2794,9 @@ static void *completion_main(void *a) {
         pthread_mutex_lock(&g_cmu); g_ch = c->next; if (!g_ch) g_ct = NULL; pthread_mutex_unlock(&g_cmu);
         if (g_prereset > 0 && c->rslot >= 0) { vksub_t *s = &g_slot[c->rslot];   // its command buffers reset here (slot_recycle); the slot is not taken before g_done passes this fence
             if (s->fence == c->fence) { for (int i = 0; i < s->nmain_alloc; i++) vkResetCommandBuffer(s->mains[i], 0); for (int i = 0; i < s->nup_alloc; i++) vkResetCommandBuffer(s->ups[i], 0); } }
-        pthread_mutex_lock(&g_done_mu); if (c->fence > g_done) __atomic_store_n(&g_done, c->fence, __ATOMIC_RELEASE); pthread_cond_broadcast(&g_done_cv); pthread_mutex_unlock(&g_done_mu);
-        free(c->ops); free(c);
+        uint64_t retired_fence=c->fence;
+        completion_record_release(c);
+        pthread_mutex_lock(&g_done_mu); if (retired_fence > g_done) __atomic_store_n(&g_done, retired_fence, __ATOMIC_RELEASE); pthread_cond_broadcast(&g_done_cv); pthread_mutex_unlock(&g_done_mu);
     }
     return NULL;
 }
@@ -2833,6 +2869,8 @@ uint64_t mtl_sub_commit(void) {
         if (f > NFRING) mtl_wait(f - NFRING, ~0ull);
         fe = g_fring[f % NFRING]; VKCHK(vkResetFences(V.dev, 1, &fe)); si.pNext = NULL; si.signalSemaphoreCount = 0;
     }
+    // Reserve independent CPU completion state before submitting GPU work.
+    cpend *c=completion_record_acquire(g_cur,s->post,s->npost);
     uint64_t submit_start=mem_diag_ns();
     pthread_mutex_lock(&g_vk_queue_mu);
     uint64_t submit_lock=mem_diag_ns();
@@ -2842,14 +2880,15 @@ uint64_t mtl_sub_commit(void) {
     pthread_mutex_unlock(&g_vk_queue_mu);
     g_ns_submit+=submit_end-submit_start;
     if (submit_end-submit_start>=50000000ull && vk_pass_dump_user_active())
-        vk_diag_summary("[perf] REPLAY_SUBMIT_STALL frame=%llu fence=%llu lock=%.2f submit=%.2f cbs=%u result=%d",
+        vk_diag_summary("[perf] REPLAY_SUBMIT_STALL frame=%llu source=%llu fence=%llu lock=%.2f submit=%.2f cbs=%u result=%d",
             (unsigned long long)__atomic_load_n(&g_cur_frame,__ATOMIC_RELAXED),
+            (unsigned long long)vk_replay_current_source(),
             (unsigned long long)f,(submit_lock-submit_start)/1e6,(submit_end-submit_lock)/1e6,ncb,r);
     if (r) { void vk_crumbs_report(void); vk_crumbs_report(); die("[vk] vkQueueSubmit: %d (device lost?)", r); }
     void vk_guest_flow_submitted(int accepted, uint64_t fence);
     vk_guest_flow_submitted(er >= 0, f);
     s->fence = f;
-    cpend *c = calloc(1, sizeof *c); c->fence = f; c->frame = __atomic_load_n(&g_cur_frame, __ATOMIC_RELAXED); c->n = s->npost; c->rslot = g_cur; c->slot = s->no_ts ? -1 : g_cur; s->no_ts = 0;
+    c->fence = f; c->frame = __atomic_load_n(&g_cur_frame, __ATOMIC_RELAXED); c->slot = s->no_ts ? -1 : g_cur; s->no_ts = 0;
     // The actual present boundary, not the guest's diagnostics counter,
     // closes this batch. All accepted early and final groups share the
     // final retirement fence; dropped or untimed work remains unknown.
@@ -2865,7 +2904,6 @@ uint64_t mtl_sub_commit(void) {
     c->budget_group_count=s->budget_group_count;
     memcpy(c->budget_groups,s->budget_groups,c->budget_group_count*sizeof c->budget_groups[0]);
     c->npass = g_npass[g_cur]; memcpy(c->pmeta, g_pmeta[g_cur], sizeof(pass_meta) * (size_t)c->npass);
-    if (s->npost) { c->ops = malloc(s->npost * sizeof *c->ops); memcpy(c->ops, s->post, s->npost * sizeof *c->ops); }
     pthread_mutex_lock(&g_cmu); if (g_ct) g_ct->next = c; else g_ch = c; g_ct = c; pthread_cond_signal(&g_ccv); pthread_mutex_unlock(&g_cmu);
     s->npost = 0; g_cur = -1;
     pthread_mutex_unlock(&g_sub_lock);
