@@ -1680,8 +1680,15 @@ static void guest_store_clear(void) {
     plain_alias_store_clear();
     vkimg_t *im = P_att[0].im;
     VkRect2D area = P_ri.renderArea;
-    if (!im || im->fmt != VK_FORMAT_R8G8B8A8_UNORM || im->levels != 1 ||
+    const VkImageSubresourceRange *range = &P_att[0].range;
+    // A potential attachment writer is not proof of initialized pixels.
+    // Certify only the actual complete, stored color producer.
+    if (g_pass_wmem || !(P_color_cleared & 1u) ||
+        !im || !im->wseq || !im->content_seq || im->content_kind != VK_CONTENT_GPU ||
+        im->fmt != VK_FORMAT_R8G8B8A8_UNORM || im->levels != 1 ||
         im->layers != 1 || im->d != 1 || im->samples != 1 || im->rs_backing || im->bc_of ||
+        range->aspectMask != VK_IMAGE_ASPECT_COLOR_BIT || range->baseMipLevel ||
+        range->levelCount != 1 || range->baseArrayLayer || range->layerCount != 1 ||
         P_ri.layerCount != 1 || P_ri.colorAttachmentCount != 1 || !P_ca[0].imageView ||
         P_ca[0].loadOp != VK_ATTACHMENT_LOAD_OP_CLEAR ||
         P_ca[0].storeOp != VK_ATTACHMENT_STORE_OP_STORE || P_ca[0].resolveImageView ||
@@ -1689,6 +1696,7 @@ static void guest_store_clear(void) {
         return;
     im->guest_clear_frame = g_tex_frame + 1;
     im->guest_clear_write = im->wseq;
+    im->guest_clear_content = im->content_seq;
     im->guest_clear_submit = mtl_last_fence() + 1;
     ++g_guest_clear_revision;
 }
@@ -3052,6 +3060,8 @@ static void guest_check_source(const vkimg_t *im, VkImageView view) {
         spatial_guest_disjoint(im->pool,im->off,im->size,dst->pool,dst->off,dst->size) &&
         !im->novl && !im->plain_alias_incomplete && !im->rs_backing && im->wseq &&
         im->guest_clear_write == im->wseq && im->guest_clear_frame == g_tex_frame + 1 &&
+        im->guest_clear_content && im->guest_clear_content == im->content_seq &&
+        im->content_kind == VK_CONTENT_GPU &&
         im->guest_clear_submit > g_guest_rejected_submit &&
         im->fmt == VK_FORMAT_R8G8B8A8_UNORM && vk_view_fmt == im->fmt &&
         im->layout == VK_IMAGE_LAYOUT_GENERAL && im->levels == 1 && im->layers == 1 &&

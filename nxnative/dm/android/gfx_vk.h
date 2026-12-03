@@ -177,7 +177,7 @@ struct vkimg {
     struct vk_rs_variant *present_backing; // lazily adopted native allocation, not a resolution variant
     uint64_t rs_guest_addr; // captured direct guest address; zero means not proven
     uint8_t rs_presented; // asynchronous presentation may retain this owner
-    uint64_t guest_clear_frame, guest_clear_write, guest_clear_submit; // last complete stored color clear
+    uint64_t guest_clear_frame, guest_clear_write, guest_clear_submit, guest_clear_content; // last complete stored color clear
     uint64_t wseq, rseen;             // legacy potential writer and overlap report sequence
     uint64_t content_seq;            // recorded content generation, independent of attachment binding
     unsigned content_kind;           // VK_CONTENT_*; zero means not tracked

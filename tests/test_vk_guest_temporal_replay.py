@@ -42,7 +42,7 @@ typedef struct {
     uint64_t pool, wseq, guest_clear_write, guest_clear_frame, guest_clear_submit;
     void *rs_backing, *bc_of;
     int64_t off,size;
-    uint64_t content_seq,plain_alias_write;
+    uint64_t content_seq,plain_alias_write,guest_clear_content;
     unsigned content_kind, plain_alias_incomplete;
     struct {unsigned bpb;} plain_alias_layout;
 } vkimg_t;
@@ -110,10 +110,13 @@ static void source_proof(void) {
         .layout = VK_IMAGE_LAYOUT_GENERAL, .w = 1728, .h = 972,
         .d = 1, .levels = 1, .layers = 1, .samples = 1, .pool = 1, .wseq = 20,
         .off = 0, .size = 1728 * 972 * 4,
+        .content_seq = 41, .content_kind = VK_CONTENT_GPU,
         .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
     vkimg_t dst = {.img = (VkImage)(uintptr_t)2, .pool = 2, .size = 1920 * 1080 * 4};
     g_tex_frame = 10;
     P_att[0].im = &scene;
+    P_att[0].range = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+    P_color_cleared = 1;
     P_ri = (VkRenderingInfo){.renderArea = {{0, 0}, {1728, 971}}, .layerCount = 1,
         .colorAttachmentCount = 1};
     P_ca[0] = (VkRenderingAttachmentInfo){.imageView = (VkImageView)(uintptr_t)1,
@@ -125,8 +128,25 @@ static void source_proof(void) {
     guest_store_clear();
     assert(!scene.guest_clear_write);
     P_ca[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    g_pass_wmem = 1;
+    guest_store_clear();
+    assert(!scene.guest_clear_write);
+    g_pass_wmem = 0;
+    P_att[0].range.baseMipLevel = 1;
+    guest_store_clear();
+    assert(!scene.guest_clear_write);
+    P_att[0].range.baseMipLevel = 0;
+    P_color_cleared = 0;
+    guest_store_clear();
+    assert(!scene.guest_clear_write);
+    P_color_cleared = 1;
+    scene.content_kind = VK_CONTENT_CPU;
+    guest_store_clear();
+    assert(!scene.guest_clear_write);
+    scene.content_kind = VK_CONTENT_GPU;
     guest_store_clear();
     assert(scene.guest_clear_write == 20 && scene.guest_clear_frame == 11);
+    assert(scene.guest_clear_content == 41);
     assert(scene.guest_clear_submit == 5 && g_guest_clear_revision == 2);
 
     P_att[0].im = &dst;
@@ -151,6 +171,12 @@ static void source_proof(void) {
     assert(!source_admitted(&scene) && g_guest_source_ok);
     scene.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
+    ++scene.content_seq; // actual content changed without a new binding
+    assert(!source_admitted(&scene));
+    P_att[0].im = &scene;
+    guest_store_clear();
+    P_att[0].im = &dst;
+    assert(scene.guest_clear_content == 42 && source_admitted(&scene));
     ++scene.wseq;
     assert(!source_admitted(&scene));
     scene.wseq = scene.guest_clear_write;
