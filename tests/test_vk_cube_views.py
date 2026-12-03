@@ -48,7 +48,7 @@ static void capture_red(const char *fmt, ...) {
         code += between(header, 'typedef struct { VkFormat vk;', 'const vkfmt_t *vk_fmt')
         code += between(header, 'static inline int vk_view_selects_stencil', 'void vk_bc_decode')
         code += between(header, 'typedef struct vkimg vkimg_t;', '// Replay thread, outside any render pass.')
-        code += between(header, 'typedef struct __attribute__((packed)) { uint8_t kind, desc, dim, flags;', '_Static_assert(sizeof(dmsv_bind)')
+        code += between(header, 'enum { RK_SUPPORT', '_Static_assert(sizeof(dmsv_bind)')
         code += r'''
 static struct { VkDevice dev; VkPhysicalDevice pd; VkDriverId driver_id; } V;
 static uint64_t g_wseq, g_tex_gen=1, g_set_epoch=1, g_x_logfs;
