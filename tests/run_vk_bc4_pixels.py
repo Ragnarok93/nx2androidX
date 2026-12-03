@@ -16,7 +16,9 @@ void main(){
     ivec2 p=ivec2(gl_GlobalInvocationID.xy);
     ivec2 size=textureSize(source,0);
     if(any(greaterThanEqual(p,size)))return;
-    output_data.values[p.y*size.x+p.x]=uint(round(texelFetch(source,p,0).r*255.0));
+    vec4 sample_value=texelFetch(source,p,0);
+    output_data.values[p.y*size.x+p.x]=sample_value.r==0.0 && sample_value.a==1.0
+        ? uint(round(sample_value.g*255.0)) : 65535u;
 }
 """
 

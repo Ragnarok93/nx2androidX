@@ -75,7 +75,62 @@ static void barrier(void){
 }
 static void free_buffer(Buffer b){if(b.map)vkUnmapMemory(dev,b.memory);vkDestroyBuffer(dev,b.buffer,NULL);vkFreeMemory(dev,b.memory,NULL);}
 static void free_image(Image i){vkDestroyImage(dev,i.image,NULL);vkFreeMemory(dev,i.memory,NULL);}
-static unsigned value(unsigned block){return 32+block%160;}
+// Use endpoint differences divisible by 7 or 5 so interpolation yields
+// integral UNORM8 values in both BC4 modes.
+static void encode_block(uint8_t *out,unsigned block){
+    unsigned base=32+block%128;
+    out[0]=(uint8_t)((block&1)?base:base+35);
+    out[1]=(uint8_t)((block&1)?base+25:base);
+    uint64_t indices=0;
+    for(unsigned i=0;i<16;i++) indices|=(uint64_t)((i+block)%8)<<(3*i);
+    for(unsigned i=0;i<6;i++) out[2+i]=(uint8_t)(indices>>(8*i));
+}
+static unsigned decode_pixel(const uint8_t *encoded,unsigned x,unsigned y){
+    unsigned bit=3*(4*y+x), byte=2+bit/8;
+    unsigned bits=encoded[byte];
+    if(byte<7) bits|=(unsigned)encoded[byte+1]<<8;
+    unsigned index=(bits>>(bit%8))&7, a=encoded[0], b=encoded[1];
+    if(index<2) return encoded[index];
+    if(a>b) return ((8-index)*a+(index-1)*b)/7;
+    if(index<6) return ((6-index)*a+(index-1)*b)/5;
+    return index==6?0:255;
+}
+typedef struct {
+    VkImageView view;
+    VkRenderPass pass;
+    VkFramebuffer framebuffer;
+} RasterPatch;
+static RasterPatch raster_patch(Image stand,unsigned w,unsigned h){
+    RasterPatch patch={0};
+    const VkFormat format=VK_FORMAT_R16G16B16A16_UINT;
+    VkImageViewCreateInfo vi={.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,.image=stand.image,
+        .viewType=VK_IMAGE_VIEW_TYPE_2D,.format=format,.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+    CHECK(vkCreateImageView(dev,&vi,NULL,&patch.view));
+    VkAttachmentDescription attachment={.format=format,.samples=VK_SAMPLE_COUNT_1_BIT,
+        .loadOp=VK_ATTACHMENT_LOAD_OP_LOAD,.storeOp=VK_ATTACHMENT_STORE_OP_STORE,
+        .stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE,.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout=VK_IMAGE_LAYOUT_GENERAL,.finalLayout=VK_IMAGE_LAYOUT_GENERAL};
+    VkAttachmentReference color={0,VK_IMAGE_LAYOUT_GENERAL};
+    VkSubpassDescription sub={.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS,
+        .colorAttachmentCount=1,.pColorAttachments=&color};
+    VkRenderPassCreateInfo pi={.sType=VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+        .attachmentCount=1,.pAttachments=&attachment,.subpassCount=1,.pSubpasses=&sub};
+    CHECK(vkCreateRenderPass(dev,&pi,NULL,&patch.pass));
+    VkFramebufferCreateInfo fi={.sType=VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass=patch.pass,.attachmentCount=1,.pAttachments=&patch.view,.width=w,.height=h,.layers=1};
+    CHECK(vkCreateFramebuffer(dev,&fi,NULL,&patch.framebuffer));
+    return patch;
+}
+static void record_raster_patch(RasterPatch r,unsigned w,unsigned h,const uint8_t *encoded){
+    VkRenderPassBeginInfo begin={.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass=r.pass,.framebuffer=r.framebuffer,.renderArea={{0,0},{w,h}}};
+    VkClearAttachment clear={.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT};
+    for(unsigned i=0;i<4;i++) clear.clearValue.color.uint32[i]=encoded[2*i]|((uint32_t)encoded[2*i+1]<<8);
+    VkClearRect rect={.rect={{(int32_t)w-1,(int32_t)h-1},{1,1}},.layerCount=1};
+    vkCmdBeginRenderPass(cb,&begin,VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdClearAttachments(cb,1,&clear,1,&rect);
+    vkCmdEndRenderPass(cb);
+}
 static int run_case(VkQueue queue,vkimg_t p,unsigned lv,unsigned first,unsigned n){
     const VkImageUsageFlags transfer=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     vkimg_t d={.bc_of=&p,.w=(p.w+3)/4,.h=(p.h+3)/4,.d=p.d,.layers=p.layers,
@@ -86,20 +141,34 @@ static int run_case(VkQueue queue,vkimg_t p,unsigned lv,unsigned first,unsigned 
     unsigned blocks=BW*BH*slices,BYTES=blocks*8,PIXELS=W*H*slices;
     assert(first<slices && n && n<=slices-first);
     Image parent=image(VK_FORMAT_BC4_UNORM_BLOCK,&p,transfer|VK_IMAGE_USAGE_SAMPLED_BIT);
-    Image stand=image(VK_FORMAT_R16G16B16A16_UINT,&d,transfer);
-    Buffer upload=buffer(BYTES+8,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,1);
-    Buffer scratch=buffer(BYTES,VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT,0);
-    Buffer raw=buffer(BYTES,VK_BUFFER_USAGE_TRANSFER_DST_BIT,1);
-    Buffer pixels=buffer(PIXELS*sizeof(uint32_t),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,1);
-    uint8_t *bytes=upload.map;memset(bytes,0,BYTES+8);
-    for(unsigned i=0;i<blocks;i++)bytes[i*8]=bytes[i*8+1]=(uint8_t)value(i);
-    bytes[BYTES]=bytes[BYTES+1]=201;
-    memset(raw.map,0,BYTES);memset(pixels.map,0,PIXELS*sizeof(uint32_t));
-    VkBufferImageCopy rd,rp,full_rd,full_rp;VkDeviceSize size;
-    assert(bc_region(&d,lv,0,slices,&full_rd,&full_rp,&size)&&size==BYTES);
+    int raster=p.vtype==VK_IMAGE_VIEW_TYPE_2D;
+    Image stand=image(VK_FORMAT_R16G16B16A16_UINT,&d,transfer|(raster?VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT:0));
+    VkBufferImageCopy full_rp[6], rd, rp;
+    unsigned all_blocks=0;
+    assert(p.levels<=sizeof full_rp/sizeof full_rp[0]);
+    for(unsigned mip=0;mip<p.levels;mip++){
+        unsigned depth=p.d>>mip?p.d>>mip:1;
+        unsigned mip_slices=p.vtype==VK_IMAGE_VIEW_TYPE_3D?depth:p.layers;
+        VkBufferImageCopy unused;
+        VkDeviceSize size;
+        assert(bc_region(&d,mip,0,mip_slices,&unused,&full_rp[mip],&size));
+        full_rp[mip].bufferOffset=(VkDeviceSize)all_blocks*8;
+        if(mip==lv) assert(size==BYTES);
+        all_blocks+=(unsigned)(size/8);
+    }
+    VkDeviceSize image_bytes=(VkDeviceSize)all_blocks*8, size;
     assert(bc_region(&d,lv,first,n,&rd,&rp,&size)&&size==(VkDeviceSize)BW*BH*n*8);
+    Buffer upload=buffer(image_bytes+8,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,1);
+    Buffer scratch=buffer(BYTES,VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT,0);
+    Buffer raw=buffer(image_bytes,VK_BUFFER_USAGE_TRANSFER_DST_BIT,1);
+    Buffer pixels=buffer(PIXELS*sizeof(uint32_t),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,1);
+    uint8_t *bytes=upload.map;
+    for(unsigned i=0;i<=all_blocks;i++) encode_block(bytes+i*8,i);
+    memset(raw.map,0,image_bytes);memset(pixels.map,0,PIXELS*sizeof(uint32_t));
     VkImageViewCreateInfo vi={.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,.image=parent.image,.viewType=p.vtype,.format=VK_FORMAT_BC4_UNORM_BLOCK,
         .subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,lv,1,0,p.layers}};
+    if(raster) vi.components=(VkComponentMapping){VK_COMPONENT_SWIZZLE_ZERO,
+        VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_ZERO,VK_COMPONENT_SWIZZLE_ONE};
     VkImageView view;CHECK(vkCreateImageView(dev,&vi,NULL,&view));
     VkSamplerCreateInfo si={.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,.magFilter=VK_FILTER_NEAREST,.minFilter=VK_FILTER_NEAREST,.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST,
         .addressModeU=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,.addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
@@ -129,19 +198,22 @@ static int run_case(VkQueue queue,vkimg_t p,unsigned lv,unsigned first,unsigned 
         .stage=VK_SHADER_STAGE_COMPUTE_BIT,.module=module,.pName="main"},.layout=layout};
     VkPipeline pipeline;CHECK(vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&pi,NULL,&pipeline));
     VkCommandBufferBeginInfo bi={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    RasterPatch render=raster?raster_patch(stand,BW,BH):(RasterPatch){0};
     CHECK(vkResetCommandBuffer(cb,0));CHECK(vkBeginCommandBuffer(cb,&bi));prepare(parent,&p);prepare(stand,&d);
-    vkCmdCopyBufferToImage(cb,upload.buffer,parent.image,VK_IMAGE_LAYOUT_GENERAL,1,&full_rp);barrier();
+    vkCmdCopyBufferToImage(cb,upload.buffer,parent.image,VK_IMAGE_LAYOUT_GENERAL,p.levels,full_rp);barrier();
     vkCmdCopyImageToBuffer(cb,parent.image,VK_IMAGE_LAYOUT_GENERAL,scratch.buffer,1,&rp);barrier();
     vkCmdCopyBufferToImage(cb,scratch.buffer,stand.image,VK_IMAGE_LAYOUT_GENERAL,1,&rd);barrier();
     /* Modify only one block in the last selected slice, preserving all other slices. */
-    VkBufferImageCopy patch=rd;patch.bufferOffset=BYTES;patch.imageOffset.x=BW-1;patch.imageOffset.y=BH-1;
+    VkBufferImageCopy patch=rd;patch.bufferOffset=image_bytes;patch.imageOffset.x=BW-1;patch.imageOffset.y=BH-1;
     patch.imageExtent.width=1;patch.imageExtent.height=1;patch.imageExtent.depth=1;
     if(p.vtype==VK_IMAGE_VIEW_TYPE_3D)patch.imageOffset.z=(int32_t)(first+n-1);
     else {patch.imageSubresource.baseArrayLayer=first+n-1;patch.imageSubresource.layerCount=1;}
-    vkCmdCopyBufferToImage(cb,upload.buffer,stand.image,VK_IMAGE_LAYOUT_GENERAL,1,&patch);barrier();
+    if(raster) record_raster_patch(render,BW,BH,bytes+image_bytes);
+    else vkCmdCopyBufferToImage(cb,upload.buffer,stand.image,VK_IMAGE_LAYOUT_GENERAL,1,&patch);
+    barrier();
     vkCmdCopyImageToBuffer(cb,stand.image,VK_IMAGE_LAYOUT_GENERAL,scratch.buffer,1,&rd);barrier();
     vkCmdCopyBufferToImage(cb,scratch.buffer,parent.image,VK_IMAGE_LAYOUT_GENERAL,1,&rp);barrier();
-    vkCmdCopyImageToBuffer(cb,parent.image,VK_IMAGE_LAYOUT_GENERAL,raw.buffer,1,&full_rp);
+    vkCmdCopyImageToBuffer(cb,parent.image,VK_IMAGE_LAYOUT_GENERAL,raw.buffer,p.levels,full_rp);
     vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
     vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&ds,0,NULL);
     vkCmdDispatch(cb,(W+7)/8,(H+7)/8,slices);
@@ -151,19 +223,35 @@ static int run_case(VkQueue queue,vkimg_t p,unsigned lv,unsigned first,unsigned 
     VkSubmitInfo sub={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&cb};
     CHECK(vkQueueSubmit(queue,1,&sub,VK_NULL_HANDLE));CHECK(vkQueueWaitIdle(queue));
     unsigned raw_errors=0,pixel_errors=0;
-    unsigned changed=(first+n)*BW*BH-1;
-    for(unsigned block=0;block<blocks;block++){
-        const uint8_t *expected=bytes+(block==changed?BYTES:block*8);
-        if(memcmp((uint8_t*)raw.map+block*8,expected,8))raw_errors++;
+    unsigned mip_base=(unsigned)(full_rp[lv].bufferOffset/8);
+    unsigned changed=mip_base+(first+n)*BW*BH-1;
+    for(unsigned mip=0;mip<p.levels;mip++){
+        unsigned begin=(unsigned)(full_rp[mip].bufferOffset/8);
+        unsigned end=mip+1<p.levels?(unsigned)(full_rp[mip+1].bufferOffset/8):all_blocks;
+        for(unsigned block=begin;block<end;block++){
+            const uint8_t *expected=bytes+(block==changed?image_bytes:block*8);
+            if(!memcmp((uint8_t*)raw.map+block*8,expected,8)) continue;
+            if(raw_errors++<8)
+                fprintf(stderr,"BC4_UNORM_BLOCK mip=%u block=%u byte-offset=%u: raw mismatch\n",mip,block-begin,block*8);
+        }
     }
     for(unsigned z=0;z<slices;z++)for(unsigned y=0;y<H;y++)for(unsigned x=0;x<W;x++){
-        unsigned block=(z*BH+y/4)*BW+x/4;
-        unsigned expected=block==changed?201:value(block);
+        unsigned block=mip_base+(z*BH+y/4)*BW+x/4;
+        const uint8_t *encoded=bytes+(block==changed?image_bytes:block*8);
+        unsigned expected=decode_pixel(encoded,x%4,y%4);
         uint32_t observed=((uint32_t*)pixels.map)[(z*H+y)*W+x];
-        if(observed!=expected)pixel_errors++;
+        // BC interpolation precision may differ by one UNORM8 unit.
+        if(observed<=expected+1 && observed+1>=expected) continue;
+        if(pixel_errors++<8)
+            fprintf(stderr,"BC4_UNORM_BLOCK mip=%u slice=%u pixel=(%u,%u) expected=%u observed=%u\n",lv,z,x,y,expected,observed);
     }
-    printf("BC4 %ux%u slices=%u mip=%u selected=%u+%u: %u blocks, %u pixels, block mismatches=%u pixel mismatches=%u\n",
-        W,H,slices,lv,first,n,blocks,PIXELS,raw_errors,pixel_errors);
+    printf("BC4 %ux%u slices=%u mip=%u selected=%u+%u: %u blocks across %u mips, %u interpolated pixels, block mismatches=%u pixel mismatches=%u\n",
+        W,H,slices,lv,first,n,all_blocks,p.levels,PIXELS,raw_errors,pixel_errors);
+    if(raster){
+        vkDestroyFramebuffer(dev,render.framebuffer,NULL);
+        vkDestroyRenderPass(dev,render.pass,NULL);
+        vkDestroyImageView(dev,render.view,NULL);
+    }
     vkDestroyPipeline(dev,pipeline,NULL);vkDestroyShaderModule(dev,module,NULL);vkDestroyPipelineLayout(dev,layout,NULL);
     vkDestroyDescriptorPool(dev,dp,NULL);vkDestroyDescriptorSetLayout(dev,dsl,NULL);vkDestroySampler(dev,sampler,NULL);vkDestroyImageView(dev,view,NULL);
     free_buffer(pixels);free_buffer(raw);free_buffer(scratch);free_buffer(upload);free_image(stand);free_image(parent);
@@ -185,7 +273,10 @@ int main(int argc,char **argv){
     uint32_t nq=0;vkGetPhysicalDeviceQueueFamilyProperties(pd,&nq,NULL);
     VkQueueFamilyProperties *qs=calloc(nq,sizeof *qs);assert(qs);
     vkGetPhysicalDeviceQueueFamilyProperties(pd,&nq,qs);
-    uint32_t qf=0;while(qf<nq&&!(qs[qf].queueFlags&VK_QUEUE_COMPUTE_BIT))qf++;free(qs);assert(qf<nq);
+    const VkQueueFlags required=VK_QUEUE_COMPUTE_BIT|VK_QUEUE_GRAPHICS_BIT;
+    uint32_t qf=0;
+    while(qf<nq&&(qs[qf].queueFlags&required)!=required)qf++;
+    free(qs);assert(qf<nq);
     float priority=1.f;
     VkDeviceQueueCreateInfo qi={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,.queueFamilyIndex=qf,.queueCount=1,.pQueuePriorities=&priority};
     VkPhysicalDeviceFeatures enable={.textureCompressionBC=VK_TRUE};

@@ -27,20 +27,25 @@
     X(vkBeginCommandBuffer) \
     X(vkBindBufferMemory) \
     X(vkBindImageMemory) \
+    X(vkCmdBeginRenderPass) \
     X(vkCmdBindDescriptorSets) \
     X(vkCmdBindPipeline) \
+    X(vkCmdClearAttachments) \
     X(vkCmdCopyBufferToImage) \
     X(vkCmdCopyImageToBuffer) \
     X(vkCmdDispatch) \
+    X(vkCmdEndRenderPass) \
     X(vkCmdPipelineBarrier) \
     X(vkCreateBuffer) \
     X(vkCreateCommandPool) \
     X(vkCreateComputePipelines) \
     X(vkCreateDescriptorPool) \
     X(vkCreateDescriptorSetLayout) \
+    X(vkCreateFramebuffer) \
     X(vkCreateImage) \
     X(vkCreateImageView) \
     X(vkCreatePipelineLayout) \
+    X(vkCreateRenderPass) \
     X(vkCreateSampler) \
     X(vkCreateShaderModule) \
     X(vkDestroyBuffer) \
@@ -48,10 +53,12 @@
     X(vkDestroyDescriptorPool) \
     X(vkDestroyDescriptorSetLayout) \
     X(vkDestroyDevice) \
+    X(vkDestroyFramebuffer) \
     X(vkDestroyImage) \
     X(vkDestroyImageView) \
     X(vkDestroyPipeline) \
     X(vkDestroyPipelineLayout) \
+    X(vkDestroyRenderPass) \
     X(vkDestroySampler) \
     X(vkDestroyShaderModule) \
     X(vkEndCommandBuffer) \

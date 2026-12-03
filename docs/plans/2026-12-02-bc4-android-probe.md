@@ -41,14 +41,26 @@ actual driver ID/name/info/version/API/UUID and fails with code 2 on a loader
 or identity error, code 1 on pixel mismatch or a failed Vulkan CHECK, code 0 on
 success. Failed assertions or signals are also failures. Verify the revision in the reported info against the archive;
 ID alone does not identify a release. To compare the existing game profile,
-repeat with the explicitly selected environment variables, e.g.
-RADV_XCLIPSE_BC4_BC3=1 and the game's actual DCC policy. Do not assume these
+repeat with `RADV_XCLIPSE_BC4_BC3=1 RADV_XCLIPSE_DCC=0`
+for the current BOTW profile. For the official-default run leave the matching
+environment variables and Android debug properties unset. Do not assume these
 are official defaults. Record the full command, driver archive SHA, env
 and output. A shell namespace or SELinux failure is not a rendering failure;
 an app-process probe may still be needed. Do not alter SELinux or use root.
 
 Eight cases cover 262x40 BC4, six individual mips of 32x32x32, and a six-layer
-array. Test-only barriers, transfers and texelFetch. No real guest raster
-attachment write or cross-mip simultaneous preservation yet. Host CI uses a
-shim that returns the system loader to exercise custom dispatch/identity
-rejection, not Android adrenotools execution.
+array. Each volume case initializes all six mips in the same image, edits
+one selected slice range in one mip and checks the raw contents of every mip.
+Pixel checks exercise both UNORM endpoint orders and interpolated indices. The
+262x40 case changes the partially covered edge block using an integer color
+attachment clear and samples through a logical red-to-green swizzle. Volume and
+array cases use transfer patches. A one-code-value sampling tolerance covers
+integer interpolation rounding. Default RADV uses a re-encoded EAC carrier,
+so record discrepancies against the logical BC4 reference and compare the
+BC3 profile before attributing them to writeback. Raw compressed bytes must
+match exactly in both configurations.
+
+The host custom-loader shim exercises dispatch and identity rejection. On-device
+execution is needed to validate Android adrenotools and the selected driver.
+Signed formats, linear filtering and actual guest shader draws remain separate
+probes.
