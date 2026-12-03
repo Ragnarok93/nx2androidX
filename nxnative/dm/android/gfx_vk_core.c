@@ -2269,22 +2269,36 @@ static void vk_dsl_counts(VkDescriptorSetLayout l, uint32_t counts[9]) {
 VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
     vksub_t *s = cur();
     uint32_t counts[9]; vk_dsl_counts(l, counts);
+    // A request that cannot fit an empty pool must not grow an endless
+    // chain of identical pools. The caller requires a valid set.
+    for (int t=0;t<9;t++)
+        if (counts[t]>DP_CAP[t]) die("[vk] descriptor layout exceeds pool capacity: type %d count %u capacity %u",t,counts[t],DP_CAP[t]);
     for (;;) {
-        if (s->dp_cur == s->ndp) {
+        int fresh=s->dp_cur==s->ndp;
+        if (fresh) {
             VkDescriptorPoolSize sz[9]; uint32_t nz = 0;
             for (int t = 0; t < 9; t++) if (DP_CAP[t]) sz[nz++] = (VkDescriptorPoolSize){(VkDescriptorType)t, DP_CAP[t]};
             VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, DP_SETS, nz, sz};
-            if (s->ndp == s->capdp) { s->capdp = s->capdp ? 2 * s->capdp : 4; s->dp = realloc(s->dp, s->capdp * sizeof *s->dp); }
-            VKCHK(vkCreateDescriptorPool(V.dev, &pi, NULL, &s->dp[s->ndp++]));
+            if (s->ndp == s->capdp) {
+                if (s->capdp>INT_MAX/2) die("[vk] descriptor pool count overflow");
+                int cap=s->capdp?2*s->capdp:4;
+                if ((size_t)cap>SIZE_MAX/sizeof *s->dp) die("[vk] descriptor pool metadata overflow");
+                VkDescriptorPool *next=realloc(s->dp,(size_t)cap*sizeof *next);
+                if (!next) die("[vk] descriptor pool metadata allocation failed");
+                s->dp=next;s->capdp=cap;
+            }
+            VKCHK(vkCreateDescriptorPool(V.dev, &pi, NULL, &s->dp[s->ndp]));
+            s->ndp++;
         }
         if (s->dp_cur != s->dp_counted) { memset(s->dp_used, 0, sizeof s->dp_used); s->dp_sets = 0; s->dp_counted = s->dp_cur; }
         int fits = s->dp_sets < DP_SETS;
-        for (int t = 0; t < 9 && fits; t++) if (counts[t] && s->dp_used[t] + counts[t] > DP_CAP[t]) fits = 0;
+        for (int t = 0; t < 9 && fits; t++) if (s->dp_used[t]>DP_CAP[t] || counts[t]>DP_CAP[t]-s->dp_used[t]) fits = 0;
         if (!fits) { s->dp_cur++; continue; }
         VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, s->dp[s->dp_cur], 1, &l};
         VkDescriptorSet set; VkResult r = vkAllocateDescriptorSets(V.dev, &ai, &set);
         if (r == VK_SUCCESS) { s->dp_sets++; for (int t = 0; t < 9; t++) s->dp_used[t] += counts[t]; return set; }
         if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) die("[vk] vkAllocateDescriptorSets: %d", r);
+        if (fresh) die("[vk] vkAllocateDescriptorSets rejected a fresh pool: %d",r);
         s->dp_cur++;
     }
 }
