@@ -2446,6 +2446,9 @@ static void pipe_record(const pkey *k) {   // (under g_pipe_mu: only queued here
     pthread_cond_signal(&g_precq_cv); pthread_mutex_unlock(&g_precq_mu);
 }
 static pkey *g_pw; static size_t g_pw_n; static volatile size_t g_pw_next, g_pw_done;
+// One speculative worker owns the loaded records after successful startup.
+// They are not needed by the append-only history writer or pipeline map.
+static void prewarm_history_release(void) { free(g_pw); g_pw=NULL; g_pw_n=0; }
 static void *prewarm_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk prewarm");
     setpriority(PRIO_PROCESS, 0, 10);   // below the game's threads: prewarm uses idle cores
@@ -2478,6 +2481,7 @@ static void *prewarm_thread(void *arg) {
         size_t d = __atomic_add_fetch(&g_pw_done, 1, __ATOMIC_RELAXED);
         if (d == g_pw_n || d % 500 == 0) VKLOG("prewarm: %zu of %zu pipelines", d, g_pw_n);
     }
+    prewarm_history_release();
     return NULL;
 }
 static void prewarm_start(void) {
@@ -2495,12 +2499,24 @@ static void prewarm_start(void) {
     g_prec = vk_graphics_history_open(path, legacy, PIPE_MAGIC, (uint32_t)sizeof(pkey), &records, &g_pw_n);
     g_pw = records;
     if (!g_prec) VKLOG("[RED] graphics pipeline history unavailable: %s", path);
-    if (!g_pw_n || getenv("DM_VK_NOPREWARM")) { VKLOG("prewarm: %zu pipelines recorded%s", g_pw_n, g_pw_n ? ", off (DM_VK_NOPREWARM)" : ""); return; }
-    // One graphics worker competes for the shared speculative slot with
-    // compute; more workers would only create extra waiting threads.
-    int nt=1;
-    VKLOG("prewarm: %zu recorded pipelines on %d threads", g_pw_n, nt);
-    for (int i = 0; i < nt; i++) { pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED); pthread_create(&t, &a, prewarm_thread, NULL); pthread_attr_destroy(&a); }
+    if (!g_pw_n || getenv("DM_VK_NOPREWARM")) {
+        VKLOG("prewarm: %zu pipelines recorded%s", g_pw_n, g_pw_n ? ", off (DM_VK_NOPREWARM)" : "");
+        prewarm_history_release(); return;
+    }
+    // One graphics worker owns this temporary array and competes for the
+    // shared speculative slot with compute. Transfer only on success.
+    VKLOG("prewarm: %zu recorded pipelines on 1 thread", g_pw_n);
+    pthread_t t; pthread_attr_t a;
+    int error=pthread_attr_init(&a);
+    if (!error) {
+        error=pthread_attr_setdetachstate(&a,PTHREAD_CREATE_DETACHED);
+        if (!error) error=pthread_create(&t,&a,prewarm_thread,NULL);
+        pthread_attr_destroy(&a);
+    }
+    if (error) {
+        VKLOG("[RED] graphics prewarm worker could not start (%d)",error);
+        prewarm_history_release();
+    }
 }
 // ---- what each thread is building, for the crash dump. Issue #64: Super Mario Bros. Wonder crashed in the Adreno 750's shader compiler (libllvm-qgl.so, driver 512.762)
 // at its title scene, with no log line to say which pipeline or which thread; and a pipeline that crashes is never recorded for the prewarm, so every run met it again.
