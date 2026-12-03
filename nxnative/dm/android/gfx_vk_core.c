@@ -2540,9 +2540,20 @@ void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst) {
     // Snapshot completion before reading guest bytes: a fence completing
     // during memcpy must not suppress an overlay on stale pre-completion data.
     uint64_t done = !first && g_ninfl ? vk_fence_done() : 0;
-    if (!first) memcpy(dst, (const void *)(uintptr_t)a, n);
+    int infl_first = 0;
+    if (!first) {
+        // A still-pending last landed write covering the whole read makes
+        // guest memory and every earlier landed overlay redundant. Check
+        // only the tail: partial coverage keeps the original one-pass path.
+        int last = g_ninfl - 1;
+        if (last >= 0 && g_infl[last].fence > done && g_infl[last].lo <= a &&
+            a <= g_infl[last].hi && n <= g_infl[last].hi - a) {
+            memcpy(dst, g_infl[last].data + (a - g_infl[last].lo), n);
+            infl_first = g_ninfl;
+        } else memcpy(dst, (const void *)(uintptr_t)a, n);
+    }
     if (!first && g_ninfl) {
-        for (int i = 0; i < g_ninfl; i++) { if (g_infl[i].fence <= done) continue; uint64_t lo = g_infl[i].lo > a ? g_infl[i].lo : a, hi = g_infl[i].hi < a + n ? g_infl[i].hi : a + n;
+        for (int i = infl_first; i < g_ninfl; i++) { if (g_infl[i].fence <= done) continue; uint64_t lo = g_infl[i].lo > a ? g_infl[i].lo : a, hi = g_infl[i].hi < a + n ? g_infl[i].hi : a + n;
             if (lo < hi) memcpy(dst + (lo - a), g_infl[i].data + (lo - g_infl[i].lo), hi - lo); } }
     for (int i = first; i < g_nubd; i++) { uint64_t lo = g_ubd[i].lo > a ? g_ubd[i].lo : a, hi = g_ubd[i].hi < a + n ? g_ubd[i].hi : a + n;
         if (lo < hi) memcpy(dst + (lo - a), g_ubd[i].p + (lo - g_ubd[i].lo), hi - lo); }
