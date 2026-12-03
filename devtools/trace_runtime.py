@@ -376,7 +376,7 @@ def summarize_display_delay(outputs):
     for kind in ('real', 'generated', 'redraw'):
         rows = outputs[kind]
         ready, holds, residual, margins = [], [], [], []
-        timed = untimed = positive = run = longest = 0
+        timed = untimed = positive = run = longest = invalid_margin = 0
         previous = None
         for source, ident, accepted, requested, desired, actual, earliest, margin in rows:
             if not (0 < accepted <= earliest <= actual and
@@ -385,13 +385,19 @@ def summarize_display_delay(outputs):
                 continue
             ready.append((earliest - accepted) / 1e6)
             residual.append((actual - max(earliest, requested)) / 1e6)
-            margins.append(margin / 1e6)
+            # Match the runtime FIFO evidence guard. RADV has emitted
+            # wrapped unsigned values where the ready margin underflowed.
+            margin_valid = margin <= 1_000_000_000
+            if margin_valid:
+                margins.append(margin / 1e6)
+            else:
+                invalid_margin += 1
             if requested:
                 timed += 1
                 holds.append(max(0, requested - earliest) / 1e6)
             else:
                 untimed += 1
-            evidence = requested > earliest and margin > 0
+            evidence = requested > earliest and margin_valid and margin > 0
             if evidence:
                 positive += 1
             # Do not bridge missing output IDs, generated frames, source gaps,
@@ -412,6 +418,7 @@ def summarize_display_delay(outputs):
             'requested_hold_ms': distribution(holds),
             'after_eligible_ms': distribution(residual),
             'present_margin_ms': distribution(margins),
+            'invalid_margin_records': invalid_margin,
             'positive_margin_hold_records': positive,
             'longest_adjacent_real_hold_run': longest if kind == 'real' else None,
         }
@@ -428,6 +435,8 @@ def present_schedule_report(lines):
     rejects = defaultdict(list)
     reasons = defaultdict(list)
     display = defaultdict(list)
+    intervals = []
+    previous_display = None
     for line in lines:
         if match := acquire.search(line):
             _, kind, attempts, ns, result = match.groups()
@@ -438,9 +447,21 @@ def present_schedule_report(lines):
                 (int(earliest) - int(grid), int(dependency), int(compose) if compose is not None else None, measured))
         elif match := DISPLAY.search(line):
             source, ident, kind, *times = match.groups()
-            display[kind].append(tuple(map(int, (source, ident, *times))))
+            row = tuple(map(int, (source, ident, *times)))
+            display[kind].append(row)
+            source, ident, accepted, _, _, actual, _, _ = row
+            if not (0 <= ident < 1 << 32 and 0 < accepted <= actual):
+                previous_display = None
+                continue
+            if previous_display is not None:
+                old_source, old_id, old_actual = previous_display
+                if source >= old_source and ident == (old_id + 1) % (1 << 32) and actual > old_actual:
+                    intervals.append((actual - old_actual) / 1e6)
+            previous_display = source, ident, actual
     return {
         'display_delay': summarize_display_delay(display),
+        'display_intervals': {'ms': distribution(intervals),
+                              'intervals_ge_50ms': sum(x >= 50 for x in intervals)},
         'acquire_rejections': [
             {'kind': kind, 'result': result, 'attempts': attempts, 'elapsed_ms': distribution(times)}
             for (kind, result, attempts), times in sorted(rejects.items())
@@ -457,7 +478,8 @@ def present_schedule_report(lines):
                         'Earliest candidate and dependency are estimates. Queue-present results do not prove display.',
                         'Display-delay decomposition uses only consistent, nonzero WSI feedback; requested holds can be intentional cadence.',
                         'After-eligible delay includes display quantization and other WSI delays; present margin is not GPU headroom.',
-                        'Adjacent real hold runs are lower bounds in log order, not proof of sustained FPS loss.'],
+                        'Adjacent real hold runs are lower bounds in log order, not proof of sustained FPS loss.',
+                        'Displayed intervals require adjacent output IDs in feedback order and may span real and generated images.'],
     }
 
 

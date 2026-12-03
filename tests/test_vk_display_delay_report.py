@@ -60,3 +60,23 @@ class DisplayDelayReport(unittest.TestCase):
         self.assertEqual(real['longest_adjacent_real_hold_run'], 2)
         self.assertEqual(real['requested_hold_ms']['count'], 4)
         self.assertEqual(real['present_margin_ms']['count'], 4)
+
+
+    def test_display_intervals_require_adjacent_ids_and_handle_wrapped_margin(self):
+        wrapped_margin = (1 << 64) - 1500000
+        report = trace.present_schedule_report([
+            record(40, 0xffffffff, 'real', 100, 130, 130, 136, 116, 4),
+            record(41, 0, 'generated', 130, 150, 150, 153, 145, 3),
+            record(41, 1, 'real', 151, 165, 165, 170, 160, 0).replace(
+                'margin_ns=0', f'margin_ns={wrapped_margin}'),
+            record(42, 3, 'real', 180, 200, 200, 203, 195, 2),
+            record(43, 4, 'real', 190, 205, 205, 255, 240, 2),
+        ])
+        cadence = report['display_intervals']
+        self.assertEqual(cadence['ms']['count'], 3)
+        self.assertEqual(cadence['ms']['p50'], 17)
+        self.assertEqual(cadence['intervals_ge_50ms'], 1)
+        real = report['display_delay']['real']
+        self.assertEqual(real['invalid_margin_records'], 1)
+        self.assertEqual(real['present_margin_ms']['max'], 4)
+        self.assertEqual(real['positive_margin_hold_records'], 2)
