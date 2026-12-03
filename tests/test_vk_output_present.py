@@ -137,6 +137,7 @@ static int dm_fg_frame(vkimg_t *im,const int *rect,int flip,unsigned encoding,un
     *hold=.01;*out_period=.01;*consumer=44;return gen_count;
 }
 static vk_present_cpu_timing g_present_cpu[2];
+static vk_present_reject_timing g_present_reject[2][2];
 static unsigned cpu_report_calls;
 static int capture_enabled=1;
 static void present_cpu_report(void){cpu_report_calls++;}
@@ -251,9 +252,11 @@ int main(void){
     real(600,1);assert(cpu_report_calls==1);
     unsigned prior_capture=capture_calls;
     capture_enabled=0;g_present_cpu[0].calls=1;g_present_cpu[1].calls=2;
+    g_present_reject[0][1].calls=3;g_present_reject[1][0].calls=4;
     real(601,1);
     assert(cpu_report_calls==1&&capture_calls==prior_capture);
     assert(!g_present_cpu[0].calls&&!g_present_cpu[1].calls);
+    assert(!g_present_reject[0][1].calls&&!g_present_reject[1][0].calls);
     return 0;
 }
 '''

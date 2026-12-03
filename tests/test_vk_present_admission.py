@@ -49,7 +49,8 @@ static uint64_t now=1000000000, fence_timeout, acquire_timeout, acquire_delay;
 static unsigned acquire_calls, fence_calls, recreates, retired;
 static int g_native_consumers;
 static int wait_result, acquire_result, last_rejection;
-static unsigned rejected_attempts;
+static unsigned rejected_attempts, fence_rejects;
+static int last_fence_rejection;
 static uint64_t mono_ns(void){return now;}
 static int vk_pass_dump_user_active(void){return 0;}
 static uint64_t vk_refresh_cycle_ns(void){return 8333333;}
@@ -65,6 +66,10 @@ static void vk_native_present_retire(int *registry, VkFence fence){
     assert(fence_calls>retired);++retired;
 }
 static void present_cost_retire(unsigned slot){assert(slot<8);}
+static void present_fence_rejected(uint64_t source, int real, uint64_t start, VkResult result) {
+    assert(source == 42 && !real && start <= now);
+    ++fence_rejects; last_fence_rejection = result;
+}
 static void present_acquire_rejected(uint64_t source, int real, uint64_t start,
                                      unsigned attempts, VkResult result) {
     (void)real;
@@ -102,6 +107,7 @@ int main(void){
     assert(!attempt(1,now,&why)&&acquire_calls==called&&fence_calls==fences&&retired==1);
     wait_result=VK_TIMEOUT;
     assert(!attempt(1,deadline,&why)&&acquire_calls==called&&retired==1);
+    assert(fence_rejects==1&&last_fence_rejection==VK_TIMEOUT);
     wait_result=VK_SUCCESS;acquire_result=VK_NOT_READY;
     assert(!attempt(1,deadline,&why)&&retired==2);
     acquire_result=VK_ERROR_OUT_OF_DATE_KHR;

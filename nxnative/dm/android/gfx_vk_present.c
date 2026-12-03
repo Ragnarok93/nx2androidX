@@ -1501,12 +1501,22 @@ static uint64_t pace_dependencies_remaining(vk_replay_dependency dependency,
         dependency.pending, dependency.submits, dependency.recent_ns,
         chain_ready, source_chain && !chain_ready, previous_pending);
 }
+// Separate capture-only windows for fence and acquire failures, by output kind.
+static vk_present_reject_timing g_present_reject[2][2];
+static void present_fence_rejected(uint64_t source, int real, uint64_t start, VkResult result) {
+    if (source && vk_pass_dump_user_active())
+        vk_present_reject_add(&g_present_reject[real?0:1][0],source,start,mono_ns(),result,1);
+}
 static void present_acquire_rejected(uint64_t source, int real, uint64_t start,
                                      unsigned attempts, VkResult result) {
-    if (!source || (!real && !vk_pass_dump_user_active())) return;
+    if (!source) return;
+    int capture = vk_pass_dump_user_active();
+    if (!real && !capture) return;
+    uint64_t end = mono_ns();
+    if (capture) vk_present_reject_add(&g_present_reject[real?0:1][1],source,start,end,result,attempts);
     VKLOG("[perf] PRESENT_ACQUIRE_REJECT source=%llu kind=%s attempts=%u elapsed_ns=%llu result=%d",
         (unsigned long long)source, real ? "real" : "generated", attempts,
-        (unsigned long long)(mono_ns() - start), result);
+        (unsigned long long)(end - start), result);
 }
 // Serialized by the presentation owner, including synchronous presentation.
 static vk_present_cpu_timing g_present_cpu[2];
@@ -1527,6 +1537,14 @@ static void present_cpu_report(void) {
               (unsigned long long)w.max_ns[2],(unsigned long long)w.max_ns[3],
               (unsigned long long)w.max_ns[4],(unsigned long long)w.max_ns[5],
               (unsigned long long)w.max_ns[6],(unsigned long long)w.max_ns[7]);
+    }
+    for (unsigned k=0;k<2;k++) for (unsigned stage=0;stage<2;stage++) {
+        vk_present_reject_timing w=vk_present_reject_take(&g_present_reject[k][stage]);
+        if (!w.calls) continue;
+        VKLOG("[perf] PRESENT_REJECT_WINDOW first=%llu last=%llu kind=%s stage=%s calls=%llu attempts=%llu elapsed_ns=%llu max_ns=%llu last_result=%d",
+              (unsigned long long)w.first,(unsigned long long)w.last,k?"generated":"real",stage?"acquire":"fence",
+              (unsigned long long)w.calls,(unsigned long long)w.attempts,
+              (unsigned long long)w.ns,(unsigned long long)w.max_ns,w.last_result);
     }
 }
 static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D picture,
@@ -1561,7 +1579,9 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // queued. The framegen images and paused redraws must not inflate source FPS.
     uint32_t k = g_pi++ % 8;
     uint64_t stall_start = mono_ns();
-    if (vkWaitForFences(V.dev, 1, &g_pfence[k], VK_TRUE, optional ? 0 : UINT64_MAX)) {
+    VkResult fence_result = vkWaitForFences(V.dev, 1, &g_pfence[k], VK_TRUE, optional ? 0 : UINT64_MAX);
+    if (fence_result != VK_SUCCESS) {
+        if (period >= 0) present_fence_rejected(source_ticket, with_meta, stall_start, fence_result);
         if (optional) *optional_reason = "generated slot busy";
         return 0;
     }
@@ -2178,7 +2198,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     atomic_store(&g_fg_out_ns, out_period > 0 ? (uint64_t)(out_period * 1e9) : 0);
     atomic_store(&g_fg_images, ng > 0 ? ng + 1 : 1);
     const int capture = vk_pass_dump_user_active();
-    if(!capture) { g_present_cpu[0]=(vk_present_cpu_timing){0}; g_present_cpu[1]=(vk_present_cpu_timing){0}; }
+    if(!capture) { g_present_cpu[0]=(vk_present_cpu_timing){0}; g_present_cpu[1]=(vk_present_cpu_timing){0}; memset(g_present_reject,0,sizeof g_present_reject); }
     vk_capture_scale_present_sample sample;
     if (capture) {
         dm_fg_decision fd=dm_fg_last_decision();
