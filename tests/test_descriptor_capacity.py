@@ -46,7 +46,7 @@ class DescriptorCapacity(unittest.TestCase):
 static struct { uint64_t tex[6][256], img[6][32], samp[6][32], tex_sseq[6][256]; } S;
 static uint64_t g_tex_sseq, g_num_um, g_num_im;
 static void *g_rs_collect;
-static int missing_image,missing_sampler;
+static int missing_image,missing_sampler,missing_tbuf;
 // GCC: the harness keeps the address of stage_set's scratch array to check the writes into it, and reads it only while that call runs
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic ignored "-Wdangling-pointer"
@@ -96,7 +96,7 @@ static VkImageView vk_dummy_view(int dim, int arr, int ms, int storage, int num)
     (void)dim; (void)arr; (void)ms; (void)storage; (void)num; return missing_image ? VK_NULL_HANDLE : (VkImageView)(uintptr_t)9;
 }
 static VkBuffer vk_zero_buffer(void) { return VK_NULL_HANDLE; }
-static VkBufferView vk_dummy_tbuf(int storage) { (void)storage; return VK_NULL_HANDLE; }
+static VkBufferView vk_dummy_tbuf(int storage) { (void)storage; return missing_tbuf ? VK_NULL_HANDLE : (VkBufferView)(uintptr_t)3; }
 static VkBufferView vk_tbuf_view(const tex_t *t, int storage) { (void)t; (void)storage; return VK_NULL_HANDLE; }
 static VkDescriptorSet collect(dmsv_bind *bindings, int nbind, uint32_t want_count, VkDescriptorType want_type) {
 ''' + declarations + r'''
@@ -211,6 +211,13 @@ int main(int argc, char **argv) {
             run(kinds[i], descs[i], 33, 0, 1, 0, types[i]);
         }
     }
+    if (mode == 7) {
+        dmsv_bind b={.kind=RK_TEXD,.count=1,.desc=RD_TBUF};
+        missing_tbuf=1;g_rs_collect=&b;
+        assert(!collect_tbuf(&b,1,1)&&!g_rs_collect);
+        missing_tbuf=0;vprefix=0;
+        assert(collect_tbuf(&b,1,1));
+    }
     if (mode == 5) { // The texel buffer array: 32 fit (and exactly fill bv), 33 and a full bv are refused.
         run_tbuf(32, 0, 0, 32);
         run_tbuf(32, 96, 0, 32);
@@ -255,6 +262,9 @@ int main(int argc, char **argv) {
 
     def test_unavailable_image_or_sampler_aborts_collection(self):
         self.run_case(6)
+
+    def test_unavailable_texel_buffer_aborts_collection(self):
+        self.run_case(7)
 
 
 if __name__ == '__main__':

@@ -2858,18 +2858,47 @@ VkImageView vk_dummy_storage_view(int dim,int arrayed,int ms,unsigned spv) {
     pthread_mutex_unlock(&mu);return v;
 }
 VkBufferView vk_dummy_tbuf(int storage) {
-    static VkBufferView v[2]; static VkBuffer b; static VkDeviceMemory m; storage = !!storage;
-    if (v[storage]) return v[storage];
-    if (!b) {
-        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, 65536, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE};
-        VKCHK(vkCreateBuffer(V.dev, &bi, NULL, &b)); VkMemoryRequirements req; vkGetBufferMemoryRequirements(V.dev, b, &req);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, vk_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0)};
-        VKCHK(vkAllocateMemory(V.dev, &ai, NULL, &m)); VKCHK(vkBindBufferMemory(V.dev, b, m, 0));
-        void *p; VKCHK(vkMapMemory(V.dev, m, 0, VK_WHOLE_SIZE, 0, &p)); memset(p, 0, 65536);
+    static struct {VkBuffer buffer;VkDeviceMemory memory;VkBufferView views[2];} cache;
+    static pthread_mutex_t mu=PTHREAD_MUTEX_INITIALIZER;
+    storage=!!storage;
+    pthread_mutex_lock(&mu);
+    if (!cache.buffer) {
+        // Publish only a bound, initialized backing. Failed allocations
+        // never poison the cache; each object has one cleanup owner.
+        VkBuffer b=VK_NULL_HANDLE;VkDeviceMemory m=VK_NULL_HANDLE;
+        VkBufferCreateInfo bi={VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,NULL,0,65536,
+            VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT|
+            VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_SHARING_MODE_EXCLUSIVE};
+        if(vkCreateBuffer(V.dev,&bi,NULL,&b)!=VK_SUCCESS) goto unavailable;
+        VkMemoryRequirements req;vkGetBufferMemoryRequirements(V.dev,b,&req);
+        uint32_t mt=vk_mem_type(req.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,0);
+        if(mt==UINT32_MAX) goto drop_buffer;
+        VkMemoryAllocateInfo ai={VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,NULL,req.size,mt};
+        if(vkAllocateMemory(V.dev,&ai,NULL,&m)!=VK_SUCCESS) goto drop_buffer;
+        if(vkBindBufferMemory(V.dev,b,m,0)!=VK_SUCCESS) goto drop_memory;
+        void *p=NULL;
+        if(vkMapMemory(V.dev,m,0,VK_WHOLE_SIZE,0,&p)!=VK_SUCCESS) goto drop_memory;
+        memset(p,0,65536);vkUnmapMemory(V.dev,m);
+        cache.buffer=b;cache.memory=m;
+        goto backing_ready;
+    drop_memory:
+        vkDestroyBuffer(V.dev,b,NULL);vkFreeMemory(V.dev,m,NULL);goto unavailable;
+    drop_buffer:
+        vkDestroyBuffer(V.dev,b,NULL);goto unavailable;
     }
-    VkBufferViewCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, NULL, 0, b, VK_FORMAT_R32_UINT, 0, 65536};
-    VKCHK(vkCreateBufferView(V.dev, &ci, NULL, &v[storage]));
-    return v[storage];
+backing_ready:
+    if(!cache.views[storage]) {
+        VkBufferView v=VK_NULL_HANDLE;
+        VkBufferViewCreateInfo ci={VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,NULL,0,
+            cache.buffer,VK_FORMAT_R32_UINT,0,65536};
+        if(vkCreateBufferView(V.dev,&ci,NULL,&v)!=VK_SUCCESS) goto unavailable;
+        cache.views[storage]=v;
+    }
+    VkBufferView result=cache.views[storage];
+    pthread_mutex_unlock(&mu);return result;
+unavailable:
+    pthread_mutex_unlock(&mu);return VK_NULL_HANDLE;
 }
 // Uniform and storage texel views share pools. Any direct view must meet
 // both alignments because the backing VkBuffer advertises both usages.
