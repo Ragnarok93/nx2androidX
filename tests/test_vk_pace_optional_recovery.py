@@ -24,7 +24,7 @@ static struct { int has_dtiming; } V={1};
 static int g_swap=1,g_pace_on=1;
 static uint64_t g_refresh_ns=10000000,g_pace_anchor=1000000000;
 static uint64_t g_pace_target,g_pace_ideal,g_pace_n,g_pace_resync,g_pace_slip,g_pace_ready,g_pace_horizon;
-static uint32_t g_pace_id;
+static uint32_t g_pace_id,g_pace_anchor_id;
 static int g_pace_source_recovery, fifo_recovery;
 static uint64_t now=1000000000;
 static uint64_t mono_ns(void) { return now; }
@@ -34,6 +34,9 @@ typedef struct { uint32_t presentID; uint64_t desiredPresentTime; } VkPresentTim
 '''+pace+r'''
 static uint64_t output(int with_meta,int optional,uint64_t ticket,uint64_t optional_deadline_ns,
                        uint64_t stall_submit,double period) {
+    // Feedback arrives for the previous output, on the same grid.
+    g_pace_anchor=now-(now-g_pace_anchor)%g_refresh_ns;
+    g_pace_anchor_id=g_pace_id;
     uint64_t remaining_ns=0,compose_ns=1000000;
     (void)with_meta;(void)optional;(void)ticket;(void)optional_deadline_ns;(void)stall_submit;
 '''+output+r'''

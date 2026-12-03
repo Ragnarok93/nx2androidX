@@ -28,6 +28,7 @@ static struct {int has_dtiming;} V={1};
 static int g_swap=1,g_pace_on=1;
 static uint64_t g_refresh_ns=8333333,g_pace_anchor=1000000000,g_pace_target,g_pace_ideal;
 static uint64_t g_pace_n,g_pace_resync,g_pace_slip,g_pace_horizon,g_pace_ready;
+static uint32_t g_pace_id,g_pace_anchor_id;
 static uint64_t now=1000000000;
 static uint64_t mono_ns(void){return now;}
 static int vk_pass_dump_user_active(void){return 0;}
@@ -35,6 +36,9 @@ static uint64_t pace_snap(uint64_t t){return vk_pace_snap(t,g_refresh_ns,g_pace_
 ''' + body + r'''
 static vk_pace_decision decision;
 static uint64_t step(double period,int ready){
+    // Simulate fresh compositor feedback on the existing grid.
+    g_pace_anchor=now-(now-g_pace_anchor)%g_refresh_ns;
+    g_pace_anchor_id=g_pace_id++;
     return pace_desired(period,ready?0:12000000,VK_PACE_COMPOSE_PROVISIONAL_NS,&decision);
 }
 int main(void){
