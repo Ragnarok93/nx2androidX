@@ -43,7 +43,7 @@ def production():
     functions = ''.join(function(core, sig) for sig in [
         'static vkpool_t *pool_lookup_locked(',
         'static vkpool_t *pool_find(', 'vkpool_t *vk_pool_of(', 'uint32_t vk_pool_gen(', 'int vk_buf_at(',
-        'static vksub_t *cur(', 'void *vk_scratch(', 'void vk_img_barrier_all('])
+        'static vksub_t *cur(', 'static int scratch_span(', 'static int scratch_size(', 'void *vk_scratch(', 'void vk_img_barrier_all('])
     # Single-line production functions need their line, not the next function.
     for sig in ['vkpool_t *vk_pool_of(', 'uint32_t vk_pool_gen(', 'static vksub_t *cur(']:
         functions = functions.replace(function(core, sig), next(x for x in core.splitlines() if x.startswith(sig)) + '\n')

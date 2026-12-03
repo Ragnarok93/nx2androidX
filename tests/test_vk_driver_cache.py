@@ -29,6 +29,7 @@ def harness():
 #include <vulkan/vulkan_core.h>
 #include <assert.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -99,7 +100,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkMapMemory(VkDevice device, VkDeviceMemory memor
 #define POOL_USAGE (VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
 #define VKCHK(call) assert((call) == VK_SUCCESS)
 #define realloc move_metadata
-''' + function(core, 'void *vk_scratch(') + r'''
+static void die(const char *message) { fputs(message,stderr); abort(); }
+''' + function(core, 'static int scratch_span(') + function(core, 'static int scratch_size(') + function(core, 'void *vk_scratch(') + r'''
 #undef realloc
 ''' + hash_fn + r'''
 /* An ordinary unit-test stub deliberately makes unequal inputs hash alike. */
