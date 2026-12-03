@@ -12,10 +12,11 @@ class TemporalFallback(unittest.TestCase):
         block=present[start:end]
         code=r'''
 #include <assert.h>
+#include <stddef.h>
 #include "gfx_vk_fg_coordination.h"
 enum { SP_NATIVE, SP_SGSR1, SP_SGSR2, SP_REPLAY_TEMPORAL=1 };
 static int requested=SP_SGSR2, spatial_active=SP_SGSR1;
-static struct { int flow_pressure; uint64_t coordination_deferred_ticket; } g_spatial;
+static struct { int flow_pressure; uint64_t coordination_deferred_ticket, temporal_inapplicable_ticket; } g_spatial;
 static dm_fg_coordination state;
 static int dm_spatial_mode(void) { return requested; }
 static void dm_fg_prepare_workload(uint64_t key,uint64_t now,int blocked) {
@@ -57,6 +58,16 @@ int main(void) {
     assert(state.blocked);
     source(12,UINT64_C(12000000000),0,SP_REPLAY_TEMPORAL,0,1);
     assert(!state.blocked); // existing replay-integrated exception
+    for(unsigned i=13;i<=17;i++) {
+        g_spatial.temporal_inapplicable_ticket=i;
+        source(i,UINT64_C(1000000000)*i,0,0,0,1);
+    }
+    assert(dm_fg_coordination_recover(&state,UINT64_C(17000000000)));
+    source(18,UINT64_C(18000000000),0,0,0,1);
+    assert(state.blocked);
+    g_spatial.temporal_inapplicable_ticket=19;
+    source(19,UINT64_C(19000000000),0,0,0,0);
+    assert(state.blocked);
     return 0;
 }
 '''

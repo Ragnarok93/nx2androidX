@@ -25,6 +25,7 @@ class OutputPresent(unittest.TestCase):
 #include "gfx_vk_recon_headroom.h"
 #include "spatial_upscaler.h"
 #include "gfx_vk_menu_recon.h"
+#include "gfx_vk_fg_coordination.h"
 static dm_recon_menu_status g_menu_recon;
 static dm_fg_menu_status g_menu_fg;
 static struct {int panel;} g_ov;
@@ -46,7 +47,7 @@ static struct {
     VkImage report_image;
     int report_crop[4], report_recorded;
     uint64_t report_completed_ticket;
-    uint64_t retry_after, rcas_retry_after, ticket, coordination_deferred_ticket, measured_ticket, measured_epoch, measured_history_epoch, report_alloc_wait_ns, report_slot_wait_ns;
+    uint64_t retry_after, rcas_retry_after, ticket, coordination_deferred_ticket, temporal_inapplicable_ticket, measured_ticket, measured_epoch, measured_history_epoch, report_alloc_wait_ns, report_slot_wait_ns;
     unsigned flow_cadence_us, measured_cadence, report_alloc_attempts, report_allocations, report_alloc_waits;
     double flow_budget_ms, gpu_ms, measured_budget, measured_stage_ms[4];
     spatial_image image[1];
@@ -118,7 +119,7 @@ static VkExtent2D picture_extent(int w,int h){VkExtent2D p;dm_recon_picture_exte
 static spatial_image *spatial_reconstruct(vkimg_t *im,const int *raw,int flip,uint32_t w,uint32_t h,uint64_t ticket,const vk_reconstruction_input *physical){
     (void)flip;(void)physical;rec_calls++;rec_target=(VkExtent2D){w,h};
     spatial_requested=mode;g_spatial.report_input=(VkExtent2D){(unsigned)raw[2],(unsigned)raw[3]};
-    g_spatial.ticket=0;g_spatial.coordination_deferred_ticket=0;resolved_ticket=0;spatial_active=SP_NATIVE;
+    g_spatial.ticket=0;g_spatial.coordination_deferred_ticket=0;g_spatial.temporal_inapplicable_ticket=0;resolved_ticket=0;spatial_active=SP_NATIVE;
     if(mode==SP_NATIVE||force_fail||!w||!h||(w==(unsigned)raw[2]&&h==(unsigned)raw[3]))return NULL;
     int downscale=w<=(unsigned)raw[2]&&h<=(unsigned)raw[3];
     if(downscale&&!g_spatial.explicit_target)return NULL;

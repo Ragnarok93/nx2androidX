@@ -105,7 +105,7 @@ typedef struct { VkFence last_use; } spatial_image;
 static struct { unsigned dev; } V;
 static struct { VkFence fence; int ctx; } g_flow;
 static struct { spatial_image image[SP_IMAGE_COUNT]; VkFence fence[SP_SLOTS]; unsigned live_sources;
-    uint64_t ticket,attempted_ticket,retry_after,rcas_retry_after,coordination_deferred_ticket;
+    uint64_t ticket,attempted_ticket,retry_after,rcas_retry_after,coordination_deferred_ticket,temporal_inapplicable_ticket;
     uint64_t query_ticket[SP_SLOTS],completion_ticket[SP_SLOTS],measured_ticket,resolve_ticket;
     int shared_output_retry,resolve_retry;VkExtent2D resolve_extent; } g_spatial;
 static unsigned ready, released, dropped, temporal_dropped;
@@ -118,14 +118,14 @@ static void spatial_image_drop(spatial_image *im) { ++dropped;im->last_use=0; }
 static void dm_recon_shared_succeeded(int *p) { *p=0; }
 '''+block+r'''
 int main(void) {
-    g_flow.fence=1;g_flow.ctx=1;g_spatial.ticket=42;
+    g_flow.fence=1;g_flow.ctx=1;g_spatial.ticket=42;g_spatial.temporal_inapplicable_ticket=42;
     g_spatial.live_sources=1;g_spatial.fence[0]=2;g_spatial.image[1].last_use=3;
     ready=1u<<1;spatial_drop_images();
     assert(!released&&!dropped&&!temporal_dropped&&g_spatial.ticket==42);
     ready|=1u<<2;spatial_drop_images();
     assert(!released&&!dropped&&!temporal_dropped&&g_spatial.ticket==42);
     ready|=1u<<3;spatial_drop_images();
-    assert(released==2&&dropped==2&&temporal_dropped==1&&!g_spatial.ticket);
+    assert(released==2&&dropped==2&&temporal_dropped==1&&!g_spatial.ticket&&!g_spatial.temporal_inapplicable_ticket);
     return 0;
 }
 '''
