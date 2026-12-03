@@ -2427,7 +2427,19 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
     if (!block_view && ((im->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT) || (f->compressed || f->dec) != (imf->compressed || imf->dec) || (f->dec && f->dbpp != imf->dbpp))) fmt = im->fmt;   // depth views and block-size changes keep the image's format
     // a storage view in the integer class of the shader's declaration (vfmt, the caller's texel size): identity swizzle, as an image takes no channel mapping. Only where the
     // image allows it: its format list (fixed_fmt) names it, else the image is MUTABLE_FORMAT
-    if (vfmt && !as_attachment && im->aspect == VK_IMAGE_ASPECT_COLOR_BIT && (!im->fixed_fmt || vfmt == im->fmt_cls[0] || vfmt == im->fmt_cls[1])) { fmt = vfmt; swz = (VkComponentMapping){0}; }
+    if (vfmt) {
+        // An explicit storage format is a requirement, not a hint. A
+        // same-format view needs no mutable flag or additional list entry.
+        if (role!=VK_VIEW_STORAGE || im->aspect!=VK_IMAGE_ASPECT_COLOR_BIT ||
+            (vfmt!=im->fmt &&
+             (!(im->cflags&VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) ||
+              (im->fixed_fmt && vfmt!=im->fmt_cls[0] && vfmt!=im->fmt_cls[1] &&
+               vfmt!=srgb_twin(im->fmt))))) {
+            if (img_out) *img_out=NULL;
+            return VK_NULL_HANDLE;
+        }
+        fmt=vfmt;swz=(VkComponentMapping){0};
+    }
     if (im->fixed_fmt && fmt != im->fmt && fmt != srgb_twin(im->fmt) && fmt != im->fmt_cls[0] && fmt != im->fmt_cls[1]) { fmt = im->fmt; static int n; if (n++ < 8) VKLOG("[RED] view format %d of a format-listed image (%d, DM_VK_UBWC): the image's own used", f->vk, im->fmt); }
     if (vk_rs_tracking()) {
         uint32_t flags=as_attachment ? NX_RO_ATTACH : 0;

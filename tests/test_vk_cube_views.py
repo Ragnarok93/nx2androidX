@@ -264,6 +264,25 @@ int main(int argc, char **argv) {
     image.usage|=VK_IMAGE_USAGE_STORAGE_BIT;
     assert(tex_desc_for(0,&r_uint,1,&info,0,1)==0);
     assert(info.imageView==dummy&&dummy_spv==33&&!image.gpu_w);
+    assert(!view_calls); // reject before creating a wrong-format Vulkan view
+    // Native integer backings must also match the declared component layout.
+    format.vk=VK_FORMAT_R8G8B8A8_UINT;format.is_int=1;
+    reset(1,32,32,1,1);
+    image.fixed_fmt=1;image.fmt_cls[0]=image.fmt_cls[1]=0;
+    image.usage|=VK_IMAGE_USAGE_STORAGE_BIT;
+    tex_desc_for(0,&rgba_uint,1,&info,0,1);
+    assert(info.imageView!=dummy&&last_view.format==VK_FORMAT_R8G8B8A8_UINT);
+    int native_views=view_calls;
+    tex_desc_for(0,&r_uint,1,&info,0,1);
+    assert(info.imageView==dummy&&dummy_spv==33&&view_calls==native_views);
+    image.fixed_fmt=0;
+    image.cflags&=~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    tex_desc_for(0,&r_uint,1,&info,0,1);
+    assert(info.imageView==dummy&&view_calls==native_views);
+    image.cflags|=VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    tex_desc_for(0,&r_uint,1,&info,0,1);
+    assert(info.imageView!=dummy&&last_view.format==VK_FORMAT_R32_UINT);
+    format.vk=VK_FORMAT_R8G8B8A8_UNORM;format.is_int=0;
     assert(tex_desc_for(0,&rgba_uint,0,&info,0,1)==0);
     assert(info.imageView==dummy&&dummy_spv==32);
     // Dynamic float arrays resolve each registration once on miss, zero

@@ -3126,15 +3126,16 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
     }
     if (found) {
         // a storage image the shader declares as integers over a float or unorm texture of the same texel size: a view of the same image in that class, so the shader
-        // reads the texels' bits (FINAL FANTASY TACTICS' UI composite loads its RGBA8 window as r32ui; through a float view its blend came out yellow and white). Integer
-        // textures keep their own views and the shader variants of gfx_vk_shader.c
+        // reads the texels' bits (FINAL FANTASY TACTICS' UI composite loads its RGBA8 window as r32ui; through a float view its blend came out yellow and white).
+        // Native integer textures need the same exact declared storage-format
+        // check: their component layout can differ despite equal texel size.
         extern __thread VkFormat vk_view_fmt;
-        VkFormat vf = 0; const vkfmt_t *tf = sc && !view_num(t, v) ? vk_fmt(v && v->set_format ? v->format : t->d.format) : NULL;
+        VkFormat vf = 0; const vkfmt_t *tf = sc ? vk_fmt(v && v->set_format ? v->format : t->d.format) : NULL;
         if (tf && !tf->compressed && !tf->dec && !tf->depth && !tf->stencil)
             vf=vk_storage_int_fmt(tf->bpb,b->fmt);
         // Do not bind a differently typed backing when integer
         // reinterpretation is required but unavailable.
-        if (!tf || vf)
+        if (!sc || vf)
             ii->imageView = storage ? vk_tex_storage_view(t,v,b->dim,b->flags&1,&im,vf) : vk_tex_view(t,v,b->dim,b->flags&1,0,&im);
         if (vf && ii->imageView && vk_view_fmt!=vf) {ii->imageView=VK_NULL_HANDLE;im=NULL;}
         if (storage && ii->imageView) note_storage_image(st,im);
