@@ -110,7 +110,7 @@ static struct { uint64_t ticket; uint32_t id; } g_trace_outputs[8];
 
 static void crash_trace_present(enum dm_crash_trace_event event, uint64_t ns,
                                 uint64_t source, uint64_t id, uint64_t detail) {
-    if (source && vk_pass_dump_user_active())
+    if (source && dm_crash_trace_available())
         dm_crash_trace_record(event, ns, source, id, detail);
 }
 #endif
@@ -1812,7 +1812,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     uint64_t refresh_ns = g_refresh_ns;
     uint64_t stall_pace = mono_ns();
 #ifdef __ANDROID__
-    int trace_output = source_ticket && period >= 0 && vk_pass_dump_user_active();
+    int trace_output = source_ticket && period >= 0 && dm_crash_trace_available();
     if (trace_output) {
         g_trace_outputs[k].ticket = source_ticket;
         g_trace_outputs[k].id = ptm.presentID;
@@ -2390,9 +2390,10 @@ static void *present_thread(void *arg) {
         pthread_mutex_unlock(&g_pq_mu);
         // Capture mutex never nests inside the presentation queue mutex.
 #ifdef __ANDROID__
-        if (e.trace.retire_ns)
-            crash_trace_present(DM_TRACE_SOURCE_RETIRE, e.trace.retire_ns, e.n,
-                                e.lifecycle_epoch, e.trace.has_image);
+        if (dm_crash_trace_available())
+            crash_trace_present(DM_TRACE_SOURCE_RETIRE,
+                                e.trace.retire_ns ? e.trace.retire_ns : mono_ns(),
+                                e.n, e.lifecycle_epoch, e.im != NULL);
 #endif
         if (e.trace.source_ns) vk_capture_scale_queue(e.n, e.trace);
     }
@@ -2418,10 +2419,10 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
     if (vk_pass_dump_user_active()) {
         trace.source_ns = source_ns;
         trace.has_image = im != NULL;
-#ifdef __ANDROID__
-        dm_crash_trace_record(DM_TRACE_SOURCE, source_ns, n, lifecycle_epoch, trace.has_image);
-#endif
     }
+#ifdef __ANDROID__
+    crash_trace_present(DM_TRACE_SOURCE, source_ns, n, lifecycle_epoch, im != NULL);
+#endif
     int docked = dm_opmode() != 0, flip_y = vk_window_bottom_up();
     static int sync = -1; static pthread_once_t once = PTHREAD_ONCE_INIT;
     if (sync < 0) sync = getenv("DM_VK_SYNC_PRESENT") != NULL;
@@ -2442,16 +2443,18 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
         if (physical) vk_rs_variant_destroy(physical->backing);
         if (im) vk_rs_variant_destroy(im->present_backing);
         pthread_mutex_lock(&g_pq_mu);
-        if (g_pq_tail == g_pq_head) {
+        int retired = g_pq_tail == g_pq_head;
+        if (retired) {
             g_pq_done = n;
             if (trace.source_ns) trace.retire_ns = mono_ns();
             pthread_cond_broadcast(&g_pq_cv);
         }
         pthread_mutex_unlock(&g_pq_mu);   // done at once (after any queued ones)
 #ifdef __ANDROID__
-        if (trace.retire_ns)
-            crash_trace_present(DM_TRACE_SOURCE_RETIRE, trace.retire_ns, n,
-                                lifecycle_epoch, trace.has_image);
+        if (retired && dm_crash_trace_available())
+            crash_trace_present(DM_TRACE_SOURCE_RETIRE,
+                                trace.retire_ns ? trace.retire_ns : mono_ns(),
+                                n, lifecycle_epoch, im != NULL);
 #endif
         if (trace.source_ns) vk_capture_scale_queue(n, trace);
         return n;

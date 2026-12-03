@@ -20,6 +20,8 @@ enum dm_crash_trace_event {
 void dm_crash_trace_start(const char *root);
 void dm_crash_trace_arm(int armed);
 int dm_crash_trace_armed(void);
+// Lightweight process-lifetime ring is independent of detailed capture.
+int dm_crash_trace_available(void);
 void dm_crash_trace_record(enum dm_crash_trace_event event, uint64_t timestamp_ns,
                           uint64_t ticket, uint64_t serial, uint64_t detail);
 

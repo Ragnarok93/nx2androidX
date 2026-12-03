@@ -87,6 +87,10 @@ void dm_crash_trace_start(const char *root) {
     pthread_mutex_unlock(&start_lock);
 }
 
+int dm_crash_trace_available(void) {
+    return atomic_load_explicit(&current_trace, memory_order_acquire) != NULL;
+}
+
 void dm_crash_trace_arm(int armed) {
     atomic_store_explicit(&trace_armed, armed != 0, memory_order_relaxed);
 }

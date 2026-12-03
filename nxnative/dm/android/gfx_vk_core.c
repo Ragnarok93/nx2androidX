@@ -2686,7 +2686,7 @@ static void *completion_main(void *a) {
         cpend *c = g_ch; pthread_mutex_unlock(&g_cmu);
         if (V.has_timeline) wait_fence(c->fence); else { VkResult r = vkWaitForFences(V.dev, 1, &g_fring[c->fence % NFRING], VK_TRUE, UINT64_MAX); if (r != VK_SUCCESS) die("[vk] GPU fence wait did not complete: %d", r); }
 #ifdef __ANDROID__
-        if (dm_crash_trace_armed())
+        if (dm_crash_trace_available())
             dm_crash_trace_record(DM_TRACE_REPLAY_COMPLETE, mem_diag_ns(),
                                   c->source_ticket, c->fence, 0);
 #endif
@@ -2843,7 +2843,7 @@ uint64_t mtl_sub_commit(void) {
     if(er>=0&&ncb)budget_group(s,0);
     c->source_ticket=vk_replay_work_submit_at(&g_replay_work,f);
 #ifdef __ANDROID__
-    if (dm_crash_trace_armed())
+    if (dm_crash_trace_available())
         dm_crash_trace_record(DM_TRACE_REPLAY_SUBMIT, submit_end, c->source_ticket, f, ncb);
 #endif
     c->source_timing_valid=er>=0&&!s->budget_invalid&&g_budget_q&&s->budget_group_count;
