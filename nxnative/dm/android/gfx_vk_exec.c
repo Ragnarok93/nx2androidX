@@ -2629,6 +2629,18 @@ static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshade
              k->guest_filter == SP_GUEST_GRID_BILINEAR)
         guest_fragment = guest_spatial_module(k->guest_filter == SP_SGSR2);
     if (k->guest_filter && !guest_fragment) return (VkPipeline)1;
+    // The translator's dual-source lowering is defined for target zero.
+    // A missing second output is undefined, not a usable base-module fallback.
+    for (uint32_t i=0;i<k->ncol;i++) {
+        unsigned f[4]={k->bl[i].src,k->bl[i].dst,k->bl[i].srca,k->bl[i].dsta};
+        int secondary=0;
+        for (unsigned j=0;j<4;j++) secondary |= f[j]>=0x10 && f[j]<=0x13;
+        if (secondary && (!V.has_dual_src_blend || !V.props.limits.maxFragmentDualSrcAttachments ||
+            i!=0 || !k->dual || !stg_in[1] || guest_fragment || (k->debug_mode&1))) {
+            VKRED_ONCE(191,"unsupported dual-source blend state; refused invalid graphics pipeline");
+            return (VkPipeline)1;
+        }
+    }
     // DM_VK_PIPE_LOG: one line per pipeline built, with the state that decides how a material is drawn (shaders, cull/front, depth test/write/func,
     // colour formats, blend). For a game where some materials render wrong and others do not, the lines of the wrong material name the state to compare.
     { static int on = -1; if (on < 0) on = getenv("DM_VK_PIPE_LOG") ? atoi(getenv("DM_VK_PIPE_LOG")) : 0;

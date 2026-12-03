@@ -332,7 +332,12 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
         VKLOG("[RED] shader %016llx: reflection exceeds its record: left out as if missing", (unsigned long long)key);
         free(w); nvn_hm_put(&g_shaders, &hk, (void *)1); pthread_mutex_unlock(&g_sh_mu); return NULL;
     }
-    s = calloc(1, sizeof *s); s->key = key; s->stage = stage; s->set = set_of(stage);
+    s = calloc(1, sizeof *s);
+    if (!s) {
+        VKLOG("[RED] shader %016llx: metadata allocation failed",(unsigned long long)key);
+        free(w); pthread_mutex_unlock(&g_sh_mu); return NULL;
+    }
+    s->key = key; s->stage = stage; s->set = set_of(stage);
     s->nbind = (int)hdr[0]; s->c1_len = hdr[1]; memcpy(s->local, hdr + 2, 12);
     s->b = (const dmsv_bind *)(r + 20); s->c1 = r + 20 + (size_t)20 * s->nbind;
     s->refl_extra_len = (uint32_t)(e->refl_len - (20 + 20ull * hdr[0] + hdr[1]));
@@ -601,21 +606,48 @@ static VkShaderModule alt_module(vkshader_t *s) {
 // A fragment shader's dual-source variant (gfx_vk_exec.c pkey dual): its output at location 1 becomes location 0, index 1, the second source of target 0's blend.
 // NULL when it has no output at location 1, or outputs past it (one dual-source attachment at most: maxFragmentDualSrcAttachments)
 static uint32_t *spv_dual(const uint32_t *w, uint32_t nw, uint32_t *onw) {
-    uint32_t bound = w[3], fn = nw, at = 0, v1 = 0; uint8_t *out = calloc(bound, 1); int past = 0;
-    for (uint32_t i = 5; i < nw;) { uint32_t n = w[i] >> 16, op = w[i] & 0xffff; if (!n || i + n > nw) { free(out); return NULL; }
-        if (op == 54) { fn = i; break; }
-        if (op == 59 && n >= 4 && w[i + 3] == 3 && w[i + 2] < bound) out[w[i + 2]] = 1;   // OpVariable ... Output
-        i += n; }
-    for (uint32_t i = 5; i < fn;) { uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
-        if (op == 71 && n == 4 && w[i + 2] == 30 && w[i + 1] < bound && out[w[i + 1]]) { if (w[i + 3] == 1) { at = i; v1 = w[i + 1]; } else if (w[i + 3] > 1) past = 1; }   // Location
-        if (op == 71 && n == 4 && w[i + 2] == 32) past = 1;   // an Index already: not a shader this is for
-        i += n; }
+    if (!onw) return NULL;
+    *onw=0;
+    if (!w || nw<5 || w[0]!=0x07230203u || !w[3] ||
+        nw>UINT32_MAX-4u || (size_t)nw>SIZE_MAX/sizeof(uint32_t)-4u) return NULL;
+    uint32_t bound=w[3],fn=nw,at=0,v1=0,v0=0;
+    uint8_t *out=calloc(bound,1);
+    if (!out) return NULL;
+    // Validate the whole instruction stream, even the function bodies
+    // that will be copied verbatim. Only global outputs are candidates.
+    for (uint32_t i=5;i<nw;) {
+        uint32_t n=w[i]>>16,op=w[i]&0xffff;
+        if (!n || n>nw-i) goto reject;
+        if (op==54 && fn==nw) fn=i;
+        if (i<fn && op==59 && n>=4 && w[i+3]==3) {
+            if (!w[i+2] || w[i+2]>=bound) goto reject;
+            out[w[i+2]]=1;
+        }
+        i+=n;
+    }
+    if (fn==nw) goto reject;
+    for (uint32_t i=5;i<fn;) {
+        uint32_t n=w[i]>>16,op=w[i]&0xffff;
+        if (op==71 && n==4 && w[i+1]<bound && out[w[i+1]]) {
+            if (w[i+2]==32) goto reject; // no pre-existing output Index
+            if (w[i+2]==30) {
+                if (w[i+3]==0 && !v0) v0=w[i+1];
+                else if (w[i+3]==1 && !v1) {at=i;v1=w[i+1];}
+                else goto reject; // ambiguous or additional locations
+            }
+        }
+        i+=n;
+    }
+    if (!at || !v0 || v0==v1) goto reject;
     free(out);
-    if (!at || past) return NULL;
-    uint32_t *o = malloc(((size_t)nw + 4) * 4); memcpy(o, w, (size_t)(at + 4) * 4); o[at + 3] = 0;   // Location 1 → 0
-    o[at + 4] = 4u << 16 | 71; o[at + 5] = v1; o[at + 6] = 32; o[at + 7] = 1;   // OpDecorate ... Index 1
-    memcpy(&o[at + 8], &w[at + 4], (size_t)(nw - at - 4) * 4); *onw = nw + 4;
-    return o;
+    uint32_t *o=malloc(((size_t)nw+4)*sizeof *o);
+    if (!o) return NULL;
+    memcpy(o,w,(size_t)(at+4)*4);o[at+3]=0;
+    o[at+4]=4u<<16|71;o[at+5]=v1;o[at+6]=32;o[at+7]=1;
+    memcpy(o+at+8,w+at+4,(size_t)(nw-at-4)*4);
+    *onw=nw+4;return o;
+reject:
+    free(out);return NULL;
 }
 // Shader objects live for the device lifetime. Keep the common variants
 // inline; overflow entries own their module and remain reachable by exact key.
@@ -659,7 +691,8 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
     if (fd && (s->stage != 1 || s->depth_repl)) fd = 0;
     if (dual && s->stage != 1) dual = 0;
     if (fd || dual) xo &= ~(1u << 31); // required output variants take precedence over debug alternate code
-    if (!(um | im | r32 | xo | (uint32_t)fd | (uint32_t)dual | fu | fi) || !s->spv) return s->mod;
+    if (!s->spv) return dual ? VK_NULL_HANDLE : s->mod;
+    if (!(um | im | r32 | xo | (uint32_t)fd | (uint32_t)dual | fu | fi)) return s->mod;
     int variant = fd | (dual << 1) | (int)(fu << 8) | (int)(fi << 16);
     if (xo == 1u << 31) {   // DM_VK_SPV_ALT
         pthread_mutex_lock(&g_sh_mu);
@@ -677,7 +710,7 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
         bind[nb] = s->b[i].binding;
         kind[nb++] = (um >> i & 1 ? 1 : im >> i & 1 ? 2 : 0) | (r32 >> i & 1 ? SPVI_R32 : 0);
     }
-    uint32_t nw = s->nspv, *w = nb ? spv_int_images(s->spv, s->nspv, bind, kind, nb, &nw) : NULL; VkShaderModule m = s->mod;
+    uint32_t nw = s->nspv, *w = nb ? spv_int_images(s->spv, s->nspv, bind, kind, nb, &nw) : NULL; VkShaderModule m = dual ? VK_NULL_HANDLE : s->mod;
     if (xo && (w || !nb)) { uint32_t n2 = 0, *w2 = spv_add_outputs(w ? w : s->spv, nw, xo, &n2); free(w); w = w2; nw = n2;
         if (w && s->stage == 0) { uint32_t n3 = 0, *w3 = spv_vs_init(w, nw, &n3); if (w3) { free(w); w = w3; nw = n3; } } }   // the added outputs start as (0, 0, 0, 1) too
     if (fd && (w || !(nb || xo))) { uint32_t n2 = 0, *w2 = spv_frag_depth(w ? w : s->spv, nw, &n2); free(w); w = w2; nw = n2; }
@@ -695,7 +728,7 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
         VKLOG("shader %016llx: retyped integer outputs %#x/%#x", (unsigned long long)s->key, fu, fi);
     }
     if (w) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, (size_t)nw * 4, w};
-        if (vkCreateShaderModule(V.dev, &ci, NULL, &m)) { m = (fu | fi) ? VK_NULL_HANDLE : s->mod; VKLOG("[RED] shader %016llx: its variant was refused (bindings %#llx / %#llx, outputs %#x, fragment depth %d, dual source %d)", (unsigned long long)s->key, (unsigned long long)um, (unsigned long long)im, xo, fd, dual); }
+        if (vkCreateShaderModule(V.dev, &ci, NULL, &m)) { m = (fu | fi | (uint32_t)dual) ? VK_NULL_HANDLE : s->mod; VKLOG("[RED] shader %016llx: its variant was refused (bindings %#llx / %#llx, outputs %#x, fragment depth %d, dual source %d)", (unsigned long long)s->key, (unsigned long long)um, (unsigned long long)im, xo, fd, dual); }
         else VKLOG("shader %016llx: variant for bindings %#llx (uint texels) %#llx (int texels), R32 storage %#llx, outputs added %#x, fragment depth written %d, dual source %d", (unsigned long long)s->key, (unsigned long long)um, (unsigned long long)im, (unsigned long long)r32, xo, fd, dual);
         free(w); }
     else VKLOG("[RED] shader %016llx: no variant could be made (bindings %#llx / %#llx, outputs %#x, fragment depth %d, dual source %d)", (unsigned long long)s->key, (unsigned long long)um, (unsigned long long)im, xo, fd, dual);
