@@ -466,24 +466,33 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     if (!row->timing.valid) {report->status="awaiting retired FG timing";return;}
     s=row->timing;
     report->matched=1;report->matched_serial=s.serial;
-    double matched_budget=vk_source_budget_ms(row->ticket,workload);
+    int complete=0;
+    double matched_budget=vk_source_budget_ms(row->ticket,workload,&complete);
     report->budget_ms=isfinite(matched_budget)?matched_budget:0;
     if (!isfinite(matched_budget)) {
         report->status="awaiting same-source GPU timing";
         return; // retry this exact source when its replay query retires
     }
+    // The ring may recycle this row on the eighth following submission.
+    // Give composition queries time to arrive, then allow relief only
+    // from the measured upper bound; never increase quality on it.
+    if (!complete && ticket-row->ticket<DM_FG_SHADOW_ROWS-1) {
+        report->status="awaiting same-source composition GPU timing";
+        return;
+    }
     // Pending and retiring graphs cannot launch a third graph. Do not let
     // transition-only workload contaminate profitability or dwell evidence.
     if(live && F.graph.phase!=LSFG_GRAPH_EMPTY){report->status="graph transition in flight";return;}
-    int recover=live && real && dm_fg_coordination_recover(&F.coordination,F.coordination_ns)&&fg_heap_recovery_gate(mono_s());
+    int recover=complete && live && real && dm_fg_coordination_recover(&F.coordination,F.coordination_ns)&&fg_heap_recovery_gate(mono_s());
     uint64_t recovery_cap=recover?report->pressure.up_cap:0;
     report->recovery_allowed=recover;
     if (!recover && live) vk_quality_recovery_fg_cancel();
     int accepted=row->accepted==(int)s.generated && s.generated;
     report->status=!accepted?"generated batch not accepted":matched_budget<=0?"GPU budget exhausted":
-        s.total_ms>=.90*matched_budget?"FG cost near residual allowance":"hold";
-    dm_fg_flow_request req=dm_fg_governor_observe(&F.shadow,&s,matched_budget,
-        row->elapsed,accepted,recover);
+        s.total_ms>=.90*matched_budget?"FG cost near residual allowance":
+        !complete?"partial GPU budget; relief only":"hold";
+    dm_fg_flow_request req=dm_fg_governor_observe_budget(&F.shadow,&s,matched_budget,
+        row->elapsed,accepted,recover,complete);
     report->requested_pct=req.pct;report->reason=req.reason;
     if (live && (req.reason==FG_FLOW_DOWN || req.reason==FG_FLOW_ROLLBACK))
         vk_quality_recovery_fg_cancel();

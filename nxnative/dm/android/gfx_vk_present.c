@@ -45,8 +45,8 @@ static dm_fg_menu_status g_menu_fg;
 static dm_recon_continuity g_recon_source;
 static dm_source_budget g_source_budget;
 static dm_recon_headroom g_recon_headroom;
-double vk_source_budget_ms(uint64_t ticket,uint64_t workload) {
-    return dm_source_budget_residual(&g_source_budget,ticket,workload,vk_replay_source_ms(ticket));
+double vk_source_budget_ms(uint64_t ticket,uint64_t workload,int *complete) {
+    return dm_source_budget_observed(&g_source_budget,ticket,workload,vk_replay_source_ms(ticket),complete);
 }
 extern uint64_t dm_front_lifecycle_epoch(void);
 

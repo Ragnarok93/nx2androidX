@@ -26,6 +26,13 @@ int main(void){
     assert(!dm_source_budget_recon(&b,10,4,1920,1080,NAN));
     assert(dm_source_budget_recon(&b,10,4,1920,1080,2.));
     assert(fabs(dm_source_budget_residual(&b,10,123,10.)-3.666)<1e-6);
+    int complete=1;
+    assert(fabs(dm_source_budget_observed(&b,10,123,10.,&complete)-4.666)<1e-6&&!complete);
+    assert(isnan(dm_source_budget_observed(&b,10,321,10.,&complete))&&!complete);
+    assert(dm_source_budget_display(&b,10,2.5));
+    assert(fabs(dm_source_budget_observed(&b,10,123,10.,&complete)-2.166)<1e-6&&complete);
+    assert(!dm_source_budget_display(&b,10,1.));
+    assert(isnan(dm_source_budget_observed(&b,10,123,NAN,&complete))&&!complete);
     assert(isnan(dm_source_budget_residual(&b,10,123,-1.)));
     assert(isnan(dm_source_budget_residual(&b,10,321,10.)));
     assert(!dm_source_budget_recon(&b,10,4,1920,1080,10.));

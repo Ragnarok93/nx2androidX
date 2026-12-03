@@ -106,6 +106,17 @@ static inline dm_fg_flow_request dm_fg_governor_observe(dm_fg_governor *g,const 
     return hold;
 }
 
+// A partial budget cannot establish profitability of a rollback (which
+// increases quality) or authorize upward dwell. Known overload can still
+// justify downward relief using the upper bound on residual capacity.
+static inline dm_fg_flow_request dm_fg_governor_observe_budget(dm_fg_governor *g,const dm_fg_timing *s,
+        double budget,double elapsed,int accepted,int recover,int complete) {
+    if(!complete && s->epoch==g->epoch && s->serial>g->last && g->probe) {
+        g->probe=0;dm_fg_governor_gap(g);
+    }
+    return dm_fg_governor_observe(g,s,budget,elapsed,accepted,recover&&complete);
+}
+
 // Join asynchronous GPU observations with their original source, in serial
 // order. A missing replay measurement is not evidence of pressure or a gap.
 // Do not credit a later serial ahead of an unresolved older observation.

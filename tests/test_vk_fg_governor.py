@@ -67,6 +67,17 @@ int main(void) {
     dm_fg_governor_reset(&g,80,9);dm_fg_governor_preset(&g,DM_FG_FLOW_BALANCED);
     s.epoch=9;s.scale=80;
     for(int i=0;i<60;i++)assert(tick(&g,20,1,1).reason==FG_FLOW_HOLD);
+    // Incomplete composition cost is only a relief observation, never
+    // an upward decision or an allegedly comparable rollback probe.
+    dm_fg_governor_reset(&g,50,10);s.epoch=10;s.scale=50;s.total_ms=4;
+    for(int i=0;i<50;i++){++s.serial;assert(dm_fg_governor_observe_budget(&g,&s,20,.1,1,1,0).reason==FG_FLOW_HOLD);}
+    assert(g.up==0);
+    g.probe=1;g.prior=60;g.base_budget=20;g.baseline=4;g.probe_count=1;
+    ++s.serial;assert(dm_fg_governor_observe_budget(&g,&s,20,.1,1,1,0).reason==FG_FLOW_HOLD&&!g.probe);
+    s.total_ms=9;s.mip_ms=1;s.shared_ms=2;s.refine_ms=4;s.copy_ms=1;s.output_ms=1;
+    for(int i=0;i<3;i++){++s.serial;assert(dm_fg_governor_observe_budget(&g,&s,5,.1,1,1,0).reason==FG_FLOW_HOLD);}
+    ++s.serial;r=dm_fg_governor_observe_budget(&g,&s,5,.1,1,1,0);
+    assert(r.reason==FG_FLOW_DOWN&&r.pct==40);
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:

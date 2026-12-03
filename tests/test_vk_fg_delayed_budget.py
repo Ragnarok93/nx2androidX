@@ -45,7 +45,10 @@ int main(void){
         s=(A/'dm_framegen.c').read_text()
         b=s.split('void dm_fg_shadow_present(',1)[1].split('static int teardown(',1)[0]
         self.assertIn('F.shadow.last=row->serial;dm_fg_governor_gap(&F.shadow);return;',b)
-        self.assertIn('vk_source_budget_ms(row->ticket,workload)',b)
+        self.assertIn('vk_source_budget_ms(row->ticket,workload,&complete)',b)
+        self.assertIn('!complete && ticket-row->ticket<DM_FG_SHADOW_ROWS-1',b)
+        self.assertIn('int recover=complete && live && real',b)
+        self.assertIn('dm_fg_governor_observe_budget(&F.shadow,&s,matched_budget,',b)
         pending=b.split('if (!isfinite(matched_budget)) {',1)[1].split('}',1)[0]
         self.assertNotIn('dm_fg_governor_gap',pending)
         self.assertIn('return;',pending)

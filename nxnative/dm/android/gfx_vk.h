@@ -95,7 +95,7 @@ int vk_replay_source_active_cpu_ns(uint64_t ticket,uint64_t *ns); // independent
 unsigned vk_replay_source_load_us(uint64_t ticket,uint32_t *cpu,uint32_t *gpu); // independent known bits
 double vk_replay_source_ms(uint64_t ticket); // closed, timed submission-group spans or -1
 uint64_t vk_replay_current_source(void); // replay-owner backend source, not guest diagnostics
-double vk_source_budget_ms(uint64_t ticket,uint64_t workload); // present owner; NAN if unknown
+double vk_source_budget_ms(uint64_t ticket,uint64_t workload,int *complete); // present owner; partial upper bound or NAN
 void vk_init(void);   // once, from mtl_init or the first use
 
 // ---- memory pools (gfx_vk_core.c): the guest's pool memory is GPU memory (AHardwareBuffer mapped over it) ----

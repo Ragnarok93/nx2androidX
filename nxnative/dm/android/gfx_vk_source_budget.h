@@ -40,6 +40,23 @@ static inline double dm_source_budget_residual(const dm_source_budget *b,uint64_
     return r->period_ms-replay_ms-r->recon_ms-(r->display_known?r->display_ms:1.0);
 }
 
+// A partial measurement is an upper bound on remaining capacity (display
+// cost is nonnegative). It can demonstrate overload but cannot authorize
+// additional work. Do not invent a display duration for the live governor.
+static inline double dm_source_budget_observed(const dm_source_budget *b,uint64_t t,
+        uint64_t workload,double replay_ms,int *complete) {
+    *complete=0;
+    if(!t||!isfinite(replay_ms)||replay_ms<0.)return NAN;
+    const dm_source_budget_row *r=&b->rows[t%DM_SOURCE_BUDGET_SLOTS];
+    if(r->ticket!=t||r->workload!=workload||!r->recon_known||
+       !(r->period_ms>0.)||!isfinite(r->period_ms))return NAN;
+    double left=r->period_ms-replay_ms-r->recon_ms;
+    if(r->display_known)left-=r->display_ms;
+    if(!isfinite(left))return NAN;
+    *complete=r->display_known;
+    return left;
+}
+
 // Track actual execution independently of acceptance. Seed-only submissions
 // have a serial and zero generated outputs. A submitted batch with no query
 // remains unknown. Only integrated temporal sources feed guest recovery.
