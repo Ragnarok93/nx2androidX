@@ -150,6 +150,9 @@ VkBufferView vk_tbuf_view(const tex_t *t, int storage) {
     return (VkBufferView)1;
 }
 VkBufferView vk_dummy_tbuf(int storage) { abort(); }
+/* This buffer-only fixture must never substitute a missing resource. */
+VkBufferView vk_dummy_tbuf_typed(int storage,int numeric) { abort(); }
+VkBufferView vk_dummy_storage_tbuf(unsigned fmt) { abort(); }
 VkImageView vk_dummy_view(int a, int b, int c, int d, int e) { abort(); }
 void vk_end_pass(void) { S.pass_open = 0; }
 int vk_sub_open(void) { return 1; }
