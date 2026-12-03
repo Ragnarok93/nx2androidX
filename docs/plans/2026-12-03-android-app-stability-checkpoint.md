@@ -63,3 +63,9 @@ The host suite completed 1,430 tests with 16 skips after replacing fixed white-l
 - Record device PSS and RSS, managed and native allocations, Vulkan memory, build time, temporary disk use, launch latency, APK size, gameplay pacing and session stability. Include 4 GB, 6 GB and 8 GB physical-RAM cases, storage pressure, background reclamation, rotation, force stop, and device restart.
 - Exercise Final Fantasy Resonance, Breath of the Wild, Tears of the Kingdom and Dragon Ball: Sparking! ZERO using exact APK, runtime and driver identities. Host tests cannot establish measured title or GPU acceptance.
 - Continue auditing build-history I/O, process restoration for import and update, and native overlay accessibility. Preserve the existing Vulkan, reconstruction, frame generation, pacing, recompiler, game save and DLC behavior as those changes are validated.
+
+## Device startup ANR follow-up
+
+Breath of the Wild on the Galaxy S25 FE reached `GameActivity` after the runtime update, then stopped processing the launcher window's focus-loss event. The app's ANR main-thread stack showed `NativeActivity.onInputQueueCreatedNative` waiting in `usleep` in `libdmhost.so` (build ID `40fdb2cc13de7def`). The standalone input callback waited for a looper that starts only after Java has completed game-data validation on the main thread.
+
+The input callback now records the queue and returns. The input thread attaches the live queue once it publishes its looper. Queue detach and replacement are synchronized with event snapshots, and game input handling runs outside the queue lock. The focused native and Java host suite passed 34 tests, including both initialization orders and queue destruction/recreation during dispatch. Physical launch acceptance on the updated runtime remains open. The capture established the deadlock for Breath of the Wild. Final Fantasy Resonance still requires a successful reproduction with the updated runtime.

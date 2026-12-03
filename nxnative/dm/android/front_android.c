@@ -575,7 +575,10 @@ static void on_resume(ANativeActivity *a) {
 static void on_destroy(ANativeActivity *a) { (void)a; _exit(0); }   // one game per process
 
 // ---- input ----
-static AInputQueue *g_queue; static ALooper *g_ilooper;
+static pthread_mutex_t g_input_queue_mu = PTHREAD_MUTEX_INITIALIZER;
+static AInputQueue *g_queue;
+static ALooper *g_ilooper;
+static uint64_t g_queue_generation;
 static uint64_t g_btn; static float g_ax[8]; static int g_pad_used;   // lx ly rx ry lt rt hatx haty
 static uint64_t key_bit(int32_t k) {   // Nintendo layout by position: the bottom face button is B, the right one A (as the iOS front end maps)
     switch (k) {
@@ -1869,12 +1872,23 @@ static int java_event_from_input(AInputEvent *e, dm_java_event *j) {
 }
 int dm_java_input(const dm_java_event *e) { return handle_event(e); }
 static int on_input(int fd, int events, void *data) {
-    (void)fd; (void)events; (void)data;
-    AInputEvent *e; dm_java_event je;
-    while (g_queue && AInputQueue_getEvent(g_queue, &e) >= 0) {
-        // no preDispatch: the app shows no soft keyboard (the text entry draws its own), and the IME's pre-dispatch swallowed a keyboard's letter keys
-        AInputQueue_finishEvent(g_queue, e, java_event_from_input(e, &je) && handle_event(&je));
+    (void)fd; (void)events;
+    AInputQueue *queue = data;
+    AInputEvent *event;
+    dm_java_event snapshot;
+    pthread_mutex_lock(&g_input_queue_mu);
+    uint64_t generation = g_queue_generation;
+    while (queue == g_queue && generation == g_queue_generation && AInputQueue_getEvent(queue, &event) >= 0) {
+        // Copy before releasing the queue lock. Dispatch can open a dialog or
+        // wait on graphics, so the Activity must be able to destroy this queue.
+        int translated = java_event_from_input(event, &snapshot);
+        pthread_mutex_unlock(&g_input_queue_mu);
+        int handled = translated && handle_event(&snapshot);
+        pthread_mutex_lock(&g_input_queue_mu);
+        if (generation == g_queue_generation)
+            AInputQueue_finishEvent(queue, event, handled);
     }
+    pthread_mutex_unlock(&g_input_queue_mu);
     return 1;
 }
 // ---- shaking the device: the controller is shaken (DM_BTN_SHAKE: its six-axis sensor, hle_hid.c; Super Mario Odyssey's cap throw), as the iOS front end does with the phone ----
@@ -1915,14 +1929,48 @@ static void shake_start(void) {
     LOG("front end: shaking the device shakes the controller (threshold %.2f G)", e && atof(e) > 0 ? atof(e) : 1.5);
     shake_sensor(!atomic_load(&g_bg));
 }
+static void input_publish_looper(ALooper *looper) {
+    pthread_mutex_lock(&g_input_queue_mu);
+    g_ilooper = looper;
+    if (g_queue) AInputQueue_attachLooper(g_queue, looper, 1, on_input, g_queue);
+    pthread_mutex_unlock(&g_input_queue_mu);
+}
+
 static void *input_thread(void *a) {
-    (void)a; crash_thread_init(); g_ilooper = ALooper_prepare(0);
+    (void)a;
+    crash_thread_init();
+    ALooper *looper = ALooper_prepare(0);
+    if (!looper) { LOG("[RED] [input] cannot prepare the input looper"); return NULL; }
+    input_publish_looper(looper);
     shake_start();
     for (;;) ALooper_pollOnce(-1, NULL, NULL, NULL);
     return NULL;
 }
-static void on_queue_created(ANativeActivity *a, AInputQueue *q) { (void)a; g_queue = q; while (!g_ilooper) usleep(1000); AInputQueue_attachLooper(q, g_ilooper, 1, on_input, NULL); }
-static void on_queue_destroyed(ANativeActivity *a, AInputQueue *q) { (void)a; AInputQueue_detachLooper(q); g_queue = NULL; }
+
+static void on_queue_created(ANativeActivity *a, AInputQueue *q) {
+    (void)a;
+    // NativeActivity can call this on the UI thread while Java is still
+    // verifying the companion pack. That completion starts the input thread.
+    pthread_mutex_lock(&g_input_queue_mu);
+    if (g_queue != q) {
+        if (g_queue && g_ilooper) AInputQueue_detachLooper(g_queue);
+        g_queue = q;
+        ++g_queue_generation;
+        if (g_ilooper) AInputQueue_attachLooper(q, g_ilooper, 1, on_input, q);
+    }
+    pthread_mutex_unlock(&g_input_queue_mu);
+}
+
+static void on_queue_destroyed(ANativeActivity *a, AInputQueue *q) {
+    (void)a;
+    pthread_mutex_lock(&g_input_queue_mu);
+    if (g_queue == q) {
+        if (g_ilooper) AInputQueue_detachLooper(q);
+        g_queue = NULL;
+        ++g_queue_generation;
+    }
+    pthread_mutex_unlock(&g_input_queue_mu);
+}
 
 // ---- the host ----
 int main(int argc, char **argv);   // dm/host/main.c
@@ -2143,7 +2191,9 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
     settings_load(); fg_apply(); dm_haptics_android_start(E, vm, actctx, atomic_load(&g_set_rumble));
     { pthread_t w; if (!pthread_create(&w, NULL, pad_watch, vm)) pthread_detach(w); }
     LOG("NX2A host on Android: files %s, saves %s", g_root, internal);
-    pthread_t t; pthread_create(&t, NULL, input_thread, NULL); pthread_detach(t);
+    pthread_t t;
+    if (pthread_create(&t, NULL, input_thread, NULL)) LOG("[RED] [input] cannot start the input thread");
+    else pthread_detach(t);
     // The game's main thread: a 16 MB stack mapped here and handed over whole (pthread_attr_setstack), so the range pthread_getattr_np reports, which
     // svcQueryMemory gives the game as its main thread stack (hle_svc.c), is exactly mapped memory: IL2CPP's garbage collector scans that range from
     // its bottom, and with bionic's own stack the bottom of the reported range was not readable (SIGSEGV at main+0x2a59b4). A guard page sits below it.
