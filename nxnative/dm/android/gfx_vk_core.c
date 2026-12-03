@@ -31,6 +31,7 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdarg.h>
 #include <string.h>
@@ -2021,16 +2022,41 @@ VkCommandBuffer vk_upload_cmd(void) {
     if (!s->up_used) { VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT}; VKCHK(vkBeginCommandBuffer(s->up, &bi)); s->up_used = 1; g_up_gen++; budget_upload_begin(s); }
     return s->up;
 }
+// All callers require a usable mapped span. Reject invalid arithmetic before
+// recording a GPU operation; never wrap into a smaller allocation.
+static int scratch_span(VkDeviceSize used,VkDeviceSize size,VkDeviceSize n,
+                        VkDeviceSize align,VkDeviceSize *offset) {
+    if (!align || (align&(align-1)) || used>size || used>UINT64_MAX-(align-1)) return 0;
+    VkDeviceSize o=(used+align-1)&~(align-1);
+    if (o>size || n>size-o || o>SIZE_MAX || n>SIZE_MAX-o) return 0;
+    *offset=o;return 1;
+}
+static int scratch_size(VkDeviceSize n,VkDeviceSize block,VkDeviceSize *size) {
+    if (!block || n>UINT64_MAX-0xffffull) return 0;
+    VkDeviceSize rounded=n>block?(n+0xffffull)&~0xffffull:block;
+    if (!rounded || rounded>SIZE_MAX) return 0;
+    *size=rounded;return 1;
+}
 void *vk_scratch(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSize *off) {
     vksub_t *s = cur(); if (!align) align = 16;
+    if ((align&(align-1)) || n>SIZE_MAX) die("[vk] invalid scratch size/alignment");
     for (int i = 0; i < s->nblk; i++) {
-        scratch_blk *b = &s->blk[i]; VkDeviceSize o = (b->used + align - 1) & ~(align - 1);
-        if (o + n <= b->size) { b->used = o + n; *buf = b->b; *off = o; return b->p + o; }
+        scratch_blk *b = &s->blk[i]; VkDeviceSize o;
+        if (scratch_span(b->used,b->size,n,align,&o)) { b->used = o + n; *buf = b->b; *off = o; return b->p + o; }
     }
-    if (s->nblk == s->capblk) { s->capblk = s->capblk ? 2 * s->capblk : 8; s->blk = realloc(s->blk, s->capblk * sizeof *s->blk); }
-    scratch_blk *b = &s->blk[s->nblk++]; memset(b, 0, sizeof *b);
     static VkDeviceSize blk = 0; if (!blk) { const char *e = getenv("DM_VK_SCRATCH_MB"); blk = e && atoi(e) > 0 ? (VkDeviceSize)atoi(e) << 20 : SCRATCH_BLOCK; }
-    b->size = n > blk ? (n + 0xffff) & ~0xffffull : blk;
+    VkDeviceSize block_size;
+    if (!scratch_size(n,blk,&block_size)) die("[vk] scratch block size overflow");
+    if (s->nblk == s->capblk) {
+        if (s->capblk>INT_MAX/2) die("[vk] scratch block count overflow");
+        int cap=s->capblk?2*s->capblk:8;
+        if ((size_t)cap>SIZE_MAX/sizeof *s->blk) die("[vk] scratch metadata size overflow");
+        scratch_blk *next=realloc(s->blk,(size_t)cap*sizeof *next);
+        if (!next) die("[vk] scratch metadata allocation failed");
+        s->blk=next;s->capblk=cap;
+    }
+    scratch_blk *b = &s->blk[s->nblk++]; memset(b, 0, sizeof *b);
+    b->size=block_size;
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, b->size, POOL_USAGE, VK_SHARING_MODE_EXCLUSIVE};
     VKCHK(vkCreateBuffer(V.dev, &bi, NULL, &b->b));
     VkMemoryRequirements req; vkGetBufferMemoryRequirements(V.dev, b->b, &req);
@@ -2264,7 +2290,18 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
 }
 
 // ---------------- submissions: begin, CPU-visible effects, commit ----------------
-static void post(post_op o) { vksub_t *s = cur(); if (s->npost == s->cappost) { s->cappost = s->cappost ? 2 * s->cappost : 64; s->post = realloc(s->post, s->cappost * sizeof *s->post); } s->post[s->npost++] = o; }
+static void post(post_op o) {
+    vksub_t *s=cur();
+    if (s->npost==s->cappost) {
+        if (s->cappost>INT_MAX/2) die("[vk] post-operation count overflow");
+        int cap=s->cappost?2*s->cappost:64;
+        if ((size_t)cap>SIZE_MAX/sizeof *s->post) die("[vk] post-operation size overflow");
+        post_op *next=realloc(s->post,(size_t)cap*sizeof *next);
+        if (!next) die("[vk] post-operation allocation failed");
+        s->post=next;s->cappost=cap;
+    }
+    s->post[s->npost++]=o;
+}
 void mtl_init(void) { vk_init(); }
 static int g_shadow_pools;
 static void pools_readback_barrier(VkCommandBuffer cb) {
@@ -2739,9 +2776,20 @@ static void *completion_main(void *a) {
                                   c->source_ticket, c->fence, 0);
 #endif
         if (g_shadow_pools && c->rslot >= 0) pools_copy_back(&g_slot[c->rslot]);
-        if (g_tsq && c->slot >= 0) { uint64_t t[2]; if (vkGetQueryPoolResults(V.dev, g_tsq, 2 * (uint32_t)c->slot, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0])
-            { uint64_t ns = (uint64_t)((double)(t[1] - t[0]) * V.props.limits.timestampPeriod); __atomic_fetch_add(&g_gpu_ns,ns,__ATOMIC_RELAXED);
-              vk_frame_timing_add(&g_frame_timing,c->frame,ns); } }
+        // The completed slot's timestamp pair is immutable until g_done.
+        // Reuse it for both GPU duration and guest counter-clock anchoring.
+        uint64_t tend=0;
+        if (g_tsq && c->slot >= 0) {
+            uint64_t t[2];
+            if (vkGetQueryPoolResults(V.dev,g_tsq,2*(uint32_t)c->slot,2,sizeof t,t,8,VK_QUERY_RESULT_64_BIT)==VK_SUCCESS) {
+                tend=t[1];
+                if (t[1]>t[0]) {
+                    uint64_t ns=(uint64_t)((double)(t[1]-t[0])*V.props.limits.timestampPeriod);
+                    __atomic_fetch_add(&g_gpu_ns,ns,__ATOMIC_RELAXED);
+                    vk_frame_timing_add(&g_frame_timing,c->frame,ns);
+                }
+            }
+        }
         uint64_t replay_ns=0;
         int replay_timed=budget_read_retired(c,&replay_ns);
         vk_replay_work_complete(&g_replay_work,c->source_ticket,replay_ns,replay_timed);
@@ -2767,8 +2815,7 @@ static void *completion_main(void *a) {
             }
             g_sf_untimed += !!untimed;
         }
-        uint64_t now = gpu_ticks(), tend = 0;
-        if (g_tsq && c->slot >= 0) { uint64_t t[2]; if (vkGetQueryPoolResults(V.dev, g_tsq, 2 * (uint32_t)c->slot, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) tend = t[1]; }
+        uint64_t now = gpu_ticks();
         // Counter timestamps: one affine map of the GPU clock onto the guest's unit, anchored at the submission's end and at its completion.
         // The guest clock freezes while the game is held (pause menu, background, the system keyboard: guest_clock_freeze_for) and the GPU
         // counter keeps running, so the map is re-anchored when its end leads now. Now leading the map's end by 100 ms also catches a counter
