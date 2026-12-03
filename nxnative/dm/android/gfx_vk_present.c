@@ -1376,7 +1376,9 @@ static void pace_poll(void) {
             if (vkGetRefreshCycleDurationGOOGLE(V.dev, g_swap, &rc) == VK_SUCCESS &&
                 vk_pace_refresh_update(&g_refresh_ns,rc.refreshDuration)) {
                 atomic_store(&g_refresh_published,g_refresh_ns);
-                VKLOG("[perf] display timing: refresh %.3f ms", g_refresh_ns / 1e6); g_pace_target = 0;
+                VKLOG("[perf] display timing: refresh %.3f ms", g_refresh_ns / 1e6);
+                g_pace_target = g_pace_ideal = 0;
+                vk_native_fifo_refresh_epoch(&g_native_fifo,g_pace_id + 1);
             }
         }
     }
