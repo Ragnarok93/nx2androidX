@@ -242,7 +242,7 @@ def upgrade_game(apk, output, *, package, version_floor, patch, base, keys, data
     result = Port(Options(
         folder=base, out=output, keys=Path(keys) if keys else None, package=package,
         self_contained=embedded, language=manifest.get('language') or '', no_lsfg=no_lsfg,
-        firmware=firmware, jobs=resources.safe_jobs(jobs), touch=touch, fps60=fps60,
+        firmware=firmware, jobs=jobs, touch=touch, fps60=fps60,
         mt_replay=mt_replay, alias_headroom=alias_headroom, shared_font=shared_font,
         game_update=GameUpdate(patch, title, current, version_floor, key, previous, dlc,
                                tuple(old_dlc), apk, Path(data).resolve() if data else None),

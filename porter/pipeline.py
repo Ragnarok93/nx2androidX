@@ -4,7 +4,7 @@
 # Work files go where upstream's NSP script puts them, <game folder>/<title ID>_build/ (extract/, aoc/, shader/, logs/ are shared with an iOS build of the same folder),
 # with the Android ones in its android/ folder.
 import errno, hashlib, importlib.util, json, mmap, os, re, shutil, socket, struct, subprocess, sys, traceback, tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from porter import collection, collection_payload, config, datapack, direct_romfs, dumps, fpslocker, glslc_inputs, install, paths, product_cache, profiles, programs, resources, romfs_pack, signing, toolchain
@@ -102,7 +102,7 @@ class Options:
     alias_headroom: int = None         # GB more alias region (alias_headroom); None: ALIAS_HEADROOM for a version the profile was not brought up on, none for one it was
     romfs_at: str = None               # with install: the folder on the device the app reads the RomFS from (porter/install.py), 'app' for its files folder; None: as the device has it
     romfs_push: bool = False           # with romfs_at: push the pack's RomFS into that folder first
-    jobs: int = field(default_factory=resources.safe_jobs)
+    jobs: int | None = None
     no_lsfg: bool = False              # build the host without the frame generation (the lsfg/ code, dm/android/build.py --no-lsfg): the host is then smaller and the frame generation reports "not in this build"
     program: str = ''                 # opt-in exact program selection
     collection_product: bool = False   # internal relocatable player-ABI pack; not an installable APK
@@ -507,15 +507,16 @@ class Port:
         os.environ['PATH'] = os.pathsep.join([str(self.tools['dotnet'].parent), os.environ.get('PATH', '')])
         os.environ['DOTNET_ROOT'] = str(toolchain.dotnet_root(self.tools['dotnet']))   # where nx_extract.exe's apphost looks for the runtime (else the system's, which may lack .NET 10)
         # PYTHONUTF8: the engine's tools write their tables with open() and no encoding, which is the ANSI code page on Windows (shader_split.py's "→" failed)
-        previous_jobs = o.jobs
-        o.jobs = resources.safe_jobs(o.jobs)
-        total_mb, available_mb = resources.memory_mb() if resources.is_android() else (None, None)
-        if resources.is_android():
+        self.requested_jobs = o.jobs
+        android = resources.is_android()
+        total_mb, available_mb = resources.memory_mb() if android else (None, None)
+        o.jobs = resources.safe_jobs(o.jobs, total_mb=total_mb, available_mb=available_mb, android=android)
+        if android:
             if total_mb and available_mb is not None:
                 say(f'Android memory budget: {total_mb / 1024:.1f} GiB RAM, {available_mb / 1024:.1f} GiB available; {o.jobs} worker(s)')
             else:
                 say(f'Android memory budget: RAM unavailable; {o.jobs} worker(s)')
-        elif previous_jobs != o.jobs:
+        elif self.requested_jobs != o.jobs:
             say(f'worker count: {o.jobs}')
         self.env = dict(os.environ, J=str(o.jobs), PYTHONIOENCODING='utf-8', PYTHONUTF8='1', DOTNET_CLI_TELEMETRY_OPTOUT='1')
         # The build tools' own libraries (the toolchain's libshaderc for glslc): the tools are run with the environment the
@@ -1616,13 +1617,20 @@ class Port:
         say(f'60 fps: FPSLocker-Warehouse config {src}, by masagrator and contributors: {n} memory write(s)' + (f', {len(cuts)} code cut(s)' if cuts else ''))
         PROG.end(f'{n} memory write(s)' + (f', {len(cuts)} code cut(s)' if cuts else ''))
 
+    def refresh_worker_budget(self):
+        # Re-evaluate each new stage against the original request. The current
+        # cap protects this stage and does not permanently limit later stages.
+        requested = getattr(self, 'requested_jobs', self.o.jobs)
+        self.o.jobs = resources.safe_jobs(requested)
+        self.env['J'] = str(self.o.jobs)
+
     # ---- rewrite: patch_nso.py for the Android host's thread slots ----
     def rewrite(self):
         self.patched = self.aw / f'patched_{self.pkg_ver}'   # beside, not over, an iOS build's patched_<version>: the rewrite's reuse key does not include the target
         if resources.is_android():
             # patch_nso.py is launched by the shared NSP rewriter, not by the shader worker pool.
             # Re-check after extraction: the phone may have less free RAM than at build start.
-            self.o.jobs = resources.safe_jobs(self.o.jobs)
+            self.refresh_worker_budget()
             self.env['DM_REWRITE_JOBS'] = str(self.o.jobs)
             say(f'Android rewrite: at most {self.o.jobs} concurrent module(s)')
         rewrite_env = dict(self.env, DM_TARGET='android')
@@ -1698,9 +1706,8 @@ class Port:
             for st in ('shader split', 'Vulkan shaders'): PROG.stage(st); PROG.end('none: the game renders with OpenGL ES')
             return
         previous_jobs = self.o.jobs
-        self.o.jobs = resources.safe_jobs(self.o.jobs)
-        self.env['J'] = str(self.o.jobs)
-        if self.o.jobs != previous_jobs: say(f'available memory fell; shader stages reduced to {self.o.jobs} worker(s)')
+        self.refresh_worker_budget()
+        if self.o.jobs != previous_jobs: say(f'shader split: {self.o.jobs} worker(s) after memory recheck')
         sv = self.versions
         pkg = self.work / 'shader' / 'pkg'
         try:
@@ -1756,8 +1763,7 @@ class Port:
                 elif s.startswith('Vulkan translation: '): PROG.set(step=s)
                 elif s.startswith('[RED] '): say(s)
             # Upstream rechecks memory at translation start; retain our stricter governor.
-            self.o.jobs = min(self.o.jobs, resources.safe_jobs(self.o.jobs))
-            self.env['J'] = str(self.o.jobs)
+            self.refresh_worker_budget()
             say(f'shader translation: {self.o.jobs} worker(s) after memory recheck')
             command = [PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(self.o.jobs),
                        '--dotnet', self.tools['dotnet'], '--xlate', xlate, '--capture', cap, '--report', report]
@@ -1883,6 +1889,7 @@ class Port:
 
     # ---- host: the Android host built for this profile with the player's NDK ----
     def host(self):
+        self.refresh_worker_budget()
         PROG.stage('host', step=f'NDK {self.tools["ndk"].name}')
         product = getattr(self.o, 'collection_product', False)
         out = self.aw / (('host-collection-debug' if self.o.debug else 'host-collection') if product else
@@ -1986,8 +1993,13 @@ class Port:
                                      f'(output: {self.o.out})') from e
                 raise
             export_mode = self.aw / 'nx2a-export-mode'
+            data_size = self.aw / 'nx2a-data.size'
             export_mode.write_text('1\n', encoding='ascii')
-            data_assets = ['--asset', f'nx2a-data.zip={archive}', '--asset', f'nx2a-data.sha256={checksum}', '--asset', f'nx2a-export-mode={export_mode}']
+            data_size.write_text(f'{pack_bytes}\n', encoding='ascii')
+            data_assets = [a for name, source in (
+                ('nx2a-data.zip', archive), ('nx2a-data.sha256', checksum),
+                ('nx2a-export-mode', export_mode), ('nx2a-data.size', data_size),
+            ) for a in ('--asset', f'{name}={source}')]
         # Even a split APK needs the Java Activity: the native host must not start
         # before the companion-data folder is chosen and validated.
         external = self.external_activity()
@@ -2051,6 +2063,7 @@ class Port:
                 archive.unlink(missing_ok=True)
                 checksum.unlink(missing_ok=True)
                 export_mode.unlink(missing_ok=True)
+                data_size.unlink(missing_ok=True)
         if self.o.self_contained:
             shutil.rmtree(self.data_dir(), ignore_errors=True)
             self.result.pop('data', None)

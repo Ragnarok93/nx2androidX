@@ -17,7 +17,7 @@ int main(int argc, char **argv) {
     int configured = -1;
     int selected = dm_driver_selection(argv[1], path, sizeof path, &configured);
     printf("%d\n%s\n%d\n", selected, selected == DM_DRIVER_CUSTOM ? path : "", configured);
-    if (configured && !dm_driver_record_failure(argv[1], "system", "Vulkan driver startup failed"))
+    if (configured && !dm_driver_write_startup_receipt(argv[1], "driver-startup-error", "system", "Vulkan driver startup failed"))
         return 2;
     return 0;
 }

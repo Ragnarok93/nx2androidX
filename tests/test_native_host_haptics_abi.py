@@ -54,11 +54,11 @@ class NativeHostHapticsAbiTests(unittest.TestCase):
         ):
             with self.subTest(app=app, collection_product=product), TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                state = SimpleNamespace(
-                    o=SimpleNamespace(app=app, collection_product=product, debug=False,
-                                      jobs=1, no_lsfg=False),
-                    aw=root / 'android', tools={'ndk': root / 'ndk'},
-                    g=SimpleNamespace(id='0100000000AAA000'), logs=root / 'logs', env={})
+                state = object.__new__(pipeline.Port)
+                state.o = SimpleNamespace(app=app, collection_product=product, debug=False, jobs=1, no_lsfg=False)
+                state.aw, state.logs, state.env = root / 'android', root / 'logs', {}
+                state.tools = {'ndk': root / 'ndk'}
+                state.g = SimpleNamespace(id='0100000000AAA000')
 
                 def build(args, log, **kwargs):
                     self.assertIn(mode, args)

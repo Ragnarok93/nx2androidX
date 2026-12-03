@@ -26,7 +26,7 @@ class StandaloneDriverCatalogueTests(unittest.TestCase):
         bootstrap = (ROOT / "java/org/nx2a/BootstrapActivity.java").read_text()
         self.assertIn("DriverSelection.read(this, true)", bootstrap)
         self.assertIn("if (state.incomplete()) showSetup();", bootstrap)
-        self.assertIn("else if (state.problem != null) showRecovery(state.problem);", bootstrap)
+        self.assertIn("else if (problem != null) showRecovery(problem);", bootstrap)
         self.assertIn("else startGame(dataPath);", bootstrap)
         self.assertIn("driverDocuments.onResult(requestCode, resultCode, data)", bootstrap)
         self.assertIn("driverDocuments.isBusy()", bootstrap.split("private void startGame(", 1)[1])

@@ -235,7 +235,7 @@ static void vk_driver_startup_error(const char *reason) {
     const char *path = getenv("DM_STANDALONE_DRIVER_CONFIG");
     if (!choice || !path) return; // legacy developer and in-app player paths
     VKLOG("[RED] [driver] %s", reason);
-    if (!dm_driver_record_failure(path, choice, reason))
+    if (!dm_driver_write_startup_receipt(path, "driver-startup-error", choice, reason))
         VKLOG("[RED] [driver] Cannot save the startup failure receipt");
     _exit(EXIT_FAILURE); // the launcher offers recovery without re-entering this driver
 }
@@ -248,8 +248,27 @@ static void vk_driver_startup_check(VkResult result, const char *operation) {
     die("[vk] %s", reason);
 }
 
+static void vk_driver_track_startup(int starting) {
+    const char *path = getenv("DM_STANDALONE_DRIVER_CONFIG");
+    const char *choice = getenv("DM_STANDALONE_DRIVER_CHOICE");
+    if (!path || !choice) return;
+    if (starting) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_REALTIME, &now)) return;
+        char process[64];
+        snprintf(process, sizeof process, "%ld\n%lld", (long)getpid(),
+                 (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+        dm_driver_write_startup_receipt(path, "driver-startup-attempt", choice, process);
+    } else {
+        char attempt[1024];
+        if (snprintf(attempt, sizeof attempt, "%s/driver-startup-attempt", path) < (int)sizeof attempt)
+            unlink(attempt);
+    }
+}
+
 void vk_init(void) {
     static int done; if (done) return; done = 1;
+    vk_driver_track_startup(1);
     // DM_VK_DRIVER=<library>: a Vulkan driver the APK carries (Mesa's Turnip for Adreno; porter --vulkan-driver), loaded through libadrenotools (BSD-2-Clause), which the
     // APK carries beside it with its hook libraries: a second copy of the system's loader in a linker namespace of its own, whose driver is this library. The loader keeps
     // making the surface and the swapchain, which Turnip on Android has none of (the platform loader makes them over VK_ANDROID_native_buffer). TOTKDroid, a port of Tears
@@ -541,6 +560,7 @@ void vk_init(void) {
     zcf_pressure_start();
     memlog_start();
     { void crash_handlers_check(const char *when); crash_handlers_check("after the Vulkan device was made"); }   // (again at present 600, gfx_vk_present.c: the shader compiler loads with the first pipelines)
+    vk_driver_track_startup(0);
 }
 const void *vk_sg_pin(VkShaderStageFlagBits stage, const uint32_t *local) {
     if (!(V.sg_pin_stages & stage)) return NULL;

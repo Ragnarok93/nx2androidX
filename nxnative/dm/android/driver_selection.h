@@ -46,15 +46,16 @@ static inline int dm_driver_selection(const char *internal, char *out, size_t ca
     return DM_DRIVER_CUSTOM;
 }
 
-static inline int dm_driver_record_failure(const char *internal, const char *choice, const char *message) {
+static inline int dm_driver_write_startup_receipt(const char *internal, const char *name,
+                                                  const char *choice, const char *detail) {
     char target[1024], staged[1024];
     if (!internal || !*internal || !choice || !*choice ||
-        snprintf(target, sizeof target, "%s/driver-startup-error", internal) >= (int)sizeof target ||
-        snprintf(staged, sizeof staged, "%s/driver-startup-error.pending", internal) >= (int)sizeof staged)
+        snprintf(target, sizeof target, "%s/%s", internal, name) >= (int)sizeof target ||
+        snprintf(staged, sizeof staged, "%s/%s.pending", internal, name) >= (int)sizeof staged)
         return 0;
     FILE *file = fopen(staged, "wb");
     if (!file) return 0;
-    int ok = fprintf(file, "%s\n%.300s\n", choice, message) > 0 && fflush(file) == 0;
+    int ok = fprintf(file, "%s\n%.300s\n", choice, detail) > 0 && fflush(file) == 0;
     if (fclose(file)) ok = 0;
     if (ok && rename(staged, target) == 0) return 1;
     unlink(staged);

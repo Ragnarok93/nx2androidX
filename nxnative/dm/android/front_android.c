@@ -376,6 +376,26 @@ static void baked_data_dir(ANativeActivity *a, char *out, size_t cap) {
     AAsset_close(as);
 }
 
+static int jni_legacy_folder_ui(ANativeActivity *a, const char *initial) {
+    JNIEnv *env = a->env;
+    jclass clazz = (*env)->GetObjectClass(env, a->clazz);
+    jmethodID method = clazz ? (*env)->GetMethodID(env, clazz, "chooseLegacyDataFolder", "(Ljava/lang/String;)V") : NULL;
+    if (method) {
+        jstring path = (*env)->NewStringUTF(env, initial);
+        if (path) {
+            g_prompt_up = 1;
+            (*env)->CallVoidMethod(env, a->clazz, method, path);
+            (*env)->DeleteLocalRef(env, path);
+        }
+    }
+    if (clazz) (*env)->DeleteLocalRef(env, clazz);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        g_prompt_up = 0;
+    }
+    return g_prompt_up;
+}
+
 // A small dialog with a text field: the path of the folder with the game's files. The system's folder picker cannot
 // be used here: a NativeActivity gets no onActivityResult, so the folder it returns never reaches the game.
 static void jni_path_prompt(ANativeActivity *a, const char *initial) {
@@ -429,11 +449,18 @@ static int data_dir_valid(const char *dir) {   // the data pack's own marker: ev
     return stat(p, &st) == 0 && S_ISREG(st.st_mode);
 }
 
-static void data_dir_save(ANativeActivity *a, const char *dir) {
-    char p[800]; snprintf(p, sizeof p, "%s/%s", a->internalDataPath, DS_DIR_FILE);
-    FILE *f = fopen(p, "w");
-    if (!f) return;
-    fprintf(f, "%s\n", dir); fclose(f);
+static int data_dir_save(ANativeActivity *a, const char *dir) {
+    char path[800], staged[800];
+    if (snprintf(path, sizeof path, "%s/%s", a->internalDataPath, DS_DIR_FILE) >= (int)sizeof path ||
+        snprintf(staged, sizeof staged, "%s/.%s.new", a->internalDataPath, DS_DIR_FILE) >= (int)sizeof staged)
+        return 0;
+    FILE *file = fopen(staged, "w");
+    if (!file) return 0;
+    int ok = fprintf(file, "%s\n", dir) > 0 && fflush(file) == 0 && fsync(fileno(file)) == 0;
+    if (fclose(file)) ok = 0;
+    if (ok && rename(staged, path) == 0) return 1;
+    unlink(staged);
+    return 0;
 }
 
 static int data_dir_load(ANativeActivity *a, char *out, size_t cap) {   // the folder from last time
@@ -528,7 +555,7 @@ static int data_setup(ANativeActivity *a) {
         jni_all_files_settings(a);
         return 0;
     }
-    if (!g_prompt_up) {   // the dialog with the path
+    if (!g_prompt_up && !jni_legacy_folder_ui(a, baked)) {   // old APKs without Java UI
         jni_toast(a, "数据包不在它应该在的地方，请填上它的文件夹");
         jni_path_prompt(a, baked);
         pthread_t w; if (!pthread_create(&w, NULL, data_poll, a)) pthread_detach(w);
@@ -2139,6 +2166,19 @@ Java_org_nx2a_GameActivity_embeddedPackReady(JNIEnv *E, jclass cls) {
     if (!act || g_host_up) return;
     atomic_store(&g_java_pack_ready, 1);
     if (data_setup(act)) host_start(act);
+}
+
+JNIEXPORT jboolean JNICALL Java_org_nx2a_GameActivity_legacyFolderReady(JNIEnv *env, jclass clazz, jstring folder) {
+    (void)clazz;
+    if (!g_act || !folder || g_host_up) return JNI_FALSE;
+    const char *path = (*env)->GetStringUTFChars(env, folder, NULL);
+    if (!path) return JNI_FALSE;
+    int ok = path[0] == '/' && strlen(path) < sizeof g_data_dir && !strchr(path, '\n') &&
+        !strchr(path, '\r') && data_dir_valid(path) && data_dir_save(g_act, path);
+    if (ok) snprintf(g_data_dir, sizeof g_data_dir, "%s", path);
+    (*env)->ReleaseStringUTFChars(env, folder, path);
+    if (ok) host_start(g_act);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 // Validated zero-copy companion folder: Java checks the signed APK's expected

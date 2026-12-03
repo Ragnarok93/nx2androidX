@@ -77,11 +77,13 @@ public final class BootstrapActivity extends Activity {
         new Thread(() -> {
             try {
                 DriverSelection state = DriverSelection.read(this, true);
+                String problem = state.problem == null && state.choice != null
+                        ? DriverStartupHistory.failure(this, state.choice) : state.problem;
                 runOnUiThread(() -> {
                     checkingDriver = false;
                     if (isFinishing() || isDestroyed()) return;
                     if (state.incomplete()) showSetup();
-                    else if (state.problem != null) showRecovery(state.problem);
+                    else if (problem != null) showRecovery(problem);
                     else startGame(dataPath);
                 });
             } catch (IOException error) {

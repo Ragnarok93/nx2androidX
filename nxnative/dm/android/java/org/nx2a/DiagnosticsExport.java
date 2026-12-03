@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
-import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -36,7 +35,7 @@ final class DiagnosticsExport {
     private static void startFailed(Activity activity, String message, Throwable error) {
         GameActivity.notifyDiagnosticsExport(0);
         Log.e("nx2a-diag", message, error);
-        Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
+        new GameUi(activity).feedback(message);
     }
 
     static void onResult(Activity activity, String root, int code, Intent data) {
@@ -46,7 +45,7 @@ final class DiagnosticsExport {
         }
         if (root == null || root.isEmpty()) {
             GameActivity.notifyDiagnosticsExport(0);
-            Toast.makeText(activity, "Diagnostic folder unavailable; reopen the game menu", Toast.LENGTH_LONG).show();
+            new GameUi(activity).feedback("Diagnostic folder unavailable. Reopen the game menu.");
             return;
         }
         Uri target = data.getData();
@@ -76,9 +75,8 @@ final class DiagnosticsExport {
             GameActivity.notifyDiagnosticsExport(result);
             final int status = result;
             try {
-                activity.runOnUiThread(() -> Toast.makeText(activity, status == 1 ?
-                        "Diagnostic ZIP exported" : "Diagnostic export failed; select another destination",
-                        Toast.LENGTH_LONG).show());
+                activity.runOnUiThread(() -> new GameUi(activity).feedback(status == 1
+                        ? "Diagnostic ZIP exported" : "Diagnostic export failed. Select another destination."));
             } catch (RuntimeException error) {
                 Log.e("nx2a-diag", "Cannot show export status", error);
             }

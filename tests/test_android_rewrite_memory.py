@@ -32,7 +32,7 @@ class RewriteWorkerBudgetTests(unittest.TestCase):
     def test_pipeline_passes_android_rewrite_budget(self):
         source = (ROOT / 'porter/pipeline.py').read_text(encoding='utf-8')
         self.assertIn("self.env['DM_REWRITE_JOBS'] = str(self.o.jobs)", source)
-        self.assertIn("self.o.jobs = resources.safe_jobs(self.o.jobs)", source)
+        self.assertIn("self.o.jobs = resources.safe_jobs(requested)", source)
         driver = SCRIPT.read_text(encoding='utf-8')
         # Validate the limit before extraction/rewriter side effects, not after
         # staging files as in the former implementation.

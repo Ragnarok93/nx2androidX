@@ -27,6 +27,7 @@ final class DriverDocuments {
     private final boolean prelaunch;
     private final Runnable changed;
     private boolean busy;
+    private Dialog chooser;
     DriverDocuments(GameActivity activity) { this(activity, false, () -> {}); }
     DriverDocuments(Activity activity, boolean prelaunch, Runnable changed) {
         this.activity = activity;
@@ -98,13 +99,17 @@ final class DriverDocuments {
                 if (!safeLibrary(library)) continue;
                 File file = new File(dir, library);
                 if (!file.isFile() || !file.canRead() || file.length() < 64) continue;
-                if (label == null || label.trim().isEmpty()) {
-                    label = library;
-                    try {
-                        JSONObject meta = readJson(new File(dir, "meta.json"));
-                        String name = meta.optString("name"), version = meta.optString("version");
-                        if (!name.isEmpty()) label = name + (version.isEmpty() ? "" : " " + version);
-                    } catch (Exception ignored) { }
+                if (label == null || label.trim().isEmpty()) label = library;
+                File metadata = new File(dir, "meta.json");
+                if (metadata.isFile()) {
+                    JSONObject meta = readJson(metadata);
+                    String name = metadataText(meta, "name");
+                    String version = metadataText(meta, "driverVersion");
+                    if (version.isEmpty()) version = metadataText(meta, "version");
+                    String vulkan = metadataText(meta, "vulkanVersion");
+                    if (!name.isEmpty()) label = name;
+                    if (!version.isEmpty()) label += " " + version;
+                    if (!vulkan.isEmpty()) label += " · Vulkan " + vulkan;
                 }
                 // Short directory ID disambiguates packages with the same name.
                 entries.add(new DriverEntry(prefix + library, label + " · " + id.substring(0, 8)));
@@ -114,8 +119,14 @@ final class DriverDocuments {
         return entries;
     }
 
+    private static String metadataText(JSONObject meta, String key) {
+        String value = meta.optString(key, "").trim();
+        return value.substring(0, Math.min(80, value.length()));
+    }
+
     void choose() {
-        if (busy || activity.isFinishing() || activity.isDestroyed()) return;
+        if (busy || (chooser != null && chooser.isShowing()) ||
+                activity.isFinishing() || activity.isDestroyed()) return;
         busy = true;
         new Thread(() -> {
             try {
@@ -141,6 +152,8 @@ final class DriverDocuments {
                 ? "Choose the driver to use for this game."
                 : "Changes apply after you fully close and reopen the game."));
         Dialog dialog = ui.dialog(panel, true);
+        chooser = dialog;
+        dialog.setOnDismissListener(ignored -> chooser = null);
         RadioGroup options = new RadioGroup(activity);
         options.setOrientation(LinearLayout.VERTICAL);
         ColorStateList tint = new ColorStateList(new int[][] {

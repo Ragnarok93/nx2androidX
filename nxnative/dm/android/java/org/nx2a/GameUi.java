@@ -13,10 +13,12 @@ import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /** Shared Android-view styling for the standalone runtime's Java screens. */
 final class GameUi {
@@ -138,6 +140,46 @@ final class GameUi {
         action(page, actionLabel, true, () -> {
             dialog.dismiss();
             callback.run();
+        });
+        show(dialog);
+    }
+
+    // Let Android place transient feedback without taking the game's window focus.
+    void feedback(String description) {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        TextView text = text(description, 15, foreground);
+        text.setPadding(dp(18), dp(12), dp(18), dp(12));
+        text.setBackground(shape(surface, 22));
+        Toast toast = new Toast(activity);
+        toast.setView(text);
+        toast.setDuration(Toast.LENGTH_LONG);
+        toast.show();
+    }
+
+    void legacyDataFolder(String initial) {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        LinearLayout panel = page("Choose game data folder", "Enter the path to the exported folder on this device.");
+        EditText path = new EditText(activity);
+        path.setSingleLine(true);
+        path.setText(initial);
+        path.setHint("Folder path");
+        path.setContentDescription("Game data folder path");
+        path.setTextColor(foreground);
+        path.setHintTextColor(muted);
+        path.setBackgroundTintList(ColorStateList.valueOf(accent));
+        panel.addView(path);
+        Dialog dialog = dialog(panel, false);
+        action(panel, "Use this folder", true, () -> {
+            String selected = path.getText().toString().trim();
+            if (!selected.startsWith("/") || !GameActivity.legacyFolderReady(selected)) {
+                path.setError("The game could not open or save access to this folder.");
+            } else {
+                dialog.dismiss();
+            }
+        });
+        action(panel, "Close", false, () -> {
+            dialog.dismiss();
+            activity.finish();
         });
         show(dialog);
     }

@@ -126,9 +126,13 @@ final class DriverSelection {
 
     static void clearStartupFailure(Context context) throws IOException {
         synchronized (LOCK) {
-            AtomicFile failure = failureFile(context.getFilesDir());
+            File files = context.getFilesDir();
+            AtomicFile failure = failureFile(files);
+            AtomicFile attempt = new AtomicFile(new File(files, "driver-startup-attempt"));
             failure.delete();
-            if (failure.getBaseFile().exists()) throw new IOException("Cannot clear previous Vulkan driver error");
+            attempt.delete();
+            if (failure.getBaseFile().exists() || attempt.getBaseFile().exists())
+                throw new IOException("Cannot clear previous Vulkan driver error");
         }
     }
 

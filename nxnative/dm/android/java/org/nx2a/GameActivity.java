@@ -14,7 +14,6 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.os.StatFs;
 import android.util.Log;
-import android.widget.Toast;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.File;
@@ -22,10 +21,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.security.MessageDigest;
 import java.util.Locale;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 import java.nio.charset.StandardCharsets;
 
 /** Standalone game Activity: unpack the embedded port before the NativeActivity host starts. */
@@ -87,12 +83,16 @@ public class GameActivity extends NativeActivity {
             try { startActivityForResult(picker, REQUEST_LOSSLESS_DLL); }
             catch (Exception error) {
                 Log.e("nx2a-fg", "Unable to open Lossless.dll picker", error);
-                Toast.makeText(this, "Cannot open file picker: " + error.getMessage(), Toast.LENGTH_LONG).show();
+                new GameUi(this).message("Cannot open file picker", error.getMessage(), "Close", () -> {});
             }
         });
     }
 
+    private final java.util.concurrent.atomic.AtomicBoolean importingLossless =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
     private void importLosslessDll(Uri selected) {
+        if (!importingLossless.compareAndSet(false, true)) return;
         new Thread(() -> {
             File partial = null;
             try {
@@ -122,19 +122,21 @@ public class GameActivity extends NativeActivity {
                     output.getFD().sync();
                 }
                 if (total == 0) throw new IOException("Lossless.dll is empty");
-                if (target.exists() && !target.delete())
-                    throw new IOException("Cannot replace previous Lossless.dll");
-                if (!partial.renameTo(target)) throw new IOException("Cannot activate Lossless.dll");
+                java.nio.file.Files.move(partial.toPath(), target.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     losslessDllReady(target.getAbsolutePath());
-                    Toast.makeText(this, "Lossless FG shaders imported", Toast.LENGTH_SHORT).show();
+                    new GameUi(this).feedback("Lossless FG shaders imported");
                 });
             } catch (Exception error) {
                 Log.e("nx2a-fg", "Lossless.dll import failed", error);
-                runOnUiThread(() -> Toast.makeText(this, "Lossless.dll import failed: " +
-                        error.getMessage(), Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> new GameUi(this).message("Lossless.dll import failed",
+                        error.getMessage(), "Close", () -> {}));
             } finally {
                 if (partial != null) partial.delete();
+                importingLossless.set(false);
             }
         }, "nx2a-lossless-import").start();
     }
@@ -243,6 +245,12 @@ public class GameActivity extends NativeActivity {
         worker.start();
     }
 
+    /** Used by older direct-folder exports. Companion APKs use the system picker. */
+    public void chooseLegacyDataFolder(String initial) {
+        runOnUiThread(() -> new GameUi(this).legacyDataFolder(initial));
+    }
+
+    static native boolean legacyFolderReady(String path);
     static native void embeddedPackReady();
     static native boolean companionPackReady(String absoluteDirectory);
     static native void losslessDllReady(String path);
@@ -281,49 +289,27 @@ public class GameActivity extends NativeActivity {
         }
 
         // Recover a previous directory if the process died between the two rename operations.
-        if (!target.exists() && backup.isDirectory()) backup.renameTo(target);
+        if (!target.exists() && backup.isDirectory() && !backup.renameTo(target))
+            throw new IOException("cannot recover previous game data");
         deleteTree(partial);
         if (!partial.mkdirs() && !partial.isDirectory()) throw new IOException("cannot create private data directory");
 
-        String actual = digestAsset(activity, "nx2a-data.zip");
-        if (!expected.equals(actual)) throw new IOException("bundled game data checksum mismatch");
-        long available = new StatFs(base.getAbsolutePath()).getAvailableBytes();
-        long written = 0;
-        try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(activity.getAssets().open("nx2a-data.zip")))) {
-            byte[] buffer = new byte[64 * 1024];
-            ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
-                String name = entry.getName();
-                if (!safeEntry(name)) throw new IOException("unsafe path in game data archive");
-                File output = new File(partial, name);
-                String root = partial.getCanonicalPath() + File.separator;
-                if (!entry.isDirectory() && !output.getCanonicalPath().startsWith(root))
-                    throw new IOException("game data path escapes its private directory");
-                if (entry.isDirectory()) {
-                    if (!output.isDirectory() && !output.mkdirs()) throw new IOException("cannot create game data folder");
-                } else {
-                    File parent = output.getParentFile();
-                    if (parent != null && !parent.isDirectory() && !parent.mkdirs())
-                        throw new IOException("cannot create game data folder");
-                    try (BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(output))) {
-                        int n;
-                        while ((n = zip.read(buffer)) != -1) {
-                            if (n == 0) continue;
-                            if (n > available - written) throw new IOException("not enough free storage for game data");
-                            out.write(buffer, 0, n);
-                            written += n;
-                        }
-                    }
-                }
-                zip.closeEntry();
+        try {
+            long available = new StatFs(base.getAbsolutePath()).getAvailableBytes();
+            long needed = embeddedDataSize(activity);
+            if (needed > available)
+                throw new IOException(String.format(Locale.ROOT,
+                        "Game data needs %.2f GiB of free space. %.2f GiB is available.",
+                        needed / 1073741824.0, available / 1073741824.0));
+            try (InputStream input = activity.getAssets().open("nx2a-data.zip")) {
+                if (!expected.equals(EmbeddedPackArchive.extractAndDigest(input, partial, available)))
+                    throw new IOException("bundled game data checksum mismatch");
             }
-        } catch (Exception e) {
+            if (!new File(partial, "nx2a-data.json").isFile())
+                throw new IOException("game data archive is incomplete");
+        } catch (Exception error) {
             deleteTree(partial);
-            throw e;
-        }
-        if (!new File(partial, "nx2a-data.json").isFile()) {
-            deleteTree(partial);
-            throw new IOException("game data archive is incomplete");
+            throw error;
         }
         // Keep the player's in-game settings across an APK update/re-export.
         File oldSettings = new File(target, "settings.txt");
@@ -344,6 +330,18 @@ public class GameActivity extends NativeActivity {
         deleteTree(backup);
     }
 
+    private static long embeddedDataSize(Context context) throws IOException {
+        try (InputStream in = context.getAssets().open("nx2a-data.size")) {
+            byte[] buffer = new byte[32];
+            int count = in.read(buffer);
+            String text = new String(buffer, 0, Math.max(0, count), StandardCharsets.US_ASCII).trim();
+            if (!text.matches("[0-9]{1,18}")) throw new IOException("Invalid embedded data size");
+            return Long.parseLong(text);
+        } catch (java.io.FileNotFoundException oldExport) {
+            return 0; // older APKs still check space as they extract
+        }
+    }
+
     // Migrate a pre-update cache left inside the old data pack. The native
     // loader still validates the driver identity and contents before use.
     static void preserveVulkanCache(File files, File previousPack) {
@@ -354,26 +352,6 @@ public class GameActivity extends NativeActivity {
         File cache = new File(directory, oldCache.getName());
         if (!cache.exists() && !oldCache.renameTo(cache))
             android.util.Log.w("nx2a-game", "Could not move the previous Vulkan pipeline cache");
-    }
-
-    private static boolean safeEntry(String name) {
-        if (name == null || name.isEmpty() || name.startsWith("/") || name.indexOf('\\') >= 0 || name.indexOf(':') >= 0)
-            return false;
-        String[] parts = name.split("/");
-        for (String part : parts) if (part.equals("..") || part.equals(".")) return false;
-        return true;
-    }
-
-    private static String digestAsset(Context activity, String name) throws Exception {
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        try (InputStream in = new BufferedInputStream(activity.getAssets().open(name))) {
-            byte[] b = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(b)) != -1) if (n > 0) digest.update(b, 0, n);
-        }
-        StringBuilder out = new StringBuilder(64);
-        for (byte b : digest.digest()) out.append(String.format(Locale.ROOT, "%02x", b & 0xff));
-        return out.toString();
     }
 
     private static String readText(File file) throws IOException {
