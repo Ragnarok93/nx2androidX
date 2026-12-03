@@ -92,6 +92,7 @@ int main(void) {
 '''
 
 CHOICE = HEAD + r'''
+#include "gfx_vk_view_ranges.h"
 @FN@
 static vkimg_t img(uint32_t w, uint32_t h, uint32_t d, uint32_t levels, VkImageViewType t) { vkimg_t i = {.w = w, .h = h, .d = d, .layers = 1, .levels = levels, .samples = 1, .vtype = t}; return i; }
 static int ok(vkimg_t i, const vkfmt_t *cf, const vkfmt_t *vf, int mode, uint32_t *bw, uint32_t *bh) { *bw = *bh = 0; return bc_standin_ok(&i, cf, vf, mode, bw, bh); }
@@ -126,7 +127,7 @@ def build_and_run(code, tag):
     with tempfile.TemporaryDirectory(prefix='nx2a_bc_draw_') as d:
         c = Path(d) / f'{tag}.c'; c.write_text(code, encoding='utf-8')
         exe = Path(d) / (f'{tag}.exe' if shutil.which('cc').lower().endswith('.exe') else tag)
-        subprocess.run(['cc', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers', '-I', str(ROOT / 'nxnative/dm/gfx/nvn'), '-I', str(ROOT / 'nxnative/dm/gfx/nvn/include'), '-I', str(ROOT / 'nxnative/dm/gfx/tex'), '-I', str(ROOT / 'nxnative/dm/third_party/vulkan-headers/include'), '-o', str(exe), str(c)], check=True)
+        subprocess.run(['cc', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers', '-I', str(ROOT / 'nxnative/dm/android'), '-I', str(ROOT / 'nxnative/dm/gfx/nvn'), '-I', str(ROOT / 'nxnative/dm/gfx/nvn/include'), '-I', str(ROOT / 'nxnative/dm/gfx/tex'), '-I', str(ROOT / 'nxnative/dm/third_party/vulkan-headers/include'), '-o', str(exe), str(c)], check=True)
         return subprocess.run([str(exe)], capture_output=True, text=True)
 
 
