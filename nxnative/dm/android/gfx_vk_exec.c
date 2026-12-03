@@ -1592,12 +1592,29 @@ static void lin_back(unsigned written) {
 // A block-compressed image's stand-in (gfx_vk_tex.c vk_tex_view_as) and the image: the region of one level and its layers (a 3D image's depth slices), in blocks
 // for the stand-in and in texels for the image, for the copies through a buffer in either direction. The buffer holds the blocks row by row as both read them
 static int bc_region(const vkimg_t *d, uint32_t lv, uint32_t ly, uint32_t n, VkBufferImageCopy *rd, VkBufferImageCopy *rp, VkDeviceSize *bytes) {
-    const vkimg_t *p = d->bc_of; const vkfmt_t *uf = vk_fmt(d->nvn_format); if (!p || !uf) return 0;
+    const vkimg_t *p = d->bc_of; const vkfmt_t *uf = vk_fmt(d->nvn_format);
+    const vkfmt_t *cf = p ? vk_fmt(p->nvn_format) : NULL;
+    // Validate the actual transfer independently of stand-in creation.
+    if (!p || !uf || !cf || !cf->compressed || cf->dec || uf->compressed || uf->dec ||
+        !cf->bw || !cf->bh || !cf->bpb || uf->bpb != cf->bpb ||
+        lv >= 32 || lv >= p->levels || lv >= d->levels ||
+        !p->w || !p->h || !d->w || !d->h) return 0;
     int is3d = p->vtype == VK_IMAGE_VIEW_TYPE_3D; if (!n) n = 1;
     uint32_t bw = d->w >> lv ? d->w >> lv : 1, bh = d->h >> lv ? d->h >> lv : 1, pw = p->w >> lv ? p->w >> lv : 1, ph = p->h >> lv ? p->h >> lv : 1;
+    if (bw != 1 + (pw-1)/cf->bw || bh != 1 + (ph-1)/cf->bh ||
+        is3d != (d->vtype == VK_IMAGE_VIEW_TYPE_3D)) return 0;
+    uint32_t pl = p->layers, dl = d->layers;
+    if (is3d) {
+        if (!p->d || !d->d || ly > INT32_MAX) return 0;
+        pl = p->d >> lv ? p->d >> lv : 1;
+        dl = d->d >> lv ? d->d >> lv : 1;
+    }
+    if (ly >= pl || ly >= dl || n > pl-ly || n > dl-ly) return 0;
+    VkDeviceSize count = (VkDeviceSize)bw * bh;
+    if (count > UINT64_MAX / uf->bpb / n) return 0;
     *rd = (VkBufferImageCopy){0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, lv, is3d ? 0 : ly, is3d ? 1 : n}, {0, 0, is3d ? (int32_t)ly : 0}, {bw, bh, is3d ? n : 1}};
     *rp = *rd; rp->imageExtent.width = pw; rp->imageExtent.height = ph;
-    *bytes = (VkDeviceSize)bw * bh * uf->bpb * n; return 1;
+    *bytes = count * uf->bpb * n; return 1;
 }
 // Before a pass that draws into a stand-in: the level and layers it draws, copied from the image (image → buffer → stand-in), so that what the pass does not cover
 // keeps the image's blocks when bc_draw_back copies them back. A new image (never used: its blocks undefined) leaves the stand-in as it is
