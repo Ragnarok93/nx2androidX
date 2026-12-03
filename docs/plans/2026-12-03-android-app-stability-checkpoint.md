@@ -8,8 +8,9 @@
 | Baseline Android build | [47197646692](https://github.com/Ragnarok93/nx2androidX/actions/runs/47197646692), successful |
 | Driver persistence and companion setup | [`d9dbd2926679`](https://github.com/Ragnarok93/nx2androidX/commit/d9dbd2926679b297573914f70b378a09ee6e5555) |
 | Build resources and runtime dialogs | [`293df056af7a`](https://github.com/Ragnarok93/nx2androidX/commit/293df056af7acae9e28129beffb9d6f8c9265630) |
-| Verified source under test | [`4b49b6f92fc8`](https://github.com/Ragnarok93/nx2androidX/commit/4b49b6f92fc83a96941af897dc45600b60025342) on `fix/android-app-stability-20261203` |
-| Candidate Android build | [47202876898](https://github.com/Ragnarok93/nx2androidX/actions/runs/47202876898), in progress at this checkpoint |
+| Launcher lifecycle and native colors | [`4b49b6f92fc8`](https://github.com/Ragnarok93/nx2androidX/commit/4b49b6f92fc83a96941af897dc45600b60025342) |
+| Source under test | [`4feadbd613dc`](https://github.com/Ragnarok93/nx2androidX/commit/4feadbd613dc4e80b48ba8303e0416d9ade7ea42) on `fix/android-app-stability-20261203` |
+| Candidate Android build | [47203899427](https://github.com/Ragnarok93/nx2androidX/actions/runs/47203899427), in progress at this checkpoint |
 
 ## Resolved defects and verification
 
@@ -38,7 +39,9 @@
 | Optional historic launcher and Java-free NativeActivity exports | Historic launcher and platform fallback preserve their existing routes. Full UI unification requires a replacement launcher or export. |
 | Runtime update notifications | The builder owns the Update and installation workflow. Android owns install confirmations. There is no new in-game update notifier. |
 
-The builder uses the official Material 3 Expressive theme from its pinned Material3 dependency. Exported games use a small Java view layer and the existing native renderer. The Java UI avoids packaging builder Compose dependencies. Full visual acceptance includes TalkBack, large text, display scaling, portrait and landscape insets, contrast, light and dark appearances, and controller focus across all native menus.
+The builder uses public Material 3 theme APIs with the existing blue color roles and Expressive typography and shapes. The pinned Material3 1.4.0 hides the Expressive theme entry point in Kotlin, as confirmed by the earlier signed build. The revised theme keeps the pinned dependency. Exported games use a small Java view layer and the existing native renderer. The Java UI avoids packaging builder Compose dependencies. Full visual acceptance includes TalkBack, large text, display scaling, portrait and landscape insets, contrast, light and dark appearances, and controller focus across all native menus.
+
+The host suite completed 1,430 tests with 16 skips after replacing fixed white-label assertions with a foreground and background contrast test. Local LeakSanitizer leak detection was disabled because the executor runs under tracing. The candidate GitHub workflow runs the suite and native smoke checks using its own SDK and toolchain.
 
 ## Measurements
 
@@ -46,6 +49,7 @@ The builder uses the official Material 3 Expressive theme from its pinned Materi
 | --- | ---: | ---: | --- |
 | Standalone runtime DEX | 122,672 B | 142,188 B | Same Java compiler, Android API 35, D8 9.5.34, min API 29. Increase of 19,516 B. |
 | Embedded first-run archive bytes read | Two full archive passes | One full archive pass | Archive fixture confirms the final digest includes trailing ZIP data. |
+| Synthetic embedded extraction | — | 128 MiB extracted with a 16 MiB JVM heap limit | Content hash and extracted byte count verified on the host. This is a streaming regression check. |
 | Build-stage log-copy buffer | Up to 1 MiB per log | One reusable 64 KiB buffer | Buffer size from implementation. Process memory was not measured. |
 | Companion file-copy buffer | 1 MiB allocated per file | One 1 MiB buffer per import | Buffer allocations from implementation. Device performance remains unmeasured. |
 
