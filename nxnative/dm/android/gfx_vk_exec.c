@@ -3483,7 +3483,11 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                 (unsigned long long)h, t ? "texture" : "no texture", t ? t->d.format : 0, t ? t->d.width : 0, t ? (unsigned long long)(uintptr_t)t->mem : 0ull, bv[nbv] ? "" : " (the dummy: zeros)");
             if (g_pd_state == 1 && g_pd_full)
                 surface_texel_buffer(t, bv[nbv], st, b->binding, b->kind == RK_IMG_TBUF, snapshot != VK_NULL_HANDLE);
-            if (!bv[nbv]) bv[nbv] = b->kind==RK_IMG_TBUF ? vk_dummy_storage_tbuf(b->fmt) : vk_dummy_tbuf(0);
+            if (!bv[nbv]) {
+                if(b->kind==RK_IMG_TBUF) bv[nbv]=vk_dummy_storage_tbuf(b->fmt);
+                else if(i<96&&s->tbuf_numeric[i]) bv[nbv]=vk_dummy_tbuf_typed(0,s->tbuf_numeric[i]-1);
+                else bv[nbv]=vk_dummy_tbuf(0); // unresolved legacy reflection
+            }
             else {
                 const vkfmt_t *f = vk_fmt(t->d.format);
                 int num = view_num(t, NULL);

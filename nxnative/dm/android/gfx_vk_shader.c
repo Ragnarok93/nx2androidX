@@ -5,6 +5,7 @@
 // geometry 2, tessellation 3 / 4; compute 0) by rewriting the DescriptorSet decorations, so a program's stages never collide.
 #include "gfx_vk.h"
 #include "gfx_vk_spv_fout.h"
+#include "gfx_vk_spv_texel.h"
 #include "gfx_vk_guest_filter.h"
 #include "gfx_vk_resolution_support.h"
 #include "nvn_hmap.h"
@@ -345,6 +346,10 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     // shader. The immutable trailer is checked once, not on every draw.
     if (s->refl_extra_len && !nx_rs_ref_valid(s->c1+s->c1_len,s->refl_extra_len))
         s->refl_extra_len=0;
+    // Recover legacy sampled texel numeric classes before remapping set 0.
+    for(int i=0;i<s->nbind&&i<96;i++)
+        if(s->b[i].desc==RD_TBUF && (s->b[i].kind==RK_TBUF||s->b[i].kind==RK_TBUF_UBO))
+            s->tbuf_numeric[i]=dm_spv_texel_numeric(w,nw,s->b[i].binding,0);
     // SPIR-V with the stage's set
     s->guest_filter_certified = guest_filter_certified(stage, w, nw);
     const char *filter_trace = stage == 1 ? getenv("DM_VK_LOG_FS") : NULL;
