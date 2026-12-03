@@ -464,12 +464,12 @@ VkShaderModule vk_shader_guest_bilinear(vkshader_t *s) {
 // variant they draw (a frame with that shader left out differs in those areas)
 typedef struct { const uint32_t *w; uint32_t fn, bound, *at, *nt, nnt; struct { uint32_t old, kind, id; } map[64]; int nmap; } spvi;
 static uint32_t spvi_find(const uint32_t *a, uint32_t lo, uint32_t hi, uint32_t op, const uint32_t *ops, uint32_t nops) {   // a declaration op with these operands (after the result id)
-    for (uint32_t j = lo; j < hi;) { uint32_t m = a[j] >> 16; if (!m) break; if ((a[j] & 0xffff) == op && m == nops + 2 && !memcmp(&a[j + 2], ops, nops * 4)) return a[j + 1]; j += m; }
+    for (uint32_t j = lo; j < hi;) { uint32_t m = a[j] >> 16; if (!m || m>hi-j) break; if ((a[j] & 0xffff) == op && m == nops + 2 && !memcmp(&a[j + 2], ops, nops * 4)) return a[j + 1]; j += m; }
     return 0;
 }
 static uint32_t spvi_decl(spvi *c, uint32_t op, const uint32_t *ops, uint32_t nops, int reuse) {   // an existing declaration, or a new one
     uint32_t id = reuse ? spvi_find(c->w, 5, c->fn, op, ops, nops) : 0; if (!id && reuse) id = spvi_find(c->nt, 0, c->nnt, op, ops, nops);
-    if (id || c->nnt + nops + 2 > 4096) return id;
+    if (id || c->nnt + nops + 2 > 4096 || c->bound==UINT32_MAX) return id;
     id = c->bound++; c->nt[c->nnt++] = (nops + 2) << 16 | op; c->nt[c->nnt++] = id; memcpy(&c->nt[c->nnt], ops, nops * 4); c->nnt += nops; return id;
 }
 static uint32_t spvi_scalar(spvi *c, uint32_t k) { uint32_t o[2] = {32, k - 1}; return spvi_decl(c, 21, o, 2, 1); }   // OpTypeInt 32, unsigned (kind 1) / signed (2)
@@ -478,14 +478,15 @@ static uint32_t spvi_component(spvi *c, uint32_t kind) {
     uint32_t k = kind & 3, width = 32;
     return k ? spvi_scalar(c, k) : spvi_decl(c, 22, &width, 1, 1);
 }
-static uint32_t spvi_vec4(spvi *c, uint32_t k) { uint32_t o[2] = {spvi_component(c, k), 4}; return spvi_decl(c, 23, o, 2, 1); }
+static uint32_t spvi_vec4(spvi *c, uint32_t k) { uint32_t o[2] = {spvi_component(c, k), 4}; return o[0]?spvi_decl(c, 23, o, 2, 1):0; }
 // the type for old with its image's sampled type made uint / int: images, sampled images, arrays of them, pointers to those
 static uint32_t spvi_type(spvi *c, uint32_t old, uint32_t k) {
     for (int j = 0; j < c->nmap; j++) if (c->map[j].old == old && c->map[j].kind == k) return c->map[j].id;
-    uint32_t i = old < c->bound ? c->at[old] : 0; if (!i) return 0;
+    // c->bound grows as new IDs are allocated; the original ID table does not.
+    uint32_t i = old < c->w[3] ? c->at[old] : 0; if (!i) return 0;
     uint32_t n = c->w[i] >> 16, op = c->w[i] & 0xffff, d[12]; if (n > 12 || n < 3) return 0; memcpy(d, &c->w[i + 2], (n - 2) * 4);
     if (op == 25 && n >= 9) {
-        d[0] = spvi_component(c, k);
+        if (!(d[0] = spvi_component(c, k))) return 0;
         // A formatted buffer image needs the exact format of its view as
         // well as the scalar class. Particle table shaders can bind the
         // same slot to R32_UINT or R32_SINT across dispatches.
@@ -503,20 +504,39 @@ static uint32_t spvi_type(spvi *c, uint32_t old, uint32_t k) {
     return id;
 }
 static uint32_t *spv_int_images(const uint32_t *w, uint32_t nw, const uint16_t *bind, const uint8_t *kind, int nb, uint32_t *onw) {
+    if (!onw) return NULL;
+    *onw=0;
+    if (!w || nw<5 || w[0]!=0x07230203u || !w[3] || nb<0 || nb>64 ||
+        (nb && (!bind || !kind)) || (uint64_t)w[3]+nw+4096>UINT32_MAX) return NULL;
     spvi c = {.w = w, .fn = nw, .bound = w[3]};
-    for (uint32_t i = 5; i < nw;) { uint32_t n = w[i] >> 16; if (!n) return NULL; if ((w[i] & 0xffff) == 54) { c.fn = i; break; } i += n; }   // the first OpFunction
-    uint32_t base = c.bound; c.at = calloc(base, sizeof *c.at); c.nt = malloc(4096 * 4);
-    uint8_t *taint = calloc(base, 1);   // ids that are (pointers to) the retyped images: their kind
+    for (uint32_t i=5;i<nw;) {
+        uint32_t n=w[i]>>16,op=w[i]&0xffff;
+        if (!n || n>nw-i) return NULL;
+        if ((op>=19 && op<=39 && n<2) || (op==59 && n<4)) return NULL;
+        if (op==54 && c.fn==nw) c.fn=i;
+        i+=n;
+    }
+    if (c.fn==nw) return NULL;
+    uint64_t fwords=(uint64_t)(nw-c.fn)*2+16;
+    if (fwords>UINT32_MAX || fwords>SIZE_MAX/4) return NULL;
+    uint32_t base=c.bound;
+    c.at=calloc(base,sizeof *c.at);c.nt=malloc(4096*4);
+    uint8_t *taint=calloc(base,1);
+    uint32_t *fb=malloc((size_t)fwords*4),nf=0,*mv=malloc(1024*4),nmv=0;
+    if (!c.at || !c.nt || !taint || !fb || !mv) {
+        free(c.at);free(c.nt);free(taint);free(fb);free(mv);return NULL;
+    }
     for (uint32_t i = 5; i < c.fn;) { uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
         if (op >= 19 && op <= 39 && w[i + 1] < base) c.at[w[i + 1]] = i;   // OpType*
         if (op == 71 && n >= 4 && w[i + 2] == 33) for (int k = 0; k < nb; k++) if (w[i + 3] == bind[k] && w[i + 1] < base) taint[w[i + 1]] = kind[k];   // OpDecorate Binding
         i += n; }
     // the functions, rewritten apart: every new type they need is known before the declarations are written
-    uint32_t *fb = malloc(((size_t)(nw - c.fn) * 2 + 16) * 4), nf = 0, *mv = malloc(1024 * 4), nmv = 0; int ok = 1;
+    int ok = 1;
     for (uint32_t i = 5; i < c.fn && ok;) { uint32_t n = w[i] >> 16;   // the retyped variables, with their new pointer types
         if ((w[i] & 0xffff) == 59 && w[i + 2] < base && taint[w[i + 2]]) { uint32_t t = spvi_type(&c, w[i + 1], taint[w[i + 2]]); if (!t || nmv + n > 1024) ok = 0; else { memcpy(&mv[nmv], &w[i], n * 4); mv[nmv + 1] = t; nmv += n; } }
         i += n; }
     for (uint32_t i = c.fn; i < nw && ok;) { uint32_t n = w[i] >> 16, op = w[i] & 0xffff; if (!n) { ok = 0; break; }
+        if ((uint64_t)nf+n+4>fwords) {ok=0;break;}
         uint32_t *x = &fb[nf]; memcpy(x, &w[i], n * 4); nf += n;
         uint32_t src = n >= 4 ? w[i + 3] : 0, k = src && src < base ? taint[src] : 0;
         if (op == 99 && n >= 4 && w[i + 1] < base && taint[w[i + 1]]) {   // ImageWrite: keep the original 32-bit components across a type change
@@ -539,13 +559,17 @@ static uint32_t *spv_int_images(const uint32_t *w, uint32_t nw, const uint16_t *
         } else if (k && (op == 61 || op == 65 || op == 66 || op == 83 || op == 100 || op == 86)) {   // Load, AccessChain, InBoundsAccessChain, CopyObject, Image, SampledImage
             uint32_t t = spvi_type(&c, x[1], k); if (!t) { ok = 0; break; } x[1] = t; if (x[2] < base) taint[x[2]] = (uint8_t)k;
         } else if (k && (op == 87 || op == 88 || op == 91 || op == 92 || op == 95 || op == 96 || op == 98)) {   // Sample{Implicit,Explicit}Lod, SampleProj*, Fetch, Gather, Read: a vec4 of the integer type, bitcast back
-            uint32_t ft = x[1], r = x[2], r2 = c.bound++; x[1] = spvi_vec4(&c, k); x[2] = r2;
+            uint32_t ft = x[1], r = x[2], r2 = c.bound++;
+            if (!(x[1]=spvi_vec4(&c,k))) {ok=0;break;}
+            x[2]=r2;
             fb[nf++] = 4u << 16 | 124; fb[nf++] = ft; fb[nf++] = r; fb[nf++] = r2;   // OpBitcast
         }
         i += n; }
     uint32_t *o = NULL, no = 5;
-    if (ok && c.nnt < 4096) {
-        o = malloc(((size_t)c.fn + c.nnt + nmv + nf + 8) * 4); memcpy(o, w, 20); o[3] = c.bound;
+    uint64_t words=(uint64_t)c.fn+c.nnt+nmv+nf+8;
+    if (ok && c.nnt<4096 && words<=UINT32_MAX && words<=SIZE_MAX/4 &&
+        (o=malloc((size_t)words*4))) {
+        memcpy(o,w,20);o[3]=c.bound;
         for (uint32_t i = 5; i < c.fn;) { uint32_t n = w[i] >> 16; if (!((w[i] & 0xffff) == 59 && w[i + 2] < base && taint[w[i + 2]])) { memcpy(&o[no], &w[i], n * 4); no += n; } i += n; }
         memcpy(&o[no], c.nt, c.nnt * 4); no += c.nnt; memcpy(&o[no], mv, nmv * 4); no += nmv; memcpy(&o[no], fb, nf * 4); no += nf;
         *onw = no;
