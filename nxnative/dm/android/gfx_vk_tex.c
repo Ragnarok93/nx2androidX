@@ -2004,6 +2004,20 @@ static vkimg_t *vk_tex_lookup(const tex_t *t, int sampled) {
 enum { PKG_IDLE = 1800, PKG_KEEP = 60, PKG_RUNS = 8000 };   // about 60 s and 2 s at 30 fps; at most about 16,000 mappings for the protection
 uint64_t g_tex_frame;
 typedef struct { uint64_t used; vkimg_t *im; } pkg_age;
+// A failed growth must preserve both the actual allocation and its capacity.
+// Sweeps still release idle textures after collection runs out of memory.
+static int pkg_age_push(pkg_age **v,size_t *n,size_t *cap,pkg_age item) {
+    if (*n==*cap) {
+        if (*cap>SIZE_MAX/2) return 0;
+        size_t next=*cap?*cap*2:4096;
+        if (next>SIZE_MAX/sizeof **v) return 0;
+        pkg_age *p=realloc(*v,next*sizeof *p);
+        if (!p) return 0;
+        *v=p;*cap=next;
+    }
+    (*v)[(*n)++]=item;
+    return 1;
+}
 static int pkg_age_cmp(const void *a, const void *b) { uint64_t x = ((const pkg_age *)a)->used, y = ((const pkg_age *)b)->used; return x < y ? -1 : x > y; }
 static void registry_report(void);
 static void registry_history_sweep(void);
@@ -2013,20 +2027,32 @@ void vk_tex_sweep(void) {
     uint64_t idle = 0, lru = 0, before = nvn_dirty_released();
     pthread_mutex_lock(&g_img_mu);
     pkg_age *v = NULL; size_t nv = 0, cap = 0;
+    int collect_failed=0;
+    // Usually the protection budget is not exceeded. Skip allocating the
+    // LRU list in that case; the second pass below is only for pressure.
     for (int m = 0; m < 2; m++) {
         nvn_hmap *h = m ? &g_by_serial : &g_by_key;
         for (uint32_t i = 0; i < h->cap; i++) {
             vkimg_t *im = h->vals[i];
             if (!im || !im->packaged || im->pkg_released || !im->pkg_mem) continue;
             if (g_tex_frame - im->pkg_used >= PKG_IDLE) { nvn_dirty_release(im->pkg_mem, im->pkg_len); im->pkg_released = 1; idle++; continue; }
-            if (g_tex_frame - im->pkg_used < PKG_KEEP) continue;
-            if (nv == cap) { cap = cap ? cap * 2 : 4096; pkg_age *nw = realloc(v, cap * sizeof *v); if (!nw) break; v = nw; }
-            v[nv++] = (pkg_age){im->pkg_used, im};
+
         }
     }
     { int vk_pool_remap_ro(void *mem, size_t len); int nvn_dirty_defrag(int (*)(void *, size_t)); struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0); int d = nvn_dirty_defrag(vk_pool_remap_ro); clock_gettime(CLOCK_MONOTONIC, &t1); static uint64_t nd;
         if (d && (nd += d) <= 8) VKLOG("dirty-page tracking: %d pool(s) mapped again in one piece in %.1f ms (%llu so far)", d, (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6, (unsigned long long)nd); }
     int runs = nvn_dirty_runs();
+    if (runs > PKG_RUNS) for (int m=0;m<2&&!collect_failed;m++) {
+        nvn_hmap *h=m?&g_by_serial:&g_by_key;
+        for (uint32_t i=0;i<h->cap;i++) {
+            vkimg_t *im=h->vals[i];
+            if (!im || !im->packaged || im->pkg_released || !im->pkg_mem ||
+                g_tex_frame-im->pkg_used<PKG_KEEP) continue;
+            if (!pkg_age_push(&v,&nv,&cap,(pkg_age){im->pkg_used,im})) {
+                collect_failed=1;break;
+            }
+        }
+    }
     if (runs > PKG_RUNS && nv) {   // the least recently drawn first, in batches, until the runs are well under the budget
         qsort(v, nv, sizeof *v, pkg_age_cmp);
         for (size_t i = 0; i < nv && runs > PKG_RUNS * 3 / 4; ) {
