@@ -300,6 +300,37 @@ VkFormat vk_int_fmt(uint32_t bytes, int sint) {
     VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, f, &fp);
     return fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT ? f : VK_FORMAT_UNDEFINED;
 }
+// Match the shader's declared SPIR-V image format, not just the texel
+// width. E.g. Rgba8ui and R32ui are distinct four-byte storage formats.
+VkFormat vk_storage_int_fmt(uint32_t bytes,unsigned spv) {
+    static const struct {VkFormat fmt;uint8_t bytes;} formats[40]={
+        [21]={VK_FORMAT_R32G32B32A32_SINT,16},
+        [22]={VK_FORMAT_R16G16B16A16_SINT,8},
+        [23]={VK_FORMAT_R8G8B8A8_SINT,4},
+        [24]={VK_FORMAT_R32_SINT,4},
+        [25]={VK_FORMAT_R32G32_SINT,8},
+        [26]={VK_FORMAT_R16G16_SINT,4},
+        [27]={VK_FORMAT_R8G8_SINT,2},
+        [28]={VK_FORMAT_R16_SINT,2},
+        [29]={VK_FORMAT_R8_SINT,1},
+        [30]={VK_FORMAT_R32G32B32A32_UINT,16},
+        [31]={VK_FORMAT_R16G16B16A16_UINT,8},
+        [32]={VK_FORMAT_R8G8B8A8_UINT,4},
+        [33]={VK_FORMAT_R32_UINT,4},
+        [34]={VK_FORMAT_A2B10G10R10_UINT_PACK32,4},
+        [35]={VK_FORMAT_R32G32_UINT,8},
+        [36]={VK_FORMAT_R16G16_UINT,4},
+        [37]={VK_FORMAT_R8G8_UINT,2},
+        [38]={VK_FORMAT_R16_UINT,2},
+        [39]={VK_FORMAT_R8_UINT,1},
+    };
+    if (spv>=sizeof formats/sizeof *formats || !formats[spv].fmt ||
+        bytes!=formats[spv].bytes) return VK_FORMAT_UNDEFINED;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(V.pd,formats[spv].fmt,&fp);
+    return (fp.optimalTilingFeatures&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)?
+        formats[spv].fmt:VK_FORMAT_UNDEFINED;
+}
 // DM_VK_UBWC (start-up, bits): 1, uncompressed colour images get a format list (their format and its sRGB twin) instead of a free MUTABLE_FORMAT, which Adreno
 // needs to keep UBWC framebuffer compression; views in another format then use the image's own (vk_tex_view). 2, depth / stencil images are made without
 // MUTABLE_FORMAT and EXTENDED_USAGE (their views always take the image's own format). Unicorn Overlord on an Adreno 730: 1 cut GPU time by 35-40%. Both are the

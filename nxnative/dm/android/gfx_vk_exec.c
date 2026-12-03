@@ -3096,7 +3096,8 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
     // Separate float texture arrays perform stricter target/type admission
     // than ordinary combined descriptors; never reuse an unchecked view.
     const int separate = !storage && b->kind==RK_TEXD;
-    int cache_class = storage ? sc + 1 : separate ? 4 : 0;
+    // Different declared formats of the same class must not share a view.
+    int cache_class = storage ? 5+(int)b->fmt : separate ? 4 : 0;
     int trace_surface = g_pd_state == 1 && g_pd_full;
     int trace_alias = !storage && g_pd_state == 1 && (g_pd_effects || g_pd_full);
     unsigned ck = ((unsigned)tid * 2654435761u ^ (unsigned)b->dim * 97u ^ (unsigned)(b->flags & 1) ^ (unsigned)cache_class * 0x9E37u) % TVC;
@@ -3129,7 +3130,12 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         // textures keep their own views and the shader variants of gfx_vk_shader.c
         extern __thread VkFormat vk_view_fmt;
         VkFormat vf = 0; const vkfmt_t *tf = sc && !view_num(t, v) ? vk_fmt(v && v->set_format ? v->format : t->d.format) : NULL;
-        if (tf && !tf->compressed && !tf->dec && !tf->depth && !tf->stencil) vf = vk_int_fmt(tf->bpb, sc == 2);
+        if (tf && !tf->compressed && !tf->dec && !tf->depth && !tf->stencil) {
+            vf=vk_storage_int_fmt(tf->bpb,b->fmt);
+            // Keep the historical fallback for unsupported declarations.
+            // Exact-format dummy/admission policy is a separate concern.
+            if (!vf) vf=vk_int_fmt(tf->bpb,sc==2);
+        }
         ii->imageView = storage ? vk_tex_storage_view(t, v, b->dim, b->flags & 1, &im, vf) : vk_tex_view(t, v, b->dim, b->flags & 1, 0, &im); if (storage && ii->imageView) note_storage_image(st, im);
         if (!storage && ii->imageView) plain_alias_pending_sample(im);
         if (trace_alias && ii->imageView && im && S.sh[st]) {

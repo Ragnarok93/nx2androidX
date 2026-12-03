@@ -233,6 +233,25 @@ int main(int argc, char **argv) {
     image.guest_clear_write = 9;
     assert(tex_desc_for(5,&float_image,1,&info,0,1) == 0 && lookup_calls == 1);
     assert(!image.guest_clear_write);
+    // Same byte size and numeric class do not imply the same storage format.
+    // Mutable images can expose either declared format with identity swizzle.
+    reset(1,32,32,1,1);
+    image.fixed_fmt=0;
+    image.cflags|=VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    image.usage|=VK_IMAGE_USAGE_STORAGE_BIT;
+    dmsv_bind rgba_uint={.dim=1,.fmt=32},r_uint={.dim=1,.fmt=33};
+    assert(tex_desc_for(0,&rgba_uint,1,&info,0,1)==0 && info.imageView!=dummy);
+    assert(last_view.format==VK_FORMAT_R8G8B8A8_UINT);
+    VkImageView rgba_view=info.imageView;
+    assert(tex_desc_for(0,&r_uint,1,&info,0,1)==0 && info.imageView!=dummy);
+    assert(last_view.format==VK_FORMAT_R32_UINT && info.imageView!=rgba_view);
+    int storage_calls=view_calls;
+    assert(tex_desc_for(0,&rgba_uint,1,&info,0,1)==0 && info.imageView==rgba_view);
+    assert(view_calls==storage_calls);
+    assert(vk_storage_int_fmt(4,23)==VK_FORMAT_R8G8B8A8_SINT);
+    assert(vk_storage_int_fmt(4,24)==VK_FORMAT_R32_SINT);
+    assert(vk_storage_int_fmt(8,32)==VK_FORMAT_UNDEFINED);
+    assert(vk_storage_int_fmt(4,0)==VK_FORMAT_UNDEFINED);
     // Dynamic float arrays resolve each registration once on miss, zero
     // times on a valid cached hit; no sampler lookup is needed.
     reset(1,32,32,1,1);
