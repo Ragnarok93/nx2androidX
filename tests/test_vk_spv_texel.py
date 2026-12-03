@@ -33,8 +33,8 @@ int main(void){
     assert(!dm_spv_texel_numeric(w,n,7,0));w[31]=5;
     w[35]=2; // storage, not sampled
     assert(!dm_spv_texel_numeric(w,n,7,0));w[35]=1;
-    w[12]=7; // duplicate binding
-    assert(!dm_spv_texel_numeric(w,n,7,0));w[12]=8;
+    w[16]=7; // duplicate binding
+    assert(!dm_spv_texel_numeric(w,n,7,0));w[16]=8;
     w[5]=OP(0,71);assert(!dm_spv_texel_numeric(w,n,7,0));
     assert(!dm_spv_texel_numeric(NULL,n,7,0));
     return 0;
