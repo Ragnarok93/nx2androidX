@@ -28,9 +28,26 @@ int main(void) {
     assert(!vk_pkey_memo_get(&memo, &y));
     vk_pkey_memo_put(&memo, &y, 43);
     assert(vk_pkey_memo_get(&memo, &y)==43);
-    assert(!vk_pkey_memo_get(&memo, &x));
+    // Real state variants with identical short hashes alternate without
+    // thrashing the replay-local memo or visiting the shared pipeline map.
+    for (int i=0;i<512;i++) {
+        assert(vk_pkey_memo_get(&memo,&x)==42);
+        assert(vk_pkey_memo_get(&memo,&y)==43);
+    }
+    pkey z=x; z.bl[0].src=8;
+    assert(!vk_pkey_memo_get(&memo,&z));
+    // x is least recently used; z must not evict the just-used y.
+    vk_pkey_memo_put(&memo,&z,44);
+    assert(!vk_pkey_memo_get(&memo,&x));
+    assert(vk_pkey_memo_get(&memo,&y)==43);
+    assert(vk_pkey_memo_get(&memo,&z)==44);
+    vk_pkey_memo_put(&memo,&y,45);
+    assert(vk_pkey_memo_get(&memo,&y)==45);
+    assert(vk_pkey_memo_get(&memo,&z)==44);
     vk_pkey_memo_put(&memo, &x, 42);
     assert(vk_pkey_memo_get(&memo, &x)==42);
+    assert(vk_pkey_memo_get(&memo, &z)==44);
+    assert(!vk_pkey_memo_get(&memo,&y));
     y=x; y.key[1]=999;
     assert(!vk_pkey_memo_get(&memo, &y));
     assert(!vk_pkey_memo_get(&memo, &(pkey){0}));
