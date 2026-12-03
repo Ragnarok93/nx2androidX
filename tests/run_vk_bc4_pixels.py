@@ -1,6 +1,8 @@
 """Compile real Vulkan BC4 copy-and-sample regression using production geometry."""
 from pathlib import Path
 import os
+import argparse
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -32,6 +34,10 @@ void main(){
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--output", type=Path, help="build only, preserve executable (use Android NDK CC for device probe)")
+    ap.add_argument("--glslc", default=os.environ.get("GLSLC", "glslc"))
+    args = ap.parse_args()
     source = (ROOT / "nxnative/dm/android/gfx_vk_exec.c").read_text()
     start = source.index("static int bc_region(")
     region = source[start:source.index("\n}", start)+2]
@@ -47,17 +53,57 @@ def main():
             shader = b / (name + ".comp")
             shader.write_text(code)
             spv = shader.with_suffix(".spv")
-            subprocess.run(["glslc", "--target-env=vulkan1.1", "-O", shader, "-o", spv], check=True)
+            subprocess.run([args.glslc, "--target-env=vulkan1.1", "-O", shader, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.1", spv], check=True)
             words = ", ".join(hex(w[0]) for w in struct.iter_unpack("<I", spv.read_bytes()))
             (b / (name + ".comp.h")).write_text("static const uint32_t "+name+"_comp[]={"+words+"};\n")
         exe = b / "bc4-pixels"
-        subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-I", str(b), str(ROOT / "tests/vk_bc4_pixels.c"), "-lvulkan", "-o", exe], check=True)
-        result = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+        subprocess.run([os.environ.get("CC", "cc"), "-D_POSIX_C_SOURCE=200809L", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                        "-I", str(b), str(ROOT / "tests/vk_bc4_pixels.c"), "-ldl", "-o", exe], check=True)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(exe, args.output)
+            return 0
+        bad = subprocess.run([exe, "--custom", "/nx2a-missing-hooks", "/nx2a-missing-driver.so", "3"],
+                             capture_output=True, text=True, timeout=10)
+        if bad.returncode != 2 or "could not open libadrenotools.so; no fallback" not in bad.stderr:
+            raise RuntimeError("custom driver load failure was not rejected: " + bad.stderr)
+        result = subprocess.run([exe, "--system"], capture_output=True, text=True, timeout=30)
         print(result.stdout, end="")
         print(result.stderr, end="")
-        return 1 if "Validation Error" in result.stdout+result.stderr else result.returncode
+        if result.returncode or "Validation Error" in result.stdout+result.stderr:
+            return result.returncode or 1
+        # Exercise the custom dispatch path with a host-only loader shim.
+        # It deliberately returns the host loader, never an Android driver.
+        # This proves the identity gate rejects a successful but wrong hook.
+        identity = next(line for line in result.stdout.splitlines() if line.startswith("BC4 driver: ID="))
+        driver_id = int(identity.split("ID=", 1)[1].split()[0])
+        shim = b / "shim.c"
+        shim.write_text(r'''
+#include <dlfcn.h>
+#include <string.h>
+void *adrenotools_open_libvulkan(int mode,int flags,const char *tmp,const char *hooks,
+        const char *dir,const char *name,const char *redirect,void **out) {
+    if(flags!=1 || tmp || redirect || out || !hooks || !dir ||
+       hooks[strlen(hooks)-1]!='/' || dir[strlen(dir)-1]!='/' ||
+       strcmp(name,"probe-driver.so"))return 0;
+    return dlopen("libvulkan.so.1",mode);
+}
+''')
+        subprocess.run([os.environ.get("CC", "cc"), "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror",
+                        str(shim), "-ldl", "-o", str(b / "libadrenotools.so")], check=True)
+        custom = [exe, "--custom", str(b), str(b / "probe-driver.so")]
+        wrong_id = 1 if driver_id != 1 else 2
+        wrong = subprocess.run([*custom, str(wrong_id)], capture_output=True, text=True, timeout=10)
+        if wrong.returncode != 2 or "selected driver ID mismatch; no fallback" not in wrong.stderr:
+            raise RuntimeError("custom driver identity mismatch was not rejected: " + wrong.stderr)
+        same = subprocess.run([*custom, str(driver_id)], capture_output=True, text=True, timeout=30)
+        print(same.stdout, end="")
+        print(same.stderr, end="")
+        if same.returncode or "Validation Error" in same.stdout+same.stderr:
+            return same.returncode or 1
+        print("BC4 custom loader dispatch and fail-closed identity checks PASS")
+        return 0
 
 
 if __name__ == "__main__":

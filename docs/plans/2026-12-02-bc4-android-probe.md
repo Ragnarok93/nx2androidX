@@ -1,0 +1,54 @@
+# Standalone Android BC4 release-driver probe
+
+This is a diagnostic executable, not a game runtime change. It uses the
+same adrenotools_open_libvulkan custom-driver ABI and flags as gfx_vk_core.c,
+then obtains every Vulkan entry point through the selected loader's
+vkGetInstanceProcAddr/vkGetDeviceProcAddr. No link-time libvulkan and no
+silent system fallback after a custom-driver request.
+
+The Android APK workflow publishes nx2a-android-bc4-driver-probe separately
+from the APK. It contains an arm64 Android API 26 executable, source commit
+and SHA256SUMS. On a Linux workstation with the NDK and spirv-tools:
+
+```sh
+ndk="$ANDROID_HOME/ndk/27.3.13750724"
+CC="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang" \
+ python3 tests/run_vk_bc4_pixels.py --glslc "$ndk/shader-tools/linux-x86_64/glslc" --output out/bc4-pixels
+```
+
+Use the official JimVulkan Android release archive (not glibc or Wayland).
+As of this checkpoint v1.9.0, cc87fdf, SHA256
+204e0201bc70b0476fa134ab642071e79d1a943b07af0434478179406de28a8f.
+Re-resolve releases/latest before device testing. Verify the archive checksum,
+extract all needed libraries, retain original filenames. Obtain the five
+matching adrenotools libraries built by packaging/android-apk/build_adrenotools.py
+or a verified compatible game APK. Do not assume access to app-private files.
+Stage these in an executable, shell-readable directory on the device, e.g.
+a dedicated /data/local/tmp subdirectory; this is a proposed no-root shell
+test, not an already validated Android linker namespace.
+
+```sh
+adb shell mkdir -p /data/local/tmp/nx2a-bc4/hooks /data/local/tmp/nx2a-bc4/driver
+adb push out/bc4-pixels /data/local/tmp/nx2a-bc4/
+adb shell chmod 755 /data/local/tmp/nx2a-bc4/bc4-pixels
+adb shell '/data/local/tmp/nx2a-bc4/bc4-pixels --system'
+adb shell '/data/local/tmp/nx2a-bc4/bc4-pixels --custom /data/local/tmp/nx2a-bc4/hooks /data/local/tmp/nx2a-bc4/driver/vulkan.radeon.so 3'
+```
+
+Create the directories first and stage the actual libraries; the command
+paths are examples. Driver ID 3 is VK_DRIVER_ID_MESA_RADV. The probe logs
+actual driver ID/name/info/version/API/UUID and fails with code 2 on a loader
+or identity error, code 1 on pixel mismatch or a failed Vulkan CHECK, code 0 on
+success. Failed assertions or signals are also failures. Verify the revision in the reported info against the archive;
+ID alone does not identify a release. To compare the existing game profile,
+repeat with the explicitly selected environment variables, e.g.
+RADV_XCLIPSE_BC4_BC3=1 and the game's actual DCC policy. Do not assume these
+are official defaults. Record the full command, driver archive SHA, env
+and output. A shell namespace or SELinux failure is not a rendering failure;
+an app-process probe may still be needed. Do not alter SELinux or use root.
+
+Eight cases cover 262x40 BC4, six individual mips of 32x32x32, and a six-layer
+array. Test-only barriers, transfers and texelFetch. No real guest raster
+attachment write or cross-mip simultaneous preservation yet. Host CI uses a
+shim that returns the system loader to exercise custom dispatch/identity
+rejection, not Android adrenotools execution.

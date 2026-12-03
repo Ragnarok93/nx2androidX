@@ -7,7 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#include "vk_bc4_probe_loader.h"
 #include "bc_sample.comp.h"
 #include "bc_sample_3d.comp.h"
 #include "bc_sample_array.comp.h"
@@ -168,15 +170,16 @@ static int run_case(VkQueue queue,vkimg_t p,unsigned lv,unsigned first,unsigned 
     return raw_errors||pixel_errors?1:0;
 }
 
-int main(void){
-    VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.pApplicationName="nx2a-bc4-pixels",.apiVersion=VK_API_VERSION_1_1};
+int main(int argc,char **argv){
+    probe_open(argc,argv);
+    VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.pApplicationName="nx2a-bc4-pixels",.apiVersion=VK_API_VERSION_1_2};
     VkInstanceCreateInfo ii={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app};
-    VkInstance instance;CHECK(vkCreateInstance(&ii,NULL,&instance));
+    VkInstance instance;CHECK(vkCreateInstance(&ii,NULL,&instance));probe_load_instance(instance);
     uint32_t count=0;CHECK(vkEnumeratePhysicalDevices(instance,&count,NULL));assert(count);
     VkPhysicalDevice *devices=calloc(count,sizeof *devices);assert(devices);
     CHECK(vkEnumeratePhysicalDevices(instance,&count,devices));pd=devices[0];free(devices);
     VkPhysicalDeviceProperties props;vkGetPhysicalDeviceProperties(pd,&props);
-    printf("BC4 pixel probe: %s\n",props.deviceName);
+    printf("BC4 pixel probe: %s\n",props.deviceName);probe_check_driver(pd);
     VkPhysicalDeviceFeatures features;vkGetPhysicalDeviceFeatures(pd,&features);
     if(!features.textureCompressionBC){fputs("BC texture compression is required for this test\n",stderr);return 1;}
     uint32_t nq=0;vkGetPhysicalDeviceQueueFamilyProperties(pd,&nq,NULL);
@@ -187,7 +190,7 @@ int main(void){
     VkDeviceQueueCreateInfo qi={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,.queueFamilyIndex=qf,.queueCount=1,.pQueuePriorities=&priority};
     VkPhysicalDeviceFeatures enable={.textureCompressionBC=VK_TRUE};
     VkDeviceCreateInfo di={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,.queueCreateInfoCount=1,.pQueueCreateInfos=&qi,.pEnabledFeatures=&enable};
-    CHECK(vkCreateDevice(pd,&di,NULL,&dev));vkGetPhysicalDeviceMemoryProperties(pd,&memprops);
+    CHECK(vkCreateDevice(pd,&di,NULL,&dev));probe_load_device(dev);vkGetPhysicalDeviceMemoryProperties(pd,&memprops);
     VkQueue queue;vkGetDeviceQueue(dev,qf,0,&queue);
     VkCommandPoolCreateInfo pci={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,.queueFamilyIndex=qf};
     VkCommandPool pool;CHECK(vkCreateCommandPool(dev,&pci,NULL,&pool));
