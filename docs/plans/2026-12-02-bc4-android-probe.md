@@ -7,7 +7,7 @@ vkGetInstanceProcAddr/vkGetDeviceProcAddr. No link-time libvulkan and no
 silent system fallback after a custom-driver request.
 
 The Android APK workflow publishes nx2a-android-bc4-driver-probe separately
-from the APK. It contains an arm64 Android API 26 executable, source commit
+from the APK. It contains an arm64 Android API 26 executable, source commit, ELF build ID
 and SHA256SUMS. On a Linux workstation with the NDK and spirv-tools:
 
 ```sh
@@ -43,7 +43,10 @@ success. Failed assertions or signals are also failures. Verify the revision in 
 ID alone does not identify a release. To compare the existing game profile,
 repeat with `RADV_XCLIPSE_BC4_BC3=1 RADV_XCLIPSE_DCC=0`
 for the current BOTW profile. For the official-default run leave the matching
-environment variables and Android debug properties unset. Do not assume these
+environment variables and Android debug properties unset. Hash the staged
+driver library and verify it against the archive's vulkan.radeon.so. Record
+the relevant debug properties before the run. Keep each configuration in
+its own process and retain the exit code and full output. Do not assume these
 are official defaults. Record the full command, driver archive SHA, env
 and output. A shell namespace or SELinux failure is not a rendering failure;
 an app-process probe may still be needed. Do not alter SELinux or use root.
@@ -56,10 +59,15 @@ Pixel checks exercise both UNORM endpoint orders and interpolated indices. The
 attachment clear and samples through a logical red-to-green swizzle. Volume, array and signed cases use transfer patches. Signed pixel checks compare
 texel fetches and linear midpoints across neighboring columns, including block
 boundaries and clamp-to-edge. The fetch tolerance is one code value. Linear midpoint tolerance adds half a
-code value for final rounding. Default RADV uses a re-encoded EAC carrier,
-so record discrepancies against the logical BC4 reference and compare the
-BC3 profile before attributing them to writeback. Raw compressed bytes must
-match exactly in both configurations.
+code value for final rounding. The probe separately checks the immediate
+post-upload image and the post-writeback result. Raw bytes are always compared
+with the logical input. In v1.9.0, radv_image.c can alias compatible BC4/BC5
+EAC storage and radv_meta_copy.c can transcode directly into that storage. A
+raw mismatch already at upload can therefore indicate driver carrier aliasing.
+Use a separate `RADV_XCLIPSE_BC5_ALIAS=0` control to test the interpretation.
+The BOTW BC3 override routes BC4 UNORM around that same-size EAC alias. Its
+signed cases can still use EAC unless separately controlled. Use
+`RADV_XCLIPSE_BCSNORM_EXACT=1` only for a separate signed-format control.
 
 The host custom-loader shim exercises dispatch and identity rejection. On-device
 execution is needed to validate Android adrenotools and the selected driver.

@@ -135,6 +135,8 @@ jobs:
           readelf="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           "$readelf" -h "$out/bc4-pixels" | tee "$out/elf-header.txt"
           grep -Eq 'Machine:.*AArch64' "$out/elf-header.txt"
+          "$readelf" --notes "$out/bc4-pixels" > "$out/elf-notes.txt"
+          grep -Eq 'Build ID: [0-9a-f]{40}$' "$out/elf-notes.txt"
           "$readelf" -d "$out/bc4-pixels" > "$out/elf-dynamic.txt"
           if grep -q 'Shared library: \[libvulkan' "$out/elf-dynamic.txt"; then
             echo "::error::Probe must not link against platform Vulkan"

@@ -37,6 +37,7 @@
     X(vkCmdDispatch) \
     X(vkCmdEndRenderPass) \
     X(vkCmdPipelineBarrier) \
+    X(vkCmdPushConstants) \
     X(vkCreateBuffer) \
     X(vkCreateCommandPool) \
     X(vkCreateComputePipelines) \
