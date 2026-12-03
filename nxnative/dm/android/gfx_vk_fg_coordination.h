@@ -17,3 +17,10 @@ static inline int dm_fg_coordination_recover(const dm_fg_coordination *c,uint64_
     return c->valid&&!c->blocked&&now>=c->stable_since&&
         now-c->stable_since>=UINT64_C(4000000000);
 }
+
+// Only the current source's successful geometry-only bypass is exempt.
+// A stale marker, unusable output or an actual failure still blocks recovery.
+static inline int dm_fg_temporal_blocked(int fallback,int coordination_only,
+        uint64_t ticket,uint64_t inapplicable,int usable) {
+    return fallback&&!coordination_only&&!(ticket&&ticket==inapplicable&&usable);
+}

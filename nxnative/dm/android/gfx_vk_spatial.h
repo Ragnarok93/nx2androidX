@@ -48,7 +48,7 @@ static struct {
     int flow_pressure, explicit_target;
     unsigned replay_flags;
     uint64_t ticket, attempted_ticket, retry_after, rcas_retry_after, measured_ticket;
-    uint64_t coordination_deferred_ticket;
+    uint64_t coordination_deferred_ticket, temporal_inapplicable_ticket;
     uint64_t report_alloc_wait_ns, report_slot_wait_ns;
     unsigned report_alloc_attempts, report_allocations, report_alloc_waits;
     uint64_t query_ticket[SP_SLOTS];
@@ -135,6 +135,7 @@ static void spatial_drop_images(void) {
     for (int i = 0; i < SP_IMAGE_COUNT; i++) spatial_image_drop(&g_spatial.image[i]);
     g_spatial.ticket = g_spatial.attempted_ticket = g_spatial.retry_after = g_spatial.rcas_retry_after = 0;
     g_spatial.coordination_deferred_ticket = 0;
+    g_spatial.temporal_inapplicable_ticket = 0;
     memset(g_spatial.query_ticket, 0, sizeof g_spatial.query_ticket);
     memset(g_spatial.completion_ticket, 0, sizeof g_spatial.completion_ticket);
     g_spatial.measured_ticket = 0;
@@ -720,6 +721,7 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
     if (ticket <= g_spatial.attempted_ticket) return NULL;
     g_spatial.attempted_ticket = ticket;
     g_spatial.coordination_deferred_ticket = 0;
+    g_spatial.temporal_inapplicable_ticket = 0;
     if (!g_spatial.resolve_extent.width) (void)spatial_drop_retired_resolve();
     g_spatial.report_alloc_attempts = g_spatial.report_allocations = g_spatial.report_alloc_waits = 0;
     g_spatial.report_alloc_wait_ns = g_spatial.report_slot_wait_ns = 0;
@@ -806,6 +808,7 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
         return NULL;
     }
     const int native_grid = w == (uint32_t)crop[2] && h == (uint32_t)crop[3];
+    const int temporal_inapplicable = wants_flow && w <= (uint32_t)crop[2] && h <= (uint32_t)crop[3];
     if (w <= (uint32_t)crop[2] && h <= (uint32_t)crop[3]) {
 #if SP_TEMPORAL
         dm_flow_budget_invalidate(&g_flow.policy);
@@ -817,6 +820,7 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
         wants_flow = 0;
         mode = SP_BILINEAR;
         if ((native_grid && sharpness == 0) || (!native_grid && !g_spatial.explicit_target)) {
+            if (temporal_inapplicable) g_spatial.temporal_inapplicable_ticket = ticket;
             spatial_report(requested, SP_NATIVE, native_grid ?
                 "native 1:1 presentation input" : "presentation input does not require enlargement", ticket);
             return NULL;
@@ -1219,6 +1223,9 @@ select_backend:;
     if (native_grid) mode = SP_NATIVE;
     unsigned output_sharpness = (rcas || post) ?
         (unsigned)(sharpness * 100.0f + 0.5f) : 0;
+    if (temporal_inapplicable && (!sharpness || output_sharpness) &&
+        !g_spatial.report_alloc_attempts && !g_spatial.report_alloc_waits)
+        g_spatial.temporal_inapplicable_ticket = ticket;
     if (!(g_spatial.replay_flags & SP_REPLAY_SHARPENED))
         g_spatial.report_sharpness_applied = (int)output_sharpness;
     g_spatial.encoding = (unsigned)mode * 128u + output_sharpness;

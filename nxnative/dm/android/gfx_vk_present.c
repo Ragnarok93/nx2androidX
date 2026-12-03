@@ -28,6 +28,7 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_source_continuity.h"
 #include "gfx_vk_menu_recon.h"
 #include "gfx_vk_fg_flow.h"
+#include "gfx_vk_fg_coordination.h"
 #include "gfx_vk_present_admission.h"
 #include "gfx_vk_source_budget.h"
 #include "gfx_vk_recon_headroom.h"
@@ -2230,7 +2231,8 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     int coordination_only=temporal_fallback && spatial_active==SP_SGSR1 &&
         ticket && reconstructed && fg_source && g_spatial.coordination_deferred_ticket==ticket;
     dm_fg_prepare_workload(fg_workload,source_ns,source_reset||g_spatial.flow_pressure||
-        (temporal_fallback&&!coordination_only));
+        dm_fg_temporal_blocked(temporal_fallback,coordination_only,ticket,
+            g_spatial.temporal_inapplicable_ticket,fg_source!=NULL));
     int integrated=(replay_flags&SP_REPLAY_TEMPORAL)!=0;
     int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence);
     vk_quality_recovery_fg_busy(dm_fg_quality_busy());
