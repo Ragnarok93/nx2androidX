@@ -33,6 +33,7 @@ class CubeViews(unittest.TestCase):
 #include "nxnative/dm/gfx/nvn/nvn_obj.h"
 #include "nxnative/dm/android/gfx_vk_pool_handle.h"
 #include "nxnative/dm/android/gfx_vk_view_ranges.h"
+#include "nxnative/dm/android/gfx_vk_view_usage.h"
 #include "nxnative/dm/gfx/nvn/nvn_hmap.h"
 #include "nxnative/dm/gfx/nvn/gfx_vk_resolution_ownership.h"
 #define VKLOG(...) ((void)0)
@@ -100,6 +101,7 @@ static tex_t texture;
 static view_t subview;
 static int has_subview, view_calls, dummy_calls, lookup_calls;
 static VkImageViewCreateInfo last_view;
+static VkImageUsageFlags last_usage;
 static VkImageView dummy;
 static int dummy_dim, dummy_arr, dummy_ms, dummy_storage, dummy_int;
 static vkfmt_t format = {.vk=VK_FORMAT_R8G8B8A8_UNORM, .kind=1, .bpb=4};
@@ -112,7 +114,7 @@ static void vk_watch(const vkimg_t *im, const char *s) { (void)im; (void)s; }
 void vk_texdump_note(vkimg_t *im) { (void)im; }
 static void vk_defer_free_view(VkImageView v) { (void)v; }
 static void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice p, VkFormat f, VkFormatProperties *out) {
-    (void)p; (void)f; *out=(VkFormatProperties){.optimalTilingFeatures=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT};
+    (void)p; (void)f; *out=(VkFormatProperties){.optimalTilingFeatures=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT|VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT};
 }
 /* This fixture tests uncompressed native views. A BC4-specific capability
  * query here would be an unintended change in the native path. */
@@ -123,7 +125,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties(
     abort();
 }
 static VkResult vkCreateImageView(VkDevice d, const VkImageViewCreateInfo *ci, const VkAllocationCallbacks *a, VkImageView *out) {
-    (void)d; (void)a; last_view=*ci; *out=(VkImageView)(uintptr_t)(++view_calls); return VK_SUCCESS;
+    (void)d; (void)a; last_view=*ci; last_usage=((const VkImageViewUsageCreateInfo *)ci->pNext)->usage; *out=(VkImageView)(uintptr_t)(++view_calls); return VK_SUCCESS;
 }
 static vkimg_t *vk_tex_by_id(int tid, const view_t **v, const tex_t **t) {
     (void)tid; ++lookup_calls; *t=&texture; *v=has_subview?&subview:NULL; return &image;
@@ -196,19 +198,26 @@ int main(int argc, char **argv) {
     }
     reset(1,32,32,1,1);
     texture.d.flags |= NVN_TEXTURE_FLAGS_IMAGE;
+    image.usage |= VK_IMAGE_USAGE_STORAGE_BIT; // mock backing created with storage capability
+    texture.set_swz=1; texture.swz=2|(3<<3)|(4<<6)|(1<<9); // sampled alpha one
     dmsv_bind float_image = {.dim=1};
     VkDescriptorImageInfo info;
     assert(tex_desc_for(0,&float_image,1,&info,0,0) == 0 && info.imageView && !image.gpu_w);
     assert(lookup_calls == 1);
+    VkImageView sampled=info.imageView;
+    assert(last_usage==VK_IMAGE_USAGE_SAMPLED_BIT && last_view.components.a==VK_COMPONENT_SWIZZLE_ONE);
     image.guest_clear_write = 7;
     assert(tex_desc_for(0,&float_image,1,&info,0,1) == 0 && info.imageView && image.gpu_w);
     assert(!image.guest_clear_write);
+    assert(info.imageView!=sampled && last_usage==VK_IMAGE_USAGE_STORAGE_BIT);
+    assert(last_view.components.r==0 && last_view.components.g==0 && last_view.components.b==0 && last_view.components.a==0);
     assert(lookup_calls == 2);
     image.guest_clear_write = 8;
     assert(tex_desc_for(0,&float_image,1,&info,0,1) == 0 && lookup_calls == 2);
     assert(!image.guest_clear_write);
     reset(1,32,32,1,1);
     texture.d.flags |= NVN_TEXTURE_FLAGS_IMAGE;
+    image.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     g_compute_image_count = 0;
     assert(tex_desc_for(5,&float_image,1,&info,0,1) == 0 && info.imageView);
     assert(g_compute_image_count == 1 && image.wseq == 0);

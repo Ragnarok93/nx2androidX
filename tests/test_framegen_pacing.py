@@ -39,6 +39,7 @@ class WindowRate(unittest.TestCase):
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <math.h>
 
 ''' + block + r'''
 int main(void) {
