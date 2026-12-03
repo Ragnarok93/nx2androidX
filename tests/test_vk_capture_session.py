@@ -80,7 +80,7 @@ int main(int argc, char **argv) {
     assert(capture_start_slot() && !complete(argv[1], 0));
     assert(complete(argv[1], 1) && complete(argv[1], 2));
     fputs("100\t1\t2\t3\t4\t1\n", g_capture_timeline);
-    assert(vk_pass_dump_export_begin());
+    assert(vk_pass_dump_export_begin() == CAPTURE_EXPORT_READY);
     assert(!vk_pass_dump_export_begin());
     assert(!vk_pass_dump_user_active() && !g_capture_timeline);
     assert(!vk_pass_dump_user_begin(0, 1));
@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
     assert(!complete(argv[1], 0));
     vk_pass_dump_export_end(); // failed or canceled export
     assert(!vk_pass_dump_user_active());
-    assert(vk_pass_dump_export_begin());
+    assert(vk_pass_dump_export_begin() == CAPTURE_EXPORT_READY);
     vk_pass_dump_export_end();
     assert(!vk_pass_dump_user_active() && !g_capture_timeline);
     assert(!complete(argv[1], 0) && complete(argv[1], 1) && complete(argv[1], 2));
@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
     assert(vk_pass_dump_user_begin(0, 1));
     assert(capture_start_slot() && capture_begin_write());
     assert(!capture_begin_write() && !capture_start_slot());
-    assert(vk_pass_dump_export_begin()); // unfinished snapshot excluded
+    assert(vk_pass_dump_export_begin() == CAPTURE_EXPORT_READY); // unfinished snapshot excluded
     assert(!complete(argv[1], 0));
     capture_end_write(1); // stopped session cannot publish
     assert(!g_capture_writing && !g_capture_rolling_dump && !complete(argv[1], 0));
@@ -148,15 +148,14 @@ int main(int argc, char **argv) {
     char unavailable[1024];
     snprintf(unavailable, sizeof unavailable, "%s/no-such-directory", argv[1]);
     assert(setenv("DM_ROOT", unavailable, 1) == 0);
-    assert(vk_pass_dump_export_begin());
-    assert(g_scale_capture && !vk_pass_dump_user_active());
+    assert(vk_pass_dump_export_begin() == CAPTURE_EXPORT_WRITE_FAILED);
+    assert(g_scale_capture && !vk_pass_dump_user_active() && !g_capture_exporting);
     capture_scale_replay(last + 1, (vk_capture_scale_replay_sample){0});
-    assert(g_scale_capture_ticket == last); // no writes while the archive is reading
-    vk_pass_dump_export_end();
-    capture_scale_replay(last + 1, (vk_capture_scale_replay_sample){0});
-    assert(g_scale_capture_ticket == last); // cancellation does not resume capture
+    assert(g_scale_capture_ticket == last); // failure does not resume capture
     assert(setenv("DM_ROOT", argv[1], 1) == 0);
-    assert(vk_pass_dump_export_begin() && !g_scale_capture);
+    assert(!vk_pass_dump_user_begin(0, 0)); // a new capture cannot discard the pending retry
+    assert(g_scale_capture_ticket == last);
+    assert(vk_pass_dump_export_begin() == CAPTURE_EXPORT_READY && !g_scale_capture);
     char path[1024], *line = NULL;
     size_t capacity = 0;
     snprintf(path, sizeof path, "%s/scaling_frames.tsv", argv[1]);

@@ -20,6 +20,8 @@ static inline int capture_level_step(int level,int direction) {
     return levels[(i+(direction<0?2:1))%3];
 }
 int vk_pass_dump_user_begin_level(int delay,int level);
+enum { CAPTURE_EXPORT_WRITE_FAILED = -1, CAPTURE_EXPORT_BUSY, CAPTURE_EXPORT_READY };
+int vk_pass_dump_export_begin(void);
 
 typedef struct {
     unsigned mode, min, max, target, passes;

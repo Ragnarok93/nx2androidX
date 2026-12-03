@@ -189,7 +189,8 @@ static const char *vk_pass_dump_root(void) {
 int vk_pass_dump_user_begin_level(int delay,int level) {
     if(!capture_level_valid(level) || delay<0 || delay>120) return 0;
     pthread_mutex_lock(&g_capture_lock);
-    if (g_capture_exporting || g_capture_rolling_dump || atomic_load(&g_pd_user_pending)) {
+    if (g_capture_exporting || g_capture_rolling_dump || atomic_load(&g_pd_user_pending) ||
+        g_scale_capture) { // stopped rows remain owned by the pending export retry
         pthread_mutex_unlock(&g_capture_lock);
         return 0;
     }
@@ -198,7 +199,6 @@ int vk_pass_dump_user_begin_level(int delay,int level) {
         pthread_mutex_unlock(&g_capture_lock);
         return 0;
     }
-    free(g_scale_capture);
     g_scale_capture = rows;
     g_scale_capture_ticket = g_scale_capture_overwritten = 0;
     const char *root = vk_pass_dump_root();
@@ -256,13 +256,18 @@ void vk_pass_dump_user_stop(void) {
 
 int vk_pass_dump_export_begin(void) {
     pthread_mutex_lock(&g_capture_lock);
-    int available = !g_capture_exporting;
-    if (available) {
-        g_capture_exporting = 1;
+    int result = CAPTURE_EXPORT_BUSY;
+    if (!g_capture_exporting) {
         capture_stop_locked();
+        if (g_scale_capture) {
+            result = CAPTURE_EXPORT_WRITE_FAILED;
+        } else {
+            g_capture_exporting = 1;
+            result = CAPTURE_EXPORT_READY;
+        }
     }
     pthread_mutex_unlock(&g_capture_lock);
-    return available;
+    return result;
 }
 
 void vk_pass_dump_export_end(void) {

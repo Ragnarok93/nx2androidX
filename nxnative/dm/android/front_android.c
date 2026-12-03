@@ -1019,7 +1019,6 @@ static void fg_fixed_set(int value) {
 }
 int vk_pass_dump_user_begin(int delay, int full);
 void vk_pass_dump_user_stop(void);
-int vk_pass_dump_export_begin(void);
 void vk_pass_dump_export_end(void);
 static int diag_capture_arm(int delay,int level) {
     if (diag_controls_locked() || !vk_pass_dump_user_begin_level(delay,level)) return 0;
@@ -1075,7 +1074,12 @@ static int diag_capture_arm(int delay,int level) {
     return 1;
 }
 static void diag_export_request(void) {
-    if (!vk_pass_dump_export_begin()) return;
+    int result = vk_pass_dump_export_begin();
+    if (result == CAPTURE_EXPORT_WRITE_FAILED) {
+        atomic_store(&g_diag_status, DIAG_FAILED);
+        diag_changed();
+    }
+    if (result != CAPTURE_EXPORT_READY) return;
     atomic_store(&g_diag_status, DIAG_EXPORTING);
     ANativeActivity *a = g_act;
     if (!a || !a->vm || !a->clazz) goto failed;
