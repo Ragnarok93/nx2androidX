@@ -3048,8 +3048,9 @@ static void guest_check_source(const vkimg_t *im, VkImageView view) {
     const vkimg_t *dst = P_att[0].im;
     extern __thread VkFormat vk_view_fmt;
     extern __thread VkComponentMapping vk_view_swizzle;
-    g_guest_source_ok = im && dst && view && im->img != dst->img && im->pool && dst->pool &&
-        im->pool != dst->pool && !im->novl && !im->rs_backing && im->wseq &&
+    g_guest_source_ok = im && dst && view && im->img != dst->img &&
+        spatial_guest_disjoint(im->pool,im->off,im->size,dst->pool,dst->off,dst->size) &&
+        !im->novl && !im->plain_alias_incomplete && !im->rs_backing && im->wseq &&
         im->guest_clear_write == im->wseq && im->guest_clear_frame == g_tex_frame + 1 &&
         im->guest_clear_submit > g_guest_rejected_submit &&
         im->fmt == VK_FORMAT_R8G8B8A8_UNORM && vk_view_fmt == im->fmt &&
