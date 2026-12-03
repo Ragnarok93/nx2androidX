@@ -55,11 +55,20 @@ static inline void *vk_diag_async_worker(void *arg) {
     }
     return NULL;
 }
-// Startup only, before producers run. Worker lives for the process lifetime.
+// Startup only. One immutable sink and worker for the process lifetime.
 static inline int vk_diag_async_start(vk_diag_async *q,void (*sink)(const char *)) {
+    if (!sink) return 0;
+    pthread_mutex_lock(&q->mu);
+    if (q->sink) {
+        int same=q->sink==sink;
+        pthread_mutex_unlock(&q->mu); return same;
+    }
     pthread_t t; q->sink=sink;
-    if (pthread_create(&t,NULL,vk_diag_async_worker,q)) return 0;
-    pthread_detach(t); atomic_store_explicit(&q->ready,1,memory_order_release); return 1;
+    if (pthread_create(&t,NULL,vk_diag_async_worker,q)) {
+        q->sink=NULL; pthread_mutex_unlock(&q->mu); return 0;
+    }
+    pthread_detach(t); atomic_store_explicit(&q->ready,1,memory_order_release);
+    pthread_mutex_unlock(&q->mu); return 1;
 }
 // Export/UI thread only. Bounded wait; no producer waits on the sink.
 static inline int vk_diag_async_drain(vk_diag_async *q) {
