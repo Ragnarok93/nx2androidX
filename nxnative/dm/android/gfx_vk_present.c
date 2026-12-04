@@ -106,6 +106,19 @@ static void present_native_collect(void) {
     }
 }
 static VkSemaphore g_acq[8], g_done_sem[8]; static VkFence g_pfence[8]; static VkCommandPool g_ppool; static VkCommandBuffer g_pcb[8]; static uint32_t g_pi;
+// The CPU atlas staging buffer is read only by its most recent upload.
+// Presentation is serialized under g_present_mu. Clear before fence reuse.
+static int g_overlay_upload_slot=-1;
+static void overlay_upload_retire(unsigned slot) {
+    if(g_overlay_upload_slot==(int)slot)g_overlay_upload_slot=-1;
+}
+static int overlay_upload_ready(void) {
+    if(g_overlay_upload_slot<0)return 1;
+    unsigned slot=(unsigned)g_overlay_upload_slot;
+    if(vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,1000000000ull)!=VK_SUCCESS)
+        return 0;
+    overlay_upload_retire(slot);return 1;
+}
 #ifdef __ANDROID__
 static struct { uint64_t ticket; uint32_t id; } g_trace_outputs[8];
 
@@ -174,6 +187,7 @@ static int present_wait_idle(void) {
         VKLOG("[RED] presentation device idle failed (%d); retaining resources",idle);
         return 0;
     }
+    g_overlay_upload_slot=-1;
     return 1;
 }
 // Source-level GPU presentation estimate, including generated outputs. The
@@ -1274,8 +1288,10 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: thi
     int panel_changed=menu!=g_ov.panel||scroll!=g_ov.panel_scroll;
     uint32_t y0 = 0, rows = g_ov.h + g_ov.sh + g_ov.ph + g_ov.gh;   // the rows to upload
     if (g_ov.uploaded && menu >= 0 && panel_changed) {   // only the panel, after the last copy out of the buffer has run
-        VkFence f[8]; uint32_t n = 0; for (uint32_t i = 0; i < 8; i++) if (i != k) f[n++] = g_pfence[i];
-        vkWaitForFences(V.dev, n, f, 1, 1000000000ull);
+        // Other slots only sample the atlas image, not its CPU staging
+        // buffer. The existing image barriers order those GPU accesses.
+        // A failed retirement must not permit a host write into live data.
+        if (!overlay_upload_ready()) return 0;
         y0 = g_ov.h + g_ov.sh; rows = g_ov.ph; g_ov.uploaded = 0;
     }
     if (menu >= 0 && panel_changed) { ov_panel(menu,scroll); g_ov.panel = menu; g_ov.panel_scroll=scroll; }
@@ -1287,7 +1303,7 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: thi
         vkCmdCopyBufferToImage(cb, g_ov.up, g_ov.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
         b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT; b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
-        g_ov.uploaded = 1;
+        g_ov.uploaded = 1; g_overlay_upload_slot=(int)k;
     }
     return 1;
 }
@@ -1625,6 +1641,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         return 0;
     }
     uint64_t stall_fence = mono_ns();
+    overlay_upload_retire(k);
     present_cost_retire(k); // the existing slot wait already completed
 #ifdef __ANDROID__
     crash_trace_present(DM_TRACE_OUTPUT_COMPLETE, stall_fence,

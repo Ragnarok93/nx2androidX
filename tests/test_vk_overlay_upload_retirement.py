@@ -1,0 +1,56 @@
+"""Only the last atlas staging-buffer reader can prevent panel writes."""
+from pathlib import Path
+import subprocess,tempfile,unittest
+A=Path(__file__).resolve().parents[1]/'nxnative/dm/android'
+
+class OverlayUploadRetirement(unittest.TestCase):
+    def test_production_retirement(self):
+        s=(A/'gfx_vk_present.c').read_text()
+        start=s.index('static int g_overlay_upload_slot=-1;')
+        body=s[start:s.index('#ifdef __ANDROID__',start)]
+        code=r'''
+#include <stdint.h>
+#include <assert.h>
+typedef uintptr_t VkFence;
+typedef int VkResult;
+#define VK_TRUE 1
+#define VK_SUCCESS 0
+#define VK_TIMEOUT 2
+static struct {int dev;} V;
+static VkFence g_pfence[8]={1,2,3,4,5,6,7,8};
+static unsigned calls;
+static VkResult result;
+static VkFence waited;
+static VkResult vkWaitForFences(int d,uint32_t n,const VkFence *f,int all,uint64_t timeout) {
+    (void)d;assert(n==1&&all==VK_TRUE&&timeout==1000000000ull);
+    ++calls;waited=*f;return result;
+}
+'''+body+r'''
+int main(void) {
+    assert(overlay_upload_ready()&&!calls);
+    g_overlay_upload_slot=3;
+    overlay_upload_retire(4);
+    assert(g_overlay_upload_slot==3);
+    result=VK_TIMEOUT;
+    assert(!overlay_upload_ready()&&calls==1&&waited==4&&g_overlay_upload_slot==3);
+    result=VK_SUCCESS;
+    assert(overlay_upload_ready()&&calls==2&&g_overlay_upload_slot==-1);
+    assert(overlay_upload_ready()&&calls==2);
+    g_overlay_upload_slot=7;overlay_upload_retire(7);
+    assert(overlay_upload_ready()&&calls==2);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=10)
+
+    def test_staging_write_and_fence_reuse_order(self):
+        s=(A/'gfx_vk_present.c').read_text()
+        start=s.index('static int overlay_ready(')
+        body=s[start:s.index('// ---- frame pacing',start)]
+        self.assertLess(body.index('if (!overlay_upload_ready()) return 0;'),body.index('ov_panel(menu,scroll)'))
+        self.assertLess(body.index('vkCmdCopyBufferToImage(cb, g_ov.up'),body.index('g_overlay_upload_slot=(int)k;'))
+        self.assertLess(s.index('overlay_upload_retire(k);'),s.index('vkResetFences(V.dev,1,&g_pfence[k])'))
+        self.assertNotIn('VkFence f[8];',body)
