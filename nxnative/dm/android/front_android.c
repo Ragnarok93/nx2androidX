@@ -376,6 +376,26 @@ static void baked_data_dir(ANativeActivity *a, char *out, size_t cap) {
     AAsset_close(as);
 }
 
+static int jni_legacy_folder_ui(ANativeActivity *a, const char *initial) {
+    JNIEnv *env = a->env;
+    jclass clazz = (*env)->GetObjectClass(env, a->clazz);
+    jmethodID method = clazz ? (*env)->GetMethodID(env, clazz, "chooseLegacyDataFolder", "(Ljava/lang/String;)V") : NULL;
+    if (method) {
+        jstring path = (*env)->NewStringUTF(env, initial);
+        if (path) {
+            g_prompt_up = 1;
+            (*env)->CallVoidMethod(env, a->clazz, method, path);
+            (*env)->DeleteLocalRef(env, path);
+        }
+    }
+    if (clazz) (*env)->DeleteLocalRef(env, clazz);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        g_prompt_up = 0;
+    }
+    return g_prompt_up;
+}
+
 // A small dialog with a text field: the path of the folder with the game's files. The system's folder picker cannot
 // be used here: a NativeActivity gets no onActivityResult, so the folder it returns never reaches the game.
 static void jni_path_prompt(ANativeActivity *a, const char *initial) {
@@ -429,11 +449,18 @@ static int data_dir_valid(const char *dir) {   // the data pack's own marker: ev
     return stat(p, &st) == 0 && S_ISREG(st.st_mode);
 }
 
-static void data_dir_save(ANativeActivity *a, const char *dir) {
-    char p[800]; snprintf(p, sizeof p, "%s/%s", a->internalDataPath, DS_DIR_FILE);
-    FILE *f = fopen(p, "w");
-    if (!f) return;
-    fprintf(f, "%s\n", dir); fclose(f);
+static int data_dir_save(ANativeActivity *a, const char *dir) {
+    char path[800], staged[800];
+    if (snprintf(path, sizeof path, "%s/%s", a->internalDataPath, DS_DIR_FILE) >= (int)sizeof path ||
+        snprintf(staged, sizeof staged, "%s/.%s.new", a->internalDataPath, DS_DIR_FILE) >= (int)sizeof staged)
+        return 0;
+    FILE *file = fopen(staged, "w");
+    if (!file) return 0;
+    int ok = fprintf(file, "%s\n", dir) > 0 && fflush(file) == 0 && fsync(fileno(file)) == 0;
+    if (fclose(file)) ok = 0;
+    if (ok && rename(staged, path) == 0) return 1;
+    unlink(staged);
+    return 0;
 }
 
 static int data_dir_load(ANativeActivity *a, char *out, size_t cap) {   // the folder from last time
@@ -528,7 +555,7 @@ static int data_setup(ANativeActivity *a) {
         jni_all_files_settings(a);
         return 0;
     }
-    if (!g_prompt_up) {   // the dialog with the path
+    if (!g_prompt_up && !jni_legacy_folder_ui(a, baked)) {   // old APKs without Java UI
         jni_toast(a, "数据包不在它应该在的地方，请填上它的文件夹");
         jni_path_prompt(a, baked);
         pthread_t w; if (!pthread_create(&w, NULL, data_poll, a)) pthread_detach(w);
@@ -548,7 +575,10 @@ static void on_resume(ANativeActivity *a) {
 static void on_destroy(ANativeActivity *a) { (void)a; _exit(0); }   // one game per process
 
 // ---- input ----
-static AInputQueue *g_queue; static ALooper *g_ilooper;
+static pthread_mutex_t g_input_queue_mu = PTHREAD_MUTEX_INITIALIZER;
+static AInputQueue *g_queue;
+static ALooper *g_ilooper;
+static uint64_t g_queue_generation;
 static uint64_t g_btn; static float g_ax[8]; static int g_pad_used;   // lx ly rx ry lt rt hatx haty
 static uint64_t key_bit(int32_t k) {   // Nintendo layout by position: the bottom face button is B, the right one A (as the iOS front end maps)
     switch (k) {
@@ -1842,12 +1872,23 @@ static int java_event_from_input(AInputEvent *e, dm_java_event *j) {
 }
 int dm_java_input(const dm_java_event *e) { return handle_event(e); }
 static int on_input(int fd, int events, void *data) {
-    (void)fd; (void)events; (void)data;
-    AInputEvent *e; dm_java_event je;
-    while (g_queue && AInputQueue_getEvent(g_queue, &e) >= 0) {
-        // no preDispatch: the app shows no soft keyboard (the text entry draws its own), and the IME's pre-dispatch swallowed a keyboard's letter keys
-        AInputQueue_finishEvent(g_queue, e, java_event_from_input(e, &je) && handle_event(&je));
+    (void)fd; (void)events;
+    AInputQueue *queue = data;
+    AInputEvent *event;
+    dm_java_event snapshot;
+    pthread_mutex_lock(&g_input_queue_mu);
+    uint64_t generation = g_queue_generation;
+    while (queue == g_queue && generation == g_queue_generation && AInputQueue_getEvent(queue, &event) >= 0) {
+        // Copy before releasing the queue lock. Dispatch can open a dialog or
+        // wait on graphics, so the Activity must be able to destroy this queue.
+        int translated = java_event_from_input(event, &snapshot);
+        pthread_mutex_unlock(&g_input_queue_mu);
+        int handled = translated && handle_event(&snapshot);
+        pthread_mutex_lock(&g_input_queue_mu);
+        if (generation == g_queue_generation)
+            AInputQueue_finishEvent(queue, event, handled);
     }
+    pthread_mutex_unlock(&g_input_queue_mu);
     return 1;
 }
 // ---- shaking the device: the controller is shaken (DM_BTN_SHAKE: its six-axis sensor, hle_hid.c; Super Mario Odyssey's cap throw), as the iOS front end does with the phone ----
@@ -1888,14 +1929,48 @@ static void shake_start(void) {
     LOG("front end: shaking the device shakes the controller (threshold %.2f G)", e && atof(e) > 0 ? atof(e) : 1.5);
     shake_sensor(!atomic_load(&g_bg));
 }
+static void input_publish_looper(ALooper *looper) {
+    pthread_mutex_lock(&g_input_queue_mu);
+    g_ilooper = looper;
+    if (g_queue) AInputQueue_attachLooper(g_queue, looper, 1, on_input, g_queue);
+    pthread_mutex_unlock(&g_input_queue_mu);
+}
+
 static void *input_thread(void *a) {
-    (void)a; crash_thread_init(); g_ilooper = ALooper_prepare(0);
+    (void)a;
+    crash_thread_init();
+    ALooper *looper = ALooper_prepare(0);
+    if (!looper) { LOG("[RED] [input] cannot prepare the input looper"); return NULL; }
+    input_publish_looper(looper);
     shake_start();
     for (;;) ALooper_pollOnce(-1, NULL, NULL, NULL);
     return NULL;
 }
-static void on_queue_created(ANativeActivity *a, AInputQueue *q) { (void)a; g_queue = q; while (!g_ilooper) usleep(1000); AInputQueue_attachLooper(q, g_ilooper, 1, on_input, NULL); }
-static void on_queue_destroyed(ANativeActivity *a, AInputQueue *q) { (void)a; AInputQueue_detachLooper(q); g_queue = NULL; }
+
+static void on_queue_created(ANativeActivity *a, AInputQueue *q) {
+    (void)a;
+    // NativeActivity can call this on the UI thread while Java is still
+    // verifying the companion pack. That completion starts the input thread.
+    pthread_mutex_lock(&g_input_queue_mu);
+    if (g_queue != q) {
+        if (g_queue && g_ilooper) AInputQueue_detachLooper(g_queue);
+        g_queue = q;
+        ++g_queue_generation;
+        if (g_ilooper) AInputQueue_attachLooper(q, g_ilooper, 1, on_input, q);
+    }
+    pthread_mutex_unlock(&g_input_queue_mu);
+}
+
+static void on_queue_destroyed(ANativeActivity *a, AInputQueue *q) {
+    (void)a;
+    pthread_mutex_lock(&g_input_queue_mu);
+    if (g_queue == q) {
+        if (g_ilooper) AInputQueue_detachLooper(q);
+        g_queue = NULL;
+        ++g_queue_generation;
+    }
+    pthread_mutex_unlock(&g_input_queue_mu);
+}
 
 // ---- the host ----
 int main(int argc, char **argv);   // dm/host/main.c
@@ -2012,6 +2087,19 @@ static void apply_fps_update(AAssetManager *mgr) {
     }
     LOG("FPS update asset: %s", mode);
 }
+static int jni_has_driver_recovery(JNIEnv *env, jobject activity) {
+    if (!env || !activity) return 0;
+    jclass clazz = (*env)->GetObjectClass(env, activity);
+    jmethodID method = clazz ? (*env)->GetMethodID(env, clazz, "hasVulkanRecoveryLauncher", "()Z") : NULL;
+    jboolean available = method ? (*env)->CallBooleanMethod(env, activity, method) : JNI_FALSE;
+    if (clazz) (*env)->DeleteLocalRef(env, clazz);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return 0;
+    }
+    return available == JNI_TRUE;
+}
+
 static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char *internal) {
     if (g_host_up) return;   // the dialog's thread and the resume can both get here
     crash_install();   // the signal handlers: the Android host has no main.c to install them, so a crash here used to kill the game silently
@@ -2062,11 +2150,25 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
     if (!sub[0] && !g_play) {
         snprintf(g_settings_file, sizeof g_settings_file, "%s/player-settings.txt", internal);
         char selected[1024];
-        int selection = dm_driver_selection(internal, selected, sizeof selected);
+        int configured;
+        int selection = dm_driver_selection(internal, selected, sizeof selected, &configured);
+        int recovery_available = configured && jni_has_driver_recovery(E, actctx);
+        if (recovery_available && selection == DM_DRIVER_INVALID) {
+            // The Java launcher normally catches this. Do not substitute a
+            // different driver if the file disappears after the handoff.
+            LOG("[RED] [driver] Selected Vulkan driver changed during launch; reopen the game for recovery");
+            g_quit = 1;
+            return;
+        }
         if (selection == DM_DRIVER_CUSTOM) setenv("DM_VK_DRIVER", selected, 1);
         else if (selection == DM_DRIVER_SYSTEM || selection == DM_DRIVER_INVALID) unsetenv("DM_VK_DRIVER");
-        if (selection == DM_DRIVER_INVALID) LOG("[RED] [driver] Invalid imported selection; using system Vulkan");
-        else if (selection != DM_DRIVER_LEGACY) LOG("[driver] Runtime selection: %s", selection == DM_DRIVER_SYSTEM ? "system" : selected);
+        if (recovery_available) {
+            const char *choice = selection == DM_DRIVER_CUSTOM ? selected + strlen(internal) + 1 :
+                selection == DM_DRIVER_SYSTEM ? "system" : "apk-default";
+            setenv("DM_STANDALONE_DRIVER_CHOICE", choice, 1);
+            setenv("DM_STANDALONE_DRIVER_CONFIG", internal, 1);
+            LOG("[driver] Runtime selection: %s", choice);
+        }
     }
     tune_ffrs_s25fe_radv();
     char radv_model[PROP_VALUE_MAX] = {0};
@@ -2089,7 +2191,9 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
     settings_load(); fg_apply(); dm_haptics_android_start(E, vm, actctx, atomic_load(&g_set_rumble));
     { pthread_t w; if (!pthread_create(&w, NULL, pad_watch, vm)) pthread_detach(w); }
     LOG("NX2A host on Android: files %s, saves %s", g_root, internal);
-    pthread_t t; pthread_create(&t, NULL, input_thread, NULL); pthread_detach(t);
+    pthread_t t;
+    if (pthread_create(&t, NULL, input_thread, NULL)) LOG("[RED] [input] cannot start the input thread");
+    else pthread_detach(t);
     // The game's main thread: a 16 MB stack mapped here and handed over whole (pthread_attr_setstack), so the range pthread_getattr_np reports, which
     // svcQueryMemory gives the game as its main thread stack (hle_svc.c), is exactly mapped memory: IL2CPP's garbage collector scans that range from
     // its bottom, and with bionic's own stack the bottom of the reported range was not readable (SIGSEGV at main+0x2a59b4). A guard page sits below it.
@@ -2126,6 +2230,19 @@ Java_org_nx2a_GameActivity_embeddedPackReady(JNIEnv *E, jclass cls) {
     if (!act || g_host_up) return;
     atomic_store(&g_java_pack_ready, 1);
     if (data_setup(act)) host_start(act);
+}
+
+JNIEXPORT jboolean JNICALL Java_org_nx2a_GameActivity_legacyFolderReady(JNIEnv *env, jclass clazz, jstring folder) {
+    (void)clazz;
+    if (!g_act || !folder || g_host_up) return JNI_FALSE;
+    const char *path = (*env)->GetStringUTFChars(env, folder, NULL);
+    if (!path) return JNI_FALSE;
+    int ok = path[0] == '/' && strlen(path) < sizeof g_data_dir && !strchr(path, '\n') &&
+        !strchr(path, '\r') && data_dir_valid(path) && data_dir_save(g_act, path);
+    if (ok) snprintf(g_data_dir, sizeof g_data_dir, "%s", path);
+    (*env)->ReleaseStringUTFChars(env, folder, path);
+    if (ok) host_start(g_act);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 // Validated zero-copy companion folder: Java checks the signed APK's expected

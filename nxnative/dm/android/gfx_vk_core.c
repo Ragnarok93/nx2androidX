@@ -8,6 +8,7 @@
 //   (event writes, counter reports), as nvn_mtl.m does in its completion handler.
 #define _GNU_SOURCE
 #include "gfx_vk.h"
+#include "driver_selection.h"
 #include "radv_test_flags.h"
 #include "gfx_vk_bc_pressure.h"
 #include "gfx_vk_sgpu_freq.h"
@@ -34,6 +35,7 @@
 #include <limits.h>
 #include <stdatomic.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <sys/mman.h>
@@ -227,13 +229,51 @@ static int drv_has_gpu(PFN_vkGetInstanceProcAddr g, const char *requested_driver
     return ok;
 }
 
+// Keep an explicit startup error separate from the durable selection.
+static void vk_driver_startup_error(const char *reason) {
+    const char *choice = getenv("DM_STANDALONE_DRIVER_CHOICE");
+    const char *path = getenv("DM_STANDALONE_DRIVER_CONFIG");
+    if (!choice || !path) return; // legacy developer and in-app player paths
+    VKLOG("[RED] [driver] %s", reason);
+    if (!dm_driver_write_startup_receipt(path, "driver-startup-error", choice, reason))
+        VKLOG("[RED] [driver] Cannot save the startup failure receipt");
+    _exit(EXIT_FAILURE); // the launcher offers recovery without re-entering this driver
+}
+
+static void vk_driver_startup_check(VkResult result, const char *operation) {
+    if (result >= 0) return;
+    char reason[160];
+    snprintf(reason, sizeof reason, "%s failed during Vulkan initialization (%d).", operation, result);
+    vk_driver_startup_error(reason);
+    die("[vk] %s", reason);
+}
+
+static void vk_driver_track_startup(int starting) {
+    const char *path = getenv("DM_STANDALONE_DRIVER_CONFIG");
+    const char *choice = getenv("DM_STANDALONE_DRIVER_CHOICE");
+    if (!path || !choice) return;
+    if (starting) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_REALTIME, &now)) return;
+        char process[64];
+        snprintf(process, sizeof process, "%ld\n%lld", (long)getpid(),
+                 (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+        dm_driver_write_startup_receipt(path, "driver-startup-attempt", choice, process);
+    } else {
+        char attempt[1024];
+        if (snprintf(attempt, sizeof attempt, "%s/driver-startup-attempt", path) < (int)sizeof attempt)
+            unlink(attempt);
+    }
+}
+
 void vk_init(void) {
     static int done; if (done) return; done = 1;
+    vk_driver_track_startup(1);
     // DM_VK_DRIVER=<library>: a Vulkan driver the APK carries (Mesa's Turnip for Adreno; porter --vulkan-driver), loaded through libadrenotools (BSD-2-Clause), which the
     // APK carries beside it with its hook libraries: a second copy of the system's loader in a linker namespace of its own, whose driver is this library. The loader keeps
     // making the surface and the swapchain, which Turnip on Android has none of (the platform loader makes them over VK_ANDROID_native_buffer). TOTKDroid, a port of Tears
     // of the Kingdom 1.4.3 that also replays NVN on Vulkan, measured its Great Sky Island forest at GPU 16-17 ms a frame on Turnip on an Adreno 830 (docs/FPS-2026-10-31.md),
-    // against 22-27 ms here on Qualcomm's driver. A driver that does not load, or offers no Vulkan 1.3 GPU, leaves the system's
+    // against 22-27 ms here on Qualcomm's driver.
     const char *drv = getenv("DM_VK_DRIVER"); void *lib = NULL; int custom_driver_loaded = 0;
     __android_log_print(ANDROID_LOG_INFO, "nx2a-vulkan", "Requested driver: %s", drv && *drv ? drv : "system");
     if (drv && *drv) {
@@ -257,7 +297,12 @@ void vk_init(void) {
         else { custom_driver_loaded = 1; VKLOG("Vulkan driver %s through adrenotools, not the system's (%s)", drvname, drvdir); }
     }
     if (!lib) {
-        if (!(lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL))) die("[vk] libvulkan.so: %s", dlerror());
+        if (drv && *drv)
+            vk_driver_startup_error("The selected driver could not load or could not expose a compatible Vulkan device.");
+        if (!(lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL))) {
+            vk_driver_startup_error("Android could not load the system Vulkan driver.");
+            die("[vk] libvulkan.so: %s", dlerror());
+        }
         p_vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr");
     }
     if (custom_driver_loaded) {
@@ -269,7 +314,15 @@ void vk_init(void) {
     VKLOG("[driver] ACTIVE: %s; requested: %s", g_vk_driver_status, drv && *drv ? drv : "system");
     __android_log_print(ANDROID_LOG_INFO, "nx2a-vulkan", "Active loader: %s", g_vk_driver_status);
     atomic_store_explicit(&g_vk_driver_status_ready, 1, memory_order_release);
+    if (!p_vkGetInstanceProcAddr) {
+        vk_driver_startup_error("The driver did not expose the Vulkan loader entry point.");
+        die("[vk] missing vkGetInstanceProcAddr");
+    }
     vkCreateInstance = (PFN_vkCreateInstance)p_vkGetInstanceProcAddr(NULL, "vkCreateInstance");
+    if (!vkCreateInstance) {
+        vk_driver_startup_error("The driver did not expose Vulkan instance creation.");
+        die("[vk] missing vkCreateInstance");
+    }
     const char *iext[] = {"VK_KHR_surface", "VK_KHR_android_surface", "VK_EXT_debug_utils"};
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "dmhost", 1, "nxnative", 1, VK_API_VERSION_1_3};
     // DM_VK_VALIDATE=1: Khronos's validation layer, which the APK carries only when built with it (mkapk.py --extra-so); its messages go to the log
@@ -279,7 +332,7 @@ void vk_init(void) {
     VkResult ir = vkCreateInstance(&ici, NULL, &V.inst);
     if (ir && validate) { VKLOG("[RED] validation layer not available (%d): running without it", ir); validate = 0; ici.enabledLayerCount = 0; ici.enabledExtensionCount = 2; ir = vkCreateInstance(&ici, NULL, &V.inst); }
     if (ir < 0) __android_log_print(ANDROID_LOG_ERROR, "nx2a-vulkan", "vkCreateInstance failed: %d", ir);
-    VKCHK(ir);
+    vk_driver_startup_check(ir, "Vulkan instance creation");
     if (validate) {
         PFN_vkCreateDebugUtilsMessengerEXT mk = (PFN_vkCreateDebugUtilsMessengerEXT)p_vkGetInstanceProcAddr(V.inst, "vkCreateDebugUtilsMessengerEXT");
         VkDebugUtilsMessengerCreateInfoEXT mi = {VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT, NULL, 0,
@@ -289,7 +342,12 @@ void vk_init(void) {
     }
 #define VK_LOADI(f) f = (PFN_##f)p_vkGetInstanceProcAddr(V.inst, #f);
     VK_FNS(VK_LOADI)
-    uint32_t n = 1; VKCHK(vkEnumeratePhysicalDevices(V.inst, &n, &V.pd)); if (!n) die("[vk] no GPU");
+    uint32_t n = 1;
+    vk_driver_startup_check(vkEnumeratePhysicalDevices(V.inst, &n, &V.pd), "Vulkan device enumeration");
+    if (!n) {
+        vk_driver_startup_error("The selected driver did not report a Vulkan device.");
+        die("[vk] no GPU");
+    }
     vkGetPhysicalDeviceProperties(V.pd, &V.props); vkGetPhysicalDeviceMemoryProperties(V.pd, &V.mem);
     // the device names itself before any check below can stop: a Moto g 5G 2024's log (Adreno 619) ended at the timeline check with no GPU or driver named.
     // driver: as Qualcomm encodes it (VK_MAKE_VERSION: 512.530.0), with the raw value for other vendors
@@ -299,7 +357,10 @@ void vk_init(void) {
     uint32_t qn = 0; vkGetPhysicalDeviceQueueFamilyProperties(V.pd, &qn, NULL);
     VkQueueFamilyProperties qp[16]; if (qn > 16) qn = 16; vkGetPhysicalDeviceQueueFamilyProperties(V.pd, &qn, qp);
     V.qf = 0; while (V.qf < qn && (qp[V.qf].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) != (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) V.qf++;
-    if (V.qf == qn) die("[vk] no graphics + compute queue");
+    if (V.qf == qn) {
+        vk_driver_startup_error("The Vulkan device has no queue supporting graphics and compute.");
+        die("[vk] no graphics + compute queue");
+    }
     V.timestamp_bits = qp[V.qf].timestampValidBits;
     for (uint32_t i = 0; i < qn; i++)
         VKLOG("queue family %u: %u queues, flags %#x, %u timestamp bits%s",
@@ -398,7 +459,10 @@ void vk_init(void) {
     // imageless framebuffers need render pass 2 (gfx_vk_exec.c rp_get): core in 1.2, else its extension
     V.has_draw_count = v12 ? f12.drawIndirectCount : is_on(on, non, "VK_KHR_draw_indirect_count");
     V.has_imageless = v12 ? f12.imagelessFramebuffer : featx(xf, nxf, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES)[0] && is_on(on, non, "VK_KHR_create_renderpass2");
-    if (!V.has_imageless && !V.has_dynrender) die("[vk] the device has neither dynamic rendering nor imageless framebuffers with render pass 2: passes cannot be begun");
+    if (!V.has_imageless && !V.has_dynrender) {
+        vk_driver_startup_error("The Vulkan device lacks dynamic rendering and imageless framebuffers with render pass 2.");
+        die("[vk] device cannot begin render passes");
+    }
     if (!v13) VKLOG("Vulkan %u.%u device: %u extensions enabled for the features promoted to 1.2 / 1.3; dynamic rendering %s", VK_API_VERSION_MAJOR(V.props.apiVersion),
                     VK_API_VERSION_MINOR(V.props.apiVersion), npromo, V.has_dynrender ? "yes" : "no (render pass objects only)");
     VkPhysicalDeviceCustomBorderColorFeaturesEXT fcb = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
@@ -471,7 +535,7 @@ void vk_init(void) {
     float prio = 1;
     VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, V.qf, 1, &prio};
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &enf, 0, 1, &qci, 0, NULL, non, on, NULL};
-    VKCHK(vkCreateDevice(V.pd, &dci, NULL, &V.dev));
+    vk_driver_startup_check(vkCreateDevice(V.pd, &dci, NULL, &V.dev), "Vulkan logical device creation");
     vkGetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)p_vkGetInstanceProcAddr(V.inst, "vkGetDeviceProcAddr");
 #define VK_LOADD(f) f = (PFN_##f)vkGetDeviceProcAddr(V.dev, #f); if (!f) f = (PFN_##f)vkGetDeviceProcAddr(V.dev, #f "KHR"); if (!f) f = (PFN_##f)p_vkGetInstanceProcAddr(V.inst, #f);   // a promoted function by its extension's name (Vulkan 1.1 / 1.2 devices)
     VK_DEV_FNS(VK_LOADD)
@@ -496,6 +560,7 @@ void vk_init(void) {
     zcf_pressure_start();
     memlog_start();
     { void crash_handlers_check(const char *when); crash_handlers_check("after the Vulkan device was made"); }   // (again at present 600, gfx_vk_present.c: the shader compiler loads with the first pipelines)
+    vk_driver_track_startup(0);
 }
 const void *vk_sg_pin(VkShaderStageFlagBits stage, const uint32_t *local) {
     if (!(V.sg_pin_stages & stage)) return NULL;

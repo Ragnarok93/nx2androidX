@@ -1,188 +1,185 @@
 package org.nx2a;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.ProgressDialog;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
-import android.graphics.Color;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.util.Log;
-import android.view.Gravity;
 import android.view.ViewTreeObserver;
-import android.view.ViewGroup;
-import android.widget.TextView;
-import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.Toast;
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 
-/**
- * Android's system splash stays visible until the launcher draws its first
- * frame. A NativeActivity cannot draw until its game-data check succeeds.
- * Importing from NativeActivity therefore hides the picker/progress dialog
- * behind the splash on newer Android versions.
- *
- * This normal Java launcher draws immediately, prepares the data, and launches
- * the native game only when the pack is actually ready. Nothing is installed
- * separately and nx2android isn't needed at runtime.
- */
+/** Prepares game data and the Vulkan driver before handing off to the NativeActivity. */
 public final class BootstrapActivity extends Activity {
     static final String VERIFIED_DATA_PATH = "org.nx2a.VERIFIED_DATA_PATH";
     private boolean launching;
+    private boolean resumed;
+    private boolean folderPickerPending;
     private boolean firstFrameDrawn;
-    private boolean pendingLaunch;
-    private String pendingDataPath;
-    private boolean readyForLaunch;
-    private TextView driverStatus;
-    private final DriverDocuments driverDocuments = new DriverDocuments(this, true, this::refreshDriverStatus);
+    private boolean dataReady;
+    private String dataPath;
+    private boolean checkingDriver;
+    private boolean setupPromptShown;
+    private GameUi ui;
+    private final DriverDocuments driverDocuments = new DriverDocuments(this, true, this::checkDriver);
+
+    static boolean isInstalled(Context context) {
+        try {
+            return context.getPackageManager().getActivityInfo(
+                    new ComponentName(context, BootstrapActivity.class), 0).enabled;
+        } catch (PackageManager.NameNotFoundException legacyManifest) {
+            return false;
+        }
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        TextView status = new TextView(this);
-        status.setText("Preparing game data…");
-        status.setTextSize(18);
-        status.setTextColor(Color.WHITE);
-        status.setBackgroundColor(Color.rgb(22, 22, 24));
-        status.setGravity(Gravity.CENTER);
-        status.setPadding(24, 24, 24, 24);
-        setContentView(status, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        // Even a cached-data launch must display at least one real frame before
-        // handing off. Otherwise finishing here in onCreate can transfer the
-        // system splash straight to a NativeActivity that cannot draw yet.
+        ui = new GameUi(this);
+        setupPromptShown = state != null && state.getBoolean("setupPromptShown");
+        folderPickerPending = state != null && state.getBoolean("folderPickerPending");
+        boolean restoringFolderPicker = folderPickerPending;
+        LinearLayout status = ui.page("Preparing game data", "Checking the files required to start the game.");
+        status.addView(ui.progressBar());
+        ui.showBubble(status);
+        // Give the Android launch splash a real frame before transferring to the
+        // native surface, which may need extra time before it can draw.
         status.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
                 status.getViewTreeObserver().removeOnPreDrawListener(this);
                 firstFrameDrawn = true;
-                if (pendingLaunch) {
-                    String path = pendingDataPath;
-                    status.post(() -> launchGame(path));
-                }
+                if (dataReady) status.post(BootstrapActivity.this::checkDriver);
                 return true;
             }
         });
-        Log.i("nx2a-bootstrap", "First-launch bootstrap displayed");
+        new Thread(() -> {
+            if (restoringFolderPicker || CompanionImporter.prepare(this)) return;
+            try {
+                if (GameActivity.hasEmbeddedPack(this)) GameActivity.extractEmbeddedPack(this);
+                runOnUiThread(() -> launchGame(null));
+            } catch (Exception error) {
+                Log.e("nx2a-bootstrap", "Bundled game data could not be prepared", error);
+                runOnUiThread(() -> ui.message("Cannot prepare game", error.getMessage(), "Close", this::finish));
+            }
+        }, "nx2a-bootstrap-data").start();
+    }
 
-        // CompanionImporter will either verify a cached pack and launch, or
-        // display a genuine Android folder picker and stream the files.
-        if (CompanionImporter.prepare(this)) return;
-        if (GameActivity.hasEmbeddedPack(this)) {
-            ProgressDialog progress = new ProgressDialog(this);
-            progress.setTitle("Preparing game data");
-            progress.setMessage("Verifying and extracting bundled files…");
-            progress.setIndeterminate(true);
-            progress.setCancelable(false);
-            progress.show();
-            new Thread(() -> {
-                try {
-                    GameActivity.extractEmbeddedPack(this);
-                    runOnUiThread(() -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        progress.dismiss();
-                        launchGame(null);
-                    });
-                } catch (Exception error) {
-                    Log.e("nx2a-bootstrap", "Bundled game data could not be prepared", error);
-                    runOnUiThread(() -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        progress.dismiss();
-                        new AlertDialog.Builder(this)
-                            .setTitle("Cannot prepare game")
-                            .setMessage(error.getMessage() == null ? error.toString() : error.getMessage())
-                            .setPositiveButton("Exit", (d, which) -> finish())
-                            .setCancelable(false).show();
-                    });
-                }
-            }, "nx2a-bootstrap-extract").start();
-            return;
-        }
-        // Legacy exports without an embedded or companion data marker.
-        launchGame(null);
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("setupPromptShown", setupPromptShown);
+        state.putBoolean("folderPickerPending", folderPickerPending);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        checkDriver();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    @Override public void startActivityForResult(Intent intent, int requestCode) {
+        super.startActivityForResult(intent, requestCode);
+        if (requestCode == CompanionImporter.REQUEST_FOLDER) folderPickerPending = true;
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == CompanionImporter.REQUEST_FOLDER) folderPickerPending = false;
         if (driverDocuments.onResult(requestCode, resultCode, data)) return;
         CompanionImporter.onActivityResult(this, requestCode, resultCode, data);
     }
 
     void launchGame(String verifiedDataPath) {
-        if (readyForLaunch || launching || isFinishing() || isDestroyed()) return;
-        if (!firstFrameDrawn) {
-            pendingLaunch = true;
-            pendingDataPath = verifiedDataPath;
-            return;
-        }
-        pendingLaunch = false;
-        readyForLaunch = true;
-        // Do not enter the native runtime until the user can choose a compatible
-        // driver. A native exit kills the process, so this recovery screen is
-        // deliberately available on every launch, including existing installs.
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setGravity(Gravity.CENTER_HORIZONTAL);
-        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
-        panel.setPadding(pad, pad, pad, pad);
-        panel.setBackgroundColor(Color.rgb(22, 22, 24));
-        TextView title = new TextView(this);
-        title.setText("Ready to play");
-        title.setTextSize(24);
-        title.setTextColor(Color.WHITE);
-        panel.addView(title);
-        driverStatus = new TextView(this);
-        driverStatus.setTextSize(16);
-        driverStatus.setTextColor(Color.LTGRAY);
-        panel.addView(driverStatus);
-        refreshDriverStatus();
-        TextView hint = new TextView(this);
-        hint.setText("If the game closes at startup, reopen it here and choose or import a compatible Vulkan driver.");
-        hint.setTextColor(Color.LTGRAY);
-        panel.addView(hint);
-        Button drivers = new Button(this);
-        drivers.setText("Vulkan driver / Import ZIP or SO");
-        drivers.setAllCaps(false);
-        drivers.setOnClickListener(v -> driverDocuments.choose());
-        panel.addView(drivers);
-        Button play = new Button(this);
-        play.setText("Play");
-        play.setAllCaps(false);
-        play.setOnClickListener(v -> startGame(verifiedDataPath));
-        panel.addView(play);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.addView(panel);
-        setContentView(scroll);
+        if (dataReady || launching || isFinishing() || isDestroyed()) return;
+        dataReady = true;
+        dataPath = verifiedDataPath;
+        checkDriver();
     }
 
-    private void refreshDriverStatus() {
-        if (driverStatus != null) driverStatus.setText("Vulkan driver: " + driverDocuments.nextLaunchLabel());
+    private void checkDriver() {
+        if (!dataReady || !firstFrameDrawn || !resumed || launching || checkingDriver ||
+                driverDocuments.isBusy() || isFinishing() || isDestroyed()) return;
+        checkingDriver = true;
+        new Thread(() -> {
+            try {
+                DriverSelection state = DriverSelection.read(this, true);
+                String problem = state.problem == null && state.choice != null
+                        ? DriverStartupHistory.failure(this, state.choice) : state.problem;
+                runOnUiThread(() -> {
+                    checkingDriver = false;
+                    if (!resumed || isFinishing() || isDestroyed()) return;
+                    if (state.incomplete()) showSetup();
+                    else if (problem != null) showRecovery(problem);
+                    else startGame(dataPath);
+                });
+            } catch (IOException error) {
+                runOnUiThread(() -> {
+                    checkingDriver = false;
+                    if (!isFinishing() && !isDestroyed()) showRecovery(error.getMessage());
+                });
+            }
+        }, "nx2a-bootstrap-driver").start();
+    }
+
+    private void showSetup() {
+        LinearLayout page = ui.page("Set up Vulkan driver",
+                "Choose System Vulkan or a compatible custom driver to start the game.");
+        ui.action(page, "Choose driver", true, driverDocuments::choose);
+        ui.action(page, "Close", false, this::finish);
+        ui.showBubble(page);
+        if (!setupPromptShown) {
+            setupPromptShown = true;
+            driverDocuments.choose();
+        }
+    }
+
+    private void showRecovery(String reason) {
+        LinearLayout page = ui.page("Vulkan driver recovery", reason);
+        ui.action(page, "Choose another driver", true, driverDocuments::choose);
+        ui.action(page, "Retry", false, this::retryDriver);
+        ui.action(page, "Close", false, this::finish);
+        ui.showBubble(page);
+    }
+
+    private void retryDriver() {
+        if (checkingDriver || driverDocuments.isBusy()) return;
+        checkingDriver = true;
+        new Thread(() -> {
+            IOException failure = null;
+            try { DriverSelection.clearStartupFailure(this); }
+            catch (IOException error) { failure = error; }
+            IOException error = failure;
+            runOnUiThread(() -> {
+                checkingDriver = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (error == null) checkDriver();
+                else showRecovery(error.getMessage());
+            });
+        }, "nx2a-driver-retry").start();
     }
 
     private void startGame(String verifiedDataPath) {
-        if (!readyForLaunch || launching || isFinishing() || isDestroyed()) return;
-        if (driverDocuments.isBusy()) {
-            Toast.makeText(this, "Driver import is still in progress", Toast.LENGTH_SHORT).show();
-            return;
-        }
+        if (launching || driverDocuments.isBusy() || isFinishing() || isDestroyed()) return;
         launching = true;
         try {
             String activityName = "org.nx2a.GameActivity";
             try (InputStream in = getAssets().open("nx2a-player-activity");
-                 BufferedReader reader = new BufferedReader(
-                         new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                 BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
                 String supplied = reader.readLine();
                 if (supplied != null && supplied.startsWith("org.nx2a.") &&
-                        supplied.matches("[A-Za-z0-9._]+"))
-                    activityName = supplied;
-            } catch (Exception missing) {
+                        supplied.matches("[A-Za-z0-9._]+")) activityName = supplied;
+            } catch (IOException missing) {
                 Log.w("nx2a-bootstrap", "Player Activity metadata absent; using default", missing);
             }
-            Log.i("nx2a-bootstrap", "Starting native player " + activityName +
-                    (verifiedDataPath == null ? " (private data)" : " (verified public data)"));
             Intent intent = new Intent();
             intent.setClassName(getPackageName(), activityName);
             if (verifiedDataPath != null) intent.putExtra(VERIFIED_DATA_PATH, verifiedDataPath);
@@ -191,10 +188,7 @@ public final class BootstrapActivity extends Activity {
         } catch (Exception error) {
             launching = false;
             Log.e("nx2a-bootstrap", "Native Activity launch failed", error);
-            new AlertDialog.Builder(this).setTitle("Cannot launch game")
-                .setMessage(error.getMessage() == null ? error.toString() : error.getMessage())
-                .setPositiveButton("Close", (d, which) -> finish())
-                .setCancelable(false).show();
+            ui.message("Cannot launch game", error.getMessage(), "Close", this::finish);
         }
     }
 }

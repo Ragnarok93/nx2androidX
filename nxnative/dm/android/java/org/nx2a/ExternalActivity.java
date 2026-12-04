@@ -2,7 +2,6 @@ package org.nx2a;
 
 import android.app.NativeActivity;
 import android.app.Dialog;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
@@ -21,13 +20,12 @@ import android.view.InputDevice;
 import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.LinearLayout;
 import android.media.AudioDeviceInfo;
 import android.media.AudioDeviceCallback;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
-import android.widget.ArrayAdapter;
-import android.widget.ListView;
 import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -52,7 +50,17 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
     private static native int externalMenuScroll();
     private static native int[] externalMenuPixelsScrolled(int width, int height, int state, int scroll);
     private static native float[] externalMenuGeometry(int width, int height);
+    private final DriverDocuments driverDocuments = new DriverDocuments(this, false, () -> {});
     private String diagnosticsRoot;
+
+    public void chooseVulkanDriver() { runOnUiThread(driverDocuments::choose); }
+
+    public boolean hasVulkanRecoveryLauncher() { return BootstrapActivity.isInstalled(this); }
+
+    public void chooseLegacyDataFolder(String initial) {
+        runOnUiThread(() -> new GameUi(this).legacyDataFolder(initial));
+    }
+
     public void exportDiagnostics(String root) {
         diagnosticsRoot = root;
         DiagnosticsExport.request(this);
@@ -60,7 +68,7 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
     private ExternalDisplay external;
     private View pad;
     private Dialog phonePad;
-    private AlertDialog audioDialog;
+    private Dialog audioDialog;
     private final ExecutorService audioExecutor = Executors.newSingleThreadExecutor();
 
     // Standalone external-display games share the Android document picker.
@@ -102,6 +110,7 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
     }
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (driverDocuments.onResult(requestCode, resultCode, data)) return;
         if (requestCode == DiagnosticsExport.REQUEST) {
             DiagnosticsExport.onResult(this, diagnosticsRoot, resultCode, data);
             return;
@@ -146,26 +155,22 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
         AudioManager manager = (AudioManager)getSystemService(Context.AUDIO_SERVICE);
         if (manager == null) return;
         if (audioDialog != null && audioDialog.isShowing()) return;
-        ArrayList<String> names = new ArrayList<>(); ArrayList<Integer> ids = new ArrayList<>();
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_single_choice, names);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Audio output")
-            .setSingleChoiceItems(adapter, -1, (d, which) -> {
-                if (which < 0 || which >= ids.size()) return;
-                int id = ids.get(which); d.dismiss(); audioExecutor.execute(() -> externalAudio(id));
-            })
-            .setNegativeButton("Cancel", null).create();
+        GameUi ui = new GameUi(this);
+        LinearLayout panel = ui.page("Audio output", "Choose which device plays the game audio.");
+        LinearLayout options = new LinearLayout(this);
+        options.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(options);
+        Dialog dialog = ui.dialog(panel, true);
+        ui.action(panel, "Cancel", false, dialog::dismiss);
         Runnable refresh = () -> {
             if (!dialog.isShowing()) return;
-            ArrayList<String> updated = new ArrayList<>();
-            ids.clear(); updated.add("System default"); ids.add(0);
+            int selected = externalAudioSelected();
+            options.removeAllViews();
+            audioOption(ui, options, dialog, "System default", 0, selected);
             for (AudioDeviceInfo device : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
                 String name = AudioChoices.name(device);
-                if (name != null) { updated.add(name); ids.add(device.getId()); }
+                if (name != null) audioOption(ui, options, dialog, name, device.getId(), selected);
             }
-            adapter.clear(); adapter.addAll(updated);
-            ListView list = dialog.getListView(); list.clearChoices();
-            int selected = ids.indexOf(externalAudioSelected());
-            if (selected >= 0) list.setItemChecked(selected, true);
         };
         AudioDeviceCallback callback = new AudioDeviceCallback() {
             @Override public void onAudioDevicesAdded(AudioDeviceInfo[] devices) { refresh.run(); }
@@ -176,9 +181,19 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
             refresh.run();
             manager.registerAudioDeviceCallback(callback, new Handler(Looper.getMainLooper()));
         });
-        dialog.setOnDismissListener(d -> { manager.unregisterAudioDeviceCallback(callback); if (audioDialog == dialog) audioDialog = null; });
+        dialog.setOnDismissListener(d -> {
+            manager.unregisterAudioDeviceCallback(callback);
+            if (audioDialog == dialog) audioDialog = null;
+        });
         audioDialog = dialog;
-        dialog.show();
+        ui.show(dialog);
+    }
+
+    private void audioOption(GameUi ui, LinearLayout options, Dialog dialog, String name, int id, int selected) {
+        ui.action(options, name, id == selected, () -> {
+            dialog.dismiss();
+            audioExecutor.execute(() -> externalAudio(id));
+        }).setSelected(id == selected);
     }
 
     /** Draw the original game's atlas at the native overlay's live control positions. */

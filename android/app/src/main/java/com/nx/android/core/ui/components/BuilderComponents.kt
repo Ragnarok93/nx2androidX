@@ -28,6 +28,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -45,6 +46,7 @@ fun BuilderTopAppBar(title: String, onBack: (() -> Unit)? = null) {
     TopAppBar(
         title = {
             Text(title, modifier = Modifier.semantics { heading() },
+                style = if (onBack == null) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
         navigationIcon = {
@@ -59,7 +61,7 @@ fun BuilderTopAppBar(title: String, onBack: (() -> Unit)? = null) {
 
 @Composable
 fun BuilderPage(content: @Composable ColumnScope.() -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier.widthIn(max = BuilderSpacing.maxContentWidth).fillMaxWidth()
                 .verticalScroll(rememberPageScroll())

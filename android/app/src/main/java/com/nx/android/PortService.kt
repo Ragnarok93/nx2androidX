@@ -25,6 +25,7 @@ import com.nx.android.domain.environment.EnvironmentSetup
 import com.nx.android.domain.environment.GuestProcessLauncher
 import com.nx.android.domain.GameIdentity
 import java.io.File
+import java.util.concurrent.Semaphore
 
 /**
  * The foreground service that keeps the port alive while the app is in the background or the screen is off: the
@@ -166,14 +167,29 @@ class PortService : Service() {
         val taskId = port.buildId
         startForeground(1, notification())
         val handler = android.os.Handler(mainLooper)
+        val pendingLines = Semaphore(64)
+        var notifiedStage = Triple(port.stageOf, port.stageName, port.stageStep)
         lateinit var taskRunner: PortRunner
         taskRunner = PortRunner(environmentSetup, guestLauncher, locale, File(paths.files, "nx2a/port_exit.txt")) { line ->
-            handler.post {
-                if (runner === taskRunner && port.running && port.buildId == taskId) {
-                    port.onLine(line)
-                    nm.notify(1, notification())
+            // Preserve stage/result ordering and bound the worker-to-UI backlog.
+            // The producer runs off the main thread and Android keeps draining
+            // the queue even if the service is stopped or the screen is closed.
+            pendingLines.acquireUninterruptibly()
+            val posted = handler.post {
+                try {
+                    if (runner === taskRunner && port.running && port.buildId == taskId) {
+                        port.onLine(line)
+                        val stage = Triple(port.stageOf, port.stageName, port.stageStep)
+                        if (stage != notifiedStage) {
+                            notifiedStage = stage
+                            nm.notify(1, notification())
+                        }
+                    }
+                } finally {
+                    pendingLines.release()
                 }
             }
+            if (!posted) pendingLines.release()
         }   // the log bundle takes the exit status: a port the system killed says so
         runner = taskRunner
         try {

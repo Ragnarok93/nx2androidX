@@ -135,6 +135,7 @@ class BuildWorkspaces(private val root: File) {
     }
 
     private fun preserveStageLogs(workspace: File, diagnostics: File) {
+        val buffer = ByteArray(64 * 1024)
         for ((name, log) in workspaceLogs(workspace)) {
             val target = File(diagnostics, name)
             target.parentFile?.mkdirs()
@@ -142,9 +143,15 @@ class BuildWorkspaces(private val root: File) {
                 val length = input.length()
                 val start = (length - LogBundle.STAGE_LIMIT).coerceAtLeast(0)
                 input.seek(start)
-                val tail = ByteArray((length - start).toInt())
-                input.readFully(tail)
-                target.writeBytes(tail)
+                target.outputStream().use { output ->
+                    var remaining = length - start
+                    while (remaining > 0) {
+                        val count = minOf(remaining, buffer.size.toLong()).toInt()
+                        input.readFully(buffer, 0, count)
+                        output.write(buffer, 0, count)
+                        remaining -= count
+                    }
+                }
             }
         }
     }

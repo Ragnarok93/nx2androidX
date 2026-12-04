@@ -40,11 +40,11 @@ class PortRunner(
         val args = portArgs(gameFile, keys, touch, fps60, experimental, aliasHeadroom, !BuildConfig.NX_LSFG,
             sharedFont, firmware, mtReplay, deviceLanguage(), vulkanDriver, allowDamagedMedia)
         // A file in a netdisk's folder is not there yet in its middle: the port would read it as a broken dump
-        GameSource.cloudFolder(gameFile)?.let { onLine(locale.str(R.string.runner_cloud_folder, it)) }
         return Thread {
             var workspace: File? = null
             var code: Int? = null
             try {
+                GameSource.cloudFolder(gameFile)?.let { onLine(locale.str(R.string.runner_cloud_folder, it)) }
                 workspace = workspaces.prepare(gameFile)
                 if (!cancelled) code = runGuest(args, mapOf(
                     "NX2A_WORK" to workspace.absolutePath,

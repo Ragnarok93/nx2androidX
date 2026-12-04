@@ -1,21 +1,24 @@
 package org.nx2a;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.res.ColorStateList;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.TextWatcher;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 
 /** A guest can wait for the native input box while the Android UI thread keeps handling lifecycle events. */
 final class GameKeyboard {
     private final Activity activity;
-    private AlertDialog dialog;
+    private Dialog dialog;
     private boolean paused = true;
 
     GameKeyboard(Activity activity) { this.activity = activity; }
@@ -49,22 +52,31 @@ final class GameKeyboard {
                 edit.setHint(guide);
                 edit.setText(initial);
                 edit.setSelection(edit.length());
-                AlertDialog current = new AlertDialog.Builder(activity)
-                    .setTitle(title.isEmpty() ? "Input" : title)
-                    .setMessage(subtitle.isEmpty() ? null : subtitle)
-                    .setView(edit)
-                    .setPositiveButton(android.R.string.ok, (d, button) ->
-                        req.result = edit.getText().toString().getBytes(StandardCharsets.UTF_8))
-                    .setNegativeButton(android.R.string.cancel, null).create();
+                GameUi ui = new GameUi(activity);
+                edit.setTextColor(ui.foreground);
+                edit.setHintTextColor(ui.muted);
+                edit.setBackgroundTintList(ColorStateList.valueOf(ui.accent));
+                LinearLayout panel = ui.page(title.isEmpty() ? "Input" : title, subtitle);
+                panel.addView(edit);
+                Dialog current = ui.dialog(panel, true);
+                Button accept = ui.action(panel, "OK", true, () -> {
+                    req.result = edit.getText().toString().getBytes(StandardCharsets.UTF_8);
+                    current.dismiss();
+                });
+                ui.action(panel, "Cancel", false, current::dismiss);
                 current.setOnDismissListener(d -> {
                     if (dialog == current) dialog = null;
                     req.done.countDown();
                 });
                 dialog = current;
-                current.show();
+                ui.show(current);
                 current.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
                                                      WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-                Runnable validate = () -> current.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(edit.length() >= minimum);
+                Runnable validate = () -> {
+                    boolean allowed = edit.length() >= minimum;
+                    accept.setEnabled(allowed);
+                    accept.setAlpha(allowed ? 1f : 0.5f);
+                };
                 validate.run();
                 edit.addTextChangedListener(new TextWatcher() {
                     @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -73,7 +85,7 @@ final class GameKeyboard {
                 });
                 edit.setOnEditorActionListener((v, action, event) -> {
                     if (action != EditorInfo.IME_ACTION_DONE) return false;
-                    if (edit.length() >= minimum) current.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    if (accept.isEnabled()) accept.performClick();
                     return true;
                 });
                 edit.requestFocus();

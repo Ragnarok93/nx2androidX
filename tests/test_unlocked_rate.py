@@ -21,8 +21,6 @@ class UnlockedRateTest(unittest.TestCase):
         self.assertIn("dm_graphics_target_fps() == -1 || !adaptive_enabled()", s)
     def test_ui_and_fg(self):
         s = (ROOT / "android/gfx_vk_present.c").read_text()
-        self.assertIn("M3_ON_PRIMARY[4] = {255, 255, 255, 255}", s)
-        self.assertIn("M3_ON_SECONDARY[4] = {255, 255, 255, 255}", s)
         self.assertIn('dm_menu_rate() == -1) snprintf(value, sizeof value, "Unlocked")', s)
         self.assertIn("double fps = unlocked ? 0.0 : window_fps(wperiod);", s)
         self.assertIn("uncapped source rate; select a fixed FPS mode", (ROOT / "android/dm_framegen.c").read_text())

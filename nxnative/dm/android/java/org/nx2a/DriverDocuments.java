@@ -3,26 +3,15 @@ package org.nx2a;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
-import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
 import android.view.View;
-import android.view.ViewGroup;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
-import android.widget.ScrollView;
-import android.widget.TextView;
 import android.content.Intent;
 import android.database.Cursor;
-import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
-import android.view.Window;
 import android.net.Uri;
 import android.provider.OpenableColumns;
-import android.util.AtomicFile;
 import android.util.Log;
-import android.widget.Toast;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -38,6 +27,7 @@ final class DriverDocuments {
     private final boolean prelaunch;
     private final Runnable changed;
     private boolean busy;
+    private Dialog chooser;
     DriverDocuments(GameActivity activity) { this(activity, false, () -> {}); }
     DriverDocuments(Activity activity, boolean prelaunch, Runnable changed) {
         this.activity = activity;
@@ -45,36 +35,14 @@ final class DriverDocuments {
         this.changed = changed;
     }
     boolean isBusy() { return busy; }
-    String nextLaunchLabel() {
-        String current = selection();
-        if (current.isEmpty()) return "Original APK default";
-        if (current.equals("system")) return "System Vulkan";
-        for (DriverEntry entry : installed(current)) if (entry.path.equals(current)) return entry.label;
-        return "Unavailable driver (system fallback)";
-    }
-    private AtomicFile marker() {
-        return new AtomicFile(new File(activity.getFilesDir(), "driver-selection"));
-    }
-    // Keep the native marker ABI unchanged: only the next process loads the selection.
-    private static final int SURFACE = Color.rgb(39, 37, 43);
-    private static final int TEXT = Color.rgb(230, 225, 229);
-    private static final int MUTED = Color.rgb(202, 196, 208);
-    private static final int BLUE = Color.rgb(3, 129, 254);
-    private static final int LINK = Color.rgb(62, 145, 255);
     private static final String ENTRY = ".driver-entry.json";
 
     private static final class DriverEntry {
         final String path, label;
-        DriverEntry(String path, String label) { this.path = path; this.label = label; }
-    }
-
-    private String selection() {
-        try {
-            byte[] b = marker().readFully();
-            if (b.length > 383) return "";
-            String value = new String(b, StandardCharsets.US_ASCII).trim();
-            return "system".equals(value) || value.matches("drivers/[0-9a-f]{32}/[A-Za-z0-9][A-Za-z0-9._-]{0,119}\\.so") ? value : "";
-        } catch (IOException e) { return ""; }
+        DriverEntry(String path, String label) {
+            this.path = path;
+            this.label = label;
+        }
     }
 
     private static JSONObject readJson(File file) throws Exception {
@@ -131,13 +99,17 @@ final class DriverDocuments {
                 if (!safeLibrary(library)) continue;
                 File file = new File(dir, library);
                 if (!file.isFile() || !file.canRead() || file.length() < 64) continue;
-                if (label == null || label.trim().isEmpty()) {
-                    label = library;
-                    try {
-                        JSONObject meta = readJson(new File(dir, "meta.json"));
-                        String name = meta.optString("name"), version = meta.optString("version");
-                        if (!name.isEmpty()) label = name + (version.isEmpty() ? "" : " " + version);
-                    } catch (Exception ignored) { }
+                if (label == null || label.trim().isEmpty()) label = library;
+                File metadata = new File(dir, "meta.json");
+                if (metadata.isFile()) {
+                    JSONObject meta = readJson(metadata);
+                    String name = metadataText(meta, "name");
+                    String version = metadataText(meta, "driverVersion");
+                    if (version.isEmpty()) version = metadataText(meta, "version");
+                    String vulkan = metadataText(meta, "vulkanVersion");
+                    if (!name.isEmpty()) label = name;
+                    if (!version.isEmpty()) label += " " + version;
+                    if (!vulkan.isEmpty()) label += " · Vulkan " + vulkan;
                 }
                 // Short directory ID disambiguates packages with the same name.
                 entries.add(new DriverEntry(prefix + library, label + " · " + id.substring(0, 8)));
@@ -147,121 +119,120 @@ final class DriverDocuments {
         return entries;
     }
 
-    private int dp(float n) { return Math.round(n * activity.getResources().getDisplayMetrics().density); }
-
-    private TextView text(String value, int size, int color) {
-        TextView view = new TextView(activity);
-        view.setText(value);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        return view;
-    }
-
-    private Button action(String value, Runnable callback) {
-        Button button = new Button(activity);
-        button.setText(value);
-        button.setAllCaps(false);
-        button.setTextColor(LINK);
-        button.setBackgroundColor(Color.TRANSPARENT);
-        button.setOnClickListener(v -> callback.run());
-        return button;
+    private static String metadataText(JSONObject meta, String key) {
+        String value = meta.optString(key, "").trim();
+        return value.substring(0, Math.min(80, value.length()));
     }
 
     void choose() {
-        if (busy || activity.isFinishing() || activity.isDestroyed()) return;
-        String current = selection();
-        List<DriverEntry> entries = installed(current);
-        entries.add(0, new DriverEntry("system", "System Vulkan"));
-        entries.add(1, new DriverEntry("", "Original APK default"));
-        String next = nextLaunchLabel();
+        if (busy || (chooser != null && chooser.isShowing()) ||
+                activity.isFinishing() || activity.isDestroyed()) return;
+        busy = true;
+        new Thread(() -> {
+            try {
+                DriverSelection state = DriverSelection.read(activity, false);
+                String current = state.choice == null ? "" : state.choice;
+                List<DriverEntry> entries = installed(current);
+                entries.add(0, new DriverEntry(DriverSelection.SYSTEM, "System Vulkan"));
+                entries.add(1, new DriverEntry(DriverSelection.DEFAULT, "Original APK driver"));
+                activity.runOnUiThread(() -> {
+                    busy = false;
+                    if (!activity.isFinishing() && !activity.isDestroyed()) showChoices(entries, current);
+                });
+            } catch (Exception error) {
+                complete("Cannot read Vulkan drivers", error);
+            }
+        }, "nx2a-driver-list").start();
+    }
 
-        // Explicit opaque content rather than recoloring a vendor AlertDialog window:
-        // One UI may install a separate light background on its AlertDialog decor.
-        Dialog dialog = new Dialog(activity, android.R.style.Theme_Material_Dialog_NoActionBar);
-        LinearLayout panel = new LinearLayout(activity);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(22), dp(18), dp(22), dp(10));
-        GradientDrawable surface = new GradientDrawable();
-        surface.setColor(SURFACE);
-        surface.setCornerRadius(dp(28));
-        panel.setBackground(surface);
-        TextView title = text("Vulkan driver", 21, TEXT);
-        title.setTypeface(null, Typeface.BOLD);
-        panel.addView(title);
-        String active = prelaunch ? "Not started" : GameActivity.activeVulkanDriver();
-        TextView status = text("Active: " + active + "\nNext launch: " + next, 14, TEXT);
-        status.setPadding(0, dp(8), 0, dp(8));
-        panel.addView(status);
-
+    private void showChoices(List<DriverEntry> entries, String current) {
+        GameUi ui = new GameUi(activity);
+        String active = prelaunch ? "" : "Active: " + GameActivity.activeVulkanDriver() + "\n";
+        LinearLayout panel = ui.page("Vulkan driver", active + (prelaunch
+                ? "Choose the driver to use for this game."
+                : "Changes apply after you fully close and reopen the game."));
+        Dialog dialog = ui.dialog(panel, true);
+        chooser = dialog;
+        dialog.setOnDismissListener(ignored -> chooser = null);
         RadioGroup options = new RadioGroup(activity);
         options.setOrientation(LinearLayout.VERTICAL);
-        int checked = View.NO_ID;
-        ColorStateList tint = new ColorStateList(new int[][]{
-            new int[]{android.R.attr.state_checked}, new int[]{}}, new int[]{BLUE, MUTED});
+        ColorStateList tint = new ColorStateList(new int[][] {
+                new int[]{android.R.attr.state_checked}, new int[]{}
+        }, new int[]{ui.accent, ui.muted});
+        String[] selected = {current};
         for (DriverEntry entry : entries) {
             RadioButton row = new RadioButton(activity);
             row.setId(View.generateViewId());
             row.setText(entry.label);
-            row.setTextColor(TEXT);
+            row.setTextColor(ui.foreground);
             row.setButtonTintList(tint);
             row.setTextSize(15);
-            row.setMinHeight(dp(44));
+            row.setMinHeight(ui.dp(48));
             options.addView(row);
-            if (entry.path.equals(current)) checked = row.getId();
-            row.setOnClickListener(v -> {
-                try {
-                    if (entry.path.isEmpty()) {
-                        marker().delete();
-                        if (marker().getBaseFile().exists()) throw new IOException("Cannot restore APK default");
-                    } else {
-                        if (!entry.path.equals("system") && !new File(activity.getFilesDir(), entry.path).isFile())
-                            throw new IOException("Driver no longer exists");
-                        commit(entry.path);
-                    }
-                    dialog.dismiss();
-                    changed.run();
-                    toast(entry.label + (prelaunch ? " selected. Choose Play to launch." : " selected. Fully close and reopen the game."));
-                } catch (IOException e) {
-                    dialog.dismiss();
-                    toast("Cannot save driver selection: " + e.getMessage());
-                    choose();
-                }
-            });
+            if (entry.path.equals(current)) options.check(row.getId());
+            row.setOnClickListener(view -> selected[0] = entry.path);
         }
-        if (checked != View.NO_ID) options.check(checked);
-        ScrollView scroll = new ScrollView(activity);
-        scroll.addView(options);
-        // A bounded list leaves the actions reachable in landscape, even with many imports.
-        int screenHeight = activity.getResources().getDisplayMetrics().heightPixels;
-        int listHeight = Math.min(dp(44 * Math.min(entries.size(), 6)), Math.max(dp(44), screenHeight / 3));
-        panel.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listHeight));
-        TextView hint = text(prelaunch ? "Choose or import a driver before Play. Import only trusted drivers for your GPU." :
-                "Changes apply after fully closing and reopening the game. Import only trusted drivers for your GPU.", 12, MUTED);
-        hint.setPadding(0, dp(8), 0, dp(4));
-        panel.addView(hint);
-        LinearLayout actions = new LinearLayout(activity);
-        actions.setGravity(android.view.Gravity.END);
-        actions.addView(action("Cancel", dialog::dismiss));
-        actions.addView(action("Import ZIP / SO", () -> { dialog.dismiss(); pick(); }));
-        panel.addView(actions);
-        dialog.setContentView(panel);
-        dialog.show();
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(0.5f);
-            window.setLayout(Math.min(dp(540), activity.getResources().getDisplayMetrics().widthPixels - dp(24)),
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
+        panel.addView(options);
+        ui.action(panel, "Use selected driver", true, () -> {
+            if (selected[0].isEmpty()) {
+                new GameUi(activity).message("Select a driver", "Choose System Vulkan or another driver.",
+                        "OK", () -> {});
+                return;
+            }
+            dialog.dismiss();
+            select(selected[0]);
+        });
+        ui.action(panel, "Import ZIP or SO", false, () -> {
+            dialog.dismiss();
+            pick();
+        });
+        if (!prelaunch) ui.action(panel, "Reset driver setup", false, () -> {
+            dialog.dismiss();
+            confirmReset();
+        });
+        ui.action(panel, "Cancel", false, dialog::dismiss);
+        ui.show(dialog);
     }
+
+    private void confirmReset() {
+        GameUi ui = new GameUi(activity);
+        LinearLayout panel = ui.page("Reset Vulkan driver setup?",
+                "Choose a driver again when you reopen the game. Your game data and imported drivers are kept.");
+        Dialog dialog = ui.dialog(panel, true);
+        ui.action(panel, "Reset", true, () -> {
+            dialog.dismiss();
+            updateSelection(() -> DriverSelection.reset(activity), "Driver setup will reopen on the next launch.");
+        });
+        ui.action(panel, "Cancel", false, dialog::dismiss);
+        ui.show(dialog);
+    }
+
+    private void select(String choice) {
+        updateSelection(() -> commit(choice), "Driver selected for the next launch.");
+    }
+
+    private interface SelectionUpdate { void run() throws IOException; }
+
+    private void updateSelection(SelectionUpdate update, String message) {
+        if (busy) return;
+        busy = true;
+        new Thread(() -> {
+            try {
+                update.run();
+                complete(prelaunch ? null : message, null);
+            } catch (IOException error) {
+                complete("Cannot save driver selection", error);
+            }
+        }, "nx2a-driver-selection").start();
+    }
+
     private void pick() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*"); // providers often report driver ZIPs as application/octet-stream
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try { activity.startActivityForResult(i, REQUEST); }
-        catch (Exception e) { toast("Cannot open driver picker: " + e.getMessage()); }
+        catch (Exception error) { complete("Cannot open the driver picker", error); }
     }
     boolean onResult(int request, int result, Intent data) {
         if (request != REQUEST) return false;
@@ -291,37 +262,38 @@ final class DriverDocuments {
                 if (!stage.renameTo(target)) throw new IOException("Cannot publish driver");
                 committed = true; // keep the saved import even if selecting it fails
                 commit("drivers/" + id + "/" + library);
-                final String message = library + (prelaunch ? " saved and selected. Choose Play to launch." :
-                        " saved and selected. Fully close and reopen the game to activate it.");
-                activity.runOnUiThread(() -> toast(message));
-            } catch (Exception e) {
-                Log.e("nx2a-driver", "Driver import failed", e);
-                activity.runOnUiThread(() -> toast("Driver import failed: " + e.getMessage()));
+                complete(prelaunch ? null : "Driver imported and selected for the next launch.", null);
+            } catch (Exception error) {
+                Log.e("nx2a-driver", "Driver import failed", error);
+                complete("Driver import failed", error);
             } finally {
                 if (!committed && stage != null) GameActivity.deleteTree(stage);
-                activity.runOnUiThread(() -> {
-                    busy = false;
-                    if (!activity.isFinishing() && !activity.isDestroyed()) changed.run();
-                });
             }
         }, "nx2a-driver-import").start();
         return true;
     }
-    private void toast(String text) {
-        if (!activity.isDestroyed()) Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
+
+    private void complete(String message, Exception error) {
+        activity.runOnUiThread(() -> {
+            busy = false;
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            if (message != null) {
+                new GameUi(activity).message(error == null ? "Vulkan driver" : message,
+                        error == null ? message : error.getMessage(), "OK",
+                        error == null ? changed : () -> {});
+            } else {
+                changed.run();
+            }
+        });
     }
+
     private void commit(String value) throws IOException {
-        AtomicFile marker = marker();
-        FileOutputStream out = marker.startWrite();
-        try {
-            out.write((value + "\n").getBytes(StandardCharsets.US_ASCII));
-            out.getFD().sync();
-            marker.finishWrite(out);
-        } catch (IOException e) {
-            marker.failWrite(out);
-            throw e;
-        }
+        if (!DriverSelection.DEFAULT.equals(value) && !DriverSelection.SYSTEM.equals(value))
+            checkElf(new File(activity.getFilesDir(), value));
+        DriverSelection.save(activity, value);
+        DriverSelection.clearStartupFailure(activity);
     }
+
     private static boolean safeLibrary(String s) {
         return s != null && s.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,119}\\.so") &&
             !s.equals("libdmhost.so") && !s.equals("libadrenotools.so") && !s.startsWith("libhook_") &&
@@ -342,6 +314,7 @@ final class DriverDocuments {
         long remaining = LIMIT;
         int count = 0;
         Set<String> libraries = new HashSet<>();
+        byte[] skip = new byte[32768];
         String meta = null;
         try (ZipInputStream zip = new ZipInputStream(src)) {
             ZipEntry entry;
@@ -367,9 +340,8 @@ final class DriverDocuments {
                     validateElf(f);
                 } else {
                     // Bound even unneeded files: ZipInputStream.closeEntry otherwise inflates them without a limit.
-                    byte[] buffer = new byte[32768];
                     int n;
-                    while ((n = zip.read(buffer)) != -1) {
+                    while ((n = zip.read(skip)) != -1) {
                         remaining -= n;
                         if (remaining < 0) throw new IOException("Driver archive exceeds 512 MiB");
                     }
@@ -409,12 +381,15 @@ final class DriverDocuments {
         return total;
     }
     private static void validateElf(File file) throws IOException {
+        checkElf(file);
+        if (!file.setReadOnly()) throw new IOException("Cannot protect driver library");
+    }
+
+    static void checkElf(File file) throws IOException {
         byte[] h = new byte[64];
         try (DataInputStream in = new DataInputStream(new FileInputStream(file))) { in.readFully(h); }
         if (h[0] != 0x7f || h[1] != 'E' || h[2] != 'L' || h[3] != 'F' ||
             h[4] != 2 || h[5] != 1 || h[16] != 3 || h[17] != 0 || (h[18] & 255) != 183 || h[19] != 0)
             throw new IOException("Not an ARM64 shared library: " + file.getName());
-        // The loader needs readable private executable mappings, not a writable library.
-        if (!file.setReadOnly()) throw new IOException("Cannot protect driver library");
     }
 }

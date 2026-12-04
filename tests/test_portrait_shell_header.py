@@ -12,8 +12,8 @@ class PortraitShellHeaderTests(unittest.TestCase):
     def test_adaptive_navigation_uses_one_destination_list(self):
         source = (KOTLIN / "app/AppRoot.kt").read_text()
         self.assertIn("WindowInsets.safeDrawing", source)
-        self.assertIn("NavigationRailItem(", source)
-        self.assertIn("NavigationBarItem(", source)
+        self.assertIn("WideNavigationRailItem(", source)
+        self.assertIn("ShortNavigationBarItem(", source)
         self.assertEqual(source.count("Tab.entries.forEach"), 2)
         self.assertIn("TopAppBar(", source)
         self.assertNotIn("LargeTopAppBar(", source)
@@ -29,7 +29,18 @@ class PortraitShellHeaderTests(unittest.TestCase):
         components = (KOTLIN / "core/ui/components/BuilderComponents.kt").read_text()
         self.assertIn("BuilderPage {", source)
         self.assertIn(".verticalScroll(rememberPageScroll())", components)
+        self.assertIn("Modifier.fillMaxSize().clipToBounds()", components)
         self.assertNotIn("NavigationRail", source)
+
+    def test_update_progress_has_a_separate_page_with_optional_logs(self):
+        source = (KOTLIN / "feature/upgrade/UpgradeScreen.kt").read_text()
+        active_page = source.index("if (runtime.apkUpgrade && runtime.running)")
+        selection_form = source.index("Section(stringResource(R.string.builder_existing_port))")
+        self.assertIn("BuilderPage { UpgradeStatus(runtime, actions) }", source[active_page:selection_form])
+        self.assertIn("ContainedLoadingIndicator(", source)
+        self.assertIn("if (logExpanded && runtime.apkLog.isNotEmpty())", source)
+        for action in ("onCancelUpgrade", "onInstallUpgrade", "onExportUpgrade"):
+            self.assertIn(f"onClick = actions.{action}", source)
 
     def test_builder_entry_points_exclude_legacy_gameplay(self):
         source = (KOTLIN / "MainActivity.kt").read_text()

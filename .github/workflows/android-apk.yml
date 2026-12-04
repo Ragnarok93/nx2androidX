@@ -40,7 +40,7 @@ on:
       - '.github/workflows/resolution-scaling-validation.yml'
   push:
     # Trusted android and resolution development branch changes build upgradeable APKs.
-    branches: [android, feature/universal-gsr2-20261124, fix/android-split-export-storage-20261128, fix/ffr-performance-audit-20261128, feature/upstream-recompiler-profile-sync-20261128, test/ffr-fp-lowering-rollback-20261129]
+    branches: [android, feature/universal-gsr2-20261124, fix/android-split-export-storage-20261128, fix/ffr-performance-audit-20261128, feature/upstream-recompiler-profile-sync-20261128, test/ffr-fp-lowering-rollback-20261129, fix/android-app-stability-20261203]
     tags: ['v*']
     paths:
       - 'android/**'
@@ -211,6 +211,7 @@ jobs:
           for symbol in ANativeActivity_onCreate \
                         Java_org_nx2a_GameActivity_embeddedPackReady \
                         Java_org_nx2a_GameActivity_companionPackReady \
+                        Java_org_nx2a_GameActivity_legacyFolderReady \
                         Java_org_nx2a_GameActivity_diagnosticsExported \
                         Java_org_nx2a_GameActivity_losslessDllReady; do
             if ! awk '{print $NF}' "$RUNNER_TEMP/nx2a-native-exports.txt" | grep -Fxq "$symbol"; then
@@ -278,6 +279,9 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
+      - name: Android builder JVM regression tests
+        if: github.event_name != 'pull_request'
+        run: bash android/gradlew -p android :app:testDebugUnitTest -PnoPayload --console=plain
       - if: startsWith(github.ref, 'refs/tags/')
         run: |
           # The release is made right after the tag is pushed, so it may not be there yet: wait for it, then

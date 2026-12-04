@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.util.Log;
-import android.widget.Toast;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.File;
@@ -219,7 +218,7 @@ final class SaveDocuments {
     }
 
     private static void notify(Activity a, String msg) {
-        a.runOnUiThread(() -> Toast.makeText(a, msg, Toast.LENGTH_LONG).show());
+        a.runOnUiThread(() -> new GameUi(a).feedback(msg));
     }
     private static void fail(Activity a, String msg, Exception e) {
         Log.e(TAG, msg, e);
