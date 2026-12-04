@@ -176,7 +176,9 @@ android {
         // The preview runtime: the IDE's Compose Preview renders the @Preview functions with it (debug only,
         // it never goes into the APK)
         debugImplementation("androidx.compose.ui:ui-tooling")
-        implementation("androidx.compose.material3:material3")
+        // The September BOM still selects 1.4.0, where the restored Expressive APIs are internal or absent.
+        // Material 3 1.5.0 is the stable release exposing these APIs; keep other Compose libraries BOM-managed.
+        implementation("androidx.compose.material3:material3:1.5.0")
         implementation("androidx.compose.material:material-icons-extended")
         implementation("androidx.activity:activity-compose:1.13.0")
         implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
