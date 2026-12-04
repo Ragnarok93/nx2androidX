@@ -114,6 +114,22 @@ static VkFormat vk_d24s8_attachment_format(void) {
     }
     return VK_FORMAT_UNDEFINED;
 }
+// Stencil-only textures use the same sampled/attachment/transfer contract.
+// Prefer native S8, otherwise negotiate the existing combined backing.
+static VkFormat vk_s8_attachment_format(void) {
+    const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    VkFormatProperties features;
+    vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_S8_UINT, &features);
+    if ((features.optimalTilingFeatures & required) == required) {
+        VkImageFormatProperties props;
+        VkImageUsageFlags usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (vkGetPhysicalDeviceImageFormatProperties(V.pd, VK_FORMAT_S8_UINT, VK_IMAGE_TYPE_2D,
+                VK_IMAGE_TILING_OPTIMAL, usage, 0, &props) == VK_SUCCESS) return VK_FORMAT_S8_UINT;
+    }
+    return vk_d24s8_attachment_format();
+}
 // Decodes BC blocks (rows of whole blocks pitch bytes apart, (h + 3) / 4 rows a slice, z slices) into w x h x z texels of f->vk, rows of w * f->dbpp bytes
 static void bc_decode(const vkfmt_t *f, const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint32_t z, uint8_t *dst) {
     // Retain the renderer's tight-output interface; the shared decoder also
@@ -157,9 +173,10 @@ const vkfmt_t *vk_fmt(int f) {
                 VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_X8_D24_UNORM_PACK32, &fp);
                 if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) o->vk = VK_FORMAT_D32_SFLOAT;
             }
-            if (f == 0x31) {   // STENCIL8 alone: a combined format where the device has no S8 attachments
-                VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_S8_UINT, &fp);
-                if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) o->vk = VK_FORMAT_D24_UNORM_S8_UINT;
+            if (f == 0x31) {   // STENCIL8: negotiate native or combined backing
+                o->vk = vk_s8_attachment_format();
+                if (o->vk == VK_FORMAT_UNDEFINED)
+                    VKLOG("[RED] device has no usable Vulkan backing for NVN S8");
             }
             if (f == 0x35) {
                 o->vk = vk_d24s8_attachment_format();
