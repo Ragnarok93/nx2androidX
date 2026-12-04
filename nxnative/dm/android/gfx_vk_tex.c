@@ -285,6 +285,19 @@ static VkFormat srgb_twin(VkFormat f) {
     default: return VK_FORMAT_UNDEFINED;
     }
 }
+// Format properties are immutable for the selected physical device. Cache only
+// this query, not image-format/usage admission or view creation results.
+static VkFormatProperties format_properties_cached(VkPhysicalDevice pd, VkFormat fmt) {
+    static __thread VkPhysicalDevice device;
+    static __thread struct { VkFormat format; VkFormatProperties props; int valid; } memo[64];
+    if (device != pd) { memset(memo, 0, sizeof memo); device = pd; }
+    unsigned slot = (unsigned)(((uint32_t)fmt * UINT32_C(0x9e3779b9)) >> 26);
+    if (!memo[slot].valid || memo[slot].format != fmt) {
+        vkGetPhysicalDeviceFormatProperties(pd, fmt, &memo[slot].props);
+        memo[slot].format = fmt; memo[slot].valid = 1;
+    }
+    return memo[slot].props;
+}
 // the uint (sint) format of a texel size, for a storage view that reads or writes the raw bits of a float or unorm texture (gfx_vk_exec.c tex_desc_for). VK_FORMAT_UNDEFINED
 // when the size has none, or the device cannot store into that format
 VkFormat vk_int_fmt(uint32_t bytes, int sint) {
@@ -297,7 +310,7 @@ VkFormat vk_int_fmt(uint32_t bytes, int sint) {
     case 16: f = sint ? VK_FORMAT_R32G32B32A32_SINT : VK_FORMAT_R32G32B32A32_UINT; break;
     default: return VK_FORMAT_UNDEFINED;
     }
-    VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, f, &fp);
+    VkFormatProperties fp = format_properties_cached(V.pd, f);
     return fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT ? f : VK_FORMAT_UNDEFINED;
 }
 // Match the shader's declared SPIR-V image format, not just the texel
@@ -326,8 +339,7 @@ VkFormat vk_storage_int_fmt(uint32_t bytes,unsigned spv) {
     };
     if (spv>=sizeof formats/sizeof *formats || !formats[spv].fmt ||
         bytes!=formats[spv].bytes) return VK_FORMAT_UNDEFINED;
-    VkFormatProperties fp;
-    vkGetPhysicalDeviceFormatProperties(V.pd,formats[spv].fmt,&fp);
+    VkFormatProperties fp = format_properties_cached(V.pd, formats[spv].fmt);
     return (fp.optimalTilingFeatures&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)?
         formats[spv].fmt:VK_FORMAT_UNDEFINED;
 }
@@ -349,14 +361,14 @@ static vkimg_t *img_new_description(const tex_t *t, const vkfmt_t *f, int unboun
     im->d = d->target == 2 ? (d->depth ? d->depth : 1) : 1; im->layers = layers_of(d);
     im->levels = d->levels ? d->levels : 1; im->samples = d->samples > 1 ? d->samples : 1; im->target = d->target; im->nvn_format = d->format;
     im->fmt = f->vk; im->vtype = vtype_of(d->target); im->aspect = aspect_of(f);
-    VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, f->vk, &fp);
+    VkFormatProperties fp = format_properties_cached(V.pd, f->vk);
     VkImageUsageFlags u = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) u |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     if ((d->flags & NVN_TEXTURE_FLAGS_IMAGE) && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) u |= VK_IMAGE_USAGE_STORAGE_BIT;
     // a block-compressed texture can be drawn into through a view in the uncompressed format of its block size (Mario Kart 8 Deluxe writes BC3 blocks into its
     // reflection cubemaps through RGBA32UI views): with EXTENDED_USAGE the image may carry a usage its own format lacks, and an attachment view needs it on the image
-    if (f->compressed && !f->dec && (f->bpb == 16 || f->bpb == 8)) { VkFormatProperties up; vkGetPhysicalDeviceFormatProperties(V.pd, f->bpb == 16 ? VK_FORMAT_R32G32B32A32_UINT : VK_FORMAT_R32G32_UINT, &up);
+    if (f->compressed && !f->dec && (f->bpb == 16 || f->bpb == 8)) { VkFormatProperties up = format_properties_cached(V.pd, f->bpb == 16 ? VK_FORMAT_R32G32B32A32_UINT : VK_FORMAT_R32G32_UINT);
         if (up.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; }
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL,
         // a square single-sample 2D array with at least six layers too: shaders read one as a cube (Pokémon Legends: Arceus's reflection probes; the view was refused by the validation layer without the flag)
@@ -2456,7 +2468,7 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
     for (vview *v = head; v; v = v->next)
         if (v->type == type && v->fmt == fmt && v->lv0 == lv0 && v->nlv == nlv && v->ly0 == ly0 && v->nly == nly && v->aspect == aspect && v->attach == role && !memcmp(&v->swz, &swz, sizeof swz)) { pthread_mutex_unlock(&g_view_mu); vk_view_fmt = fmt; vk_view_layers = nly; vk_view_range = (VkImageSubresourceRange){aspect, lv0, nlv, ly0, nly}; vk_view_swizzle = swz; return v->v; }
     VkImageViewUsageCreateInfo uci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, NULL, 0};
-    VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, fmt, &fp);
+    VkFormatProperties fp = format_properties_cached(V.pd, fmt);
     uci.usage = vk_view_usage(role,im->usage,fp.optimalTilingFeatures);
     if (!uci.usage) {
         pthread_mutex_unlock(&g_view_mu);
