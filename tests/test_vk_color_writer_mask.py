@@ -10,13 +10,17 @@ ROOT = Path(__file__).resolve().parents[1]
 class ColorWriterMask(unittest.TestCase):
     def test_alias_publication_tracks_recorded_outputs(self):
         src = (ROOT/'nxnative/dm/android/gfx_vk_exec.c').read_text()
+        m = src.index('static unsigned bc_copyback_mask(')
+        mask = src[m:src.index('\n}',m)+2]
         start = src.index('        written = g_pass_draws ? 0xffu : P_color_cleared;')
         end = src.index('\n', src.index('vk_tex_bc_alias_publish(vk_cmd(), P_att[a].im);', start))
         fixture = r'''#include <stdint.h>
 #include <assert.h>
 static unsigned written,g_pass_draws,P_color_cleared,P_color_drawn,published,backed,noted;
 static struct {int rp_pass;} S;
-static int g_input_pending;
+static int g_input_pending,g_pass_wmem;
+enum {VK_ATTACHMENT_LOAD_OP_LOAD=0,VK_ATTACHMENT_STORE_OP_STORE=0};
+static struct {int loadOp,storeOp;} P_ca[8];
 static struct {unsigned im;} P_att[8];
 static int vk_cmd(void){return 1;}
 static void vkCmdEndRenderPass(int cb){(void)cb;}
@@ -26,6 +30,7 @@ static void bc_draw_back(unsigned mask){backed=mask;}
 static void vk_tex_bc_alias_publish(int cb,unsigned slot){(void)cb;published|=1u<<slot;}
 enum { VK_CONTENT_GPU = 1 };
 static void vk_tex_note_content_write(unsigned slot,unsigned kind){assert(kind==VK_CONTENT_GPU);noted|=1u<<slot;}
+''' + mask + r'''
 static void publish(void){
 '''
         cases = r'''
@@ -33,9 +38,9 @@ static void publish(void){
 int main(void){
     for(unsigned i=0;i<8;i++)P_att[i].im=i;
     g_pass_draws=1;P_color_drawn=0x12;P_color_cleared=0x80;
-    publish();assert(published==0x92 && backed==255 && noted==0x92);
+    publish();assert(published==0x92 && backed==0x92 && noted==0x92);
     published=noted=0;P_color_drawn=0;P_color_cleared=0;
-    publish();assert(!published && backed==255 && !noted);
+    publish();assert(!published && !backed && !noted);
     published=noted=0;g_pass_draws=0;P_color_cleared=4;
     publish();assert(published==4 && backed==4 && noted==4);
     return 0;
