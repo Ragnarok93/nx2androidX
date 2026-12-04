@@ -1193,28 +1193,68 @@ static void ov_render(VkCommandBuffer cb, int mode, int menu, int fps) {
 }
 // the theme's atlas for a layout into its texture, once (overlay_theme.c reads it at the first present that shows the gamepad in that layout): copied in this
 // present's command buffer; its staging buffer goes at a later present, once the copy has run (its slot's fence signalled, or the slot came round again)
+typedef struct {
+    VkImage img; VkDeviceMemory mem; VkImageView view;
+    VkBuffer up; VkDeviceMemory upm; void *px;
+} ov_atlas_resources;
+static void ov_atlas_drop(ov_atlas_resources *a) {
+    if(a->px)vkUnmapMemory(V.dev,a->upm);
+    if(a->up)vkDestroyBuffer(V.dev,a->up,NULL);
+    if(a->upm)vkFreeMemory(V.dev,a->upm,NULL);
+    if(a->view)vkDestroyImageView(V.dev,a->view,NULL);
+    if(a->img)vkDestroyImage(V.dev,a->img,NULL);
+    if(a->mem)vkFreeMemory(V.dev,a->mem,NULL);
+    *a=(ov_atlas_resources){0};
+}
+// Allocate all resources before publishing any handle to the overlay.
+// On failure no GPU command refers to these temporary resources.
+static int ov_atlas_make(uint32_t w,uint32_t h,ov_atlas_resources *out) {
+    ov_atlas_resources a={0};
+    if(!w||!h||(uint64_t)w*h>SIZE_MAX/4)return 0;
+    VkImageCreateInfo ic={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,NULL,0,VK_IMAGE_TYPE_2D,VK_FORMAT_R8G8B8A8_UNORM,{w,h,1},1,1,VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_OPTIMAL,
+        VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SHARING_MODE_EXCLUSIVE,0,NULL,VK_IMAGE_LAYOUT_UNDEFINED};
+    if(vkCreateImage(V.dev,&ic,NULL,&a.img)!=VK_SUCCESS){a.img=VK_NULL_HANDLE;goto fail;}
+    VkMemoryRequirements req;vkGetImageMemoryRequirements(V.dev,a.img,&req);
+    uint32_t mt=vk_mem_type(req.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0);
+    if(mt==UINT32_MAX)goto fail;
+    VkMemoryAllocateInfo ai={VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,NULL,req.size,mt};
+    if(vkAllocateMemory(V.dev,&ai,NULL,&a.mem)!=VK_SUCCESS){a.mem=VK_NULL_HANDLE;goto fail;}
+    if(vkBindImageMemory(V.dev,a.img,a.mem,0)!=VK_SUCCESS)goto fail;
+    VkImageViewCreateInfo vi={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,NULL,0,a.img,VK_IMAGE_VIEW_TYPE_2D,VK_FORMAT_R8G8B8A8_UNORM,{0},{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+    if(vkCreateImageView(V.dev,&vi,NULL,&a.view)!=VK_SUCCESS){a.view=VK_NULL_HANDLE;goto fail;}
+    VkBufferCreateInfo bc={VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,NULL,0,(VkDeviceSize)w*h*4,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_SHARING_MODE_EXCLUSIVE};
+    if(vkCreateBuffer(V.dev,&bc,NULL,&a.up)!=VK_SUCCESS){a.up=VK_NULL_HANDLE;goto fail;}
+    vkGetBufferMemoryRequirements(V.dev,a.up,&req);
+    mt=vk_mem_type(req.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,0);
+    if(mt==UINT32_MAX)goto fail;
+    ai.allocationSize=req.size;ai.memoryTypeIndex=mt;
+    if(vkAllocateMemory(V.dev,&ai,NULL,&a.upm)!=VK_SUCCESS){a.upm=VK_NULL_HANDLE;goto fail;}
+    if(vkBindBufferMemory(V.dev,a.up,a.upm,0)!=VK_SUCCESS)goto fail;
+    if(vkMapMemory(V.dev,a.upm,0,VK_WHOLE_SIZE,0,&a.px)!=VK_SUCCESS){a.px=NULL;goto fail;}
+    *out=a;return 1;
+fail:
+    ov_atlas_drop(&a);return 0;
+}
 static void ov_theme_upload(VkCommandBuffer cb, uint32_t k, int lay) {
     typeof(g_tt[0]) *T = &g_tt[lay];
     if (T->up && (k == T->upk || vkWaitForFences(V.dev, 1, &g_pfence[T->upk], 1, 0) == VK_SUCCESS)) { vkDestroyBuffer(V.dev, T->up, NULL); vkFreeMemory(V.dev, T->upm, NULL); T->up = VK_NULL_HANDLE; }
     if (T->ready) return;
     const ov_theme *t = dm_overlay_theme(lay); T->ready = -1;
     if (!t || !t->px) return;
-    VkImageCreateInfo ic = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {(uint32_t)t->w, (uint32_t)t->h, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT,
-        VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
-    VKCHK(vkCreateImage(V.dev, &ic, NULL, &T->img)); VkMemoryRequirements rq; vkGetImageMemoryRequirements(V.dev, T->img, &rq);
-    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, rq.size, vk_mem_type(rq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
-    VKCHK(vkAllocateMemory(V.dev, &ai, NULL, &T->mem)); VKCHK(vkBindImageMemory(V.dev, T->img, T->mem, 0));
-    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, T->img, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    VKCHK(vkCreateImageView(V.dev, &vi, NULL, &T->view));
-    VkDeviceSize n = (VkDeviceSize)t->w * t->h * 4;
-    VkBufferCreateInfo bc = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, n, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE};
-    VKCHK(vkCreateBuffer(V.dev, &bc, NULL, &T->up)); VkMemoryRequirements bq; vkGetBufferMemoryRequirements(V.dev, T->up, &bq);
-    VkMemoryAllocateInfo bi = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, bq.size, vk_mem_type(bq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0)};
-    VKCHK(vkAllocateMemory(V.dev, &bi, NULL, &T->upm)); VKCHK(vkBindBufferMemory(V.dev, T->up, T->upm, 0));
-    void *px; VKCHK(vkMapMemory(V.dev, T->upm, 0, VK_WHOLE_SIZE, 0, &px)); memcpy(px, t->px, (size_t)n);   // (freeing the memory unmaps it)
+    ov_atlas_resources a={0};
+    if(t->w<=0||t->h<=0||!ov_atlas_make((uint32_t)t->w,(uint32_t)t->h,&a)) {
+        dm_overlay_theme_done(t);
+        VKRED_ONCE(95,"overlay theme allocation failed: using procedural controls");return;
+    }
+    memcpy(a.px,t->px,(size_t)t->w*t->h*4);
+    vkUnmapMemory(V.dev,a.upm);a.px=NULL;
     dm_overlay_theme_done(t);
-    VkDescriptorSetAllocateInfo da = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_ov.pool, 1, &g_ov.dsl};
-    if (vkAllocateDescriptorSets(V.dev, &da, &T->set)) { VKRED_ONCE(95, "overlay theme descriptor set failed: the gamepad is drawn without its theme"); return; }
+    VkDescriptorSetAllocateInfo da={VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,NULL,g_ov.pool,1,&g_ov.dsl};
+    if(vkAllocateDescriptorSets(V.dev,&da,&T->set)!=VK_SUCCESS) {
+        T->set=VK_NULL_HANDLE;ov_atlas_drop(&a);
+        VKRED_ONCE(95,"overlay theme descriptor set failed: using procedural controls");return;
+    }
+    T->img=a.img;T->mem=a.mem;T->view=a.view;T->up=a.up;T->upm=a.upm;
     VkDescriptorImageInfo ii = {g_ov.samp, T->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, T->set, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii};
     vkUpdateDescriptorSets(V.dev, 1, &wr, 0, NULL);
@@ -1268,13 +1308,18 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu,int redraw) { 
         g_ov.pfmt = g_sfmt;
     }
     ov_theme_upload(cb, k, lay);
-    if (g_ov.w != w || g_ov.h != h || g_ov.lay != lay || (g_tt[lay].ready != 1 && g_ov.cver != dm_overlay_custom_ver())) {   // (re)rasterize for this window size and layout
+    if (!g_ov.view || g_ov.w != w || g_ov.h != h || g_ov.lay != lay || (g_tt[lay].ready != 1 && g_ov.cver != dm_overlay_custom_ver())) {   // (re)rasterize for this window size and layout
         // No wait for a first allocation, and no global idle for resize.
         // The atlas descriptor and image can change only after their last
         // consumer retires. Live frames defer an unsafe replacement.
         if (!overlay_atlas_ready(redraw)) return 0;
         g_ov.cver = dm_overlay_custom_ver();   // (and, without a theme, the player's own layout: the outlines are in the static layer)
         if (g_ov.view) { vkDestroyImageView(V.dev, g_ov.view, NULL); vkDestroyImage(V.dev, g_ov.img, NULL); vkFreeMemory(V.dev, g_ov.mem, NULL); vkUnmapMemory(V.dev,g_ov.upm); vkDestroyBuffer(V.dev, g_ov.up, NULL); vkFreeMemory(V.dev, g_ov.upm, NULL); }
+        // Release the retired backing before allocating its replacement to
+        // avoid doubling atlas memory at resize. A failed replacement retries
+        // from an explicitly empty state, never from stale handles.
+        g_ov.view=VK_NULL_HANDLE;g_ov.img=VK_NULL_HANDLE;g_ov.mem=VK_NULL_HANDLE;
+        g_ov.up=VK_NULL_HANDLE;g_ov.upm=VK_NULL_HANDLE;g_ov.px=NULL;g_ov.uploaded=0;
         g_ov.lay = lay; uint32_t sh = ov_layout_sprites(w, h); float mr[4]; ov_menu_rect((float)g_sext.width, (float)g_sext.height, mr);
         g_ov.pw = (uint32_t)(mr[2] / 2) + 1; g_ov.ph = (uint32_t)(mr[3] / 2) + 1; if (g_ov.pw > w) g_ov.pw = w;
         g_ov.gs = (uint32_t)fmaxf(2, roundf(h * 0.022f / PF_CAP)); // counter glyphs, 2.2% of window height
@@ -1283,18 +1328,13 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu,int redraw) { 
         while (g_ov.gs > 1 && 2 * strlen(OV_FPS_CHARS) * ov_fps_cell() > w) g_ov.gs--;
         g_ov.gh = PF_CAP * g_ov.gs + 4;
         uint32_t th = h + sh + g_ov.ph + g_ov.gh;
-        VkImageCreateInfo ic = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {w, th, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
-            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
-        VKCHK(vkCreateImage(V.dev, &ic, NULL, &g_ov.img)); VkMemoryRequirements rq; vkGetImageMemoryRequirements(V.dev, g_ov.img, &rq);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, rq.size, vk_mem_type(rq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
-        VKCHK(vkAllocateMemory(V.dev, &ai, NULL, &g_ov.mem)); VKCHK(vkBindImageMemory(V.dev, g_ov.img, g_ov.mem, 0));
-        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, g_ov.img, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-        VKCHK(vkCreateImageView(V.dev, &vi, NULL, &g_ov.view));
-        VkBufferCreateInfo bc = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, (VkDeviceSize)w * th * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE};
-        VKCHK(vkCreateBuffer(V.dev, &bc, NULL, &g_ov.up)); VkMemoryRequirements bq; vkGetBufferMemoryRequirements(V.dev, g_ov.up, &bq);
-        VkMemoryAllocateInfo bi = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, bq.size, vk_mem_type(bq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0)};
-        VKCHK(vkAllocateMemory(V.dev, &bi, NULL, &g_ov.upm)); VKCHK(vkBindBufferMemory(V.dev, g_ov.up, g_ov.upm, 0));
-        void *px; VKCHK(vkMapMemory(V.dev, g_ov.upm, 0, VK_WHOLE_SIZE, 0, &px)); g_ov.px = px;
+        ov_atlas_resources a={0};
+        if(!ov_atlas_make(w,th,&a)) {
+            VKLOG("[RED] procedural overlay atlas allocation failed; omitting overlay");
+            return 0;
+        }
+        g_ov.img=a.img;g_ov.mem=a.mem;g_ov.view=a.view;
+        g_ov.up=a.up;g_ov.upm=a.upm;g_ov.px=a.px;
         g_ov.w = w; g_ov.h = h; g_ov.sh = sh; ov_raster(g_ov.px, w, h, sh);
         memset(g_ov.px + (size_t)w * (h + sh) * 4, 0, (size_t)w * (g_ov.ph + g_ov.gh) * 4);
         ov_fps_glyphs(); // Previously never called: FPS numbers rendered from an empty atlas.
