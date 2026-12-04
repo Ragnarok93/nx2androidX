@@ -22,7 +22,8 @@ class PerfCounters(unittest.TestCase):
             self.skipTest('a C compiler is needed for the counters check')
         src = SOURCE.read_text(encoding='utf-8')
         start = src.index(MARKER)
-        block = src[start:src.index('static void pace_reset', start)]
+        sample = src.index('void dm_present_sample(', start)
+        block = src[start:src.index('\n}', sample) + 2]
         harness = r'''
 #include <assert.h>
 #include <stdatomic.h>
