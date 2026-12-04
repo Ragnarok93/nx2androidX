@@ -66,6 +66,7 @@ static void vk_native_present_retire(int *registry, VkFence fence){
     assert(fence_calls>retired);++retired;
 }
 static void present_cost_retire(unsigned slot){assert(slot<8);}
+static void overlay_upload_retire(unsigned slot){assert(slot<8&&wait_result==VK_SUCCESS);}
 static void present_fence_rejected(uint64_t source, int real, uint64_t start, VkResult result) {
     assert(source == 42 && !real && start <= now);
     ++fence_rejects; last_fence_rejection = result;

@@ -29,6 +29,7 @@ typedef int VkResult;
 typedef int ANativeWindow;
 static struct { unsigned dev,inst; } V={1,1};
 static int g_present_failed,idle_result;
+static int g_overlay_upload_slot;
 static unsigned g_swap,g_surf,g_pre,g_nsimg,g_sview[2],g_done_sem[2];
 static unsigned waits,destroyed,resets,collects,creates;
 static struct { uint64_t ticket; int policy; } g_flow;
@@ -62,20 +63,20 @@ static int ANativeWindow_getHeight(ANativeWindow *w) { (void)w;return 1080; }
 }
 static void setup(void) {
     g_win=&window1;front=&window2;g_swap=10;g_surf=11;g_nsimg=1;g_sview[0]=12;g_done_sem[0]=13;
-    g_spatial.ticket=42;g_flow.ticket=42;g_present_failed=0;waits=destroyed=resets=collects=creates=0;
+    g_spatial.ticket=42;g_flow.ticket=42;g_present_failed=0;g_overlay_upload_slot=3;waits=destroyed=resets=collects=creates=0;
 }
 int main(int argc,char **argv) {
     (void)argv;
     setup();idle_result=VK_ERROR_DEVICE_LOST;
     if(argc>1) {
         swap_destroy();assert(waits==1&&!destroyed&&!resets&&!collects&&g_swap==10&&g_surf==11&&g_nsimg==1);
-        assert(g_sview[0]==12&&g_done_sem[0]==13&&g_spatial.ticket==42&&g_present_failed);
+        assert(g_sview[0]==12&&g_done_sem[0]==13&&g_spatial.ticket==42&&g_present_failed&&g_overlay_upload_slot==3);
         return 0;
     }
     assert(!swap_make());assert(waits==1&&!destroyed&&!creates&&g_win==&window1&&g_present_failed);
     assert(!swap_make()&&waits==1&&!creates);
     setup();idle_result=VK_SUCCESS;
-    assert(swap_make());assert(waits==1&&destroyed==6&&collects==1&&resets==1&&creates==1&&g_win==&window2&&!g_present_failed);
+    assert(swap_make());assert(waits==1&&destroyed==6&&collects==1&&resets==1&&creates==1&&g_win==&window2&&!g_present_failed&&g_overlay_upload_slot==-1);
     return 0;
 }
 '''

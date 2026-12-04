@@ -19,25 +19,27 @@ typedef int VkResult;
 static struct {int dev;} V;
 static VkFence g_pfence[8]={1,2,3,4,5,6,7,8};
 static unsigned calls;
+static uint64_t waited_timeout;
 static VkResult result;
 static VkFence waited;
 static VkResult vkWaitForFences(int d,uint32_t n,const VkFence *f,int all,uint64_t timeout) {
-    (void)d;assert(n==1&&all==VK_TRUE&&timeout==1000000000ull);
-    ++calls;waited=*f;return result;
+    (void)d;assert(n==1&&all==VK_TRUE);
+    ++calls;waited=*f;waited_timeout=timeout;return result;
 }
 '''+body+r'''
 int main(void) {
-    assert(overlay_upload_ready()&&!calls);
+    assert(overlay_upload_ready(0)&&!calls);
     g_overlay_upload_slot=3;
     overlay_upload_retire(4);
     assert(g_overlay_upload_slot==3);
     result=VK_TIMEOUT;
-    assert(!overlay_upload_ready()&&calls==1&&waited==4&&g_overlay_upload_slot==3);
+    assert(!overlay_upload_ready(0)&&calls==1&&waited==4&&!waited_timeout&&g_overlay_upload_slot==3);
+    assert(!overlay_upload_ready(1)&&calls==2&&waited_timeout==1000000000ull&&g_overlay_upload_slot==3);
     result=VK_SUCCESS;
-    assert(overlay_upload_ready()&&calls==2&&g_overlay_upload_slot==-1);
-    assert(overlay_upload_ready()&&calls==2);
+    assert(overlay_upload_ready(0)&&calls==3&&!waited_timeout&&g_overlay_upload_slot==-1);
+    assert(overlay_upload_ready(1)&&calls==3);
     g_overlay_upload_slot=7;overlay_upload_retire(7);
-    assert(overlay_upload_ready()&&calls==2);
+    assert(overlay_upload_ready(0)&&calls==3);
     return 0;
 }
 '''
@@ -50,7 +52,8 @@ int main(void) {
         s=(A/'gfx_vk_present.c').read_text()
         start=s.index('static int overlay_ready(')
         body=s[start:s.index('// ---- frame pacing',start)]
-        self.assertLess(body.index('if (!overlay_upload_ready()) return 0;'),body.index('ov_panel(menu,scroll)'))
+        self.assertLess(body.index('if (!overlay_upload_ready(redraw)) return 0;'),body.index('ov_panel(menu,scroll)'))
         self.assertLess(body.index('vkCmdCopyBufferToImage(cb, g_ov.up'),body.index('g_overlay_upload_slot=(int)k;'))
         self.assertLess(s.index('overlay_upload_retire(k);'),s.index('vkResetFences(V.dev,1,&g_pfence[k])'))
         self.assertNotIn('VkFence f[8];',body)
+        self.assertIn('overlay_ready(cb, k, menu, period < 0)',s)

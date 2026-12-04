@@ -112,10 +112,12 @@ static int g_overlay_upload_slot=-1;
 static void overlay_upload_retire(unsigned slot) {
     if(g_overlay_upload_slot==(int)slot)g_overlay_upload_slot=-1;
 }
-static int overlay_upload_ready(void) {
+static int overlay_upload_ready(int redraw) {
     if(g_overlay_upload_slot<0)return 1;
     unsigned slot=(unsigned)g_overlay_upload_slot;
-    if(vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,1000000000ull)!=VK_SUCCESS)
+    // Only paused redraws may wait for menu responsiveness. Gameplay and
+    // generated outputs must not stall for an optional panel update.
+    if(vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,redraw?1000000000ull:0)!=VK_SUCCESS)
         return 0;
     overlay_upload_retire(slot);return 1;
 }
@@ -1211,7 +1213,7 @@ static void ov_theme_upload(VkCommandBuffer cb, uint32_t k, int lay) {
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
     T->t = t; T->upk = k; T->ready = 1;
 }
-static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: this present's slot (its fence is not signalled yet)
+static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu,int redraw) {   // k: this present's slot (its fence is not signalled yet)
     uint32_t w = g_sext.width / 2, h = g_sext.height / 2; int lay = dm_overlay_layout();
     if (!g_ov.dsl) {
         VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
@@ -1291,7 +1293,7 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: thi
         // Other slots only sample the atlas image, not its CPU staging
         // buffer. The existing image barriers order those GPU accesses.
         // A failed retirement must not permit a host write into live data.
-        if (!overlay_upload_ready()) return 0;
+        if (!overlay_upload_ready(redraw)) return 0;
         y0 = g_ov.h + g_ov.sh; rows = g_ov.ph; g_ov.uploaded = 0;
     }
     if (menu >= 0 && panel_changed) { ov_panel(menu,scroll); g_ov.panel = menu; g_ov.panel_scroll=scroll; }
@@ -1740,7 +1742,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     } else vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, tgt, lay, 1, &b, VK_FILTER_LINEAR);
     int external = dm_external_active();
     int ovm = external ? 0 : dm_overlay_visible(), menu = external ? -1 : dm_menu_state(), fps = dm_overlay_fps();
-    int overlay = (ovm || menu >= 0 || fps) && overlay_ready(cb, k, menu) && (V.has_dynrender || ov_fb(idx));
+    int overlay = (ovm || menu >= 0 || fps) && overlay_ready(cb, k, menu, period < 0) && (V.has_dynrender || ov_fb(idx));
     // A failed overlay retirement has latched presentation failure. Do not
     // submit a partially recorded command buffer or reuse its acquire slot.
     if (g_present_failed) return 0;
