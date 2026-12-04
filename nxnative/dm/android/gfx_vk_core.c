@@ -2530,9 +2530,16 @@ void vk_ubd_land_drop(void) { for (int i = 0; i < g_nubd; i++) free(g_ubd[i].own
 typedef struct { uint64_t lo, hi, fence; const uint8_t *data; uint8_t *own; } ubd_infl_t;   // data: the update's bytes: its heap copy (own, freed when the entry goes), or its submission's scratch memory, which is not reused before that submission completes
 static ubd_infl_t *g_infl; static int g_ninfl, g_capinfl;
 static void infl_prune(void) {
-    uint64_t done = vk_fence_done(); int o = 0;
-    for (int i = 0; i < g_ninfl; i++) if (g_infl[i].fence > done) g_infl[o++] = g_infl[i]; else free(g_infl[i].own);
-    g_ninfl = o;
+    if (!g_ninfl) return;
+    uint64_t done = vk_fence_done();
+    // Fence order survives supersession and append. Only the retired prefix
+    // owns heap copies to free; leave the live suffix untouched if none retired.
+    int retired = 0;
+    while (retired < g_ninfl && g_infl[retired].fence <= done)
+        free(g_infl[retired++].own);
+    if (!retired) return;
+    g_ninfl -= retired;
+    if (g_ninfl) memmove(g_infl, g_infl + retired, sizeof *g_infl * (size_t)g_ninfl);
 }
 static void sub_gpu_wrote(uint64_t a, uint64_t n);
 extern int g_x_inflkeep;
@@ -2540,7 +2547,6 @@ void vk_ubd_land(VkCommandBuffer cb) {   // outside a render pass
     if (!g_nubd) return;
     infl_prune();
     for (int i = 0; i < g_nubd; i++) {
-        if (g_ninfl == g_capinfl) { g_capinfl = g_capinfl ? 2 * g_capinfl : 256; g_infl = realloc(g_infl, sizeof *g_infl * (size_t)g_capinfl); }
         // (the bytes used to be copied into the heap here: a malloc, memcpy and free of up to 64 KB per update, for bytes the scratch memory keeps anyway)
         // An in-flight update of exactly this range goes: this one is applied after it and covers all of it, and completes no earlier, so no reader sees the older
         // one again (at most one such entry, as every landing does this). Breath of the Wild lands the same ranges of one 64 KB block at each pass's end, about 55
@@ -2548,6 +2554,16 @@ void vk_ubd_land(VkCommandBuffer cb) {   // outside a render pass
         // Galaxy S25 Ultra's replay thread in that loop's memcpy calls and 12% with this (DM_VK_PROF; before vk_sub_update's heap copies, which took most of the
         // rest: switched within one run the replay was 12.9 ms with this and 13.1 without). DM_VK_UBD_KEEP=1 (live): all kept, as before
         for (int k = g_x_inflkeep ? -1 : g_ninfl - 1; k >= 0; k--) if (g_infl[k].lo == g_ubd[i].lo && g_infl[k].hi == g_ubd[i].hi) { free(g_infl[k].own); memmove(&g_infl[k], &g_infl[k + 1], sizeof *g_infl * (size_t)(g_ninfl - k - 1)); g_ninfl--; break; }
+        // Replacing an existing range needs no extra slot. Grow only after
+        // supersession, and preserve the old allocation on refusal.
+        if (g_ninfl == g_capinfl) {
+            if (g_capinfl > INT_MAX / 2) die("[vk] landed uniform count overflow");
+            int cap = g_capinfl ? 2 * g_capinfl : 256;
+            if ((size_t)cap > SIZE_MAX / sizeof *g_infl) die("[vk] landed uniform size overflow");
+            ubd_infl_t *next = realloc(g_infl, sizeof *g_infl * (size_t)cap);
+            if (!next) die("[vk] landed uniform metadata allocation failed");
+            g_infl = next; g_capinfl = cap;
+        }
         g_infl[g_ninfl++] = (ubd_infl_t){g_ubd[i].lo, g_ubd[i].hi, g_fence + 1, g_ubd[i].p, g_ubd[i].own};   // the fence of the submission being recorded; the heap copy goes with it
     }
     vk_img_barrier_all(cb);
