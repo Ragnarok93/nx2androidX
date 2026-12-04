@@ -255,7 +255,12 @@ void dm_fg_prepare_workload(uint64_t key,uint64_t ns,int blocked) {
     if(dm_fg_coordination_update(&F.coordination,key,ns,blocked))fg_timing_invalidate();
     if (blocked) {
         vk_quality_recovery_fg_cancel();
-        dm_fg_governor_gap(&F.shadow);
+        // Pressure blocks quality increases, not consecutive measured relief.
+        // The observation path still clears downward dwell for invalid or
+        // noncontiguous samples, and workload changes invalidate all evidence.
+        F.shadow.up=0;
+        F.shadow.probe=0;
+        F.shadow.probe_time=F.shadow.probe_sum=0;
     }
     // An upward graph must not commit when competing work is recovering
     // or the source is already stressed. Downward relief remains eligible.
