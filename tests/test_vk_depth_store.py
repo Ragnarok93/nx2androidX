@@ -22,6 +22,7 @@ class DepthStore(unittest.TestCase):
 #include <vulkan/vulkan_core.h>
 #include "nvn_obj.h"
 #define VKLOG(...) ((void)0)
+#define VKRED_ONCE(...) ((void)0)
 static struct { VkPhysicalDeviceProperties props; } V;
 static struct { ds_st ds; int pass_open, swmask[2]; VkImageAspectFlags daspect; } S;
 static struct { VkImageUsageFlags usage; } depth = {VK_IMAGE_USAGE_SAMPLED_BIT};
@@ -32,7 +33,7 @@ static struct { unsigned folded; } g_vkst;
 static int g_x_depth, g_x_tracepass, g_sub_pass, P_cleared;
 static VkAttachmentStoreOp store[16];
 static VkAttachmentLoadOp load[16];
-static unsigned begins, ends, clears;
+static unsigned begins, ends, clears, masked;
 static int begin_pass(void) {
     if (!S.pass_open) {
         P_att[8].im = &depth;
@@ -68,6 +69,11 @@ static void vkCmdClearAttachments(VkCommandBuffer cb, uint32_t n, const VkClearA
     assert(cb && n == 1 && nr == 1 && P_da.storeOp == VK_ATTACHMENT_STORE_OP_STORE);
     clears++;
 }
+static int clear_stencil_masked(uint32_t ref,uint32_t mask,VkRect2D r) {
+    assert(ref==0&&mask==1&&r.extent.width==128);
+    if (!pass_commit()) return 0;
+    masked++;return 1;
+}
 ''' + plan + clear + r'''
 int main(void) {
     V.props.apiVersion = VK_API_VERSION_1_3;
@@ -100,7 +106,7 @@ int main(void) {
     // A masked stencil clear cannot fold and needs a writable pass.
     c = (p_clear_ds){.stencil_mask = 1};
     clear_ds(&c);
-    assert(clears == 1 && begins == 7 && store[6] == VK_ATTACHMENT_STORE_OP_STORE);
+    assert(!clears && masked == 1 && begins == 7 && store[6] == VK_ATTACHMENT_STORE_OP_STORE);
     vk_end_pass();
     V.props.apiVersion = VK_API_VERSION_1_2;
     assert(begin_draw_pass() && begins == 8 && store[7] == VK_ATTACHMENT_STORE_OP_STORE);

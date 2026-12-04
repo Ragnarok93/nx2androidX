@@ -2065,12 +2065,15 @@ static VkPipeline mc_cache_publish(const mckey *k, VkPipeline p) {
     return p;
 }
 static VkPipeline mc_pipeline(unsigned slot, uint32_t mask, unsigned layer_mode) {
-    if (slot >= 8 || slot >= (unsigned)S.ncol || !S.cfmt[slot] || layer_mode > 2) return VK_NULL_HANDLE;
-    int cls = fragment_attachment_class(S.cfmt[slot]);
+    // Slot 8 is the stencil-only variant; no color or depth output.
+    int stencil = slot == 8;
+    if (layer_mode > 2 || (stencil ? !fmt_has_stencil(S.dfmt) :
+        (slot >= 8 || slot >= (unsigned)S.ncol || !S.cfmt[slot]))) return VK_NULL_HANDLE;
+    int cls = stencil ? 0 : fragment_attachment_class(S.cfmt[slot]);
     mckey k; memset(&k, 0, sizeof k); k.ncol = (uint32_t)S.ncol; for (int i = 0; i < S.ncol && i < 8; i++) k.cfmt[i] = (uint32_t)S.cfmt[i];
-    k.dfmt = (uint32_t)S.dfmt; k.samples = S.samples ? S.samples : 1; k.mask = mask & 15u; k.slot = slot; k.layer_mode = layer_mode;
+    k.dfmt = (uint32_t)S.dfmt; k.samples = S.samples ? S.samples : 1; k.mask = stencil ? 0 : mask & 15u; k.slot = slot; k.layer_mode = layer_mode;
     VkPipeline cached; if (mc_cache_lookup(&k, &cached)) return cached;
-    if (g_mc.bad || g_mc.layer_bad[layer_mode] || g_mc.fs_bad[cls][slot]) return VK_NULL_HANDLE;
+    if (g_mc.bad || g_mc.layer_bad[layer_mode] || (!stencil && g_mc.fs_bad[cls][slot])) return VK_NULL_HANDLE;
     if (!g_mc.pl) {
         VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
         VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &pr};
@@ -2086,7 +2089,7 @@ static VkPipeline mc_pipeline(unsigned slot, uint32_t mask, unsigned layer_mode)
         VkShaderModuleCreateInfo gi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof maskclear_layer_geom_spv, maskclear_layer_geom_spv};
         if (vkCreateShaderModule(V.dev, &gi, NULL, &g_mc.gs)) { g_mc.layer_bad[2] = 1; return VK_NULL_HANDLE; }
     }
-    if (!g_mc.fs[cls][slot]) {
+    if (!stencil && !g_mc.fs[cls][slot]) {
         const uint32_t *src = cls == 1 ? maskclear_uint_frag_spv : cls == 2 ? maskclear_sint_frag_spv : maskclear_frag_spv;
         size_t bytes = cls == 1 ? sizeof maskclear_uint_frag_spv : cls == 2 ? sizeof maskclear_sint_frag_spv : sizeof maskclear_frag_spv;
         uint32_t code[bytes / sizeof(uint32_t)];
@@ -2100,7 +2103,7 @@ static VkPipeline mc_pipeline(unsigned slot, uint32_t mask, unsigned layer_mode)
         }
     }
     VkPipelineShaderStageCreateInfo ss[3] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, g_mc.vs[layer_mode], "main", NULL},
-                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_mc.fs[cls][slot], "main", NULL},
+                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, stencil ? VK_NULL_HANDLE : g_mc.fs[cls][slot], "main", NULL},
                                              {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_GEOMETRY_BIT, g_mc.gs, "main", NULL}};
     VkPipelineVertexInputStateCreateInfo vin = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0};
@@ -2108,16 +2111,24 @@ static VkPipeline mc_pipeline(unsigned slot, uint32_t mask, unsigned layer_mode)
     VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, NULL, 0, 0, 0, VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0, 0, 0, 0, 1.0f};
     VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, NULL, 0, (VkSampleCountFlagBits)k.samples, 0, 0, NULL, 0, 0};
     VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    if (stencil) {
+        ds.stencilTestEnable = VK_TRUE;
+        ds.front = ds.back = (VkStencilOpState){VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE,
+            VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0xffu, 0xffu, 0};
+    }
     VkPipelineColorBlendAttachmentState cba[8]; memset(cba, 0, sizeof cba);
-    cba[slot].colorWriteMask = k.mask;   // NVN's mask bits R G B A are Vulkan's
+    if (!stencil) cba[slot].colorWriteMask = k.mask;   // NVN's mask bits R G B A are Vulkan's
     VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, 0, 0, k.ncol, cba, {0, 0, 0, 0}};
-    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
+    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+        VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+    VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, stencil ? 4u : 2u, dyn};
     VkFormat cf[8]; for (uint32_t i = 0; i < k.ncol; i++) cf[i] = (VkFormat)k.cfmt[i];
-    VkFormat df = (VkFormat)k.dfmt; int has_stencil = df == VK_FORMAT_D24_UNORM_S8_UINT || df == VK_FORMAT_D32_SFLOAT_S8_UINT || df == VK_FORMAT_S8_UINT;
+    VkFormat df = (VkFormat)k.dfmt; int has_stencil = fmt_has_stencil(df);
     VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, k.ncol, cf, df == VK_FORMAT_S8_UINT ? VK_FORMAT_UNDEFINED : df, has_stencil ? df : VK_FORMAT_UNDEFINED};
     VkRenderPass prp = rp_on() ? rp_compat(k.ncol, k.cfmt, k.dfmt, k.samples) : VK_NULL_HANDLE;
-    VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, prp ? NULL : &rci, 0, layer_mode == 2 ? 3u : 2u, ss, &vin, &ia, NULL, &vs, &rs, &ms, &ds, &cb, &dy, g_mc.pl, prp, 0, VK_NULL_HANDLE, -1};
+    unsigned stages = layer_mode == 2 ? 3u : 2u;
+    if (stencil) { ss[1] = ss[2]; --stages; } // fixed-function stencil, no fragment shader
+    VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, prp ? NULL : &rci, 0, stages, ss, &vin, &ia, NULL, &vs, &rs, &ms, &ds, &cb, &dy, g_mc.pl, prp, 0, VK_NULL_HANDLE, -1};
     VkPipeline p = VK_NULL_HANDLE;
     if ((!prp && !V.has_dynrender) || vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &p)) { VKRED_ONCE(32, "masked clear pipeline failed: partial clear unavailable"); p = VK_NULL_HANDLE; }
     vk_pipeline_cache_changed();
@@ -2175,26 +2186,57 @@ static void clear_color(const p_clear_color *c) {
         P_color_cleared |= 1u << c->index;
     }
 }
+static int clear_stencil_masked(uint32_t ref, uint32_t mask, VkRect2D r) {
+    uint32_t layers = P_ri.layerCount ? P_ri.layerCount : 1;
+    VkPipeline p = VK_NULL_HANDLE;
+    if (layers == 1) p = mc_pipeline(8,0,0);
+    else {
+        if (V.has_vertex_layer) p = mc_pipeline(8,0,1);
+        if (!p && V.has_gs) p = mc_pipeline(8,0,2);
+    }
+    if (!p || !pass_commit()) return 0;
+    VkCommandBuffer cb = vk_cmd();
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    S.bound_pipe = VK_NULL_HANDLE;
+    VkViewport vp = {0, 0, (float)P_ri.renderArea.extent.width, (float)P_ri.renderArea.extent.height, 0, 1};
+    vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &r);
+    vkCmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, mask);
+    vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, ref);
+    vkCmdDraw(cb, 3, layers, 0, 0);
+    g_bc_stale = 1;
+    return 1;
+}
 static void clear_ds(const p_clear_ds *c) {
     if (!begin_pass() || !S.daspect) return;
-    VkImageAspectFlags as = (c->depth_mask ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) | (c->stencil_mask && (S.daspect & VK_IMAGE_ASPECT_STENCIL_BIT) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+    uint32_t mask = (uint32_t)c->stencil_mask & 0xffu;
+    VkImageAspectFlags as = (c->depth_mask ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) | (mask ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
     as &= S.daspect; if (!as) return;
     if (S.pass_open == 1 && (P_da.storeOp == VK_ATTACHMENT_STORE_OP_NONE ||
                               P_sa.storeOp == VK_ATTACHMENT_STORE_OP_NONE)) {
         vk_end_pass();
         if (!begin_pass()) return;
     }
-    VkClearAttachment a = {as, 0, {.depthStencil = {c->depth, (uint32_t)c->stencil}}};
     VkClearRect r = {scissor_rect(), 0, P_ri.layerCount ? P_ri.layerCount : 1};   // every layer (clear_color)
+    if (!r.rect.extent.width || !r.rect.extent.height) return;
     if (g_x_tracepass == -2) VKLOG("--- depth-stencil clear: depth %g (mask %d), stencil %d (mask %#x), %ux%u at %d,%d, in pass %d%s", c->depth, (int)c->depth_mask, (int)c->stencil, (unsigned)c->stencil_mask,
         r.rect.extent.width, r.rect.extent.height, r.rect.offset.x, r.rect.offset.y, g_sub_pass - 1 + (S.pass_open == 2), S.pass_open == 2 ? " (before its first draw)" : "");
-    if (S.pass_open == 2 && pass_whole(r.rect) && (!(as & VK_IMAGE_ASPECT_STENCIL_BIT) || (c->stencil_mask & 0xff) == 0xff)) {   // into the load ops
-        if (as & VK_IMAGE_ASPECT_DEPTH_BIT) { P_da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; P_da.clearValue.depthStencil = a.clearValue.depthStencil; }
-        if (as & VK_IMAGE_ASPECT_STENCIL_BIT) { P_sa.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; P_sa.clearValue.depthStencil = a.clearValue.depthStencil; }
-        P_cleared = 1; g_vkst.folded++; return;
+    // vkCmdClearAttachments replaces the entire stencil value. Only full
+    // masks can use it (or a load-op clear); partial masks need a draw.
+    int partial = (as & VK_IMAGE_ASPECT_STENCIL_BIT) && mask != 0xffu;
+    if (partial) as &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
+    if (as) {
+        VkClearAttachment a = {as, 0, {.depthStencil = {c->depth, (uint32_t)c->stencil & 0xffu}}};
+        if (S.pass_open == 2 && pass_whole(r.rect)) {
+            if (as & VK_IMAGE_ASPECT_DEPTH_BIT) { P_da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; P_da.clearValue.depthStencil = a.clearValue.depthStencil; }
+            if (as & VK_IMAGE_ASPECT_STENCIL_BIT) { P_sa.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; P_sa.clearValue.depthStencil = a.clearValue.depthStencil; }
+            P_cleared = 1; g_vkst.folded++;
+        } else {
+            if (!pass_commit()) return;
+            vkCmdClearAttachments(vk_cmd(), 1, &a, 1, &r);
+        }
     }
-    if (!pass_commit()) return;
-    if (r.rect.extent.width && r.rect.extent.height) vkCmdClearAttachments(vk_cmd(), 1, &a, 1, &r);
+    if (partial && !clear_stencil_masked((uint32_t)c->stencil & 0xffu, mask, r.rect))
+        VKRED_ONCE(193, "partial stencil clear unavailable: skipped to preserve unmasked bits");
 }
 
 // ---------------- formats and enums ----------------
@@ -2806,7 +2848,7 @@ static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshade
         sizeof dyn / sizeof *dyn - !ds.depthBoundsTestEnable, dyn};
     VkFormat cf[8]; for (uint32_t i = 0; i < k->ncol; i++) cf[i] = (VkFormat)k->cfmt[i];
     VkFormat df = (VkFormat)k->dfmt;
-    int has_stencil = df == VK_FORMAT_D24_UNORM_S8_UINT || df == VK_FORMAT_D32_SFLOAT_S8_UINT || df == VK_FORMAT_S8_UINT;
+    int has_stencil = fmt_has_stencil(df);
     VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, k->ncol, cf, df == VK_FORMAT_S8_UINT ? VK_FORMAT_UNDEFINED : df, has_stencil ? df : VK_FORMAT_UNDEFINED};
     VkRenderPass prp = rp_on() ? rp_compat(k->ncol, k->cfmt, k->dfmt, k->samples) : VK_NULL_HANDLE;   // with render passes, pipelines are made against a compatible one
     if (!prp && !V.has_dynrender) { build_end(bs); return (VkPipeline)1; }   // no compatible render pass and no dynamic rendering: no valid pipeline (pass_commit skips such passes)

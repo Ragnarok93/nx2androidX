@@ -25,6 +25,7 @@ typedef uintptr_t VkPipeline,VkPipelineLayout,VkShaderModule;
 #define VK_NULL_HANDLE 0
 static struct { int ncol; uint32_t cfmt[8],dfmt,samples; } S;
 static int fragment_attachment_class(uint32_t f){(void)f;return 0;}
+static int fmt_has_stencil(uint32_t f){return f==129;}
 static unsigned builds,fail_next,retired;
 static VkPipeline retire_ids[64];
 static VkPipeline fake_build(void){builds++; if(fail_next){fail_next=0;return 0;} return builds;}
@@ -52,6 +53,8 @@ int main(void){
     assert(mc_pipeline(0,8,2)==n+2);
     assert(mc_pipeline(0,8,1)==n+1);
     assert(g_mc.n==32);
+    S.dfmt=129;VkPipeline stencil=mc_pipeline(8,0,0);assert(stencil&&mc_pipeline(8,15,0)==stencil);
+    assert(mc_pipeline(8,0,1)!=stencil);S.dfmt=0;assert(!mc_pipeline(8,0,0));
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:
