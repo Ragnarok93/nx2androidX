@@ -126,25 +126,46 @@ void dm_perf_gpu_release(void) {
 }
 
 static void hint_init(int64_t target) {
-    static int tried; if (tried) return; tried = 1;
-    gpu_turbo();
-    if (getenv("DM_NO_ADPF")) return;
-    void *lib = dlopen("libandroid.so", RTLD_NOW); if (!lib) return;
-    H.get = dlsym(lib, "APerformanceHint_getManager"); H.create = dlsym(lib, "APerformanceHint_createSession");
-    H.update = dlsym(lib, "APerformanceHint_updateTargetWorkDuration"); H.report = dlsym(lib, "APerformanceHint_reportActualWorkDuration");
-    H.set_threads = dlsym(lib, "APerformanceHint_setThreads");   // Android 14
-    H.report2 = dlsym(lib, "APerformanceHint_reportActualWorkDuration2");   // Android 15
-    H.wd_create = dlsym(lib, "AWorkDuration_create");
-    H.wd_start = dlsym(lib, "AWorkDuration_setWorkPeriodStartTimestampNanos"); H.wd_total = dlsym(lib, "AWorkDuration_setActualTotalDurationNanos");
-    H.wd_cpu = dlsym(lib, "AWorkDuration_setActualCpuDurationNanos"); H.wd_gpu = dlsym(lib, "AWorkDuration_setActualGpuDurationNanos");
-    if (!H.wd_create || !H.wd_start || !H.wd_total || !H.wd_cpu || !H.wd_gpu || !(H.report2 && (g_wd = H.wd_create()))) H.report2 = NULL;
-    H.increase = dlsym(lib, "APerformanceHint_notifyWorkloadIncrease");   // Android 16
-    if (!H.get || !H.create || !H.report) { LOG("[perf] no APerformanceHint on this Android: CPU hints off"); return; }
-    APerformanceHintManager *m = H.get(); if (!m) return;
-    g_hint_tids[0] = (int32_t)gettid(); g_hint_n = 1;
-    g_hint = H.create(m, g_hint_tids, (size_t)g_hint_n, target); g_hint_target = target;
-    LOG("[perf] ADPF session %s (target %.2f ms, thread %d; GPU time %s, load increases %s)", g_hint ? "open" : "refused", target / 1e6, g_hint_tids[0],
-        H.report2 ? "reported" : "not reported", H.increase ? "signalled" : "not signalled");
+    static int tried, available;
+    static unsigned failures;
+    static int64_t retry_at;
+    if (g_hint) return;
+    if (!tried) {
+        tried = 1;
+        gpu_turbo();
+        if (getenv("DM_NO_ADPF")) return;
+        void *lib = dlopen("libandroid.so", RTLD_NOW); if (!lib) return;
+        H.get = dlsym(lib, "APerformanceHint_getManager"); H.create = dlsym(lib, "APerformanceHint_createSession");
+        H.update = dlsym(lib, "APerformanceHint_updateTargetWorkDuration"); H.report = dlsym(lib, "APerformanceHint_reportActualWorkDuration");
+        H.set_threads = dlsym(lib, "APerformanceHint_setThreads");   // Android 14
+        H.report2 = dlsym(lib, "APerformanceHint_reportActualWorkDuration2");   // Android 15
+        H.wd_create = dlsym(lib, "AWorkDuration_create");
+        H.wd_start = dlsym(lib, "AWorkDuration_setWorkPeriodStartTimestampNanos"); H.wd_total = dlsym(lib, "AWorkDuration_setActualTotalDurationNanos");
+        H.wd_cpu = dlsym(lib, "AWorkDuration_setActualCpuDurationNanos"); H.wd_gpu = dlsym(lib, "AWorkDuration_setActualGpuDurationNanos");
+        if (!H.wd_create || !H.wd_start || !H.wd_total || !H.wd_cpu || !H.wd_gpu || !(H.report2 && (g_wd = H.wd_create()))) H.report2 = NULL;
+        H.increase = dlsym(lib, "APerformanceHint_notifyWorkloadIncrease");   // Android 16
+        if (!H.get || !H.create || !H.report) { LOG("[perf] no APerformanceHint on this Android: CPU hints off"); return; }
+        available = 1;
+    }
+    if (!available) return;
+    int64_t now = perf_now();
+    if (now < retry_at) return;
+    APerformanceHintManager *m = H.get();
+    if (m) {
+        int32_t tid = (int32_t)gettid();
+        g_hint = H.create(m, &tid, 1, target);
+        if (g_hint) {
+            g_hint_tids[0] = tid; g_hint_n = 1; g_hint_target = target;
+            LOG("[perf] ADPF session open (target %.2f ms, thread %d; GPU time %s, load increases %s)", target / 1e6, tid,
+                H.report2 ? "reported" : "not reported", H.increase ? "signalled" : "not signalled");
+            return;
+        }
+    }
+    // A transient service/session refusal must not disable hints for the
+    // rest of gameplay. Retry at 1, 2, 4, 8, 16, then 32 second intervals.
+    retry_at = now + (INT64_C(1000000000) << failures);
+    if (failures < 5) ++failures;
+    if (failures == 1) LOG("[perf] ADPF session unavailable; bounded retry enabled");
 }
 // The other threads that do frame work: the presenting thread is the game's render thread, and its main thread (the simulation) and job workers set
 // the pace as much. Every 300 frames the threads that used at least 15% of a core since the last look join the session (up to 5 besides the
@@ -160,6 +181,7 @@ static uint64_t task_ticks(int tid) {
     return ut + st;
 }
 static void hint_threads_scan(int32_t self) {
+    if (!g_hint || !H.set_threads) return; // no /proc scan when hints cannot use it
     static struct { int tid; uint64_t ticks; } prev[512]; static int np; static int64_t last;
     int64_t now = perf_now(); double secs = last ? (now - last) / 1e9 : 0; last = now;
     DIR *d = opendir("/proc/self/task"); if (!d) return;
