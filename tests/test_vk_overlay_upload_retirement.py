@@ -40,6 +40,19 @@ int main(void) {
     assert(overlay_upload_ready(1)&&calls==3);
     g_overlay_upload_slot=7;overlay_upload_retire(7);
     assert(overlay_upload_ready(0)&&calls==3);
+    // No previous atlas use: no device drain, not even a fence poll.
+    assert(overlay_atlas_ready(0)&&calls==3);
+    g_overlay_upload_slot=1;g_overlay_use_slot=5;
+    overlay_upload_retire(1);
+    assert(g_overlay_upload_slot==-1&&g_overlay_use_slot==5);
+    result=VK_TIMEOUT;
+    assert(!overlay_atlas_ready(0)&&calls==4&&waited==6&&!waited_timeout&&g_overlay_use_slot==5);
+    assert(!overlay_atlas_ready(1)&&calls==5&&waited_timeout==1000000000ull);
+    result=VK_SUCCESS;g_overlay_upload_slot=2;
+    assert(overlay_atlas_ready(0)&&calls==6&&g_overlay_use_slot==-1&&g_overlay_upload_slot==-1);
+    g_overlay_upload_slot=3;g_overlay_use_slot=7;
+    overlay_upload_retire(7);
+    assert(overlay_atlas_ready(0)&&calls==6&&g_overlay_upload_slot==-1);
     return 0;
 }
 '''
@@ -57,3 +70,7 @@ int main(void) {
         self.assertLess(s.index('overlay_upload_retire(k);'),s.index('vkResetFences(V.dev,1,&g_pfence[k])'))
         self.assertNotIn('VkFence f[8];',body)
         self.assertIn('overlay_ready(cb, k, menu, period < 0)',s)
+        self.assertLess(body.index('if (!overlay_atlas_ready(redraw)) return 0;'),body.index('vkDestroyImageView(V.dev, g_ov.view'))
+        self.assertNotIn('present_wait_idle()',body)
+        self.assertIn('g_overlay_use_slot=(int)k;',body)
+        self.assertIn('if (overlay) {\n        g_overlay_use_slot=(int)k;',s)

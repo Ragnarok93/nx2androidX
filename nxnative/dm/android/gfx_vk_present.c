@@ -109,14 +109,28 @@ static VkSemaphore g_acq[8], g_done_sem[8]; static VkFence g_pfence[8]; static V
 // The CPU atlas staging buffer is read only by its most recent upload.
 // Presentation is serialized under g_present_mu. Clear before fence reuse.
 static int g_overlay_upload_slot=-1;
+// The last submitted atlas use (copy or draw) covers all earlier uses on
+// the same presentation queue. Descriptor replacement requires this proof,
+// not merely retirement of the staging buffer's last reader.
+static int g_overlay_use_slot=-1;
 static void overlay_upload_retire(unsigned slot) {
     if(g_overlay_upload_slot==(int)slot)g_overlay_upload_slot=-1;
+    if(g_overlay_use_slot==(int)slot) {
+        g_overlay_use_slot=-1;g_overlay_upload_slot=-1;
+    }
 }
 static int overlay_upload_ready(int redraw) {
     if(g_overlay_upload_slot<0)return 1;
     unsigned slot=(unsigned)g_overlay_upload_slot;
     // Only paused redraws may wait for menu responsiveness. Gameplay and
     // generated outputs must not stall for an optional panel update.
+    if(vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,redraw?1000000000ull:0)!=VK_SUCCESS)
+        return 0;
+    overlay_upload_retire(slot);return 1;
+}
+static int overlay_atlas_ready(int redraw) {
+    if(g_overlay_use_slot<0)return 1;
+    unsigned slot=(unsigned)g_overlay_use_slot;
     if(vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,redraw?1000000000ull:0)!=VK_SUCCESS)
         return 0;
     overlay_upload_retire(slot);return 1;
@@ -189,7 +203,7 @@ static int present_wait_idle(void) {
         VKLOG("[RED] presentation device idle failed (%d); retaining resources",idle);
         return 0;
     }
-    g_overlay_upload_slot=-1;
+    g_overlay_upload_slot=-1;g_overlay_use_slot=-1;
     return 1;
 }
 // Source-level GPU presentation estimate, including generated outputs. The
@@ -1255,9 +1269,12 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu,int redraw) { 
     }
     ov_theme_upload(cb, k, lay);
     if (g_ov.w != w || g_ov.h != h || g_ov.lay != lay || (g_tt[lay].ready != 1 && g_ov.cver != dm_overlay_custom_ver())) {   // (re)rasterize for this window size and layout
-        if (!present_wait_idle()) return 0;
+        // No wait for a first allocation, and no global idle for resize.
+        // The atlas descriptor and image can change only after their last
+        // consumer retires. Live frames defer an unsafe replacement.
+        if (!overlay_atlas_ready(redraw)) return 0;
         g_ov.cver = dm_overlay_custom_ver();   // (and, without a theme, the player's own layout: the outlines are in the static layer)
-        if (g_ov.view) { vkDestroyImageView(V.dev, g_ov.view, NULL); vkDestroyImage(V.dev, g_ov.img, NULL); vkFreeMemory(V.dev, g_ov.mem, NULL); vkDestroyBuffer(V.dev, g_ov.up, NULL); vkFreeMemory(V.dev, g_ov.upm, NULL); }
+        if (g_ov.view) { vkDestroyImageView(V.dev, g_ov.view, NULL); vkDestroyImage(V.dev, g_ov.img, NULL); vkFreeMemory(V.dev, g_ov.mem, NULL); vkUnmapMemory(V.dev,g_ov.upm); vkDestroyBuffer(V.dev, g_ov.up, NULL); vkFreeMemory(V.dev, g_ov.upm, NULL); }
         g_ov.lay = lay; uint32_t sh = ov_layout_sprites(w, h); float mr[4]; ov_menu_rect((float)g_sext.width, (float)g_sext.height, mr);
         g_ov.pw = (uint32_t)(mr[2] / 2) + 1; g_ov.ph = (uint32_t)(mr[3] / 2) + 1; if (g_ov.pw > w) g_ov.pw = w;
         g_ov.gs = (uint32_t)fmaxf(2, roundf(h * 0.022f / PF_CAP)); // counter glyphs, 2.2% of window height
@@ -1306,6 +1323,7 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu,int redraw) { 
         b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT; b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
         g_ov.uploaded = 1; g_overlay_upload_slot=(int)k;
+        g_overlay_use_slot=(int)k;
     }
     return 1;
 }
@@ -1747,6 +1765,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // submit a partially recorded command buffer or reuse its acquire slot.
     if (g_present_failed) return 0;
     if (overlay) {
+        g_overlay_use_slot=(int)k;
         barrier(cb, tgt, lay, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL); lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, tview, lay, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE};
         VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, g_sext}, 1, 0, 1, &ca, NULL, NULL};
