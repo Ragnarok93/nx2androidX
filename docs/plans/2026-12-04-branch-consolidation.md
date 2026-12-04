@@ -25,3 +25,7 @@ Owner requested audit, merge to android, and retire remaining branch refs. The i
 Removable export backport: `1baec53f20337e4ead5e49780b490d13f0411d64`. Restored SD selection, configuration persistence, service revalidation, CLI destination forwarding, JVM tests, and architecture gate. The old branch-only exporter workflow is redundant with the full test suite. Also retain the scan-test completion ordering fix and reuse the current localized external-volume label.
 
 The one-shot consolidation job runs only after all Android APK, host, Vulkan and builder JVM gates succeed on the exact consolidation commit. It checks every remote ref against the audited manifest and every tip for ancestry; an atomic lease-guarded push updates android and deletes only the audited refs. Any conflict or protection refusal leaves refs unchanged. No release tag or gameplay acceptance claim is made.
+
+## Build #916 gate reconciliation
+
+The signed APK, native link, host regression and Vulkan checks completed successfully. The newly restored `checkArchitectureBoundaries` task rejected nine unlisted, pre-existing feature-to-data imports. All nine were confirmed in pre-consolidation commit `d364bffac3141c5475494be0f4481dc434ab2099`. Register those exact file/import pairs as legacy migration debt; retain the domain, new-import and stale-allowlist assertions unchanged. The one-shot consolidation guard is re-armed for the corrected push. No branch ref was changed by the failed cleanup gate.

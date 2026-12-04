@@ -315,7 +315,7 @@ jobs:
   # Owner-authorized one-time consolidation. This exact transition is the
   # only trigger; future android pushes and recreated branches cannot run it.
   consolidate-audited-branches:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/test/ffr-fp-lowering-rollback-20261129' && github.event.before == '1baec53f20337e4ead5e49780b490d13f0411d64'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/test/ffr-fp-lowering-rollback-20261129' && github.event.before == 'af0214007a54207cf2029297dfe88866a0876b22'
     needs: apk
     runs-on: ubuntu-latest
     timeout-minutes: 10
