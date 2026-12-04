@@ -5056,8 +5056,23 @@ static void compute_record(const uint64_t ck[4], int slow) {
     }
     pthread_mutex_unlock(&g_ch_mu);
 }
-static int compute_warm_key(const uint64_t ck[4]) {
-    prewarm_wait();
+static int compute_warm_key(const uint64_t ck[4],int history) {
+    // A history worker must eventually reach its persistence loop even if
+    // gameplay never provides another quiet admission window. Generic
+    // bundle warmup has no writer to service and can keep waiting.
+    unsigned waits=0;
+    for (;;) {
+        pthread_mutex_lock(&g_cpipe_mu);
+        int done=nvn_hm_get(&g_cpipes,ck)!=NULL ||
+            (g_cpipe_demand && !memcmp(g_cpipe_demand_key,ck,sizeof g_cpipe_demand_key));
+        pthread_mutex_unlock(&g_cpipe_mu);
+        if (done) return 0;
+        if (vk_prewarm_try(&g_prewarm_admission,tnow(),dm_front_lifecycle_epoch())) break;
+        if (history && waits>=100) return -1; // ~2 s of denied admission
+        if (history) ++waits;
+        const struct timespec delay={0,20000000};
+        nanosleep(&delay,NULL);
+    }
     pthread_mutex_lock(&g_cpipe_mu);
     int have = nvn_hm_get(&g_cpipes, ck) != NULL ||
         (g_cpipe_demand && !memcmp(g_cpipe_demand_key, ck, sizeof g_cpipe_demand_key));
@@ -5087,14 +5102,23 @@ static void compute_history(const char *path) {
     vk_compute_key seed[VK_COMPUTE_HISTORY_STARTUP];
     unsigned seeds = vk_compute_history_seeds(getenv("DM_VK_COMPUTE_WARM_SEEDS"), seed);
     unsigned seeded = 0;
+    int deferred=0;
     uint64_t seed_start = tick();
     for (unsigned i = 0; i < seeds; i++)
-        if (vk_shader_stage(seed[i].word[0]) == 5) seeded += compute_warm_key(seed[i].word);
+        if (vk_shader_stage(seed[i].word[0]) == 5) {
+            int result=compute_warm_key(seed[i].word,1);
+            if (result<0) {deferred=1;break;}
+            seeded+=(unsigned)result;
+        }
     if (seeds) VKLOG("compute prewarm from profile: %u of %u variants in %.0f ms",
                     seeded, seeds, (tick() - seed_start) / 1e6);
     unsigned made = 0;
     uint64_t t0 = tick();
-    for (unsigned i = 0; i < n; i++) made += compute_warm_key(known[i].word);
+    for (unsigned i = 0; i < n && !deferred; i++) {
+        int result=compute_warm_key(known[i].word,1);
+        if (result<0) break;
+        made+=(unsigned)result;
+    }
     VKLOG("compute prewarm from history: %u of %u observed variants in %.0f ms", made, n, (tick() - t0) / 1e6);
     for (;;) {
         pthread_mutex_lock(&g_ch_mu);
@@ -5130,7 +5154,7 @@ static void *compute_warm(void *arg) {
       if (n > cap) { VKLOG("compute pipelines made ahead: none, the bundle has %d%s compute shaders (more than %d, DM_VK_COMPUTE_WARM_MAX)", n, n == 4096 ? " or more" : "", cap); return NULL; } }
     for (int i = 0; i < n; i++) {
         uint64_t ck[4] = {keys[i], 0, 0};
-        made += compute_warm_key(ck);
+        made += compute_warm_key(ck,0);
     }
     VKLOG("compute pipelines made ahead: %d of %d compute shaders in %.0f ms", made, n, (tick() - t0) / 1e6);
     return NULL;
