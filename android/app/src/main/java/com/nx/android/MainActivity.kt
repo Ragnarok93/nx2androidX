@@ -131,14 +131,18 @@ class MainActivity : ComponentActivity() {
             if (port.running || runtime.running) {
                 toast(locale.str(R.string.runtime_busy))
             } else if (file.canRead()) {
-                // Export a standalone APK beside the source game; no library pack directory is created.
+                // The service resolves and revalidates the selected writable volume.
                 PortService.start(this, file.absolutePath, prefs.keys,
                                   cfg.touch, cfg.fps60, cfg.experimental, cfg.aliasHeadroom,
                                   cfg.sharedFont, firmwareRepo.folder ?: "", cfg.mtReplay,
-                                  vulkanDriver = cfg.vulkanDriver, allowDamagedMedia = cfg.allowDamagedMedia)
+                                  vulkanDriver = cfg.vulkanDriver, allowDamagedMedia = cfg.allowDamagedMedia,
+                                  outputDir = cfg.outputDir)
             } else {
                 toast(locale.str(R.string.builds_needs_storage)); askStorage()
             }
+        },
+        removableApkOutputs = {
+            com.nx.android.data.StorageVolumes.removableExportDirs(this).map { (name, dir) -> name to dir.absolutePath }
         },
         onCancelPort = { PortService.cancel(this) },
         onExportApk = { apk -> exportApk(apk) },

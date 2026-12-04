@@ -133,12 +133,13 @@ class BuildsViewModel @Inject constructor(
         gameInfo.read(file, keys)
     }
 
-    fun changeOptions(touch: Boolean = draft.touch, fps60: Boolean = draft.fps60) {
+    fun changeOptions(touch: Boolean = draft.touch, fps60: Boolean = draft.fps60,
+                      outputDir: String = draft.outputDir) {
         val file = targetFile ?: return
         if (!hasDraft) return
-        draft = draft.copy(touch = touch, fps60 = fps60)
+        draft = draft.copy(touch = touch, fps60 = fps60, outputDir = outputDir)
         // Preserve existing regular build preferences; the advanced variables live only in this draft.
-        library.setConfig(file, library.configOf(file).copy(touch = touch, fps60 = fps60))
+        library.setConfig(file, library.configOf(file).copy(touch = touch, fps60 = fps60, outputDir = outputDir))
     }
 
     fun changeVariables(expectedRevision: Int = draftRevision, change: (GameConfig) -> GameConfig) {

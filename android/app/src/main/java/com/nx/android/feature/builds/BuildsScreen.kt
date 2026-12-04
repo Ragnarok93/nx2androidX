@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -165,7 +166,9 @@ private fun TargetCard(
     val cfg = viewModel.draft
     val info = viewModel.gameInfo.info
     val storageOk = actions.storageOk()
-    val canStart = f.isFile && f.canRead() && envReady && storageOk && !busy &&
+    val cardExports = actions.removableApkOutputs()
+    val outputReady = cfg.outputDir.isBlank() || cardExports.any { it.second == cfg.outputDir }
+    val canStart = f.isFile && f.canRead() && envReady && storageOk && outputReady && !busy &&
         keys.isNotBlank() && !viewModel.gameInfo.reading &&
         (cfg.sharedFont.isBlank() || isBuildFont(File(cfg.sharedFont)))
 
@@ -207,12 +210,22 @@ private fun TargetCard(
             SwitchRow(stringResource(R.string.builds_60fps), cfg.fps60, onChange = { viewModel.changeOptions(fps60 = it) })
             HorizontalDivider()
             BuilderListRow(stringResource(R.string.builder_variables), buildVariablesSummary(cfg), onClick = onVariables)
+            Text(stringResource(R.string.builds_output_location), style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = cfg.outputDir.isBlank(), onClick = { viewModel.changeOptions(outputDir = "") },
+                    label = { Text(stringResource(R.string.builds_output_auto)) })
+                for ((volume, path) in cardExports) {
+                    FilterChip(selected = cfg.outputDir == path, onClick = { viewModel.changeOptions(outputDir = path) },
+                        label = { Text(stringResource(R.string.storage_removable_volume, volume)) })
+                }
+            }
             Text(stringResource(R.string.builder_output_location), style = MaterialTheme.typography.bodyMedium)
             if (!canStart) {
                 Text(when {
                     busy -> stringResource(R.string.runtime_busy)
                     !envReady -> stringResource(R.string.builds_need_env)
                     !storageOk -> stringResource(R.string.builds_need_storage)
+                    !outputReady -> stringResource(R.string.builds_external_storage_unavailable)
                     keys.isBlank() -> stringResource(R.string.builds_need_keys)
                     !f.isFile -> stringResource(R.string.builds_source_missing)
                     !f.canRead() -> stringResource(R.string.builds_needs_storage)

@@ -56,6 +56,7 @@ class PortService : Service() {
         const val FIRMWARE = "firmware";
         const val MT = "mt";
         const val DRIVER = "driver";
+        const val OUTPUT_DIR = "outputDir"
         // The Intent's extras: the port's parameters, handed over from the UI to the service
         // Intent 的 extra：移植的参数，从界面交到服务手里
 
@@ -67,7 +68,8 @@ class PortService : Service() {
             ctx: Context, game: String, keys: String,
             touch: Boolean, fps60: Boolean, exp: Boolean, aliasHeadroom: Int,
             sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
-            vulkanDriver: String = "", allowDamagedMedia: Boolean = false
+            vulkanDriver: String = "", allowDamagedMedia: Boolean = false,
+            outputDir: String = ""
         ) {
             val i = Intent(ctx, PortService::class.java)
                 .setAction(ACTION_START)
@@ -78,6 +80,7 @@ class PortService : Service() {
             if (firmware.isNotBlank()) i.putExtra(FIRMWARE, firmware)
             if (mtReplay) i.putExtra(MT, true)
             if (vulkanDriver.isNotBlank()) i.putExtra(DRIVER, vulkanDriver)
+            if (outputDir.isNotBlank()) i.putExtra(OUTPUT_DIR, outputDir)
             ContextCompat.startForegroundService(ctx, i)
         }
 
@@ -142,6 +145,17 @@ class PortService : Service() {
             return stop()
         }
         val keys = intent.getStringExtra(KEYS) ?: return stop()
+        val selectedOutput = intent.getStringExtra(OUTPUT_DIR).orEmpty()
+        val resolvedOutput = try {
+            com.nx.android.data.StorageVolumes.resolveExportDirectory(this, File(game), selectedOutput)?.also { dir ->
+                check((dir.isDirectory || dir.mkdirs()) && dir.canWrite())
+            }
+        } catch (_: Exception) {
+            startForeground(1, notification())
+            Toast.makeText(this, locale.str(R.string.builds_external_storage_unavailable), Toast.LENGTH_LONG).show()
+            stopShown()
+            return stop()
+        }
         // The state goes up before the foreground notification: the UI turns at once
         // 状态先起来，再挂前台通知：界面立刻转向
         val cfg = GameConfig(
@@ -153,6 +167,7 @@ class PortService : Service() {
             mtReplay = intent.getBooleanExtra(MT, false),
             vulkanDriver = intent.getStringExtra(DRIVER) ?: "",
             allowDamagedMedia = intent.getBooleanExtra("allowDamagedMedia", false),
+            outputDir = selectedOutput,
         )
         val began = try { operations.beginBuild(game, cfg) } catch (e: Exception) {
             AppLog.line("[RED] Build history could not be saved: ${e.message}")
@@ -203,6 +218,7 @@ class PortService : Service() {
                 intent.getBooleanExtra("allowDamagedMedia", false),
                 workspaces, paths.ports, buildSessions.stageLogDirectory(taskId),
                 installedApks = { com.nx.android.feature.upgrade.InstalledGameApks.signingSources(this) },
+                outputDir = resolvedOutput?.absolutePath.orEmpty(),
             ) { interrupted, cancelled ->
                 handler.post {
                     if (runner === taskRunner) {

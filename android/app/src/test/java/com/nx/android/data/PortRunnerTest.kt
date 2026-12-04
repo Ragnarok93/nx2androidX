@@ -48,6 +48,14 @@ class PortRunnerTest {
     }
 
     @Test
+    fun `selected removable destination is passed to porter`() {
+        val path = "/storage/ABCD-1234/Android/data/com.nx.android/files/exports"
+        val a = PortRunner.portArgs("/sdcard/game.nsp", "/keys/prod.keys", false, false, false, -1, false, outputDir = path)
+        assertEquals(path, a[a.indexOf("--out") + 1])
+        assertTrue(a.contains("--game-apk"))
+    }
+
+    @Test
     fun `a manual value goes on the command line`() {
         val a = args(16)
         val i = a.indexOf("--alias-headroom")

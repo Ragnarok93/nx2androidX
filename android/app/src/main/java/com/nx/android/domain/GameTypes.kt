@@ -62,10 +62,12 @@ data class GameConfig(
     val mtReplay: Boolean = false,
     val vulkanDriver: String = "", // selected imported .so for standalone APK, empty = system
     val allowDamagedMedia: Boolean = false,
+    /** Selected removable export directory; empty = automatic. */
+    val outputDir: String = "",
 )
 
 /** Keep regular output options and begin every source selection or retry with fresh overrides. */
-fun GameConfig.forNewBuilderDraft() = GameConfig(touch = touch, fps60 = fps60)
+fun GameConfig.forNewBuilderDraft() = GameConfig(touch = touch, fps60 = fps60, outputDir = outputDir)
 
 internal val buildAliasChoices = listOf(ALIAS_AUTO, 0, 8, 16, 24, 32, 48)
 
@@ -91,10 +93,12 @@ object GameConfigJson {
         .put("alias", c.aliasHeadroom)
         .put("font", c.sharedFont).put("mt", c.mtReplay)
         .put("driver", c.vulkanDriver).put("allowDamagedMedia", c.allowDamagedMedia)
+        .put("output_dir", c.outputDir)
 
     fun decode(o: JSONObject): GameConfig = GameConfig(
         o.optBoolean("touch"), o.optBoolean("fps60"), o.optBoolean("exp"), o.optInt("alias", ALIAS_AUTO),
-        o.optString("font", ""), o.optBoolean("mt", false), o.optString("driver", ""), o.optBoolean("allowDamagedMedia", false))
+        o.optString("font", ""), o.optBoolean("mt", false), o.optString("driver", ""), o.optBoolean("allowDamagedMedia", false),
+        o.optString("output_dir", ""))
 }
 
 /** Moves filename-keyed legacy options to title IDs once the library can identify their games. */

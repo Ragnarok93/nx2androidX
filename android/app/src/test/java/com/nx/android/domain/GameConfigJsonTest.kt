@@ -10,6 +10,15 @@ import org.junit.Test
 class GameConfigJsonTest {
 
     @Test
+    fun `removable output choice survives regular draft and JSON round trip`() {
+        val cfg = GameConfig(outputDir = "/storage/ABCD-1234/Android/data/com.nx.android/files/exports", experimental = true)
+        assertEquals(cfg, GameConfigJson.decode(GameConfigJson.encode(cfg)))
+        assertEquals(cfg.outputDir, cfg.forNewBuilderDraft().outputDir)
+        assertFalse(cfg.forNewBuilderDraft().experimental)
+        assertEquals("", GameConfigJson.decode(JSONObject()).outputDir)
+    }
+
+    @Test
     fun `media recovery defaults off and round trips`() {
         assertFalse(GameConfigJson.decode(JSONObject()).allowDamagedMedia)
         val c = GameConfig(allowDamagedMedia = true)

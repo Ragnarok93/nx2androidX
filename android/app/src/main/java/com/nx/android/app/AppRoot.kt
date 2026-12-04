@@ -149,6 +149,7 @@ data class AppActions(
     // the file provider: the app's own folders are visible to the file managers (on by default)
     val fileProvider: () -> Boolean = { true },
     val onSetFileProvider: (Boolean) -> Unit = {},
+    val removableApkOutputs: () -> List<Pair<String, String>> = { emptyList() },
 )
 
 @Composable

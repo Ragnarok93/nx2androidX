@@ -36,7 +36,7 @@ typedef struct { struct { int img; unsigned w,h,fmt; } texture;
     VkFormat view_fmt; VkImageUsageFlags usage; uint64_t last_use; unsigned bytes; } spatial_image;
 static VkFormat g_sfmt=37;
 static struct { spatial_image image[SP_IMAGE_COUNT]; dm_recon_shared_retry shared_output_retry; VkExtent2D report_allocated;
-    uint64_t report_alloc_wait_ns, rcas_retry_after, retry_after; unsigned report_alloc_waits; } g_spatial;
+    uint64_t report_alloc_wait_ns, rcas_retry_after, retry_after, temporal_inapplicable_ticket; unsigned report_alloc_waits; } g_spatial;
 static unsigned cap, failure_shared, shared_attempts, evictions, deferred, last_mode, sharpened, direct_available, native_available;
 static unsigned first_mandatory, first_optional, attempts, recovery_cancels;
 static void vk_quality_recovery_temporal_finish(int submitted) { assert(!submitted); ++recovery_cancels; }
@@ -65,6 +65,7 @@ static int spatial_image_ready(int index,unsigned w,unsigned h,VkImageUsageFlags
 static spatial_image *run(int requested,int flow,float sharpness,unsigned w,uint64_t ticket) {
     int mode=flow?SP_SGSR2:requested;
     unsigned h=1080,iw=1280,ih=720,slot=0;
+    const int native_grid = w==iw && h==ih, implicit_downsample=0, temporal_inapplicable=0;
     unsigned raster_features=16|32,sampling=32;
     VkFormat sample_fmt=g_sfmt;
     spatial_image *output=&g_spatial.image[SP_OUTPUT],*intermediate=&g_spatial.image[SP_INTERMEDIATE];

@@ -35,10 +35,11 @@ class PortRunner(
         privatePorts: File,
         diagnostics: File,
         installedApks: () -> Map<String, String> = { emptyMap() },
+        outputDir: String = "",
         onEnd: (interrupted: Boolean, cancelled: Boolean) -> Unit,
     ): Thread {
         val args = portArgs(gameFile, keys, touch, fps60, experimental, aliasHeadroom, !BuildConfig.NX_LSFG,
-            sharedFont, firmware, mtReplay, deviceLanguage(), vulkanDriver, allowDamagedMedia)
+            sharedFont, firmware, mtReplay, deviceLanguage(), vulkanDriver, allowDamagedMedia, outputDir)
         // A file in a netdisk's folder is not there yet in its middle: the port would read it as a broken dump
         return Thread {
             var workspace: File? = null
@@ -98,8 +99,10 @@ class PortRunner(
         fun portArgs(gameFile: String, keys: String, touch: Boolean, fps60: Boolean,
                      experimental: Boolean, aliasHeadroom: Int, noLsfg: Boolean,
                      sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
-                     deviceLanguage: String = "", vulkanDriver: String = "", allowDamagedMedia: Boolean = false): List<String> {
+                     deviceLanguage: String = "", vulkanDriver: String = "", allowDamagedMedia: Boolean = false,
+                     outputDir: String = ""): List<String> {
             val args = mutableListOf("-m", "porter", "port", gameFile, "-k", keys, "--progress", "json", "--game-apk")
+            if (outputDir.isNotBlank()) args += listOf("--out", outputDir.trim())
             if (touch) args += "--touch"
             if (fps60) args += "--fps60"
             if (experimental) args += "--experimental"

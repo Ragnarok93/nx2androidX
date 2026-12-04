@@ -48,7 +48,7 @@ int main(void){
         android=ROOT/'nxnative/dm/android'
         s=(android/'gfx_vk_spatial.h').read_text()
         self.assertIn('g_spatial.temporal_inapplicable_ticket = 0;',s)
-        bypass=s.split('if ((native_grid && sharpness == 0)',1)[1].split('return NULL;',1)[0]
+        bypass=s.split('if (dm_recon_non_enlarging_bypass(native_grid, g_spatial.explicit_target, sharpness))',1)[1].split('return NULL;',1)[0]
         self.assertIn('g_spatial.temporal_inapplicable_ticket = ticket;',bypass)
         success=s.split('// Effective sharpening is part of LSFG',1)[1].split('submit_error:',1)[0]
         self.assertIn('temporal_inapplicable && (!sharpness || output_sharpness)',success)

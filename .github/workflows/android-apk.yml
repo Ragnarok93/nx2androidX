@@ -281,7 +281,7 @@ jobs:
           retention-days: 14
       - name: Android builder JVM regression tests
         if: github.event_name != 'pull_request'
-        run: bash android/gradlew -p android :app:testDebugUnitTest -PnoPayload --console=plain
+        run: bash android/gradlew -p android :app:testDebugUnitTest :app:checkArchitectureBoundaries -PnoPayload --console=plain
       - if: startsWith(github.ref, 'refs/tags/')
         run: |
           # The release is made right after the tag is pushed, so it may not be there yet: wait for it, then
