@@ -812,6 +812,8 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
         return NULL;
     }
     const int native_grid = w == (uint32_t)crop[2] && h == (uint32_t)crop[3];
+    const int implicit_downsample = !native_grid && !g_spatial.explicit_target &&
+        w <= (uint32_t)crop[2] && h <= (uint32_t)crop[3];
     const int temporal_inapplicable = wants_flow && w <= (uint32_t)crop[2] && h <= (uint32_t)crop[3];
     if (w <= (uint32_t)crop[2] && h <= (uint32_t)crop[3]) {
 #if SP_TEMPORAL
@@ -827,13 +829,14 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
 #endif
         wants_flow = 0;
         mode = SP_BILINEAR;
-        if ((native_grid && sharpness == 0) || (!native_grid && !g_spatial.explicit_target)) {
+        if (dm_recon_non_enlarging_bypass(native_grid, g_spatial.explicit_target, sharpness)) {
             if (temporal_inapplicable) g_spatial.temporal_inapplicable_ticket = ticket;
             spatial_report(requested, SP_NATIVE, native_grid ?
                 "native 1:1 presentation input" : "presentation input does not require enlargement", ticket);
             return NULL;
         }
-        reason = native_grid ? "native-size sharpening" : "explicit output downsampling";
+        reason = native_grid ? "native-size sharpening" : implicit_downsample ?
+            "display-size sharpening" : "explicit output downsampling";
     }
     if (ticket < g_spatial.retry_after || !spatial_commands_ready()) {
 #if SP_TEMPORAL && !defined(SPATIAL_HOST_PROBE)
@@ -1013,6 +1016,14 @@ select_backend:;
         (raster_features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) &&
         spatial_pipeline_ready(SP_RCAS);
     if (wants_post && !post && !reason) reason = "output sharpening unavailable";
+    // Without RCAS, a native-size or implicit downsample pass adds no value
+    // over the existing presentation blit. Avoid allocating optional images.
+    if ((native_grid || implicit_downsample) && !post) {
+        if (temporal_inapplicable) g_spatial.temporal_inapplicable_ticket = ticket;
+        spatial_report(requested, SP_NATIVE, native_grid ? "native-size sharpening unavailable" :
+            "display-size sharpening unavailable", ticket);
+        goto recovery_failed;
+    }
     int native_direct = post && native_view;
     int direct_post = post && (native_direct || (flow && spatial_flow_rcas_ready(slot)));
     int raster_output = raster || post;
@@ -1098,10 +1109,6 @@ select_backend:;
         VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, *source_set,
             0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &info};
         vkUpdateDescriptorSets(V.dev, 1, &write, 0, NULL);
-    }
-    if (native_grid && !post) {
-        spatial_report(requested, SP_NATIVE, "native-size sharpening unavailable", ticket);
-        goto recovery_failed;
     }
     spatial_image *resolve = (dst_features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ?
         spatial_prepare_resolve(w, h, ticket) : NULL;

@@ -32,6 +32,12 @@ static inline int dm_recon_fits(uint64_t budget, uint64_t used, uint64_t bytes) 
 static inline float dm_recon_sharpness(int pct) {
     return pct <= 0 ? 0.0f : pct >= 100 ? 1.0f : pct / 100.0f;
 }
+/* Called only for non-enlarging source/target pairs. Independent RCAS must
+ * remain available when Auto fits a larger docked source to a smaller display.
+ * With RCAS disabled, preserve the existing direct presentation path. */
+static inline int dm_recon_non_enlarging_bypass(int native_grid, int explicit_target, float sharpness) {
+    return (native_grid || !explicit_target) && !(sharpness > 0.001f);
+}
 /* A transient shared-image allocation failure is not a permanent format
  * capability decision. Scope suppression to format and output geometry. */
 typedef struct {
