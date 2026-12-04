@@ -39,8 +39,8 @@ on:
       - '.github/workflows/android-apk.yml'
       - '.github/workflows/resolution-scaling-validation.yml'
   push:
-    # Trusted android and resolution development branch changes build upgradeable APKs.
-    branches: [android, feature/universal-gsr2-20261124, fix/android-split-export-storage-20261128, fix/ffr-performance-audit-20261128, feature/upstream-recompiler-profile-sync-20261128, test/ffr-fp-lowering-rollback-20261129, fix/android-app-stability-20261203]
+    # Trusted android changes build upgradeable APKs.
+    branches: [android]
     tags: ['v*']
     paths:
       - 'android/**'
@@ -311,70 +311,3 @@ jobs:
           QQBOT_APP_ID: ${{ secrets.QQBOT_APP_ID }}
           QQBOT_APP_SECRET: ${{ secrets.QQBOT_APP_SECRET }}
           QQBOT_GROUP_OPENID: ${{ secrets.QQBOT_GROUP_OPENID }}
-
-  # Owner-authorized one-time consolidation. This exact transition is the
-  # only trigger; future android pushes and recreated branches cannot run it.
-  consolidate-audited-branches:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/test/ffr-fp-lowering-rollback-20261129' && github.event.before == '5ecaa8921fcdaa8f5e8dd02ea95aa20773929d31'
-    needs: apk
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Fast-forward android and retire only the exact audited refs
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          manifest=$(mktemp)
-          expected=$(mktemp)
-          actual=$(mktemp)
-          trap 'rm -f "$manifest" "$expected" "$actual"' EXIT
-          cat > "$manifest" <<'REFS'
-          ff1f3e03fe3d9b14a8ebdf077c2a7ff4e92907c6 android
-          4429375bb72eba4f035f8f20e30046862029f0f2 checkpoint/spatial-upscaling-20261124
-          88cf9a9de4542069a3765a73b6712692ab4dd5ba ci/gsr2-android-apk-20261124
-          5276f0891a4813c4681fe6cb18a8aad20feb78cd ci/inspect-android-build-20261118
-          f887971465f83bc2e8ccb7e783059677fefd5fda feature/removable-sd-apk-export-20261118
-          ee1a0961c8d10fa0abad2cd13cce703af7ac0bc3 feature/universal-gsr2-20261124
-          cca12bcde1404c559fccc7aa73426cf83e1f315d feature/upstream-recompiler-profile-sync-20261128
-          b46b892de82df195effc063f4ddc4fb5aaa9d09f fix/android-app-stability-20261203
-          8135c70ac00d17b7211040187d51faa5d20d1204 fix/android-port-memory-pressure
-          14e5c262809d07c016917e5305e5a14fb5b19268 fix/android-split-export-storage-20261128
-          7ca2bfb6a06b7ecb1dfdf06e8f6b4c37c7ebd84c fix/bounded-shader-storage-20261129
-          2f95dd64c3acc669e203267d073a2da938b2222c fix/ffr-performance-audit-20261128
-          d65e6052e8b51e9c82b230362319a18d677b31e4 fix/ffrs-upstream-niagara-vulkan-20261121
-          10dcbcebc966ac51ebfefe1738537e0498a99740 fix/ffrs-xclipse-render-stage-capture-20261119
-          2f95dd64c3acc669e203267d073a2da938b2222c fix/shader-throughput-20261129
-          1e700566f675636767d65e765ff7099666a7bb24 fix/sparking-zero-inline-iostore-20261128
-          912ba2880af44279d6b153dcc0386056818106df test/ffr-pipeline-cache-recovery-20261129
-          REFS
-          printf '%s %s\n' "$GITHUB_SHA" 'test/ffr-fp-lowering-rollback-20261129' >> "$manifest"
-          leases=()
-          changes=()
-          while read -r sha name; do
-            ref="refs/heads/$name"
-            # Every tip must be reachable from the exact tested commit.
-            git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
-            printf '%s\t%s\n' "$sha" "$ref"
-            leases+=("--force-with-lease=$ref:$sha")
-            if [[ "$name" == android ]]; then
-              changes+=("$GITHUB_SHA:$ref")
-            else
-              changes+=(":$ref")
-            fi
-          done < "$manifest" > "$expected"
-          LC_ALL=C sort -o "$expected" "$expected"
-          git ls-remote --heads origin | LC_ALL=C sort > "$actual"
-          # A new branch, moved ref or missing ref stops the entire operation.
-          diff -u "$expected" "$actual"
-          # Atomic update or no update; never fall back to unguarded deletes.
-          git push --atomic "${leases[@]}" origin "${changes[@]}"
-          git ls-remote --heads origin > "$actual"
-          printf '%s\trefs/heads/android\n' "$GITHUB_SHA" > "$expected"
-          diff -u "$expected" "$actual"
-          echo "Verified: android is the sole remote branch at the tested commit $GITHUB_SHA."
