@@ -498,7 +498,8 @@ static int shown_late(void) {   // of the last 64 frames on screen, how many mis
     return m * 64 / n;
 }
 static void adapt_frame(int64_t work, int64_t now) {
-    if (dm_graphics_target_fps() == -1 || !adaptive_enabled()) return;
+    int fixed = dm_graphics_target_fps();
+    if (fixed == -1 || fixed == 30 || fixed == 40 || fixed == 60 || !adaptive_enabled()) return;
     // A long frame in which the replay and the GPU did next to nothing is a load (a loading screen, the game reading files on its main thread), not a frame the
     // rate could fit: it is not judged. Hades II's room changes gave ~10 frames of 28-680 ms with 0.3-0.4 ms of GPU work, the rate stepped down to 40 fps,
     // and each fight began at 40 until it climbed back 4 s later

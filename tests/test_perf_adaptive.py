@@ -18,6 +18,8 @@ class AdaptiveFrameRate(unittest.TestCase):
         controller = src[src.index('static const int64_t STEPS[]'):src.index('// hle_nvn.c, the first acquire')]
         hint, shown = controller.index('// The frame\'s work to the CPU hint'), controller.index('// The frames\' time on screen')
         controller = controller[:hint] + controller[shown:]   # without hint_report: the Android hint API (H, g_hint), called only from dm_perf_frame
+        controller = controller.replace('__attribute__((weak)) int dm_graphics_target_fps(void) { return 0; }',
+            'static int graphics_target; int dm_graphics_target_fps(void) { return graphics_target; }')
         harness = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -42,6 +44,24 @@ int main(int argc, char **argv) {
     if (median) setenv("DM_ADAPT_UP_PCT", "50", 1); else unsetenv("DM_ADAPT_UP_PCT");
     game_mode_sync();   // presenting-frame policy initialization
     assert(dm_present_period_adapt(16666667) == 16666667);
+    if (strcmp(mode, "explicit") == 0) {
+        // Exercise actual explicit graphics targets, not DM_ADAPTIVE_FPS=0.
+        const int targets[]={60,40,30,-1};
+        for(int i=0;i<4;i++){
+            graphics_target=targets[i];dm_present_period_adapt(16666667);
+            int step=g_step;
+            g_nwork=g_nshown=64;g_ok_frames=121;g_last_change=0;
+            for(int j=0;j<64;j++){g_work_hist[j]=step==2?10000000:40000000;g_late[j]=1;}
+            // Neither overload nor a recovery opportunity may change explicit state.
+            adapt_frame(step==2?10000000:40000000,20000000000ll);
+            assert(g_step==step&&g_nwork==64&&g_nshown==64&&g_ok_frames==121);
+        }
+        graphics_target=0;dm_present_period_adapt(16666667);
+        g_step=0;g_nwork=g_nshown=64;g_last_change=0;
+        for(int j=0;j<64;j++){g_work_hist[j]=40000000;g_late[j]=1;}
+        adapt_frame(40000000,20000000000ll);assert(g_step==1);
+        return 0;
+    }
     if (strcmp(mode, "fixed60") == 0) {
         setenv("DM_ADAPTIVE_FPS", "0", 1);
         policy_refresh();
@@ -116,7 +136,7 @@ int main(int argc, char **argv) {
             c.write_text(harness, encoding='utf-8')
             result = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for args in ([], ['median'], ['pin'], ['fixed60']):
+            for args in ([], ['median'], ['pin'], ['fixed60'], ['explicit']):
                 with self.subTest(policy=args or 'default'):
                     result = subprocess.run([str(exe), *args], capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
