@@ -55,7 +55,8 @@ static struct {
 static int g_present_failed,g_want=37,g_sfmt=37,spatial_requested,spatial_active;
 static const char *spatial_reason;
 static _Atomic uint64_t g_fg_out_ns,g_hud_last_ns;
-static uint64_t g_pace_target,g_pace_ideal;
+static uint64_t g_pace_target,g_pace_ideal,g_pace_anchor;
+static uint32_t g_pace_id,g_pace_anchor_first;
 static vk_native_fifo_guard g_native_fifo;
 static int g_pace_source_recovery;
 static unsigned fg_cancelled,temporal_cancelled;

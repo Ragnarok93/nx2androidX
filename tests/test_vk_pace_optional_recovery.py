@@ -146,7 +146,8 @@ int main(void) {
 #include "gfx_vk_source_continuity.h"
 #include "gfx_vk_native_fifo.h"
 static vk_native_fifo_guard g_native_fifo;
-static uint64_t g_pace_target=10,g_pace_ideal=10;
+static uint64_t g_pace_target=10,g_pace_ideal=10,g_pace_anchor=10;
+static uint32_t g_pace_id=100,g_pace_anchor_first=80;
 static _Atomic uint64_t g_hud_last_ns=42;
 static int g_pace_source_recovery;
 static void reset(unsigned source_reset) {
@@ -160,7 +161,8 @@ int main(void) {
     assert(g_pace_source_recovery && g_hud_last_ns==42);
     g_native_fifo.enabled=g_native_fifo.active=1;
     reset(DM_RECON_SOURCE_PAUSE|DM_RECON_SOURCE_GAP);
-    assert(!g_native_fifo.enabled&&!g_native_fifo.active);
+    assert(g_native_fifo.enabled&&!g_native_fifo.active&&!g_native_fifo.count);
+    assert(g_pace_anchor_first==101 && g_native_fifo.first==101 && !g_pace_anchor);
     assert(!g_pace_source_recovery && !g_pace_target && !g_pace_ideal && !g_hud_last_ns);
     reset(DM_RECON_SOURCE_GEOMETRY);
     assert(!g_pace_source_recovery);
