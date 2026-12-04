@@ -2615,8 +2615,10 @@ int vk_rc_operand(uint64_t a, uint64_t *v) {
         if (vk_gpu_pending(a, 8)) return 0;
         if (g_ninfl) {
             uint64_t done = vk_fence_done();
-            for (int i = g_ninfl - 1; i >= 0; --i)
-                if (g_infl[i].fence > done && g_infl[i].lo < a + 8 && a < g_infl[i].hi) return 0;
+            // Landed writes are in nondecreasing fence order. Retired
+            // entries cannot veto a read, so stop at the live suffix boundary.
+            for (int i = g_ninfl - 1; i >= 0 && g_infl[i].fence > done; --i)
+                if (g_infl[i].lo < a + 8 && a < g_infl[i].hi) return 0;
         }
         if (!nvn_host_readable(a, 8)) return 0;
         uint8_t base[8]; memcpy(base, (const void *)(uintptr_t)a, 8);
