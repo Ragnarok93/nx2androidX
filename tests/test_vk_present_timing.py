@@ -208,5 +208,58 @@ int main(void) {
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+    def test_out_of_date_retry_refits_destination(self):
+        src = SOURCE.read_text(encoding='utf-8')
+        a = src.index('    uint32_t idx; VkResult r = vkAcquireNextImageKHR')
+        block = src[a:src.index('\n    }',a)+7]
+        harness = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "gfx_vk_reconstruction_limits.h"
+typedef struct {uint32_t width,height;} VkExtent2D;
+typedef int VkResult;
+enum {VK_SUCCESS=0,VK_ERROR_OUT_OF_DATE_KHR=-1,VK_NULL_HANDLE=0};
+static struct{int dev;} V;
+static int g_swap=1,g_acq[1]={1};
+static VkExtent2D g_sext,next;
+static unsigned attempts,destroys,makes,rejections;
+static int first_result,make_ok;
+static VkExtent2D picture_extent(int w,int h){
+    uint32_t dw=0,dh=0;
+    if(w>0&&h>0)dm_recon_picture_extent((uint32_t)w,(uint32_t)h,g_sext.width,g_sext.height,&dw,&dh);
+    return (VkExtent2D){dw,dh};
+}
+static VkResult vkAcquireNextImageKHR(int dev,int swap,uint64_t wait,int sem,int fence,uint32_t *idx){(void)dev;(void)swap;(void)wait;(void)sem;(void)fence;*idx=0;return ++attempts==1?first_result:VK_SUCCESS;}
+static void swap_destroy(void){destroys++;g_swap=0;}
+static int swap_make(void){makes++;if(!make_ok)return 0;g_sext=next;g_swap=1;return 1;}
+static void present_acquire_rejected(uint64_t source,int meta,uint64_t start,unsigned n,int r){assert(source&&meta&&start&&n==1&&r==VK_ERROR_OUT_OF_DATE_KHR);rejections++;}
+static unsigned out_w,out_h;static int out_x,out_y;
+static int run(int optional){int cw=1920,ch=1080;VkExtent2D picture=picture_extent(cw,ch);uint32_t dw=picture.width,dh=picture.height;int dx=((int)g_sext.width-(int)dw)/2,dy=((int)g_sext.height-(int)dh)/2;uint64_t acquire_wait=50000000,source_ticket=1,acquire_start=1;int with_meta=1,k=0;double period=1./60;unsigned acquire_attempts=1;
+''' + block + r'''
+    if(r!=VK_SUCCESS)return 0;
+    assert(acquire_attempts==attempts);
+    out_w=dw;out_h=dh;out_x=dx;out_y=dy;return 1;
+}
+static void reset(VkExtent2D target,int initial){g_sext=(VkExtent2D){1920,1080};next=target;attempts=destroys=makes=rejections=0;first_result=initial;make_ok=1;}
+int main(void){
+ reset((VkExtent2D){720,1280},VK_ERROR_OUT_OF_DATE_KHR);assert(run(0)&&attempts==2&&destroys==1&&makes==1);assert(out_w==720&&out_h==405&&out_x==0&&out_y==437);
+ reset((VkExtent2D){2560,1440},VK_ERROR_OUT_OF_DATE_KHR);assert(run(0)&&out_w==2560&&out_h==1440&&out_x==0&&out_y==0);
+ reset((VkExtent2D){2400,1080},VK_ERROR_OUT_OF_DATE_KHR);assert(run(0)&&out_w==1920&&out_h==1080&&out_x==240&&out_y==0);
+ reset((VkExtent2D){0,0},VK_ERROR_OUT_OF_DATE_KHR);assert(!run(0)&&attempts==1);
+ reset((VkExtent2D){720,1280},VK_ERROR_OUT_OF_DATE_KHR);assert(!run(1)&&attempts==1&&!destroys&&!makes);
+ reset((VkExtent2D){720,1280},VK_ERROR_OUT_OF_DATE_KHR);make_ok=0;assert(!run(0)&&attempts==1&&rejections==1);
+ reset((VkExtent2D){720,1280},VK_SUCCESS);assert(run(0)&&attempts==1&&!makes&&out_w==1920&&out_h==1080);
+ puts("swapchain retry: portrait, enlargement, letterbox, invalid geometry, optional failure and steady-state PASS");
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            c, exe = Path(tmp) / 'check.c', Path(tmp) / 'check'
+            c.write_text(harness)
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                            '-fno-sanitize-recover=all','-I',str(SOURCE.parent),str(c),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=5)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1799,6 +1799,13 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
             if (period >= 0) present_acquire_rejected(source_ticket, with_meta, acquire_start, acquire_attempts, r);
             return 0;
         }
+        // The recreated surface may have a different extent or orientation.
+        // Refit before acquiring: never abandon a successfully acquired image.
+        picture = picture_extent(cw, ch);
+        dw = picture.width; dh = picture.height;
+        if (!dw || !dh) return 0;
+        dx = ((int)g_sext.width - (int)dw) / 2;
+        dy = ((int)g_sext.height - (int)dh) / 2;
         ++acquire_attempts;
         r = vkAcquireNextImageKHR(V.dev, g_swap, acquire_wait, g_acq[k], VK_NULL_HANDLE, &idx);
     }
