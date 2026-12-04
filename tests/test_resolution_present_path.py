@@ -68,7 +68,7 @@ int main(void){
         present=body.index('vkQueuePresentKHR(')
         # Source history has its own CPU mutex; only zero-time retirement
         # evidence is refreshed after a successful submit, under the queue lock.
-        self.assertLess(body.index('pace_poll();'),lock)
+        self.assertLess(body.index('pace_poll(source_ticket);'),lock)
         self.assertLess(body.index('dependency = vk_replay_source_dependency(source_ticket);'),lock)
         self.assertLess(lock,submit)
         self.assertLess(submit,retirement)

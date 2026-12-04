@@ -49,7 +49,7 @@ int main(void) {
 
     def test_production_poll_uses_mapping_and_refresh_epoch(self):
         source=(ANDROID/'gfx_vk_present.c').read_text()
-        poll=source.split('static void pace_poll(void) {',1)[1].split('// Compute the deadline',1)[0]
+        poll=source.split('static void pace_poll(uint64_t source) {',1)[1].split('// Compute the deadline',1)[0]
         self.assertIn('g_pace_target = g_pace_ideal = g_pace_anchor = 0;',poll)
         self.assertIn('g_pace_anchor_first = g_pace_id + 1;',poll)
         self.assertLess(poll.index('if (!vk_pace_feedback_time_valid'),poll.index('present_time_record('))
@@ -57,7 +57,7 @@ int main(void) {
 
     def test_stale_grid_cannot_reserve_deadline(self):
         source=(ANDROID/'gfx_vk_present.c').read_text()
-        poll=source.split('static void pace_poll(void) {',1)[1].split('// Compute the deadline',1)[0]
+        poll=source.split('static void pace_poll(uint64_t source) {',1)[1].split('// Compute the deadline',1)[0]
         self.assertIn('g_pace_anchor_id=pt[i].presentID;',poll)
         pace=source.split('static uint64_t pace_desired(',1)[1].split('// One presented image:',1)[0]
         self.assertLess(pace.index('vk_pace_anchor_fresh('),pace.index('g_pace_ideal +='))

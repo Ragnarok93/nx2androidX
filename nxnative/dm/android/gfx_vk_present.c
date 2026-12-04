@@ -1473,26 +1473,49 @@ void dm_present_sample(uint64_t out[5]) {
     out[3] = atomic_load_explicit(&g_hud_span_n, memory_order_relaxed);
     out[4] = vk_refresh_cycle_ns();
 }
-static void pace_reset(void) { memset(&g_native_fifo,0,sizeof g_native_fifo); g_pace_target = g_pace_ideal = g_pace_anchor = g_refresh_ns = 0; g_pace_anchor_first = g_pace_id + 1; g_pace_last_fence = VK_NULL_HANDLE; g_pace_source_recovery = 0; atomic_store(&g_refresh_published,0); }
+static uint64_t g_refresh_query_at, g_feedback_query_at;
+static void pace_reset(void) {
+    memset(&g_native_fifo, 0, sizeof g_native_fifo);
+    g_pace_target = g_pace_ideal = g_pace_anchor = g_refresh_ns = 0;
+    g_refresh_query_at = g_feedback_query_at = 0;
+    g_pace_anchor_first = g_pace_id + 1;
+    g_pace_last_fence = VK_NULL_HANDLE;
+    g_pace_source_recovery = 0;
+    atomic_store(&g_refresh_published, 0);
+}
+static uint64_t pace_query_next(const char *query, uint64_t source, uint64_t start,
+                                uint64_t end, VkResult result) {
+    uint64_t elapsed = end - start;
+    uint64_t delay = vk_pace_timing_query_delay(elapsed, g_refresh_ns, result >= 0);
+    if (delay && vk_pass_dump_user_active())
+        VKLOG("[perf] DISPLAY_TIMING_QUERY source=%llu query=%s elapsed_ns=%llu retry_ns=%llu result=%d",
+              (unsigned long long)source, query, (unsigned long long)elapsed,
+              (unsigned long long)delay, result);
+    return end + delay;
+}
 static uint64_t pace_snap(uint64_t t) {   // the first vsync at or after t on the grid through the anchor
     return vk_pace_snap(t,g_refresh_ns,g_pace_anchor);
 }
 // Swapchain host access is serialized by g_present_mu. These device
 // queries do not access VkQueue; keep them outside the replay submit lock.
-static void pace_poll(void) {
+static void pace_poll(uint64_t source) {
     if (!V.has_dtiming || !g_swap) return;
     if (g_pace_n % 30 == 0) { const char *e = getenv("DM_VK_PACE"); g_pace_on = !(e && !atoi(e)); }
     {   // The panel's refresh: a window rate change may take a few frames to follow (read it often for a while), and while the frame generation is on the panel may
         // change on its own (LTPO, thermal): a slow poll then, too
         int polls = atomic_load(&g_refresh_polls);
         int poll = !g_refresh_ns || g_pace_n % 120 == 0;
-        if (!poll && polls > 0 && g_pace_n % 30 == 0) { poll = 1; atomic_store(&g_refresh_polls, polls - 1); }
-        if (!poll && vk_fg_images() > 1 && g_pace_n % 240 == 0) poll = 1;
-        if (poll) {
+        int vote_poll = !poll && polls > 0 && g_pace_n % 30 == 0;
+        if (vote_poll || (!poll && vk_fg_images() > 1 && g_pace_n % 240 == 0)) poll = 1;
+        uint64_t start = mono_ns();
+        if (poll && start >= g_refresh_query_at) {
+            if (vote_poll) atomic_compare_exchange_strong(&g_refresh_polls, &polls, polls - 1);
             VkRefreshCycleDurationGOOGLE rc;
+            VkResult result = vkGetRefreshCycleDurationGOOGLE(V.dev, g_swap, &rc);
+            g_refresh_query_at = pace_query_next("refresh", source, start, mono_ns(), result);
             // Ignore sub-1% reporting jitter in the estimate itself, not
             // merely in the logging/reset decision.
-            if (vkGetRefreshCycleDurationGOOGLE(V.dev, g_swap, &rc) == VK_SUCCESS &&
+            if (result == VK_SUCCESS &&
                 vk_pace_refresh_update(&g_refresh_ns,rc.refreshDuration)) {
                 atomic_store(&g_refresh_published,g_refresh_ns);
                 VKLOG("[perf] display timing: refresh %.3f ms", g_refresh_ns / 1e6);
@@ -1502,9 +1525,13 @@ static void pace_poll(void) {
             }
         }
     }
+    uint64_t start = mono_ns();
+    if (start < g_feedback_query_at) return;
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t np = 16;
-    if (vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &np, pt) >= 0) {
-        uint64_t feedback_now=mono_ns();
+    VkResult result = vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &np, pt);
+    uint64_t feedback_now = mono_ns();
+    g_feedback_query_at = pace_query_next("history", source, start, feedback_now, result);
+    if (result >= 0) {
         for (uint32_t i = 0; i < np; i++) {
             if (!vk_pace_feedback_time_valid(pt[i].actualPresentTime,feedback_now)) {
                 ++g_pres_ids.invalid; continue;
@@ -1890,7 +1917,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     int fifo_candidate = vk_native_fifo_candidate(radv_acquire, source_ticket, period);
     if (source_ticket && period > 0)
         vk_native_fifo_mode(&g_native_fifo, fifo_candidate, g_pace_id + 1);
-    if (period >= 0) pace_poll();
+    if (period >= 0) pace_poll(source_ticket);
     int fifo_recovery = fifo_candidate && g_native_fifo.active && g_pace_on;
     uint64_t remaining_ns = 0;
     int dependency_timed = period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery;

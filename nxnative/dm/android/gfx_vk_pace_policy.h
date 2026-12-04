@@ -10,6 +10,16 @@ static inline int vk_pace_refresh_update(uint64_t *refresh, uint64_t sample) {
     *refresh=sample;
     return 1;
 }
+// A timing query that already consumed a display interval should not be
+// repeated on the next output. Give FIFO a comparable span without polling,
+// bounded to eight refreshes so delayed feedback can still anchor the grid.
+static inline uint64_t vk_pace_timing_query_delay(uint64_t elapsed, uint64_t refresh,
+                                                  int succeeded) {
+    if (refresh < 1000000 || refresh > 50000000) refresh = 16666667;
+    if (elapsed < refresh) return succeeded ? 0 : refresh;
+    uint64_t maximum = refresh * 8;
+    return elapsed < maximum ? elapsed : maximum;
+}
 // GOOGLE_display_timing reports past presentation times on the monotonic
 // clock. Future/zero values cannot establish display progress.
 static inline int vk_pace_feedback_time_valid(uint64_t actual,uint64_t now) {
