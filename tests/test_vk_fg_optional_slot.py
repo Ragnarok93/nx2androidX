@@ -106,7 +106,7 @@ typedef int VkResult;
 typedef struct {int cb;} fg_slot;
 static struct {
     unsigned fi,count,warm_streak;
-    uint64_t source_ns,timing_epoch,timing_serial;
+    uint64_t source_ns,timing_epoch,timing_serial,graph_ticket;
     dm_fg_timing timing_latest;
     int flow,cold_init;
     struct {int phase;} graph;
@@ -146,16 +146,24 @@ int main(void){
     // No optional output deadline exists for a history-only opportunity.
     result_value=0;now=1.020;
     assert(try_batch(0,1./60.,60,8333333)==1&&begins==4);
-    F.flow=50;F.timing_epoch=2;F.timing_serial=10;
+    F.flow=50;F.timing_epoch=2;F.timing_serial=10;F.graph_ticket=100;
     F.timing_latest=(dm_fg_timing){
         .serial=9,.epoch=2,.scale=50,.width=1920,.height=1080,
-        .generated=1,.valid=1,.total_ms=5.0};
+        .generated=1,.valid=1,.total_ms=5.0,.source_sequence=93};
     now=1.011;reset_history();
     assert(try_batch(1,1./60.,60,8333333)==0&&begins==4); // predicted to miss
     F.timing_latest.epoch=1;reset_history();
     assert(try_batch(1,1./60.,60,8333333)==1&&begins==5); // stale estimate
     F.timing_latest.epoch=2;F.timing_latest.total_ms=2.0;reset_history();
     assert(try_batch(1,1./60.,60,8333333)==1&&begins==6); // inside deadline
+    F.timing_latest.total_ms=5.0;F.graph_ticket=101;reset_history();
+    assert(try_batch(1,1./60.,60,8333333)==1&&begins==7); // stale source despite fresh serial
+    F.timing_latest.source_sequence=102;reset_history();
+    assert(try_batch(1,1./60.,60,8333333)==1&&begins==8); // future observation not trusted
+    F.timing_latest.source_sequence=100;reset_history();
+    assert(try_batch(1,1./60.,60,8333333)==0&&begins==8); // fresh measured deadline miss
+    now=1.020;F.graph_ticket=109;reset_history();
+    assert(try_batch(1,1./60.,60,8333333)==0&&begins==8); // actual expired deadline still vetoes
 }
 '''
         with tempfile.TemporaryDirectory() as d:

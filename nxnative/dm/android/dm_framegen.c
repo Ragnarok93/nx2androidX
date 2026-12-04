@@ -1062,7 +1062,9 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     }
 
     // Only a recent stable matching batch predicts the active graph's
-    // execution. An unknown cost retains the expired-deadline check.
+    // execution. Age evidence by real-source sequence as well as FG serial:
+    // skipped submissions cannot keep an old cost estimate alive indefinitely.
+    // An unknown cost retains the expired-deadline check.
     if (ng) {
         double scheduled_hold = dm_fg_output_hold(period, F.pacer.smoothed_interval, fixed_base, (unsigned)ng, rns);
         uint64_t deadline = dm_present_optional_deadline(F.source_ns, scheduled_hold, (unsigned)ng);
@@ -1071,6 +1073,8 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         double cost_ms = 0;
         if (timing.valid && timing.epoch == F.timing_epoch && timing.serial &&
             timing.serial <= F.timing_serial && F.timing_serial - timing.serial < 8 &&
+            timing.source_sequence && timing.source_sequence <= F.graph_ticket &&
+            F.graph_ticket - timing.source_sequence < 8 &&
             timing.scale == (unsigned)F.flow && timing.width == e.width &&
             timing.height == e.height && timing.generated == ng &&
             F.graph.phase == LSFG_GRAPH_EMPTY && !F.cold_init)
@@ -1166,7 +1170,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         F.timing_pending[slot_index]=(dm_fg_timing){
             .serial=serial,.epoch=F.timing_epoch,.scale=(unsigned)flow,
             .width=e.width,.height=e.height,.generated=(unsigned)ng,
-            .transition=(unsigned)transition};
+            .transition=(unsigned)transition,.source_sequence=graph_ticket};
         fg_decision.submission_serial=serial;
     }
     *consumer = slot->fence;

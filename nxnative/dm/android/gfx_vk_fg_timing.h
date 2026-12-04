@@ -8,6 +8,7 @@ typedef struct {
     unsigned scale,width,height,generated,valid;
     unsigned transition;
     double copy_ms,mip_ms,shared_ms,refine_ms,output_ms,total_ms;
+    uint64_t source_sequence; // original FG invocation, including suppressed sources
 } dm_fg_timing;
 static inline int dm_fg_timing_decode(dm_fg_timing *s,const uint64_t *t,unsigned n,unsigned bits,double period_ns) {
     s->valid=0;
