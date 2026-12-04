@@ -51,6 +51,7 @@ static struct {
     uint64_t coordination_deferred_ticket, temporal_inapplicable_ticket;
     uint64_t report_alloc_wait_ns, report_slot_wait_ns;
     unsigned report_alloc_attempts, report_allocations, report_alloc_waits;
+    int image_reclaim_pending;
     uint64_t query_ticket[SP_SLOTS];
     int query_mode[SP_SLOTS], measured_mode;
     VkExtent2D query_input[SP_SLOTS], query_output[SP_SLOTS], measured_input, measured_output;
@@ -290,12 +291,15 @@ static int spatial_image_ready(int index, uint32_t w, uint32_t h, VkImageUsageFl
     for (unsigned i = 0; i < SP_IMAGE_COUNT; ++i)
         if (i != (unsigned)index) used += g_spatial.image[i].bytes;
 
-    // Descriptor writes and image retirement wait only for the last user of this
-    // particular allocation, on resize or a backend change. In steady state GPU
-    // barriers order all reads and writes, with immutable descriptors.
+    // A resize may replace this image only after its last user retires.
+    // Keep the old image and try again on the next frame if it is busy.
     if (s->last_use) {
         g_spatial.report_alloc_waits++;
-        if (spatial_wait(s->last_use, &g_spatial.report_alloc_wait_ns, 0)) return 0;
+        VkResult result = spatial_wait(s->last_use, &g_spatial.report_alloc_wait_ns, 0);
+        if (result != VK_SUCCESS) {
+            g_spatial.image_reclaim_pending = result == VK_TIMEOUT;
+            return 0;
+        }
     }
     g_spatial.report_alloc_attempts++;
     spatial_image_drop(s);
@@ -1044,6 +1048,7 @@ select_backend:;
     // Do not destroy a working narrower allocation solely to retry a wider
     // usage combination. Retry the combination only on a real replacement.
     VkFormat out_view = raster_output ? sample_fmt : g_sfmt;
+    g_spatial.image_reclaim_pending = 0;
     int output_ready = spatial_image_matches(output, w, h, out_usage, out_view) ||
         spatial_image_matches(output, w, h, shared_usage, sample_fmt);
     if (!output_ready && dm_recon_shared_allowed(&g_spatial.shared_output_retry,
@@ -1051,14 +1056,19 @@ select_backend:;
         (raster_features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
         output_ready = spatial_image_ready(SP_OUTPUT, w, h, shared_usage, sample_fmt);
         if (output_ready) dm_recon_shared_succeeded(&g_spatial.shared_output_retry);
-        else dm_recon_shared_failed(&g_spatial.shared_output_retry, (uint32_t)g_sfmt, w, h, ticket);
+        else if (!g_spatial.image_reclaim_pending)
+            dm_recon_shared_failed(&g_spatial.shared_output_retry, (uint32_t)g_sfmt, w, h, ticket);
     }
-    if (!output_ready)
+    if (!output_ready && !g_spatial.image_reclaim_pending)
         output_ready = spatial_image_ready(SP_OUTPUT, w, h, out_usage, out_view);
     g_spatial.report_allocated = output_ready ?
         (VkExtent2D){output->texture.w, output->texture.h} : (VkExtent2D){0};
     int base_ready = output_ready && (!stage_needed ||
         spatial_image_ready(SP_SOURCE, iw, ih, stage_usage, raster ? sample_fmt : g_sfmt));
+    if (g_spatial.image_reclaim_pending) {
+        spatial_report(requested, SP_NATIVE, "previous reconstruction image still in flight", ticket);
+        goto recovery_failed;
+    }
     // A cached optional image may have consumed the budget for mandatory
     // output/source storage. Retire it once before degrading the base filter.
     if (!base_ready && spatial_drop_retired_resolve()) goto select_spatial_bilinear;

@@ -36,9 +36,10 @@ typedef struct { struct { int img; unsigned w,h,fmt; } texture;
     VkFormat view_fmt; VkImageUsageFlags usage; uint64_t last_use; unsigned bytes; } spatial_image;
 static VkFormat g_sfmt=37;
 static struct { spatial_image image[SP_IMAGE_COUNT]; dm_recon_shared_retry shared_output_retry; VkExtent2D report_allocated;
-    uint64_t report_alloc_wait_ns, rcas_retry_after, retry_after, temporal_inapplicable_ticket; unsigned report_alloc_waits; } g_spatial;
+    uint64_t report_alloc_wait_ns, rcas_retry_after, retry_after, temporal_inapplicable_ticket; unsigned report_alloc_waits; int image_reclaim_pending; } g_spatial;
 static unsigned cap, failure_shared, shared_attempts, evictions, deferred, last_mode, sharpened, direct_available, native_available;
 static unsigned first_mandatory, first_optional, attempts, recovery_cancels;
+static int busy_image = -1;
 static void vk_quality_recovery_temporal_finish(int submitted) { assert(!submitted); ++recovery_cancels; }
 '''+match+r'''
 static void spatial_image_drop(spatial_image *s) { if(s==&g_spatial.image[SP_INTERMEDIATE] && s->texture.img) ++evictions; *s=(spatial_image){0}; }
@@ -52,6 +53,7 @@ static int spatial_image_ready(int index,unsigned w,unsigned h,VkImageUsageFlags
     spatial_image *s=&g_spatial.image[index];
     if(spatial_image_matches(s,w,h,usage,fmt))return 1;
     ++attempts;
+    if(index==busy_image){g_spatial.image_reclaim_pending=1;return 0;}
     if(index==SP_INTERMEDIATE){if(!first_optional)first_optional=attempts;}
     else if(!first_mandatory)first_mandatory=attempts;
     if(index==SP_OUTPUT && (usage&7)==7){++shared_attempts;if(failure_shared){--failure_shared;return 0;}}
@@ -100,6 +102,17 @@ int main(void) {
     assert(shared_attempts==1); // do not reallocate a working narrow output
     assert(run(SP_BILINEAR,0,0,2560,222));
     assert(shared_attempts==2 && !g_spatial.shared_output_retry.after);
+    reset(100);
+    const int required_images[] = {SP_SOURCE, SP_OUTPUT};
+    for (unsigned i = 0; i < sizeof required_images / sizeof required_images[0]; ++i) {
+        busy_image=required_images[i];
+        assert(!run(SP_BILINEAR,0,0,1920,100));
+        assert(last_mode==SP_NATIVE && g_spatial.image_reclaim_pending);
+        assert(!g_spatial.retry_after && !g_spatial.shared_output_retry.after);
+        busy_image=-1;
+        assert(run(SP_BILINEAR,0,0,1920,101));
+        reset(100);
+    }
     reset(60);
     assert(run(SP_SGSR2,1,1,1920,100));
     assert(last_mode==SP_SGSR2&&!sharpened&&!deferred);

@@ -106,11 +106,22 @@ static VkResult allocate_spatial_memory(VkDevice device, const VkMemoryAllocateI
     return vkAllocateMemory(device, info, callbacks, memory);
 }
 
+static VkFence busy_spatial_fence;
+static VKAPI_ATTR VkResult VKAPI_CALL wait_spatial_fence(VkDevice device, uint32_t count,
+                                                         const VkFence *fences, VkBool32 all,
+                                                         uint64_t timeout) {
+    if (!timeout && count == 1 && busy_spatial_fence && fences[0] == busy_spatial_fence)
+        return VK_TIMEOUT;
+    return vkWaitForFences(device, count, fences, all, timeout);
+}
+
 #define SPATIAL_HOST_PROBE 1
 #define NATIVE_RCAS_HOST_PROBE 1
 #include "gfx_vk_native_present.h"
 #define vkAllocateMemory allocate_spatial_memory
+#define vkWaitForFences wait_spatial_fence
 #include "gfx_vk_spatial.h"
+#undef vkWaitForFences
 #undef vkAllocateMemory
 
 enum { SRC = 20, OUT = 32 };
@@ -308,8 +319,21 @@ static void run_spatial(void) {
     assert(!strcmp(spatial_reason, "output sharpening unavailable"));
     fail_spatial_allocation = 0;
 
+    // Read back the preceding FSR frame, then inject contention at its
+    // retirement check independently of the driver's scheduling.
+    readback(no_sharpness->texture.img, 24, OUT);
+    assert(!memcmp(easu_only, mapped, sizeof easu_only));
     selected_mode = SP_SGSR2;
     V.has_dynrender = 0;
+    busy_spatial_fence = no_sharpness->last_use;
+    VkImage old_output = no_sharpness->texture.img;
+    assert(busy_spatial_fence);
+    assert(!spatial_reconstruct(&src.texture, crop, 1, OUT, OUT, ++ticket, NULL));
+    assert(spatial_active == SP_NATIVE);
+    assert(!strcmp(spatial_reason, "previous reconstruction image still in flight"));
+    assert(g_spatial.image[SP_OUTPUT].texture.img == old_output);
+    assert(!g_spatial.retry_after && !g_spatial.shared_output_retry.after);
+    busy_spatial_fence = VK_NULL_HANDLE;
     spatial_image *fallback = spatial_reconstruct(&src.texture, crop, 1, OUT, OUT, ++ticket, NULL);
     assert(fallback && spatial_active == SP_BILINEAR);
     readback(fallback->texture.img, OUT, OUT);
