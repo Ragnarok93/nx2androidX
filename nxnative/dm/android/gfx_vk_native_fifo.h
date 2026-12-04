@@ -32,6 +32,7 @@ static inline void vk_native_fifo_refresh_epoch(vk_native_fifo_guard *g, uint32_
 static inline int vk_native_fifo_feedback(vk_native_fifo_guard *g, uint32_t id,
         uint64_t desired, uint64_t earliest, uint64_t actual, uint64_t margin, uint64_t refresh) {
     if (!g->enabled || g->active || !desired || !actual || !earliest ||
+        earliest > actual || margin > UINT64_C(1000000000) ||
         refresh < 7000000 || refresh > 18000000 ||
         (uint32_t)(id - g->first) >= UINT32_C(0x80000000) ||
         (g->have_last && ((uint32_t)(id - g->last) == 0 ||
@@ -41,7 +42,7 @@ static inline int vk_native_fifo_feedback(vk_native_fifo_guard *g, uint32_t id,
     // Evidence that the compositor could not offer the requested slot,
     // despite positive ready margin and an actual display at its earliest.
     int late = earliest > desired && earliest - desired > refresh / 2 &&
-        actual >= earliest && actual - earliest < refresh / 4 && margin >= refresh / 2 && margin <= UINT64_C(1000000000);
+        actual - earliest < refresh / 4 && margin >= refresh / 2;
     g->late_mask = (uint16_t)((g->late_mask << 1) | late);
     if (g->count < 16) ++g->count;
     if (g->count == 16 && __builtin_popcount((unsigned)g->late_mask) >= 12) {

@@ -55,9 +55,14 @@ int main(void) {
     for(unsigned i=35;i<51;i++) assert(!vk_native_fifo_feedback(&g,i,d,e,e,
         i==50 ? UINT64_C(18446744073698736304) :
         i&1 ? UINT64_C(18446744073705655288) : UINT64_C(18446744073707802124),r));
-    assert(!g.active&&g.count==16);
-    for(unsigned i=51;i<62;i++) assert(!vk_native_fifo_feedback(&g,i,d,e,e,25000000,r));
-    assert(vk_native_fifo_feedback(&g,62,d,e,e,25000000,r));
+    assert(!g.active&&!g.count&&!g.have_last&&!g.late_mask);
+    // Malformed earliest/actual order cannot alter the evidence either.
+    assert(!vk_native_fifo_feedback(&g,51,d,e,e-1,25000000,r));
+    assert(!g.count&&!g.have_last);
+    for(unsigned i=52;i<67;i++) assert(!vk_native_fifo_feedback(&g,i,d,e,e,25000000,r));
+    assert(!vk_native_fifo_feedback(&g,67,d,e,e,UINT64_C(18446744073703088218),r));
+    assert(g.count==15&&g.last==66&&!g.active);
+    assert(vk_native_fifo_feedback(&g,68,d,e,e,25000000,r));
     return 0;
 }
 '''
