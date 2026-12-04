@@ -108,8 +108,9 @@ static const char *vk_pass_dump_root(void) { return getenv("DM_ROOT"); }
 static pdump_t g_pd[96];
 static int g_npd, g_pd_full=1, g_pd_prepass_written, g_pd_mrt_written;
 static int g_pd_effect_passes, g_pd_small_effect_passes;
+static int g_pd_composition_base_written, g_pd_composition_passes;
 static uint32_t g_pd_scene_w, g_pd_scene_h;
-static uint64_t g_pass_draws=12;
+static uint64_t g_pass_draws=12, g_pass_blended_draws;
 static char g_pd_size[128];
 static int pass_dump_limit(void) { return 96; }
 ''' + full_capture + r'''
