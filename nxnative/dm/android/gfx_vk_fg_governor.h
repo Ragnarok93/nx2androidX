@@ -117,6 +117,19 @@ static inline dm_fg_flow_request dm_fg_governor_observe_budget(dm_fg_governor *g
     return dm_fg_governor_observe(g,s,budget,elapsed,accepted,recover&&complete);
 }
 
+// Delivery failure is not a GPU timing failure. A completed generated batch
+// may justify measured downward relief even if some outputs were rejected,
+// but only when its real source was accepted. It never earns recovery credit
+// or proves a rollback profitable. Negative delivery means real rejected.
+static inline dm_fg_flow_request dm_fg_governor_observe_delivery(dm_fg_governor *g,const dm_fg_timing *s,
+        double budget,double elapsed,int delivered,int recover,int complete) {
+    int accepted=delivered>=0 && (unsigned)delivered==s->generated && s->generated && !s->transition;
+    int relief=delivered>=0 && (unsigned)delivered<s->generated && !s->transition;
+    if (!accepted && s->epoch==g->epoch && s->serial>g->last) g->up=0;
+    return dm_fg_governor_observe_budget(g,s,budget,elapsed,accepted||relief,
+        recover&&accepted,complete&&accepted);
+}
+
 // Join asynchronous GPU observations with their original source, in serial
 // order. A missing replay measurement is not evidence of pressure or a gap.
 // Do not credit a later serial ahead of an unresolved older observation.
@@ -124,7 +137,7 @@ enum { DM_FG_SHADOW_ROWS=8 };
 typedef struct {
     uint64_t serial,workload,ticket;
     double elapsed;
-    int accepted;
+    int accepted; // generated outputs accepted, or -1 if the real source was rejected
     dm_fg_timing timing;
 } dm_fg_shadow_row;
 static inline void dm_fg_shadow_register(dm_fg_shadow_row *rows,uint64_t serial,

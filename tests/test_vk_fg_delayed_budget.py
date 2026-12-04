@@ -48,7 +48,9 @@ int main(void){
         self.assertIn('vk_source_budget_ms(row->ticket,workload,&complete)',b)
         self.assertIn('!complete && ticket-row->ticket<DM_FG_SHADOW_ROWS-1',b)
         self.assertIn('int recover=complete && live && real',b)
-        self.assertIn('dm_fg_governor_observe_budget(&F.shadow,&s,matched_budget,',b)
+        self.assertIn('d.measured_ms/1000.0,real?generated:-1);',b)
+        self.assertIn('row->elapsed,row->accepted,recover,complete);',b)
+        self.assertIn('dm_fg_governor_observe_delivery(&F.shadow,&s,matched_budget,',b)
         pending=b.split('if (!isfinite(matched_budget)) {',1)[1].split('}',1)[0]
         self.assertNotIn('dm_fg_governor_gap',pending)
         self.assertIn('return;',pending)

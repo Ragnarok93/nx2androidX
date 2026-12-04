@@ -451,7 +451,7 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     // belong to an older batch even while the current source submits none.
     if (d.submission_serial)
         dm_fg_shadow_register(F.shadow_rows,d.submission_serial,workload,ticket,
-            d.measured_ms/1000.0,real?generated:0);
+            d.measured_ms/1000.0,real?generated:-1);
     dm_fg_timing s=d.timing;
     if (s.valid) (void)dm_fg_shadow_store(F.shadow_rows,&s,workload,ticket,
                                          F.timing_epoch,F.shadow.last);
@@ -485,14 +485,14 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     if(live && F.graph.phase!=LSFG_GRAPH_EMPTY){report->status="graph transition in flight";return;}
     int recover=complete && live && real && dm_fg_coordination_recover(&F.coordination,F.coordination_ns)&&fg_heap_recovery_gate(mono_s());
     uint64_t recovery_cap=recover?report->pressure.up_cap:0;
-    report->recovery_allowed=recover;
+    report->recovery_allowed=recover && row->accepted==(int)s.generated && s.generated;
     if (!recover && live) vk_quality_recovery_fg_cancel();
     int accepted=row->accepted==(int)s.generated && s.generated;
     report->status=!accepted?"generated batch not accepted":matched_budget<=0?"GPU budget exhausted":
         s.total_ms>=.90*matched_budget?"FG cost near residual allowance":
         !complete?"partial GPU budget; relief only":"hold";
-    dm_fg_flow_request req=dm_fg_governor_observe_budget(&F.shadow,&s,matched_budget,
-        row->elapsed,accepted,recover,complete);
+    dm_fg_flow_request req=dm_fg_governor_observe_delivery(&F.shadow,&s,matched_budget,
+        row->elapsed,row->accepted,recover,complete);
     report->requested_pct=req.pct;report->reason=req.reason;
     if (live && (req.reason==FG_FLOW_DOWN || req.reason==FG_FLOW_ROLLBACK))
         vk_quality_recovery_fg_cancel();
