@@ -62,3 +62,49 @@ int main(void) {
         pace=source.split('static uint64_t pace_desired(',1)[1].split('// One presented image:',1)[0]
         self.assertLess(pace.index('vk_pace_anchor_fresh('),pace.index('g_pace_ideal +='))
         self.assertIn('g_pace_target=g_pace_ideal=0;\n        return 0;',pace)
+
+    def test_only_matching_current_epoch_real_deadlines_add_source_pressure(self):
+        source=(ANDROID/'gfx_vk_present.c').read_text()
+        poll=source.split('static void pace_poll(uint64_t source) {',1)[1].split('// Compute the deadline',1)[0]
+        start=poll.index('            if (out->source && g_refresh_ns')
+        end=poll.index('            if(vk_pass_dump_user_active()&&out->source)',start)
+        block=poll[start:end]
+        code=r'''
+#include <assert.h>
+#include <stdint.h>
+static uint64_t g_refresh_ns=10000000,g_pace_slip,g_pace_real_slip;
+static uint32_t g_pace_anchor_first=100;
+static void sample(uint32_t id,uint64_t ticket,uint64_t desired,uint64_t reported,uint64_t actual) {
+    struct { uint64_t source,ticket,desired_ns; } row={1,ticket,desired},*out=&row;
+    struct { uint32_t presentID; uint64_t desiredPresentTime,actualPresentTime; } pt[]={{id,reported,actual}};
+    unsigned i=0;
+    (void)g_pace_anchor_first;
+'''+block+r'''
+}
+int main(void) {
+    uint64_t d=100000000;
+    sample(100,1,d,d-10000000,d+2000000);
+    assert(!g_pace_slip&&!g_pace_real_slip);
+    sample(99,1,d,d,d+20000000);
+    assert(!g_pace_slip&&!g_pace_real_slip);
+    sample(101,0,d,d,d+20000000);
+    assert(g_pace_slip==1&&!g_pace_real_slip);
+    sample(102,1,d,d,d+20000000);
+    assert(g_pace_slip==2&&g_pace_real_slip==1);
+    sample(103,1,0,d,d+20000000);
+    sample(104,1,d,d,d-1);
+    sample(105,1,d,d,d+10000000);
+    assert(g_pace_slip==2&&g_pace_real_slip==1);
+    g_pace_anchor_first=UINT32_MAX;
+    sample(0,1,d,d,d+20000000);
+    assert(g_pace_slip==3&&g_pace_real_slip==2);
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                            '-fno-sanitize-recover=all',str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=5)
+        pressure=source.split('static int reconstruction_pressure(',1)[1].split('static void present_window(',1)[0]
+        self.assertIn('int missed = g_pace_real_slip > seen_slip;',pressure)
+        self.assertIn('seen_slip = g_pace_real_slip;',pressure)

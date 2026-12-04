@@ -1414,6 +1414,8 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu,int redraw) {
 static _Atomic uint64_t g_refresh_published;
 static uint64_t g_refresh_ns, g_pace_target, g_pace_ideal, g_pace_anchor, g_pace_n, g_pace_resync, g_pace_slip;
 static uint32_t g_pace_anchor_first, g_pace_anchor_id;
+// Only real-source deadline misses may add reconstruction pressure.
+static uint64_t g_pace_real_slip;
 static uint64_t g_pace_horizon, g_pace_ready;
 static vk_native_fifo_guard g_native_fifo;
 static uint64_t g_native_fifo_outputs;
@@ -1553,9 +1555,14 @@ static void pace_poll(uint64_t source) {
             crash_trace_present(DM_TRACE_DISPLAY, pt[i].actualPresentTime,
                                 out->source, out->id, out->ticket != 0);
 #endif
-            if (out->source && g_refresh_ns && pt[i].desiredPresentTime &&
-                pt[i].actualPresentTime > pt[i].desiredPresentTime &&
-                pt[i].actualPresentTime-pt[i].desiredPresentTime > g_refresh_ns)g_pace_slip++;
+            if (out->source && g_refresh_ns && out->desired_ns &&
+                out->desired_ns == pt[i].desiredPresentTime &&
+                (uint32_t)(pt[i].presentID - g_pace_anchor_first) < UINT32_C(0x80000000) &&
+                pt[i].actualPresentTime > out->desired_ns &&
+                pt[i].actualPresentTime - out->desired_ns > g_refresh_ns) {
+                ++g_pace_slip;
+                if (out->ticket) ++g_pace_real_slip;
+            }
             if(vk_pass_dump_user_active()&&out->source)
                 VKLOG("[perf] DISPLAY_FEEDBACK source=%llu id=%u kind=%s accepted_ns=%llu requested_ns=%llu desired_ns=%llu actual_ns=%llu earliest_ns=%llu margin_ns=%llu margin_in_recovery_bound=%d",
                     (unsigned long long)out->source,out->id,out->ticket?"real":"generated",
@@ -2189,8 +2196,8 @@ void vk_fg_fence_retired(VkFence fence) {
 static int reconstruction_pressure(dm_flow_cadence cadence, uint64_t ticket) {
     // Present thread, or synchronous presentation, under g_present_mu.
     static uint64_t seen_slip;
-    int missed = g_pace_slip > seen_slip;
-    seen_slip = g_pace_slip;
+    int missed = g_pace_real_slip > seen_slip;
+    seen_slip = g_pace_real_slip;
     pthread_mutex_lock(&g_pq_mu);
     unsigned occupied = (unsigned)(g_pq_head - g_pq_tail);
     unsigned queued = dm_flow_waiting_sources(occupied, occupied &&
