@@ -8,7 +8,7 @@ enum { DM_DISPLAY_FEEDBACK_SLOTS=64 };
 typedef struct {
     uint32_t id;
     int valid;
-    uint64_t ticket,source,accepted_ns,desired_ns,actual_ns;
+    uint64_t ticket,source,submitted_ns,accepted_ns,desired_ns,actual_ns;
 } dm_display_output;
 // Cumulative process-local accounting. Unavailable feedback does not prove a
 // dropped frame: only the bounded owner mapping or timing capability was lost.
@@ -39,7 +39,7 @@ static inline void dm_display_accept_untimed(dm_display_feedback *f,uint64_t tic
     ++c->accepted; ++c->untimed;
 }
 static inline void dm_display_map(dm_display_feedback *f,uint32_t id,uint64_t ticket,uint64_t source,
-        uint64_t accepted_ns,uint64_t desired_ns){
+        uint64_t submitted_ns,uint64_t accepted_ns,uint64_t desired_ns){
     dm_display_output *r=&f->rows[id%DM_DISPLAY_FEEDBACK_SLOTS];
     if (r->valid && r->id==id) return; // duplicate mapping cannot earn credit
     if (r->valid && r->source && !r->actual_ns) {
@@ -47,7 +47,8 @@ static inline void dm_display_map(dm_display_feedback *f,uint32_t id,uint64_t ti
         --c->pending; ++c->evicted;
     }
     *r=(dm_display_output){.id=id,.valid=1,
-        .ticket=ticket,.source=source,.accepted_ns=accepted_ns,.desired_ns=desired_ns};
+        .ticket=ticket,.source=source,.submitted_ns=submitted_ns,
+        .accepted_ns=accepted_ns,.desired_ns=desired_ns};
     if (source) {
         dm_display_counts *c=dm_display_kind(f,ticket);
         ++c->accepted; ++c->pending;
@@ -58,6 +59,9 @@ static inline const dm_display_output *dm_display_record(dm_display_feedback *f,
     if (!actual_ns) { ++f->invalid; return NULL; }
     if (!r->valid || r->id!=id) { ++f->unknown; return NULL; }
     if (r->actual_ns) { ++f->duplicate; return NULL; }
+    // A FIFO image cannot appear before its present request. Use the start
+    // of the WSI call, not its return (scanout can occur while it blocks).
+    if (actual_ns<r->submitted_ns) { ++f->invalid; return NULL; }
     r->actual_ns=actual_ns;
     if (r->source) {
         dm_display_counts *c=dm_display_kind(f,r->ticket);

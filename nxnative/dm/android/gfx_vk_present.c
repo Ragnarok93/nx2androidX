@@ -64,8 +64,8 @@ static void present_time_begin(uint64_t ticket, uint64_t ns) {   // ns: the time
     g_pres_t[ticket % PRES_TIMES] = (typeof(g_pres_t[0])){ticket, ns};
     pthread_mutex_unlock(&g_pres_mu);
 }
-static void present_time_map(uint32_t id,uint64_t ticket,uint64_t source,uint64_t accepted_ns,uint64_t desired_ns) {
-    dm_display_map(&g_pres_ids,id,ticket,source,accepted_ns,desired_ns);
+static void present_time_map(uint32_t id,uint64_t ticket,uint64_t source,uint64_t submitted_ns,uint64_t accepted_ns,uint64_t desired_ns) {
+    dm_display_map(&g_pres_ids,id,ticket,source,submitted_ns,accepted_ns,desired_ns);
 }
 static const dm_display_output *present_time_record(uint32_t id,uint64_t ns) {
     const dm_display_output *m=dm_display_record(&g_pres_ids,id,ns);
@@ -2008,7 +2008,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     uint64_t stall_present = mono_ns();
     if (r >= 0) {
         if (V.has_dtiming)
-            present_time_map(ptm.presentID,ticket,source_ticket,stall_present,ptm.desiredPresentTime);
+            present_time_map(ptm.presentID,ticket,source_ticket,stall_pace,stall_present,ptm.desiredPresentTime);
         else
             dm_display_accept_untimed(&g_pres_ids,ticket,source_ticket);
     }
