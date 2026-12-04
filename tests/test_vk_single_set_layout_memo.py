@@ -1,4 +1,4 @@
-"""Single-set layout lookup must reuse permanent handles without global locks."""
+"""Layout lookup must reuse permanent single- and multi-set handles without global locks."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -36,6 +36,9 @@ static int counted_lock(pthread_mutex_t *m){++locks;return pthread_mutex_lock(m)
 static VkPipelineLayout lookup(uintptr_t x){VkDescriptorSetLayout s[5]={(void*)x,(void*)42};VkPipelineLayout p=vk_pipeline_layout(s,1);assert(s[0] == (void*)x && s[1]==(void*)42);return p;}
 static VkPipelineLayout expected;
 static void *worker(void *unused){(void)unused;assert(lookup(0x1000)==expected);for(int i=0;i<100;i++)assert(lookup(0x1000)==expected);return NULL;}
+static VkPipelineLayout multi_lookup(unsigned kind){VkDescriptorSetLayout s[5]={(void*)0x1000,NULL,(void*)0x2000,(void*)77,(void*)88};int n=kind?3:2;VkPipelineLayout p=vk_pipeline_layout(s,n);assert(s[0]==(void*)0x1000&&s[1]==(void*)1&&s[2]==(void*)0x2000&&s[3]==(void*)77&&s[4]==(void*)88);return p;}
+static VkPipelineLayout multi_expected[2];
+static void *multi_worker(void *unused){(void)unused;assert(multi_lookup(0)==multi_expected[0]&&multi_lookup(1)==multi_expected[1]);for(int i=0;i<100;i++)assert(multi_lookup(i&1)==multi_expected[i&1]);return NULL;}
 int main(void){
  expected=lookup(0x1000);unsigned start=locks;
  for(int i=0;i<10000;i++)assert(lookup(0x1000)==expected);
@@ -46,7 +49,17 @@ int main(void){
  VkDescriptorSetLayout multi2[5]={(void*)0x1000,NULL};assert(vk_pipeline_layout(multi2,2)==mp);
  VkPipelineLayout original[256];for(unsigned i=0;i<256;i++)original[i]=lookup(0x10000+i*16);for(unsigned i=0;i<256;i++)assert(original[i]==lookup(0x10000+i*16));
  pthread_t t[4];for(int i=0;i<4;i++)assert(!pthread_create(&t[i],NULL,worker,NULL));for(int i=0;i<4;i++)assert(!pthread_join(t[i],NULL));assert(creates==260);
- puts("single-set memo, empty and multi-set normalization, collision and cross-thread identity PASS");
+ multi_expected[0]=multi_lookup(0);multi_expected[1]=multi_lookup(1);
+ assert(multi_expected[0]==mp&&multi_expected[0]!=multi_expected[1]);start=locks;
+ for(int i=0;i<10000;i++)assert(multi_lookup(i&1)==multi_expected[i&1]);
+ printf("alternating multi-stage requests=10000, global locks=%u\n",locks-start);fflush(stdout);assert(locks==start);
+ VkDescriptorSetLayout normalized[5]={(void*)0x1000,(void*)1,(void*)0x2000};assert(vk_pipeline_layout(normalized,3)==multi_expected[1]);
+ for(unsigned i=0;i<256;i++){VkDescriptorSetLayout s[5]={(void*)(uintptr_t)(0x10000+i*16),NULL,(void*)0x2000};original[i]=vk_pipeline_layout(s,3);}
+ for(unsigned i=0;i<256;i++){VkDescriptorSetLayout s[5]={(void*)(uintptr_t)(0x10000+i*16),NULL,(void*)0x2000};assert(original[i]==vk_pipeline_layout(s,3)&&s[1]==(void*)1);}
+ for(int i=0;i<4;i++)assert(!pthread_create(&t[i],NULL,multi_worker,NULL));
+ for(int i=0;i<4;i++)assert(!pthread_join(t[i],NULL));
+ assert(creates==517);
+ puts("single- and multi-set memo, normalization, collision and cross-thread identity PASS");
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:

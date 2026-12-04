@@ -881,6 +881,21 @@ VkPipelineLayout vk_pipeline_layout(VkDescriptorSetLayout sets[5], int nsets) {
         slot = (unsigned)(((uint64_t)(uintptr_t)sets[0] * 0x9e3779b97f4a7c15ull) >> 58);
         if (memo[slot].key == sets[0] && memo[slot].layout) return memo[slot].layout;
     }
+    // Alternating graphics stage combinations also reuse immutable layouts.
+    // Key only the active prefix, retaining the caller's unused tail.
+    static __thread struct { VkDescriptorSetLayout key[5], empty; VkPipelineLayout layout; int count; } multi[32];
+    VkDescriptorSetLayout original[5];
+    unsigned mslot = 0;
+    int multiple = nsets >= 2 && nsets <= 5;
+    if (multiple) {
+        size_t bytes = (size_t)nsets * sizeof *sets;
+        mslot = (unsigned)(nvn_hm_hash(sets, (uint32_t)bytes) >> 59);
+        if (multi[mslot].layout && multi[mslot].count == nsets && !memcmp(multi[mslot].key, sets, bytes)) {
+            for (int i = 0; i < nsets; i++) if (!sets[i]) sets[i] = multi[mslot].empty;
+            return multi[mslot].layout;
+        }
+        memcpy(original, sets, bytes);
+    }
     pthread_mutex_lock(&mu);
     if (!empty) { VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; VKCHK(vkCreateDescriptorSetLayout(V.dev, &li, NULL, &empty)); }
     VkDescriptorSetLayout k[5]; for (int i = 0; i < 5; i++) { k[i] = i < nsets && sets[i] ? sets[i] : (i < nsets ? empty : VK_NULL_HANDLE); if (i < nsets) sets[i] = k[i]; }   // absent stages get the empty layout (the caller allocates their sets from it)
@@ -891,5 +906,9 @@ VkPipelineLayout vk_pipeline_layout(VkDescriptorSetLayout sets[5], int nsets) {
     }
     pthread_mutex_unlock(&mu);
     if (single && pl) { memo[slot].key = sets[0]; memo[slot].layout = pl; }
+    if (multiple && pl) {
+        memcpy(multi[mslot].key, original, (size_t)nsets * sizeof *sets);
+        multi[mslot].count = nsets; multi[mslot].empty = empty; multi[mslot].layout = pl;
+    }
     return pl;
 }
