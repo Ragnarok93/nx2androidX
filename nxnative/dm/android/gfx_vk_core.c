@@ -2684,7 +2684,24 @@ void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst) {
             a <= g_infl[last].hi && n <= g_infl[last].hi - a) {
             memcpy(dst, g_infl[last].data + (a - g_infl[last].lo), n);
             infl_first = g_ninfl;
-        } else memcpy(dst, (const void *)(uintptr_t)a, n);
+        } else {
+            memcpy(dst, (const void *)(uintptr_t)a, n);
+            // Landed entries are appended in nondecreasing fence order;
+            // pruning and superseding preserve that order. Skip the retired
+            // prefix using the same pre-copy completion snapshot.
+            if (last >= 0 && g_infl[0].fence <= done) {
+                if (g_infl[last].fence <= done) infl_first = g_ninfl;
+                else {
+                    int lo = 0, hi = last;
+                    while (lo < hi) {
+                        int mid = lo + (hi - lo) / 2;
+                        if (g_infl[mid].fence <= done) lo = mid + 1;
+                        else hi = mid;
+                    }
+                    infl_first = lo;
+                }
+            }
+        }
     }
     if (!first && g_ninfl) {
         for (int i = infl_first; i < g_ninfl; i++) { if (g_infl[i].fence <= done) continue; uint64_t lo = g_infl[i].lo > a ? g_infl[i].lo : a, hi = g_infl[i].hi < a + n ? g_infl[i].hi : a + n;
