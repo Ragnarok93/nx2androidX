@@ -341,6 +341,31 @@ int main(int argc, char **argv) {
     // A conflicting NVN view target cannot undo the shader's cube type once
     // the backing image and selected range are known to support it.
     reset(4,16,16,12,1); has_subview=1; subview=(view_t){.set_target=1,.target=3}; accepted(0,0,6);
+    // A cached ordinary view must never satisfy an incompatible shader.
+    reset(1,16,16,1,1);
+    assert(vk_tex_view(&texture,NULL,1,0,0,NULL));
+    dmsv_bind volume={.dim=2};
+    int previous_views=view_calls;
+    assert(tex_desc_for(1,&volume,1,&info,0,0)==0);
+    assert(info.imageView==dummy&&dummy_dim==2&&view_calls==previous_views);
+    assert(tex_desc_for(1,&volume,1,&info,0,1)==0);
+    assert(info.imageView==dummy&&dummy_dim==2&&dummy_storage&&view_calls==previous_views);
+    assert(!vk_tex_view(&texture,NULL,0,0,0,NULL));
+    // Depth one does not make a Vulkan 3D allocation into a 2D image.
+    reset(2,16,16,1,1);
+    subview=(view_t){.set_target=1,.target=1};
+    assert(vk_tex_view(&texture,&subview,2,0,0,NULL));
+    assert(last_view.viewType==VK_IMAGE_VIEW_TYPE_3D);
+    previous_views=view_calls;
+    assert(!vk_tex_view(&texture,&subview,1,0,0,NULL)&&view_calls==previous_views);
+    assert(!vk_tex_view(&texture,NULL,1,1,0,NULL)&&view_calls==previous_views);
+    // The sampled/storage restriction does not disable valid slice attachments.
+    assert(vk_tex_view(&texture,NULL,0xff,0,1,NULL));
+    assert(last_view.viewType==VK_IMAGE_VIEW_TYPE_2D_ARRAY);
+    reset(3,16,6,1,1);
+    assert(vk_tex_view(&texture,&subview,0,0,0,NULL));
+    assert(last_view.viewType==VK_IMAGE_VIEW_TYPE_1D);
+    assert(!vk_tex_view(&texture,NULL,1,0,0,NULL));
     // Reading a cube face as 2D and rendering into one remain valid.
     reset(8,16,16,1,1); subview=(view_t){.set_layers=1,.min_layer=2,.nlayers=1};
     assert(vk_tex_view(&texture,&subview,1,0,0,NULL)); assert(last_view.viewType==VK_IMAGE_VIEW_TYPE_2D && last_view.subresourceRange.baseArrayLayer==2);

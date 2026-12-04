@@ -2435,8 +2435,13 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
             }
             if (want == VK_IMAGE_VIEW_TYPE_CUBE) nly = 6;
         } else {
-            if (want == VK_IMAGE_VIEW_TYPE_3D && im->d == 1) want = type;
-            if ((want == VK_IMAGE_VIEW_TYPE_1D || want == VK_IMAGE_VIEW_TYPE_1D_ARRAY) != (type == VK_IMAGE_VIEW_TYPE_1D || type == VK_IMAGE_VIEW_TYPE_1D_ARRAY)) want = type;
+            // The backing image type, not its depth extent or the guest view
+            // target, determines which descriptor dimensions are legal.
+            // No 2D-view-of-3D descriptor feature is enabled by this runtime.
+            int backing_1d = im->vtype == VK_IMAGE_VIEW_TYPE_1D || im->vtype == VK_IMAGE_VIEW_TYPE_1D_ARRAY;
+            int want_1d = want == VK_IMAGE_VIEW_TYPE_1D || want == VK_IMAGE_VIEW_TYPE_1D_ARRAY;
+            if (backing_1d != want_1d ||
+                (im->vtype == VK_IMAGE_VIEW_TYPE_3D) != (want == VK_IMAGE_VIEW_TYPE_3D)) return VK_NULL_HANDLE;
         }
         type = want;
     }
