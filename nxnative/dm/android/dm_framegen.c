@@ -144,7 +144,7 @@ static struct {
     int auto_applied,requested_flow;
     int seed_policy;
     double graph_deadline;
-    VkExtent2D failed_extent; int failed_flow; double rebuild_retry_at;
+    dm_fg_rebuild_retry rebuild_retry;
     VkImage out[LSFG_MAX_GENERATIONS]; VkImageView out_view[LSFG_MAX_GENERATIONS]; VkDeviceMemory out_mem[LSFG_MAX_GENERATIONS];
     VkCommandPool pool;
     fg_slot fr[NFG];
@@ -858,7 +858,8 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     }
     if (flow>0 || !fg_live_enabled()) { F.auto_applied=0; fg_cancel_request(); }
     if (!on) {
-        F.rebuild_retry_at = F.command_retry_at = 0;
+        F.rebuild_retry = (dm_fg_rebuild_retry){0};
+        F.command_retry_at = 0;
         if (F.chain || F.cold.phase || F.out[0]) {
             if (!teardown()) return fg_skip("GPU retirement unproven; restart required");
             VLOG("frame generation off");
@@ -942,23 +943,18 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     if (fg_decision.requested_flow<=0 && F.auto_applied && F.chain &&
         F.ext.width==e.width && F.ext.height==e.height) flow=F.flow;
     if (!F.chain || F.ext.width != e.width || F.ext.height != e.height || F.flow != flow) {
-        // A larger source can exhaust allocations without making the loaded
-        // LSFG shaders unavailable. Retry a different geometry immediately;
-        // bound same-geometry retries to avoid an allocation storm.
-        if (tnow < F.rebuild_retry_at && e.width == F.failed_extent.width &&
-            e.height == F.failed_extent.height && flow == F.failed_flow) return fg_skip("allocation retry cooldown");
+        if (!dm_fg_rebuild_try(&F.rebuild_retry, tnow, e.width, e.height, flow))
+            return fg_skip("allocation retry cooldown");
         if (!rebuild(e, flow)) {
             if (atomic_load(&g_retirement_failed)) {
                 *out_period=0;
                 return fg_skip("GPU retirement unproven; restart required");
             }
-            F.failed_extent = e; F.failed_flow = flow;
-            F.rebuild_retry_at = tnow + 2.0;
+            dm_fg_rebuild_failed(&F.rebuild_retry, tnow, e.width, e.height, flow);
             atomic_store(&g_state, 2);
             reason("%s", "frame generation chain allocation unavailable; retrying");
             return fg_skip("chain allocation failed");
         }
-        F.rebuild_retry_at = 0;
     }
     fg_decision.active_flow=F.flow;
     if (source_reset || encoding != F.encoding) {

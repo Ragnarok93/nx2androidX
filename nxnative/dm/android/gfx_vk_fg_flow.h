@@ -53,4 +53,33 @@ static inline int dm_fg_effective_flow(int requested,uint32_t w,uint32_t h) {
     dm_fg_flow_range range=dm_fg_flow_bounds(requested);
     return pct<(int)range.min?(int)range.min:pct>(int)range.max?(int)range.max:pct;
 }
+
+// Failed graph allocations consume the existing two-second retry window
+// across geometry changes. One strictly smaller graph may try early.
+typedef struct {
+    double after;
+    uint32_t width, height;
+    int flow, smaller_tried;
+} dm_fg_rebuild_retry;
+
+static inline int dm_fg_rebuild_try(dm_fg_rebuild_retry *retry, double now,
+                                    uint32_t width, uint32_t height, int flow) {
+    if (now >= retry->after) {
+        *retry = (dm_fg_rebuild_retry){0};
+        return 1;
+    }
+    if (retry->smaller_tried || width > retry->width || height > retry->height ||
+        flow > retry->flow ||
+        (width == retry->width && height == retry->height && flow == retry->flow)) return 0;
+    retry->smaller_tried = 1;
+    return 1;
+}
+
+static inline void dm_fg_rebuild_failed(dm_fg_rebuild_retry *retry, double now,
+                                        uint32_t width, uint32_t height, int flow) {
+    retry->after = now + 2.0;
+    retry->width = width;
+    retry->height = height;
+    retry->flow = flow;
+}
 #endif
