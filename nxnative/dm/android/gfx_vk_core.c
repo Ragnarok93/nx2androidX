@@ -1642,7 +1642,10 @@ static vkpool_t *pool_lookup_locked(uint64_t addr, uint64_t len, int *across) {
     int found_across = 0;
     // The most recent start is not necessarily the smallest logical pool.
     // Keep the binary-search fast path for an unambiguous candidate.
-    for (int i = 0; i < g_npool; i++) {
+    // Only overlapping chunks can contain a nonempty range or report a
+    // cross-chunk miss. Keep dense order and the existing zero-length semantics.
+    for (int i = len ? pool_overlap_next(0, addr, addr + len) : 0; i < g_npool;
+         i = len ? pool_overlap_next(i + 1, addr, addr + len) : i + 1) {
         vkpool_t *p = &g_pool[i];
         if (addr >= p->lo && addr + len <= p->hi) {
             if (!r || p->end-p->base < r->end-r->base) r = p;

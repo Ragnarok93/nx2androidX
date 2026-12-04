@@ -7,6 +7,16 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def overlap_fixture(source):
+    start=source.index('enum { POOL_SPAN_BLOCK =')
+    end=source.index('static void pool_span_rebuild(',start)
+    first=source[start:end]
+    start=source.index('static inline int pool_overlap_next(')
+    return first+source[start:source.index('\n}',start)+2]+r'''
+static void rebuild_spans(void){for(int i=0;i<g_npool;i++)pool_span_append(i);}
+'''
+
+
 class PoolNestedLookup(unittest.TestCase):
     def test_smallest_containing_pool_and_chunk_boundary(self):
         source = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text()
@@ -20,13 +30,15 @@ class PoolNestedLookup(unittest.TestCase):
 #include <stdio.h>
 #include <stddef.h>
 typedef struct {uint64_t lo,hi,base,end;int has_inner;} vkpool_t;
-static vkpool_t g_pool[8];static uint16_t g_pool_ord[8];static int g_npool;
+ #define MAXPOOL 8
+static vkpool_t g_pool[MAXPOOL];static uint16_t g_pool_ord[MAXPOOL];static int g_npool;
 static uint32_t g_pool_gen;
-''' + source[start:end] + r'''
+''' + overlap_fixture(source) + source[start:end] + r'''
 int main(void){
     g_pool_gen++; g_npool=2; g_pool_ord[0]=0;g_pool_ord[1]=1;
     g_pool[0]=(vkpool_t){20,80,20,80,0}; // inner starts first
     g_pool[1]=(vkpool_t){40,180,40,180,1}; // larger overlapping candidate
+    rebuild_spans();
     int across=0;
     assert(pool_lookup_locked(50,10,&across)==&g_pool[0]&&"larger pool won overlapping lookup");
     assert(pool_lookup_locked(100,10,&across)==&g_pool[1]);
@@ -36,11 +48,14 @@ int main(void){
     g_pool[0]=(vkpool_t){0,200,0,200,1};
     g_pool[1]=(vkpool_t){20,100,20,100,1};
     g_pool[2]=(vkpool_t){40,60,40,60,0};
+    rebuild_spans();
     assert(pool_lookup_locked(50,30,&across)==&g_pool[1]);
     assert(pool_lookup_locked(50,5,&across)==&g_pool[2]);
     assert(pool_lookup_locked(150,5,&across)==&g_pool[0]);
     g_pool_gen++; g_npool=1;g_pool[0]=(vkpool_t){0,64,0,128,0};across=0;
+    rebuild_spans();
     assert(!pool_lookup_locked(60,8,&across)&&across);
+    assert(pool_lookup_locked(64,0,&across)==&g_pool[0]);
     puts("nested lookup passed");
 }
 '''
@@ -64,12 +79,13 @@ int main(void){
 #include <stddef.h>
 #include <stdio.h>
 typedef struct {uint64_t lo,hi,base,end;int has_inner;} vkpool_t;
-static vkpool_t g_pool[4096];
-static uint16_t g_pool_ord[4096];
+ #define MAXPOOL 4096
+static vkpool_t g_pool[MAXPOOL];
+static uint16_t g_pool_ord[MAXPOOL];
 static int g_npool;
 static uint32_t g_pool_gen;
 static uint64_t visits;
-''' + body + r'''
+''' + overlap_fixture(source) + body + r'''
 int main(void) {
     g_pool_gen=1; g_npool=4096;
     for(int i=0;i<g_npool;i++) {
@@ -77,9 +93,11 @@ int main(void) {
         g_pool[i]=(vkpool_t){a,a+65536,a,a+65536,1};
         g_pool_ord[i]=i;
     }
+    rebuild_spans();
     int across=0;
     uint64_t addr=g_pool[1].lo+16;
     assert(pool_lookup_locked(addr,32,&across)==&g_pool[1]);
+    assert(visits==1); // cold nested lookup only examines the overlapping candidate
     visits=0;
     for(int i=0;i<100;i++) {
         across=0;
@@ -90,13 +108,13 @@ int main(void) {
     assert(visits==0);
     // The exact range now belongs to a smaller logical pool.
     g_pool[0]=(vkpool_t){addr,addr+64,addr,addr+64,0};
-    g_pool_ord[0]=1;g_pool_ord[1]=0;g_pool_gen++;
+    g_pool_ord[0]=1;g_pool_ord[1]=0;g_pool_gen++;rebuild_spans();
     assert(pool_lookup_locked(addr,32,&across)==&g_pool[0]);
     // Cache a cross-chunk miss and prove it cannot outlive a table change.
-    g_npool=1;g_pool_ord[0]=0;g_pool[0]=(vkpool_t){0,64,0,128,0};g_pool_gen++;
+    g_npool=1;g_pool_ord[0]=0;g_pool[0]=(vkpool_t){0,64,0,128,0};g_pool_gen++;rebuild_spans();
     across=0;assert(!pool_lookup_locked(60,8,&across)&&across);
     visits=0;across=0;assert(!pool_lookup_locked(60,8,&across)&&across&&!visits);
-    g_pool[0].hi=128;g_pool_gen++;
+    g_pool[0].hi=128;g_pool_gen++;rebuild_spans();
     across=0;assert(pool_lookup_locked(60,8,&across)==&g_pool[0]&&!across);
 }
 '''
