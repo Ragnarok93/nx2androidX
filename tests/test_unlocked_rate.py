@@ -18,7 +18,9 @@ class UnlockedRateTest(unittest.TestCase):
         self.assertIn("if (fixed == -1) return dm_present_period_adapt(0);", (ROOT / "gfx/nvn/hle_nvn.c").read_text())
         s = (ROOT / "android/perf_android.c").read_text()
         self.assertIn("if (fixed == -1) return 0;", s)
-        self.assertIn("dm_graphics_target_fps() == -1 || !adaptive_enabled()", s)
+        adapt = s.split("static void adapt_frame(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("int fixed = dm_graphics_target_fps();", adapt)
+        self.assertIn("if (fixed == -1 || fixed == 30 || fixed == 40 || fixed == 60 || !adaptive_enabled()) return;", adapt)
     def test_ui_and_fg(self):
         s = (ROOT / "android/gfx_vk_present.c").read_text()
         self.assertIn('dm_menu_rate() == -1) snprintf(value, sizeof value, "Unlocked")', s)
