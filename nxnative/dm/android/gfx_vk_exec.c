@@ -1715,6 +1715,18 @@ static void guest_store_clear(void) {
     ++g_guest_clear_revision;
 }
 
+static unsigned bc_copyback_mask(unsigned written) {
+    // An unchanged LOAD/STORE attachment already has its original blocks in
+    // the parent. Keep the legacy copies if shader writes or discard semantics
+    // prevent proving that the attachment contents were preserved.
+    if (g_pass_wmem) return written;
+    unsigned unchanged = written & ~(P_color_cleared | P_color_drawn);
+    for (unsigned i = 0; i < 8; ++i)
+        if ((unchanged & (1u << i)) && P_ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD &&
+            P_ca[i].storeOp == VK_ATTACHMENT_STORE_OP_STORE) written &= ~(1u << i);
+    return written;
+}
+
 void vk_end_pass(void) {
     if (g_x_listpasses && S.pass_open == 1) { Dl_info di; void *ra = __builtin_return_address(0); uintptr_t base = dladdr((void *)vk_end_pass, &di) ? (uintptr_t)di.dli_fbase : 0; VKLOG("    ended from %#llx (%llu draws)", (unsigned long long)((uintptr_t)ra - base), (unsigned long long)g_pass_draws); list_reads("it"); }   // (DM_VK_TRACE_PASS=-2: who ends each pass)
     if (S.pass_open == 1 && g_pass_draws >= 8 && P_ri.pDepthAttachment &&
@@ -1726,7 +1738,7 @@ void vk_end_pass(void) {
         written = g_pass_draws ? 0xffu : P_color_cleared;
         if (S.rp_pass) vkCmdEndRenderPass(vk_cmd()); else vkCmdEndRendering(vk_cmd()); if (g_input_pending) input_capture_end_pass();
         for (int a = 0; a < 8; ++a) if ((P_color_cleared | P_color_drawn) & (1u << a)) vk_tex_note_content_write(P_att[a].im, VK_CONTENT_GPU);
-        bc_draw_back(written);
+        bc_draw_back(bc_copyback_mask(written));
         for (int a = 0; a < 8; ++a) if ((P_color_cleared | P_color_drawn) & (1u << a)) vk_tex_bc_alias_publish(vk_cmd(), P_att[a].im);
         void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws); vk_pass_ts(1, S.pass_w, S.pass_h, (uint32_t)S.cfmt[0], (uint32_t)g_pass_draws | (g_pass_draws ? (uint32_t)((g_pass_bb[2] - g_pass_bb[0]) & 0xffff) << 16 : 0));  pass_dump(); if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) { setenv("DM_VK_TRACE_PASS", "-1", 1); g_x_tracepass = -1; } }
     if (S.pass_open == 1) guest_store_clear();

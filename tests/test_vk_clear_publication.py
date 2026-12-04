@@ -15,6 +15,7 @@ class ClearPublication(unittest.TestCase):
             return src[start:src.index('\n}',start)+2]
         clear = extract('static void clear_color(')
         end = extract('void vk_end_pass(void) {')
+        mask = extract('static unsigned bc_copyback_mask(') if 'static unsigned bc_copyback_mask(' in src else ''
         fixture = r'''#include <stdint.h>
 #include <assert.h>
 #include <stdatomic.h>
@@ -24,7 +25,11 @@ class ClearPublication(unittest.TestCase):
 #define VK_NULL_HANDLE 0
 #define VK_FORMAT_UNDEFINED 0
 #define VK_IMAGE_ASPECT_COLOR_BIT 1
-#define VK_ATTACHMENT_LOAD_OP_CLEAR 2
+#define VK_ATTACHMENT_LOAD_OP_LOAD 0
+#define VK_ATTACHMENT_LOAD_OP_CLEAR 1
+#define VK_ATTACHMENT_LOAD_OP_DONT_CARE 2
+#define VK_ATTACHMENT_STORE_OP_STORE 0
+#define VK_ATTACHMENT_STORE_OP_DONT_CARE 1
 #define VKLOG(...) ((void)0)
 #define VKRED_ONCE(...) ((void)0)
 typedef struct {struct {uint32_t width,height;} extent;} VkRect2D;
@@ -37,7 +42,8 @@ static struct {int ncol,pass_open,cfmt[8],rp_pass,pass_w,pass_h,bound_pipe;} S;
 static int P_alias[8],g_s0_image,P_cleared;
 static unsigned P_color_cleared,P_color_drawn;
 static struct {int *im;} P_att[8];
-static struct {int loadOp;VkClearValue clearValue;} P_ca[8];
+static struct {int loadOp,storeOp;VkClearValue clearValue;} P_ca[8];
+static int g_pass_wmem;
 static struct {uint32_t layerCount;void *pDepthAttachment;} P_ri;
 static struct {int folded;} g_vkst;
 static int images[8],masked_ok,commit_ok=1,whole=1,empty,recorded;
@@ -69,12 +75,12 @@ static void crumb_mark(int n){(void)n;}
 int setenv(const char *a,const char *b,int c){(void)a;(void)b;(void)c;return 0;}
 '''
         fixture = fixture.replace('typedef int Dl_info;', 'typedef struct {void *dli_fbase;} Dl_info;')
-        if 'bc_draw_back(written)' in end:
+        if 'bc_draw_back(written)' in end or 'bc_draw_back(bc_copyback_mask(written))' in end:
             fixture += 'static void bc_draw_back(unsigned mask){backed=mask;}\nstatic void lin_back(unsigned mask){linear=mask;}\n'
         else:
             fixture += 'static void bc_draw_back(void){backed=255;}\nstatic void lin_back(void){linear=255;}\n'
         cases = r'''
-static void reset(int open){S.pass_open=open;g_pass_draws=0;P_cleared=0;P_color_cleared=P_color_drawn=0;published=backed=linear=0;recorded=0;masked_ok=1;commit_ok=1;whole=1;empty=0;}
+static void reset(int open){S.pass_open=open;g_pass_draws=0;P_cleared=0;P_color_cleared=P_color_drawn=0;published=backed=linear=0;recorded=0;masked_ok=1;commit_ok=1;whole=1;empty=0;g_pass_wmem=0;for(int i=0;i<8;i++){P_ca[i].loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;P_ca[i].storeOp=VK_ATTACHMENT_STORE_OP_STORE;}}
 int main(void){
     S.ncol=8;for(int i=0;i<8;i++){S.cfmt[i]=1;P_alias[i]=i;images[i]=i;P_att[i].im=&images[i];}
     P_ri.layerCount=1;
@@ -85,11 +91,16 @@ int main(void){
     reset(1);masked_ok=0;clear_color(&c);vk_end_pass();assert(!recorded && !published && !backed && !linear);
     reset(1);empty=1;clear_color(&c);vk_end_pass();assert(!recorded && !published && !backed && !linear);
     reset(2);commit_ok=0;clear_color(&c);vk_end_pass();assert(!recorded && !published && !backed && !linear);
-    reset(1);g_pass_draws=1;P_color_drawn=0x24;vk_end_pass();assert(published==0x24 && backed==255 && linear==255);
+    reset(1);g_pass_draws=1;P_color_drawn=0x24;vk_end_pass();assert(published==0x24 && backed==0x24 && linear==255);
+    reset(1);g_pass_draws=1;P_color_drawn=0x24;g_pass_wmem=1;vk_end_pass();assert(backed==255 && linear==255);
+    reset(1);g_pass_draws=1;P_color_drawn=0x24;P_ca[1].loadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    P_ca[3].storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;P_ca[6].loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+    vk_end_pass();assert(backed==0x6e && linear==255);
+
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:
-            p=Path(tmp)/'test.c';p.write_text(fixture+clear+'\n'+end+cases);exe=p.with_suffix('')
+            p=Path(tmp)/'test.c';p.write_text(fixture+clear+'\n'+mask+'\n'+end+cases);exe=p.with_suffix('')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable','-Wno-unused-function',
                             '-fsanitize=undefined','-I',str(ROOT/'nxnative/dm/gfx/nvn'),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)
