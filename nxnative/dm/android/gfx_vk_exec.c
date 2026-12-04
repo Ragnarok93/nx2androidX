@@ -3307,6 +3307,16 @@ static void vk_cross(int k, uint64_t a, uint64_t n, const vkpool_t *p) {
     uint64_t c = ++g_cross[k]; if (!(c & (c - 1))) VKLOG("%s%llu %s across a memory pool chunk's end (this one %#llx +%#llx, the chunk ends at %#llx)", k == 1 || k == 3 ? "[RED] " : "", (unsigned long long)c, what[k],
                                                            (unsigned long long)a, (unsigned long long)n, (unsigned long long)p->hi);
 }
+// A vertex or index binding needs the same pool for the Vulkan offset and
+// the cross-chunk diagnostic. Resolve it once per binding.
+static VkBuffer primitive_buffer(uint64_t address, uint64_t size, VkDeviceSize *offset, int kind) {
+    vkpool_t *pool = vk_pool_of(address, 1);
+    if (!pool) return VK_NULL_HANDLE;
+    if (size > pool->hi - address && pool->hi < pool->end)
+        vk_cross(kind, address, size, pool);
+    *offset = address - pool->lo + pool->boff;
+    return pool->buf;
+}
 // a constant buffer binding's descriptor (stage_set, set_memo_get): its pool's buffer from the alignment boundary below it, or the shadow of the deferred updates over it
 static int cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescriptorBufferInfo *bi) {
     const p_bind_buf *u = b->reg >= 0 && b->reg < 16 ? &S.ubo[st][b->reg] : NULL;
@@ -4535,8 +4545,10 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
     for (uint32_t i = 0; i < k.nbind; i++) {
         uint32_t b = k.bind[i].binding; VkBuffer buf; VkDeviceSize off;
         if (b == 16) { buf = vk_default_attribute_buffer(); off = 0; }
-        else if (!vk_buf_at(S.vbuf[b].address, 1, &buf, &off)) { buf = vk_zero_buffer(); off = 0; VKRED_ONCE(51, "vertex buffer outside the memory pools"); }
-        else if (S.vbuf[b].size) { vkpool_t *vp = vk_pool_of(S.vbuf[b].address, 1); if (vp && S.vbuf[b].address + S.vbuf[b].size > vp->hi && vp->hi < vp->end) vk_cross(2, S.vbuf[b].address, S.vbuf[b].size, vp); }
+        else {
+            buf = primitive_buffer(S.vbuf[b].address, S.vbuf[b].size, &off, 2);
+            if (!buf) { buf = vk_zero_buffer(); off = 0; VKRED_ONCE(51, "vertex buffer outside the memory pools"); }
+        }
         if (g_var_now == 5) { buf = vk_zero_buffer(); off = 0; }
         if (!(dbg_draw() & 2) && b < 17) { int fresh = bc_fresh(); if (fresh || g_bc.vb[b] != buf || g_bc.vo[b] != off) { vkCmdBindVertexBuffers(cb, b, 1, &buf, &off); g_bc.vb[b] = buf; g_bc.vo[b] = off; } }
     }
@@ -4977,9 +4989,10 @@ static void draw_idx(const p_draw_idx *d) {
     if (g_var_now == 11) g_ok = 0;
     VkIndexType it = d->itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     uint32_t isz = d->itype == 0 ? 1 : d->itype == 1 ? 2 : 4;
-    VkBuffer ib; VkDeviceSize io;
-    if (!vk_buf_at(d->ibuf, 1, &ib, &io)) { VKRED_ONCE(56, "index buffer outside the memory pools"); return; }
-    if (!d->ind) { vkpool_t *ip = vk_pool_of(d->ibuf, 1); uint64_t in = (uint64_t)d->count * isz; if (ip && d->ibuf + in > ip->hi && ip->hi < ip->end) vk_cross(3, d->ibuf, in, ip); }
+    VkDeviceSize io;
+    uint64_t index_bytes = !d->ind && d->count > 0 ? (uint64_t)d->count * isz : 0;
+    VkBuffer ib = primitive_buffer(d->ibuf, index_bytes, &io, 3);
+    if (!ib) { VKRED_ONCE(56, "index buffer outside the memory pools"); return; }
     if (g_ubolog_key && S.sh[0] && S.sh[0]->key == g_ubolog_key && g_ubolog_n > 0) {   // DM_VK_UBO_LOG: the index data the draw reads (CPU view at replay)
         const uint8_t *ix = (const uint8_t *)(uintptr_t)d->ibuf; uint64_t h = 1469598103934665603ull; uint32_t mn = ~0u, mx = 0;
         for (uint32_t i = 0; i < (uint32_t)d->count; i++) { uint32_t v = isz == 1 ? ix[i] : isz == 2 ? ((const uint16_t *)ix)[i] : ((const uint32_t *)ix)[i]; h = (h ^ v) * 1099511628211ull; if (v < mn) mn = v; if (v > mx) mx = v; }
