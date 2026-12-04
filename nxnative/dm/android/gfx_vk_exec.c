@@ -2307,8 +2307,12 @@ static void *async_pipe_thread(void *arg) {
     }
     return NULL;
 }
+static int shader_wmem(vkshader_t *s);
 static int async_pipe_allowed(const pkey *k) {
     if (!g_async_pipe || k->guest_filter || k->raster_discard || (S.sh[0] && S.sh[0]->xfb) || (S.sh[2] && S.sh[2]->xfb)) return 0;
+    // Repeated attachment use does not make storage side effects skippable.
+    for (int stage = 0; stage < 3; ++stage)
+        if (shader_wmem(S.sh[stage])) return 0;
     for (int i = 0; i < S.ncol && i < 8; i++) if (S.rt_has_col[i] && (S.rt_col[i].d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) return 0;   // (the CPU reads it: lin_back)
     for (int i = 0; i < S.ncol && i < 8; i++) if (S.rt_has_col[i]) {
         const vkfmt_t *f = vk_fmt(S.rt_has_cview[i] && S.rt_cview[i].set_format ? S.rt_cview[i].format : S.rt_col[i].d.format);
@@ -2338,6 +2342,23 @@ static int async_pipe(const pkey *k) {
     pthread_mutex_unlock(&g_pipe_mu);
     return ok;
 }
+// A key queued by a skippable draw can become required on a later pass.
+// Move it ahead of speculative work if a worker has not taken it yet.
+// Called with g_pipe_mu held, in the same lock order as async_pipe().
+static void async_pipe_prioritize(const pkey *k) {
+    pthread_mutex_lock(&g_apq_mu);
+    for (int i = g_apq_t; i < g_apq_h; ++i) {
+        pkey *queued = &g_apq[i % APQ];
+        if (memcmp(queued, k, sizeof *k)) continue;
+        if (i != g_apq_t) {
+            pkey *first = &g_apq[g_apq_t % APQ];
+            *queued = *first;
+            *first = *k;
+        }
+        break;
+    }
+    pthread_mutex_unlock(&g_apq_mu);
+}
 static VkPipeline graphics_lookup_locked(const pkey *k) {
     // A queued background compile may skip only a draw that still satisfies
     // the asynchronous eligibility contract. Persistent targets must wait.
@@ -2345,6 +2366,7 @@ static VkPipeline graphics_lookup_locked(const pkey *k) {
     if(p==(VkPipeline)VK_PIPE_BUILDING || p==PIPE_PENDING) {
         int allow_pending=async_pipe_allowed(k);
         int waiting=p==(VkPipeline)VK_PIPE_BUILDING||!allow_pending;
+        if (p == PIPE_PENDING && waiting) async_pipe_prioritize(k);
         if(waiting)vk_prewarm_demand_begin(&g_prewarm_admission);
         p=vk_pipe_wait_locked(&g_pipes,k,&g_pipe_mu,&g_pipe_ready,allow_pending);
         if(waiting)vk_prewarm_demand_end(&g_prewarm_admission,tnow());
