@@ -68,7 +68,14 @@ int main(void){
         present=body.index('vkQueuePresentKHR(')
         # Source history has its own CPU mutex; only zero-time retirement
         # evidence is refreshed after a successful submit, under the queue lock.
-        self.assertLess(body.index('pace_poll(source_ticket);'),lock)
+        self.assertNotIn('pace_poll(',body)
+        begin=src.index('static void present_window(')
+        window=src[begin:src.index('\n}',begin)+2]
+        self.assertEqual(window.count('pace_poll(ticket);'),1)
+        self.assertLess(window.index('dm_recon_source_accept('),window.index('pace_poll(ticket);'))
+        self.assertLess(window.index('pace_poll(ticket);'),window.index('reconstruction_pressure('))
+        self.assertLess(window.index('pace_poll(ticket);'),window.index('spatial_reconstruct('))
+        self.assertLess(window.index('pace_poll(ticket);'),window.index('dm_fg_frame('))
         self.assertLess(body.index('dependency = vk_replay_source_dependency(source_ticket);'),lock)
         self.assertLess(lock,submit)
         self.assertLess(submit,retirement)

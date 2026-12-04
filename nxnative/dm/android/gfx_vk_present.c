@@ -1475,11 +1475,11 @@ void dm_present_sample(uint64_t out[5]) {
     out[3] = atomic_load_explicit(&g_hud_span_n, memory_order_relaxed);
     out[4] = vk_refresh_cycle_ns();
 }
-static uint64_t g_refresh_query_at, g_feedback_query_at;
+static uint64_t g_refresh_query_at, g_feedback_query_at, g_pace_poll_n;
 static void pace_reset(void) {
     memset(&g_native_fifo, 0, sizeof g_native_fifo);
     g_pace_target = g_pace_ideal = g_pace_anchor = g_refresh_ns = 0;
-    g_refresh_query_at = g_feedback_query_at = 0;
+    g_refresh_query_at = g_feedback_query_at = g_pace_poll_n = 0;
     g_pace_anchor_first = g_pace_id + 1;
     g_pace_last_fence = VK_NULL_HANDLE;
     g_pace_source_recovery = 0;
@@ -1502,13 +1502,14 @@ static uint64_t pace_snap(uint64_t t) {   // the first vsync at or after t on th
 // queries do not access VkQueue; keep them outside the replay submit lock.
 static void pace_poll(uint64_t source) {
     if (!V.has_dtiming || !g_swap) return;
-    if (g_pace_n % 30 == 0) { const char *e = getenv("DM_VK_PACE"); g_pace_on = !(e && !atoi(e)); }
+    uint64_t poll_n = g_pace_poll_n++;
+    if (poll_n % 30 == 0) { const char *e = getenv("DM_VK_PACE"); g_pace_on = !(e && !atoi(e)); }
     {   // The panel's refresh: a window rate change may take a few frames to follow (read it often for a while), and while the frame generation is on the panel may
         // change on its own (LTPO, thermal): a slow poll then, too
         int polls = atomic_load(&g_refresh_polls);
-        int poll = !g_refresh_ns || g_pace_n % 120 == 0;
-        int vote_poll = !poll && polls > 0 && g_pace_n % 30 == 0;
-        if (vote_poll || (!poll && vk_fg_images() > 1 && g_pace_n % 240 == 0)) poll = 1;
+        int poll = !g_refresh_ns || poll_n % 120 == 0;
+        int vote_poll = !poll && polls > 0 && poll_n % 30 == 0;
+        if (vote_poll) poll = 1;
         uint64_t start = mono_ns();
         if (poll && start >= g_refresh_query_at) {
             if (vote_poll) atomic_compare_exchange_strong(&g_refresh_polls, &polls, polls - 1);
@@ -1924,7 +1925,6 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     int fifo_candidate = vk_native_fifo_candidate(radv_acquire, source_ticket, period);
     if (source_ticket && period > 0)
         vk_native_fifo_mode(&g_native_fifo, fifo_candidate, g_pace_id + 1);
-    if (period >= 0) pace_poll(source_ticket);
     int fifo_recovery = fifo_candidate && g_native_fifo.active && g_pace_on;
     uint64_t remaining_ns = 0;
     int dependency_timed = period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery;
@@ -2282,6 +2282,10 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
             g_flow.last_real_ticket = 0;
             dm_flow_budget_source_reset(&g_flow.policy,source_reset);
         }
+        // Poll once per admitted source, before reconstruction, FG or acquiring
+        // a swapchain image. A slow WSI history query must not hold an acquired
+        // image or consume a separate deadline on each generated output.
+        pace_poll(ticket);
         // Match LSFG's source-rate cap. This is not measured GPU headroom.
         extern int dm_perf_rate_fps(void);
         cadence = dm_flow_cadence_estimate(period, dm_perf_rate_fps());
