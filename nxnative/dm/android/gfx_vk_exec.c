@@ -3041,7 +3041,7 @@ static VkSampler samp_for(int st, const dmsv_bind *b, uint64_t texh, int nearest
 // texture views by ID within a submission: a draw's texture arrays (32 slots) looked every slot up again, each through the registry's and the view table's
 // locks (NEO: about 2 ms a frame). An entry holds while no texture ID is registered again and no view is dropped (g_tex_gen)
 enum { TVC = 4096 };
-static struct { uint64_t epoch, gen; int tid, dim, arr, num, sc; VkImageView v; vkimg_t *im; } g_tvc[TVC];
+static struct { uint64_t epoch, gen; int tid, dim, arr, ms, num, sc; VkImageView v; vkimg_t *im; } g_tvc[TVC];
 // what a view's texels are, as gfx_vk_shader.c's integer-texel variants need it: 0 float, 1 uint (unsigned integer formats, a stencil), 2 int
 static int view_num(const tex_t *t, const view_t *v) {
     const vkfmt_t *f = vk_fmt(v && v->set_format ? v->format : t->d.format); if (!f) return 0;
@@ -3212,10 +3212,10 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
     int cache_class = storage ? 5+(int)b->fmt : separate ? 4 : 0;
     int trace_surface = g_pd_state == 1 && g_pd_full;
     int trace_alias = !storage && g_pd_state == 1 && (g_pd_effects || g_pd_full);
-    unsigned ck = ((unsigned)tid * 2654435761u ^ (unsigned)b->dim * 97u ^ (unsigned)(b->flags & 1) ^ (unsigned)cache_class * 0x9E37u) % TVC;
+    unsigned ck = ((unsigned)tid * 2654435761u ^ (unsigned)b->dim * 97u ^ (unsigned)(b->flags & 3) ^ (unsigned)cache_class * 0x9E37u) % TVC;
     int logfs = g_x_logfs && S.sh[1] && S.sh[1]->key == g_x_logfs && st == 1; static int nlogfs; if (logfs && nlogfs >= 60) logfs = 0;
     int guest = guest_filter_source(st, b, element, storage);
-    if (tid && g_var_now != 3 && !g_tracing && !logfs && !trace_alias && !trace_surface && !guest && g_tvc[ck].epoch == g_set_epoch && g_tvc[ck].gen == g_tex_gen && g_tvc[ck].tid == tid && g_tvc[ck].dim == b->dim && g_tvc[ck].arr == (b->flags & 1) && g_tvc[ck].sc == cache_class) {
+    if (tid && g_var_now != 3 && !g_tracing && !logfs && !trace_alias && !trace_surface && !guest && g_tvc[ck].epoch == g_set_epoch && g_tvc[ck].gen == g_tex_gen && g_tvc[ck].tid == tid && g_tvc[ck].dim == b->dim && g_tvc[ck].arr == (b->flags & 1) && g_tvc[ck].ms == (b->flags & 2) && g_tvc[ck].sc == cache_class) {
         ii->imageView = g_tvc[ck].v; if (g_tvc[ck].im) g_tvc[ck].im->last_use = mtl_last_fence() + 1; vk_texdump_note(g_tvc[ck].im);
         if (storage) note_storage_image(st, g_tvc[ck].im);
         else vk_tex_plain_alias_sample(g_tvc[ck].im);
@@ -3247,9 +3247,12 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
             vf=vk_storage_int_fmt(tf->bpb,b->fmt);
         // Do not bind a differently typed backing when integer
         // reinterpretation is required but unavailable.
-        if (!sc || vf)
+        // A view cannot change the image's sample count. Reject incompatible
+        // shader bindings before allocation, then confirm the resolved backing.
+        if ((!sc || vf) && (t->d.samples > 1) == !!(b->flags & 2))
             ii->imageView = storage ? vk_tex_storage_view(t,v,b->dim,b->flags&1,&im,vf) : vk_tex_view(t,v,b->dim,b->flags&1,0,&im);
-        if (vf && ii->imageView && vk_view_fmt!=vf) {ii->imageView=VK_NULL_HANDLE;im=NULL;}
+        if (ii->imageView && ((vf && vk_view_fmt!=vf) ||
+            (im && (im->samples > 1) != !!(b->flags & 2)))) {ii->imageView=VK_NULL_HANDLE;im=NULL;}
         if (storage && ii->imageView) note_storage_image(st,im);
         if (!storage && ii->imageView) plain_alias_pending_sample(im);
         if (trace_alias && ii->imageView && im && S.sh[st]) {
@@ -3295,7 +3298,7 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         if (vk_rs_tracking()) resolution_note_binding(st,b,im,storage);
         if (g_rs_collect) resolution_collect_sample(st,b,im,storage);
         if (ii->imageView) num = view_num(t, v);
-        if (ii->imageView) { g_tvc[ck].epoch = g_set_epoch; g_tvc[ck].gen = g_tex_gen; g_tvc[ck].tid = tid; g_tvc[ck].dim = b->dim; g_tvc[ck].arr = b->flags & 1; g_tvc[ck].v = ii->imageView; g_tvc[ck].im = im; g_tvc[ck].num = num; g_tvc[ck].sc = cache_class; }
+        if (ii->imageView) { g_tvc[ck].epoch = g_set_epoch; g_tvc[ck].gen = g_tex_gen; g_tvc[ck].tid = tid; g_tvc[ck].dim = b->dim; g_tvc[ck].arr = b->flags & 1; g_tvc[ck].ms = b->flags & 2; g_tvc[ck].v = ii->imageView; g_tvc[ck].im = im; g_tvc[ck].num = num; g_tvc[ck].sc = cache_class; }
     }
     if (trace_surface) {
         extern __thread VkComponentMapping vk_view_swizzle;

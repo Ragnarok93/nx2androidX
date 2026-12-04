@@ -341,6 +341,27 @@ int main(int argc, char **argv) {
     // A conflicting NVN view target cannot undo the shader's cube type once
     // the backing image and selected range are known to support it.
     reset(4,16,16,12,1); has_subview=1; subview=(view_t){.set_target=1,.target=3}; accepted(0,0,6);
+    // Sample count is part of descriptor identity, including cached hits.
+    reset(1,16,16,1,1);
+    dmsv_bind ms_image={.dim=1,.flags=2};
+    assert(tex_desc_for(1,&float_image,1,&info,0,0)==0&&info.imageView!=dummy);
+    VkImageView single=info.imageView;
+    assert(tex_desc_for(1,&ms_image,1,&info,0,0)==0&&info.imageView==dummy&&dummy_ms);
+    assert(view_calls==1&&lookup_calls==2);
+    assert(tex_desc_for(1,&float_image,1,&info,0,0)==0&&info.imageView==single&&lookup_calls==2);
+    assert(tex_desc_for(1,&ms_image,1,&info,0,1)==0&&info.imageView==dummy&&dummy_ms&&dummy_storage);
+    assert(!image.gpu_w&&view_calls==1);
+    reset(1,16,16,1,4);
+    assert(tex_desc_for(1,&ms_image,1,&info,0,0)==0&&info.imageView!=dummy);
+    VkImageView multi=info.imageView;
+    assert(tex_desc_for(1,&float_image,1,&info,0,0)==0&&info.imageView==dummy&&!dummy_ms);
+    assert(view_calls==1&&lookup_calls==2);
+    assert(tex_desc_for(1,&ms_image,1,&info,0,0)==0&&info.imageView==multi&&lookup_calls==2);
+    // A resolved backing whose sample count disagrees with registration
+    // must not become a cached or write-tracked storage descriptor.
+    reset(1,16,16,1,1);image.samples=4;image.usage|=VK_IMAGE_USAGE_STORAGE_BIT;
+    assert(tex_desc_for(5,&float_image,1,&info,0,1)==0&&info.imageView==dummy);
+    assert(!g_compute_image_count&&!image.gpu_w);
     // A cached ordinary view must never satisfy an incompatible shader.
     reset(1,16,16,1,1);
     assert(vk_tex_view(&texture,NULL,1,0,0,NULL));
