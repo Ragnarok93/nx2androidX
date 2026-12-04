@@ -461,6 +461,33 @@ static void check_native_direct_rcas(void) {
                 ++comparisons;
             }
         }
+        // The full native source can feed FSR1 and GSR1 without an
+        // identity staging transfer. Compare the actual enlarged pixels.
+        uint8_t scaled[OUT * OUT * 4];
+        const int backends[] = {SP_FSR1, SP_SGSR1};
+        for (unsigned m = 0; m < sizeof backends / sizeof backends[0]; ++m) {
+            selected_mode = backends[m];
+            for (sharpness = 0; sharpness <= 75; sharpness += 75) {
+                spatial_drop_images();
+                src.texture.present_backing = NULL;
+                spatial_image *out = spatial_reconstruct(&src.texture, full, 0, OUT, OUT, ++ticket, NULL);
+                assert(out && spatial_active == selected_mode && g_spatial.image[SP_SOURCE].texture.img);
+                readback_pixels(out->texture.img, OUT, OUT);
+                memcpy(scaled, mapped, sizeof scaled);
+                spatial_drop_images();
+                src.texture.present_backing = &backing;
+                out = spatial_reconstruct(&src.texture, full, 0, OUT, OUT, ++ticket, NULL);
+                assert(out && spatial_active == selected_mode && !g_spatial.image[SP_SOURCE].texture.img);
+                assert(atomic_load(&backing.refs) == 2);
+                readback_pixels(out->texture.img, OUT, OUT);
+                for (unsigned i = 0; i < sizeof scaled; ++i)
+                    assert(abs((int)mapped[i] - (int)scaled[i]) <= 1);
+                spatial_collect_sources();
+                assert(atomic_load(&backing.refs) == 1);
+            }
+        }
+        selected_mode = SP_NATIVE;
+
         // Retaining the lease must not accidentally enable direct sampling
         // for a cropped image or a full image with vertical inversion.
         const int cropped[] = {2, 2, SRC-4, SRC-4};

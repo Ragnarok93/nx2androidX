@@ -362,9 +362,9 @@ static void spatial_draw(VkCommandBuffer cb, int pass, VkDescriptorSet set, VkIm
 #if !defined(SPATIAL_HOST_PROBE) || defined(NATIVE_RCAS_HOST_PROBE)
 // The lease owns this view for as long as the cache or any asynchronous
 // consumer owns the image. Only the serialized presenter creates it lazily.
-// Direct RCAS is equivalent to the staged pass only for a full, unflipped
-// native grid in the same linear 8-bit encoding.
-static VkImageView spatial_native_rcas_view(const vkimg_t *src, VkFormat sample_fmt,
+// Direct spatial sampling is equivalent to staging only for a full,
+// unflipped image in the same linear 8-bit encoding.
+static VkImageView spatial_native_sample_view(const vkimg_t *src, VkFormat sample_fmt,
         VkFormatFeatureFlags features, unsigned slot) {
     const VkFormatFeatureFlags sampling = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
@@ -976,15 +976,23 @@ select_backend:;
     // image to preserve clamp, orientation and color behavior.
     // Blitting to a different swapchain encoding would convert the values
     // before filtering. Direct sampling is equivalent only in the same encoding.
-    int direct = raster && physical && !isolated && !flip_y &&
-        format == g_sfmt && format == sample_fmt &&
-        physical->sampled && (src_features & sampling) == sampling;
+    VkImageView direct_view = VK_NULL_HANDLE;
     VkDescriptorSet *source_set = &g_spatial.direct_set[slot];
-    if (direct && !*source_set) {
-        VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL,
-            g_spatial.pool, 1, &g_spatial.dsl};
-        if (vkAllocateDescriptorSets(V.dev, &ai, source_set)) direct = 0;
+    if (raster && !isolated && !flip_y && format == g_sfmt && format == sample_fmt &&
+        (src_features & sampling) == sampling) {
+        if (physical && physical->sampled) {
+            if (!*source_set) {
+                VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL,
+                    g_spatial.pool, 1, &g_spatial.dsl};
+                if (vkAllocateDescriptorSets(V.dev, &ai, source_set) == VK_SUCCESS)
+                    direct_view = physical->sampled;
+            } else direct_view = physical->sampled;
+        }
+#if !defined(SPATIAL_HOST_PROBE) || defined(NATIVE_RCAS_HOST_PROBE)
+        else if (!physical) direct_view = spatial_native_sample_view(src, sample_fmt, src_features, slot);
+#endif
     }
+    int direct = direct_view != VK_NULL_HANDLE;
     int stage_needed = !flow && ((raster && !direct) || isolated);
     VkImageUsageFlags stage_usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
         (raster ? VK_IMAGE_USAGE_SAMPLED_BIT : VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -997,7 +1005,7 @@ select_backend:;
         sharpness > 0.001f && !disable_post && ticket >= g_spatial.rcas_retry_after &&
         (raster_features & sampling) == sampling &&
         (raster_features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) && spatial_pipeline_ready(SP_RCAS))
-        native_view = spatial_native_rcas_view(src, sample_fmt, src_features, slot);
+        native_view = spatial_native_sample_view(src, sample_fmt, src_features, slot);
 #endif
     int wants_post = (mode == SP_BILINEAR || flow) && sharpness > 0.001f;
     int post = wants_post && !disable_post && ticket >= g_spatial.rcas_retry_after &&
@@ -1086,7 +1094,7 @@ select_backend:;
     }
 
     if (direct || native_direct) {
-        VkDescriptorImageInfo info = {g_spatial.sampler, native_direct ? native_view : physical->sampled, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo info = {g_spatial.sampler, native_direct ? native_view : direct_view, VK_IMAGE_LAYOUT_GENERAL};
         VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, *source_set,
             0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &info};
         vkUpdateDescriptorSets(V.dev, 1, &write, 0, NULL);

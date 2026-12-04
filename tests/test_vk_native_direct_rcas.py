@@ -36,7 +36,7 @@ int main(void) {
 
     def test_native_view_certification_and_fallback(self):
         source = (ROOT/'gfx_vk_spatial.h').read_text()
-        a = source.index('static VkImageView spatial_native_rcas_view(')
+        a = source.index('static VkImageView spatial_native_sample_view(')
         b = source.index('\n#endif', a)
         helper = source[a:b]
         a = source.index('    VkImageView native_view = VK_NULL_HANDLE;')
@@ -107,13 +107,13 @@ int main(void) {
     g_spatial.rcas_retry_after=101;
     assert(!choose(&src,1,0,0,0,1,0,0));g_spatial.rcas_retry_after=0;
     assert(!descriptor_attempts&&!view_attempts);
-    src.vtype=2;assert(!spatial_native_rcas_view(&src,37,3,0));src.vtype=1;
-    src.usage=0;assert(!spatial_native_rcas_view(&src,37,3,0));src.usage=8;
-    src.samples=2;assert(!spatial_native_rcas_view(&src,37,3,0));src.samples=1;
-    src.fmt=43;assert(!spatial_native_rcas_view(&src,37,3,0));src.fmt=37;
-    v.image=11;assert(!spatial_native_rcas_view(&src,37,3,0));v.image=10;
-    v.physical_w=1280;assert(!spatial_native_rcas_view(&src,37,3,0));v.physical_w=1920;
-    assert(!spatial_native_rcas_view(&src,37,1,0));
+    src.vtype=2;assert(!spatial_native_sample_view(&src,37,3,0));src.vtype=1;
+    src.usage=0;assert(!spatial_native_sample_view(&src,37,3,0));src.usage=8;
+    src.samples=2;assert(!spatial_native_sample_view(&src,37,3,0));src.samples=1;
+    src.fmt=43;assert(!spatial_native_sample_view(&src,37,3,0));src.fmt=37;
+    v.image=11;assert(!spatial_native_sample_view(&src,37,3,0));v.image=10;
+    v.physical_w=1280;assert(!spatial_native_sample_view(&src,37,3,0));v.physical_w=1920;
+    assert(!spatial_native_sample_view(&src,37,1,0));
     assert(!descriptor_attempts&&!view_attempts);
     descriptor_fail=1;assert(!choose(&src,1,0,0,0,1,0,0));
     assert(descriptor_attempts==1&&!view_attempts&&!v.view);
@@ -122,7 +122,7 @@ int main(void) {
     view_fail=0;assert(choose(&src,1,0,0,0,1,0,0)==123);
     assert(choose(&src,1,0,0,0,.5f,0,0)==123);
     assert(descriptor_attempts==2&&view_attempts==2&&v.view==123);
-    assert(spatial_native_rcas_view(&src,37,3,1)==123);
+    assert(spatial_native_sample_view(&src,37,3,1)==123);
     assert(descriptor_attempts==3&&view_attempts==2);
     return 0;
 }
