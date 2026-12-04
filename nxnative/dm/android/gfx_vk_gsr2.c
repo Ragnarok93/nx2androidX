@@ -1,6 +1,7 @@
 // Qualcomm Snapdragon GSR 2 compute and fragment passes for normalized replay inputs.
 #ifndef SGSR2_HOST_PROBE
 #include "gfx_vk.h"
+#include "gfx_vk_format_properties.h"
 #endif
 #include "gfx_vk_gsr2.h"
 
@@ -142,8 +143,7 @@ struct vk_gsr2 {
 static const VkImageSubresourceRange temporal_color = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
 static int gsr2_format_supported(VkFormat format, VkFormatFeatureFlags flags) {
-    VkFormatProperties props;
-    vkGetPhysicalDeviceFormatProperties(V.pd, format, &props);
+    VkFormatProperties props = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, format);
     return (props.optimalTilingFeatures & flags) == flags;
 }
 

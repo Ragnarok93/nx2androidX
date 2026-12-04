@@ -29,6 +29,13 @@ class ReconstructionCaptureColumns(unittest.TestCase):
 static atomic_int g_pd_user_pending;
 static unsigned g_pd_scene_waited;
 #define VKLOG(...) ((void)0)
+static uint64_t vk_descriptor_capacity_skips(void) { return 1; }
+static uint64_t vk_view_dim_mismatches(void) { return 2; }
+static uint64_t vk_pool_baseline_failures(void) { return 3; }
+static int vk_present_fence_failure(void) { return 0; }
+static int vk_replay_failure(void) { return 0; }
+static void vk_pool_sync_stats(uint64_t *synced,uint64_t *baseline) { *synced=*baseline=0; }
+static void vk_dq_wait_stats(uint64_t *full,uint64_t *ns,uint64_t *drains) { *full=*ns=*drains=0; }
 #include "gfx_vk_capture_session.inc"
 int main(int argc, char **argv) {
     assert(argc==2 && setenv("DM_ROOT",argv[1],1)==0);

@@ -78,9 +78,10 @@ int main(void) {
         if not headers:
             self.skipTest('NDK Vulkan headers are required')
         src = (Path(__file__).resolve().parents[1] / 'nxnative/dm/android/gfx_vk_core.c').read_text()
-        start = src.index('static void wait_fence(uint64_t f) {')
+        start = src.index('static int wait_fence(uint64_t f) {')
         wait = src[start:src.index('\n}\n', start)+3]
-        completion = next(line for line in src.splitlines() if 'g_fring[c->fence % NFRING]' in line)
+        a = src.index('        if (V.has_timeline) {\n            if (!wait_fence(c->fence))')
+        completion = src[a:src.index('#ifdef __ANDROID__',a)]
         harness = r'''
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
@@ -91,30 +92,37 @@ static struct { VkDevice dev; int has_timeline; } V;
 static VkSemaphore g_timeline;
 enum { NFRING=4 }; static VkFence g_fring[NFRING];
 static VkResult result; static int reads, waits;
-#define die(...) do { assert(!reads); _exit(91); } while (0)
+#include "gfx_vk_fence_wait.h"
+static void replay_fail(const char *source,VkResult r) { assert(source && r==result && !reads); }
 static int mtl_wait(uint64_t f, uint64_t t) { (void)f; (void)t; assert(0); return 0; }
 static VkResult vkWaitSemaphores(VkDevice dev, const VkSemaphoreWaitInfo *wi, uint64_t timeout) {
-    (void)dev; assert(wi->semaphoreCount==1 && *wi->pValues==1 && timeout==UINT64_MAX); waits++; return result;
+    (void)dev; assert(wi->semaphoreCount==1 && *wi->pValues==1 && timeout==VK_REQUIRED_FENCE_WAIT_NS); waits++; return result;
 }
 static VkResult vkWaitForFences(VkDevice dev, uint32_t n, const VkFence *f, VkBool32 all, uint64_t timeout) {
-    (void)dev; assert(n==1 && f==g_fring+1 && all && timeout==UINT64_MAX); waits++; return result;
+    (void)dev; assert(n==1 && *f==g_fring[1] && all && timeout==VK_REQUIRED_FENCE_WAIT_NS); waits++; return result;
 }
-WAIT
-int main(int argc, char **argv) {
-    assert(argc==3); V.has_timeline=atoi(argv[1]); result=(VkResult)atoi(argv[2]);
+/* WAIT */
+static void *complete(void) {
     struct { uint64_t fence; } item={1}, *c=&item;
 COMPLETION
-    reads++; assert(waits==1 && result==VK_SUCCESS); return 0;
+    reads++;
+    return (void *)1;
 }
-'''.replace('WAIT', wait).replace('COMPLETION', completion)
+int main(int argc,char **argv) {
+    assert(argc==3); V.has_timeline=atoi(argv[1]); result=(VkResult)atoi(argv[2]);
+    const int complete_ok = complete()!=NULL;
+    assert(waits==1 && reads==(result==VK_SUCCESS) && complete_ok==(result==VK_SUCCESS));
+    return 0;
+}
+'''.replace('/* WAIT */', wait).replace('COMPLETION', completion)
         with tempfile.TemporaryDirectory(prefix='nx2a-gpu-wait-') as tmp:
             c, exe = Path(tmp)/'check.c', Path(tmp)/'check'
             c.write_text(harness)
-            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-idirafter', str(headers), str(c), '-o', str(exe)], check=True)
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I',str(Path(__file__).resolve().parents[1]/'nxnative/dm/android'),'-idirafter', str(headers), str(c), '-o', str(exe)], check=True)
             for timeline in ('0', '1'):
                 for result in ('0', '-4', '2'):  # success, device lost, timeout
                     run = subprocess.run([str(exe), timeline, result], capture_output=True, text=True, timeout=15)
-                    self.assertEqual(run.returncode, 0 if result=='0' else 91, run.stderr)
+                    self.assertEqual(run.returncode, 0, run.stderr)
 
     @unittest.skipUnless(host_cc.posix(), 'a POSIX host C compiler is required (<sys/mman.h>, pthread, setenv)')
     def test_allocation_and_fallback(self):

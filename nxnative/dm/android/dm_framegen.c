@@ -5,6 +5,8 @@
 // (same queue, same order); the generated frames are plain images the present thread blits itself. GPL headers
 // and the status vocabulary stay Banana's.
 #include "dm_framegen.h"
+#include "gfx_vk_format_properties.h"
+#include "gfx_vk_fence_wait.h"
 #include "gfx_vk_fg_flow.h"
 #include "gfx_vk_fg_cadence.h"
 #include "gfx_vk_present_admission.h"
@@ -128,7 +130,12 @@ static struct {
     lsfg_modules mods;
     lsfg_chain *chain; VkExtent2D ext; int flow; unsigned encoding;
     lsfg_graph_owner graph;
-    lsfg_graph_job cold_job;
+    lsfg_graph_job cold_job, rebuild_job;
+    lsfg_chain *rebuild_ready;
+    VkFence rebuild_retire_fence;
+    double rebuild_retire_at, rebuild_ready_at;
+    VkExtent2D rebuild_extent;
+    int rebuild_flow, output_init;
     lsfg_graph_measure_job upward_measure;
     int upward_seed;
     double upward_deadline;
@@ -184,7 +191,7 @@ static int device_ok(void) {
                      : !f2.features.shaderStorageImageWriteWithoutFormat ? "shaderStorageImageWriteWithoutFormat" : !V.null_desc ? "null descriptors (robustness2)" : NULL;
     VkFormat fmts[3] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8_UNORM, VK_FORMAT_R16G16B16A16_SFLOAT};
     for (int i = 0; i < 3 && !miss; i++) {
-        VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, fmts[i], &fp);
+        VkFormatProperties fp = format_properties_cached(vk.vkGetPhysicalDeviceFormatProperties, V.pd, fmts[i]);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) miss = "storage images of R8, RGBA8 or RGBA16F";
     }
     if (miss) { unavailable("the GPU lacks %s", miss); return 0; }
@@ -573,26 +580,56 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     }
 }
 
-static int teardown(void) {
+static VkResult fg_queue_retirement(VkFence *fence) {
+    VkFenceCreateInfo info = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkResult result = vk.vkCreateFence(V.dev, &info, NULL, fence);
+    if (result != VK_SUCCESS) return result;
+    // The marker covers earlier queue commands that read the shared
+    // outputs. Later game work is outside its fence's scope.
+    pthread_mutex_lock(V.qmu);
+    result = vk.vkQueueSubmit(V.q, 0, NULL, *fence);
+    pthread_mutex_unlock(V.qmu);
+    if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
+        vkDestroyFence(V.dev, *fence, NULL);
+        *fence = VK_NULL_HANDLE;
+    }
+    return result;
+}
+
+static int fg_retirement_failure(VkResult result) {
+    // Preserve every allocation if the driver cannot prove retirement.
+    atomic_store(&g_retirement_failed, 1);
+    unavailable("%s", "GPU retirement unproven; restart required");
+    VRED("frame generation: output retirement fence failed (%d); retaining graph", result);
+    return 0;
+}
+
+static int teardown_retired(int already_idle) {
     if (atomic_load(&g_retirement_failed)) return 0;
     fg_timing_invalidate();
     lsfg_graph_measure_drain(&F.upward_measure);
     lsfg_graph_job_drain(&F.cold_job);
-    if (F.chain || F.out[0]) {
-        pthread_mutex_lock(V.qmu); VkResult idle=vk.vkQueueWaitIdle(V.q); pthread_mutex_unlock(V.qmu);
-        if (idle!=VK_SUCCESS) {
-            // Do not turn an unsuccessful wait into proof of retirement.
-            // Preserve every allocation and suppress further FG GPU work.
-            atomic_store(&g_retirement_failed,1);
-            unavailable("%s", "GPU retirement unproven; restart required");
-            VRED("frame generation: queue idle failed (%d); retaining graph",idle);
-            return 0;
+    lsfg_graph_job_drain(&F.rebuild_job);
+    lsfg_chain_free(F.rebuild_ready);
+    F.rebuild_ready = NULL;
+    if (F.chain || (F.out[0] && !F.output_init)) {
+        if (!already_idle) {
+            VkResult result = F.rebuild_retire_fence ? VK_SUCCESS
+                : fg_queue_retirement(&F.rebuild_retire_fence);
+            if (result == VK_SUCCESS)
+                result = vk_wait_one_fence(vk.vkWaitForFences, V.dev, F.rebuild_retire_fence, 1);
+            if (result != VK_SUCCESS) return fg_retirement_failure(result);
+        }
+        if (F.rebuild_retire_fence) {
+            vkDestroyFence(V.dev, F.rebuild_retire_fence, NULL);
+            F.rebuild_retire_fence = VK_NULL_HANDLE;
         }
         for (unsigned i=0;i<NFG;i++) if (F.fr[i].pending) vk_fg_fence_retired(F.fr[i].fence);
     }
     F.active_published_ns=0;
     memset(&F.cold,0,sizeof F.cold);
     F.cold_init=0;
+    F.output_init=0;
     if (!F.chain && !F.out[0]) return 1;
     lsfg_graph_owner_clear_idle(&F.graph); // private GPU users and shared outputs retired
     lsfg_chain_free(F.chain); F.chain = NULL;
@@ -608,6 +645,8 @@ static int teardown(void) {
     lsfg_pacer_reset(&F.pacer); F.count = 0; F.warm_streak = 0; F.out_period = 0; F.longer_since = 0;
     return 1;
 }
+
+static int teardown(void) { return teardown_retired(0); }
 
 // A generated frame's own image (the present blits it into the swapchain as it blits the game's)
 static int out_new(VkExtent2D e, int i, VkImageView *view) {
@@ -632,16 +671,81 @@ static int out_new(VkExtent2D e, int i, VkImageView *view) {
     return 1;
 }
 
+// Return 1 when active, 0 on failure, or -1 while a background build
+// or the previous graph's private GPU users remain in flight.
 static int rebuild(VkExtent2D e, int flow) {
-    if (!teardown()) return 0;
-    VkImage imgs[LSFG_MAX_GENERATIONS];
-    for (int i = 0; i < LSFG_MAX_GENERATIONS; i++) { if (!out_new(e, i, &F.out_view[i])) { teardown(); return 0; } imgs[i] = F.out[i]; }
-    double t0 = mono_s();
-    F.chain = lsfg_chain_new(&F.mods, e, flow / 100.0f, imgs, F.out_view);
-    if (!F.chain) { teardown(); return 0; }
-    F.ext = e; F.flow = flow; F.active_published_ns=(uint64_t)(mono_s()*1e9);
-    VLOG("frame generation: chain for %ux%u (effective flow %d%%) made in %.1f ms", e.width, e.height, flow, (mono_s() - t0) * 1e3);
-    return 1;
+    if (F.rebuild_retire_fence) {
+        VkResult result = vk_wait_one_fence(vk.vkWaitForFences, V.dev, F.rebuild_retire_fence, 0);
+        if (result == VK_TIMEOUT && mono_s() < F.rebuild_retire_at + 2.0) return -1;
+        if (result != VK_SUCCESS) return fg_retirement_failure(result);
+        if (!teardown_retired(1)) return 0;
+        F.ext = (VkExtent2D){0};
+    }
+    int same_extent = F.ext.width == e.width && F.ext.height == e.height;
+    int requested = F.rebuild_extent.width == e.width &&
+                    F.rebuild_extent.height == e.height && F.rebuild_flow == flow;
+    if (F.rebuild_job.running) {
+        if (!requested) lsfg_graph_job_cancel(&F.rebuild_job);
+        lsfg_chain *ready;
+        if (!lsfg_graph_job_take(&F.rebuild_job, 1, &ready)) return -1;
+        if (requested && !ready) return 0;
+        F.rebuild_ready = ready;
+        F.rebuild_ready_at = mono_s();
+    }
+    if (F.rebuild_ready && !requested) {
+        lsfg_chain_free(F.rebuild_ready);
+        F.rebuild_ready = NULL;
+    }
+    if (!F.rebuild_ready && F.chain && same_extent && F.flow == flow) return 1;
+    if (F.rebuild_ready) {
+        // Compatible replacements share output images. Only the FG slots
+        // reference the old graph's private resources.
+        for (unsigned i = 0; F.chain && i < NFG; ++i) {
+            if (!F.fr[i].pending) continue;
+            VkFence fence = F.fr[i].fence;
+            VkResult result = vk_wait_one_fence(vk.vkWaitForFences, V.dev, fence, 0);
+            if (result == VK_TIMEOUT && mono_s() < F.rebuild_ready_at + 2.0) return -1;
+            if (result != VK_SUCCESS) {
+                atomic_store(&g_retirement_failed, 1);
+                unavailable("%s", "GPU retirement unproven; restart required");
+                VRED("frame generation: graph retirement poll failed (%d); retaining graphs", result);
+                return 0;
+            }
+        }
+        lsfg_chain_free(F.chain);
+        F.chain = F.rebuild_ready;
+        F.rebuild_ready = NULL;
+        F.flow = flow;
+        F.cold_init = 1;
+        F.count = F.warm_streak = F.pacer.issued = 0;
+        fg_timing_invalidate();
+        F.active_published_ns = (uint64_t)(mono_s() * 1e9);
+        VLOG("frame generation: activated graph for %ux%u (effective flow %d%%)", e.width, e.height, flow);
+        return 1;
+    }
+    if (!same_extent || !F.out[0]) {
+        if (F.chain || (F.out[0] && !F.output_init)) {
+            VkResult result = fg_queue_retirement(&F.rebuild_retire_fence);
+            if (result != VK_SUCCESS) return fg_retirement_failure(result);
+            F.rebuild_retire_at = mono_s();
+            return -1;
+        }
+        if (F.out[0] && !teardown()) return 0;
+        F.output_init = 1;
+        for (int i = 0; i < LSFG_MAX_GENERATIONS; i++) {
+            if (!out_new(e, i, &F.out_view[i])) {
+                teardown();
+                return 0;
+            }
+        }
+        F.ext = e;
+    }
+    F.rebuild_extent = e;
+    F.rebuild_flow = flow;
+    if (!lsfg_graph_job_start(&F.rebuild_job, &F.mods, e, flow / 100.0f,
+                              F.out_view, UINT64_MAX, 1))
+        return 0;
+    return -1;
 }
 
 // Revalidate before transferring old ownership, then recheck current
@@ -914,7 +1018,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     *out_period = F.out_period;
     int cx = 0, cy = 0, cw = (int)im->w, ch = (int)im->h;
     if (crop && crop[2] > 0 && crop[3] > 0) { cx = crop[0]; cy = crop[1]; cw = crop[2]; ch = crop[3]; }
-    VkFormatProperties fp = {0}; vk.vkGetPhysicalDeviceFormatProperties(V.pd, im->fmt, &fp);
+    VkFormatProperties fp = format_properties_cached(vk.vkGetPhysicalDeviceFormatProperties, V.pd, im->fmt);
     if (!im->img || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) || cw <= 0 || ch <= 0) {
         VKRED_ONCE(96, "frame generation: the window texture (format %d) cannot be copied into the chain: not generating", im->fmt);
         fg_cancel_request();
@@ -947,18 +1051,32 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     }
     if (fg_decision.requested_flow<=0 && F.auto_applied && F.chain &&
         F.ext.width==e.width && F.ext.height==e.height) flow=F.flow;
-    if (!F.chain || F.ext.width != e.width || F.ext.height != e.height || F.flow != flow) {
-        if (!dm_fg_rebuild_try(&F.rebuild_retry, tnow, e.width, e.height, flow))
-            return fg_skip("allocation retry cooldown");
-        if (!rebuild(e, flow)) {
+    if (F.rebuild_job.running || F.rebuild_ready || F.rebuild_retire_fence || !F.chain ||
+        F.ext.width != e.width || F.ext.height != e.height || F.flow != flow) {
+        int compatible = F.chain && F.ext.width == e.width && F.ext.height == e.height;
+        int retry = F.rebuild_job.running || F.rebuild_ready || F.rebuild_retire_fence ||
+            dm_fg_rebuild_try(&F.rebuild_retry, tnow, e.width, e.height, flow);
+        if (!retry && !compatible) return fg_skip("allocation retry cooldown");
+        int rebuilt = retry ? rebuild(e, flow) : 1;
+        if (!retry) flow = F.flow;
+        if (rebuilt < 0) {
+            // Keep a compatible old graph active while the worker builds.
+            // Once its replacement is ready, let prior uses retire.
+            if (!F.chain || F.rebuild_ready || F.rebuild_retire_fence || F.ext.width != e.width || F.ext.height != e.height)
+                return fg_skip("graph rebuild pending");
+            flow = F.flow;
+        } else if (!rebuilt) {
             if (atomic_load(&g_retirement_failed)) {
                 *out_period=0;
                 return fg_skip("GPU retirement unproven; restart required");
             }
             dm_fg_rebuild_failed(&F.rebuild_retry, tnow, e.width, e.height, flow);
-            atomic_store(&g_state, 2);
-            reason("%s", "frame generation chain allocation unavailable; retrying");
-            return fg_skip("chain allocation failed");
+            if (!F.chain || F.ext.width != e.width || F.ext.height != e.height) {
+                atomic_store(&g_state, 2);
+                reason("%s", "frame generation chain allocation unavailable; retrying");
+                return fg_skip("chain allocation failed");
+            }
+            flow = F.flow;
         }
     }
     fg_decision.active_flow=F.flow;
@@ -1114,9 +1232,14 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     uint32_t qb=slot_index*FG_QUERY_STRIDE;
     if (F.timing_queries) vkCmdResetQueryPool(cb,F.timing_queries,qb,FG_QUERY_STRIDE);
     fg_timing_stamp(cb,qb+FG_EXECUTION_QUERY);
-    int transition = F.cold_init || seeded || switching;
+    int transition = F.cold_init || F.output_init || seeded || switching;
     full_barrier(cb);
-    if (F.cold_init) lsfg_chain_record_init(F.chain,cb);
+    if (F.cold_init) lsfg_chain_record_init(F.chain, cb);
+    if (F.output_init) {
+        for (int i = 0; i < LSFG_MAX_GENERATIONS; ++i)
+            vka_img_barrier(cb, F.out[i], VK_IMAGE_ASPECT_COLOR_BIT,
+                            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    }
     fg_timing_stamp(cb,qb);
     fg_record_input(cb, im, lsfg_chain_input(record_chain, record_count), cx, cy, cw, ch, flip_y);
     fg_timing_stamp(cb,qb+1);
@@ -1146,6 +1269,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     result = submit_slot(slot);
     if (result) goto command_error;
     F.cold_init=0;
+    F.output_init=0;
     if (switching) {
         unsigned new_flow=F.graph.scale;
         // All conditions were checked before recording; only this thread

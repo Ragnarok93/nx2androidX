@@ -230,9 +230,11 @@ static int spatial_pipeline_ready(int pass) {
     return 1;
 }
 
+#include "gfx_vk_format_properties.h"
+#include "gfx_vk_fence_wait.h"
+
 static VkFormatFeatureFlags spatial_features(VkFormat fmt) {
-    VkFormatProperties props;
-    vkGetPhysicalDeviceFormatProperties(V.pd, fmt, &props);
+    VkFormatProperties props = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, fmt);
     return props.optimalTilingFeatures;
 }
 
@@ -256,14 +258,18 @@ static uint64_t spatial_clock_ns(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &t)) return 0;
     return (uint64_t)t.tv_sec * UINT64_C(1000000000) + (uint64_t)t.tv_nsec;
 }
-static VkResult spatial_wait(VkFence fence, uint64_t *elapsed) {
+static VkResult spatial_wait(VkFence fence, uint64_t *elapsed, int required) {
     int measure = vk_pass_dump_user_active();
     uint64_t before = measure ? spatial_clock_ns() : 0;
-    VkResult result = vkWaitForFences(V.dev, 1, &fence, VK_TRUE, UINT64_MAX);
+    VkResult result = vk_wait_one_fence(vkWaitForFences, V.dev, fence, required);
     if (before) {
         uint64_t after = spatial_clock_ns();
         if (after >= before) *elapsed += after - before;
     }
+#ifndef SPATIAL_HOST_PROBE
+    if (result != VK_SUCCESS && (required || result != VK_TIMEOUT))
+        present_fence_failure(required ? "reconstruction slot" : "reconstruction reclaim", result);
+#endif
     return result;
 }
 static int spatial_image_matches(const spatial_image *s, uint32_t w, uint32_t h,
@@ -289,7 +295,7 @@ static int spatial_image_ready(int index, uint32_t w, uint32_t h, VkImageUsageFl
     // barriers order all reads and writes, with immutable descriptors.
     if (s->last_use) {
         g_spatial.report_alloc_waits++;
-        if (spatial_wait(s->last_use, &g_spatial.report_alloc_wait_ns)) return 0;
+        if (spatial_wait(s->last_use, &g_spatial.report_alloc_wait_ns, 0)) return 0;
     }
     g_spatial.report_alloc_attempts++;
     spatial_image_drop(s);
@@ -888,7 +894,7 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
     }
 #endif
     // Retire and consume timing before deciding which backend records this frame.
-    if (spatial_wait(fence, &g_spatial.report_slot_wait_ns)) goto submit_error;
+    if (spatial_wait(fence, &g_spatial.report_slot_wait_ns, 1)) goto submit_error;
     spatial_forget_fence(fence);
     spatial_release_source(slot);
     g_spatial.report_completed_ticket = g_spatial.completion_ticket[slot];
@@ -1019,6 +1025,8 @@ select_backend:;
     // Without RCAS, a native-size or implicit downsample pass adds no value
     // over the existing presentation blit. Avoid allocating optional images.
     if ((native_grid || implicit_downsample) && !post) {
+        if (wants_post && !disable_post && ticket >= g_spatial.rcas_retry_after)
+            g_spatial.rcas_retry_after = ticket + 120;
         if (temporal_inapplicable) g_spatial.temporal_inapplicable_ticket = ticket;
         spatial_report(requested, SP_NATIVE, native_grid ? "native-size sharpening unavailable" :
             "display-size sharpening unavailable", ticket);
@@ -1056,7 +1064,7 @@ select_backend:;
     if (!base_ready && spatial_drop_retired_resolve()) goto select_spatial_bilinear;
     if (!base_ready && !reclaimed_optional && intermediate->texture.img) {
         reclaimed_optional = 1;
-        if (!intermediate->last_use || !spatial_wait(intermediate->last_use, &g_spatial.report_alloc_wait_ns)) {
+        if (!intermediate->last_use || !spatial_wait(intermediate->last_use, &g_spatial.report_alloc_wait_ns, 0)) {
             if (intermediate->last_use) g_spatial.report_alloc_waits++;
             spatial_image_drop(intermediate);
             goto select_spatial_bilinear;

@@ -63,6 +63,8 @@ int main(void) {
         sync = core[start:core.index('\n}\n', start) + 3]
         start = core.index('static void pool_cache_sync(')
         cache_sync = core[start:core.index('\n}\n', start) + 3]
+        baseline = core[core.index('static _Atomic uint64_t g_pool_baseline_failures'):
+                        core.index('static int pool_cpu_view_racy')]
         harness = r'''
 #define _GNU_SOURCE
 #include <assert.h>
@@ -99,9 +101,11 @@ static int checked_mprotect(void *a, size_t n, int prot) {
     return mprotect(a, n, prot);
 }
 #define mprotect checked_mprotect
-DIRTY
-typedef struct { uint64_t lo, hi, mem; uint8_t *shadow; int synced, flags, baseline_complete, noncoherent; uint8_t *baseline; uint64_t stamp, stamp0; const void *span; } vkpool_t;
+/* DIRTY */
+typedef struct { uint64_t lo, hi, mem; uint8_t *shadow; int synced, flags, baseline_complete, baseline_disabled, noncoherent; uint8_t *baseline; uint64_t stamp, stamp0; const void *span; } vkpool_t;
 static vkpool_t g_pool[5]; static int g_npool = 5;
+static unsigned g_nshadow_pool = 5;
+static uint16_t g_pool_shadow[5] = {0,1,2,3,4};
 static pthread_rwlock_t g_pool_mu = PTHREAD_RWLOCK_INITIALIZER;
 struct vksub { struct { uint64_t lo, hi; } gw[2]; int ngw, readback_ranges; };
 static int diag_enabled; static uint64_t scanned;
@@ -117,7 +121,8 @@ static void mem_diag_copyback(uint64_t total, uint64_t invalid_ns, uint64_t call
 
 static void mem_diag_note(unsigned phase, uint64_t t, uint64_t bytes) { (void)t; if (phase==5) scanned+=bytes; }
 typedef void *VkCommandBuffer;
-static uint64_t g_sync_bytes, g_sync_full;
+static _Atomic uint64_t g_sync_bytes, g_baseline_upload_bytes;
+static uint64_t g_sync_full;
 typedef struct { int sType; const void *pNext; uint64_t memory, offset, size; } VkMappedMemoryRange;
 #define VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE 6
 #define VK_WHOLE_SIZE UINT64_MAX
@@ -144,6 +149,12 @@ static int vkInvalidateMappedMemoryRanges(int dev, unsigned n, const VkMappedMem
     last_invalidate_offset=r->offset; last_invalidate_size=r->size; invalidates++; return 0;
 }
 CACHE_SYNC
+static int fail_baseline_alloc;
+static void *baseline_malloc(size_t n) { return fail_baseline_alloc ? NULL : malloc(n); }
+#define malloc baseline_malloc
+#define VKRED_ONCE(id, ...) VKLOG(__VA_ARGS__)
+BASELINE_CODE
+#undef malloc
 static size_t snapshot_bytes;
 static void *snapshot_memcpy(void *dst, const void *src, size_t n) {
     uintptr_t a=(uintptr_t)dst, b=(uintptr_t)g_pool[0].baseline;
@@ -223,6 +234,50 @@ int main(int argc, char **argv) {
             free(baseline); free(shadow); assert(!munmap(mem,size*5)); return 0;
         }
         nvn_dirty_add_range(mem, size); nvn_dirty_protect(mem, size);
+        if (mode==21) {
+            unsigned rng=0x82d39137u;
+            for (unsigned round=0; round<192; ++round) {
+                nvn_dirty_protect(mem,size);
+                uint64_t stamp=nvn_dirty_now();
+                uint8_t *base=mem + (round % 2 ? 13 : 0);
+                size_t len=size - (round % 2 ? 37 : 0), block=pg*2;
+                for (unsigned j=0; j<round%9; ++j) {
+                    rng=rng*1664525u+1013904223u;
+                    uint8_t *byte=base+rng%len;
+                    dm_guest_write_prepare(byte,1); *byte=(uint8_t)j;
+                }
+                const void *span=nvn_dirty_span(base,len); assert(span);
+                size_t next=nvn_dirty_next_block(span,base,len,0,block,stamp);
+                for(size_t off=0;off<len;off+=block){
+                    size_t n=len-off<block?len-off:block;
+                    if(nvn_dirty_since_span(span,base+off,n,stamp)){
+                        assert(off==next);
+                        next=nvn_dirty_next_block(span,base,len,off+block,block,stamp);
+                    }
+                }
+                assert(next==len);
+            }
+            free(baseline);free(shadow);assert(!munmap(mem,size*5));return 0;
+        }
+        if (mode==20) {
+            free(baseline); g_pool[0].baseline = NULL;
+            g_pool[0].synced = 0;
+            fail_baseline_alloc = 1;
+            dm_guest_write_prepare(mem+16,1); mem[16]=31;
+            vk_pools_sync_(NULL);
+            assert(g_pool[0].synced && g_pool[0].baseline_disabled && !g_pool[0].baseline);
+            assert(vk_pool_baseline_failures()==1 && shadow[16]==31);
+            struct vksub s={0};
+            shadow[16]=42; pools_copy_back(&s); assert(mem[16]==31);
+            fail_baseline_alloc = 0;
+            dm_guest_write_prepare(mem+16,1); mem[16]=50;
+            vk_pools_sync_(NULL);
+            assert(!g_pool[0].baseline && shadow[16]==50 && vk_pool_baseline_failures()==1);
+            assert(!setenv("DM_VK_POOL_DIRTY_SCAN","0",1));
+            dm_guest_write_prepare(mem+16,1); mem[16]=60;
+            vk_pools_sync_(NULL); assert(shadow[16]==60);
+            free(shadow); assert(!munmap(mem,size*5)); return 0;
+        }
         if (mode==17) {
             diag_enabled=1; g_pool[0].synced=0; vk_pools_sync_(NULL);
             assert(reasons[0]==1 && reason_sizes[0]==size);
@@ -431,14 +486,14 @@ int main(int argc, char **argv) {
     assert(munmap(mem, size * 5) == 0);
     return 0;
 }
-'''.replace('DIRTY', dirty).replace('CACHE_SYNC', cache_sync).replace('SYNC', sync).replace('COPY_BACK', copy_back)
+'''.replace('/* DIRTY */', dirty).replace('CACHE_SYNC', cache_sync).replace('BASELINE_CODE', baseline).replace('SYNC', sync).replace('COPY_BACK', copy_back)
         with tempfile.TemporaryDirectory(prefix='nx2a-copyback-') as tmp:
             c, exe = Path(tmp) / 'check.c', Path(tmp) / 'check'
             c.write_text(harness)
             subprocess.run(['cc', '-std=gnu11', '-pthread', '-Wall', '-Wextra', '-Werror',
                             '-Wno-misleading-indentation', str(c), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True, timeout=15)
-            for case in ('4', '5', '6', '7', '8', '9', '10', '11', '12', '15', '16', '17', '18', '19'):
+            for case in ('4', '5', '6', '7', '8', '9', '10', '11', '12', '15', '16', '17', '18', '19', '20', '21'):
                 subprocess.run([str(exe), case], check=True, timeout=15)
             for case in ('13', '14'):
                 result = subprocess.run([str(exe), case], capture_output=True, text=True, timeout=15)

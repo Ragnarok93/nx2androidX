@@ -5,6 +5,7 @@
 //   dirty-page tracker saw a write to its pages; any other texture is the GPU's (render targets, images), filled only by GPU work.
 //   Version 1 keeps every image in VK_IMAGE_LAYOUT_GENERAL after its first use, ordered by whole-pipeline barriers.
 #include "gfx_vk.h"
+#include "gfx_vk_format_properties.h"
 #include "radv_test_flags.h"
 #include "gfx_vk_bc4_view_policy.h"
 #include "gfx_vk_view_ranges.h"
@@ -170,7 +171,7 @@ const vkfmt_t *vk_fmt(int f) {
             int bw, bh; o->bpb = (uint8_t)nvn_fmt_bpb(f, &bw, &bh); o->bw = (uint8_t)bw; o->bh = (uint8_t)bh;
             o->vk = e.vk;
             if (f == 0x33) {   // DEPTH24: X8_D24 where the device renders to it, else D32
-                VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_X8_D24_UNORM_PACK32, &fp);
+                VkFormatProperties fp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, VK_FORMAT_X8_D24_UNORM_PACK32);
                 if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) o->vk = VK_FORMAT_D32_SFLOAT;
             }
             if (f == 0x31) {   // STENCIL8: negotiate native or combined backing
@@ -302,19 +303,6 @@ static VkFormat srgb_twin(VkFormat f) {
     default: return VK_FORMAT_UNDEFINED;
     }
 }
-// Format properties are immutable for the selected physical device. Cache only
-// this query, not image-format/usage admission or view creation results.
-static VkFormatProperties format_properties_cached(VkPhysicalDevice pd, VkFormat fmt) {
-    static __thread VkPhysicalDevice device;
-    static __thread struct { VkFormat format; VkFormatProperties props; int valid; } memo[64];
-    if (device != pd) { memset(memo, 0, sizeof memo); device = pd; }
-    unsigned slot = (unsigned)(((uint32_t)fmt * UINT32_C(0x9e3779b9)) >> 26);
-    if (!memo[slot].valid || memo[slot].format != fmt) {
-        vkGetPhysicalDeviceFormatProperties(pd, fmt, &memo[slot].props);
-        memo[slot].format = fmt; memo[slot].valid = 1;
-    }
-    return memo[slot].props;
-}
 // the uint (sint) format of a texel size, for a storage view that reads or writes the raw bits of a float or unorm texture (gfx_vk_exec.c tex_desc_for). VK_FORMAT_UNDEFINED
 // when the size has none, or the device cannot store into that format
 VkFormat vk_int_fmt(uint32_t bytes, int sint) {
@@ -327,7 +315,7 @@ VkFormat vk_int_fmt(uint32_t bytes, int sint) {
     case 16: f = sint ? VK_FORMAT_R32G32B32A32_SINT : VK_FORMAT_R32G32B32A32_UINT; break;
     default: return VK_FORMAT_UNDEFINED;
     }
-    VkFormatProperties fp = format_properties_cached(V.pd, f);
+    VkFormatProperties fp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, f);
     return fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT ? f : VK_FORMAT_UNDEFINED;
 }
 // Match the shader's declared SPIR-V image format, not just the texel
@@ -356,7 +344,7 @@ VkFormat vk_storage_int_fmt(uint32_t bytes,unsigned spv) {
     };
     if (spv>=sizeof formats/sizeof *formats || !formats[spv].fmt ||
         bytes!=formats[spv].bytes) return VK_FORMAT_UNDEFINED;
-    VkFormatProperties fp = format_properties_cached(V.pd, formats[spv].fmt);
+    VkFormatProperties fp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, formats[spv].fmt);
     return (fp.optimalTilingFeatures&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)?
         formats[spv].fmt:VK_FORMAT_UNDEFINED;
 }
@@ -378,14 +366,14 @@ static vkimg_t *img_new_description(const tex_t *t, const vkfmt_t *f, int unboun
     im->d = d->target == 2 ? (d->depth ? d->depth : 1) : 1; im->layers = layers_of(d);
     im->levels = d->levels ? d->levels : 1; im->samples = d->samples > 1 ? d->samples : 1; im->target = d->target; im->nvn_format = d->format;
     im->fmt = f->vk; im->vtype = vtype_of(d->target); im->aspect = aspect_of(f);
-    VkFormatProperties fp = format_properties_cached(V.pd, f->vk);
+    VkFormatProperties fp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, f->vk);
     VkImageUsageFlags u = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) u |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     if ((d->flags & NVN_TEXTURE_FLAGS_IMAGE) && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) u |= VK_IMAGE_USAGE_STORAGE_BIT;
     // a block-compressed texture can be drawn into through a view in the uncompressed format of its block size (Mario Kart 8 Deluxe writes BC3 blocks into its
     // reflection cubemaps through RGBA32UI views): with EXTENDED_USAGE the image may carry a usage its own format lacks, and an attachment view needs it on the image
-    if (f->compressed && !f->dec && (f->bpb == 16 || f->bpb == 8)) { VkFormatProperties up = format_properties_cached(V.pd, f->bpb == 16 ? VK_FORMAT_R32G32B32A32_UINT : VK_FORMAT_R32G32_UINT);
+    if (f->compressed && !f->dec && (f->bpb == 16 || f->bpb == 8)) { VkFormatProperties up = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, f->bpb == 16 ? VK_FORMAT_R32G32B32A32_UINT : VK_FORMAT_R32G32_UINT);
         if (up.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; }
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL,
         // a square single-sample 2D array with at least six layers too: shaders read one as a cube (Pokémon Legends: Arceus's reflection probes; the view was refused by the validation layer without the flag)
@@ -624,8 +612,7 @@ static int rs_can_copy(const vk_rs_variant *src, const vk_rs_variant *dst) {
     if (src->layout != VK_IMAGE_LAYOUT_GENERAL || src->format != dst->format ||
         src->aspect != dst->aspect || src->logical_w != dst->logical_w ||
         src->logical_h != dst->logical_h || src->image == dst->image) return 0;
-    VkFormatProperties fp;
-    vkGetPhysicalDeviceFormatProperties(V.pd, src->format, &fp);
+    VkFormatProperties fp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, src->format);
     const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
     return (fp.optimalTilingFeatures & need) == need;
 }
@@ -1663,8 +1650,9 @@ vkimg_t *vk_tex_for_present(const tex_t *t) {
             void mtl_sub_begin(void); uint64_t mtl_sub_commit(void); int mtl_wait(uint64_t,uint64_t);
             int own=!vk_sub_open();
             if (own) mtl_sub_begin();
+            if (!vk_sub_open()) return NULL;
             int ok=vk_rs_cache_restore_all();
-            if (own) mtl_wait(mtl_sub_commit(),~0ull);
+            if (own && !mtl_wait(mtl_sub_commit(),~0ull)) return NULL;
             if (!ok) die("[vk] resolution: presentation overlap could not restore native backing");
         }
     }
@@ -1676,8 +1664,9 @@ vkimg_t *vk_tex_for_present(const tex_t *t) {
         void mtl_sub_begin(void); uint64_t mtl_sub_commit(void); int mtl_wait(uint64_t,uint64_t);
         int own=!vk_sub_open();
         if (own) mtl_sub_begin();
+        if (!vk_sub_open()) return NULL;
         int ok=vk_rs_require_native(im);
-        if (own) mtl_wait(mtl_sub_commit(),~0ull);
+        if (own && !mtl_wait(mtl_sub_commit(),~0ull)) return NULL;
         if (!ok) die("[vk] resolution: native presentation backing could not be restored");
     }
     // Ownership is independent of whether provenance diagnostics are enabled.
@@ -2364,6 +2353,41 @@ static int bc_standin_ok(const vkimg_t *im, const vkfmt_t *cf, const vkfmt_t *vf
     }
     *bw_out = bw; *bh_out = bh; return 1;
 }
+// Report each observed texture/view/backing combination once. Keep the
+// diagnostic bounded under streams that continuously recreate textures.
+typedef struct {
+    uint64_t texture;
+    VkImageViewType requested, backing;
+    VkFormat format;
+} view_dim_key;
+static _Atomic uint64_t g_view_dim_mismatches;
+uint64_t vk_view_dim_mismatches(void) {
+    return atomic_load_explicit(&g_view_dim_mismatches, memory_order_relaxed);
+}
+
+static void report_view_dim_mismatch(view_dim_key key) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static view_dim_key seen[256];
+    static unsigned used;
+    atomic_fetch_add_explicit(&g_view_dim_mismatches, 1, memory_order_relaxed);
+    pthread_mutex_lock(&mu);
+    for (unsigned i = 0; i < used; ++i) {
+        if (seen[i].texture == key.texture && seen[i].requested == key.requested &&
+            seen[i].backing == key.backing && seen[i].format == key.format) {
+            pthread_mutex_unlock(&mu);
+            return;
+        }
+    }
+    if (used < sizeof seen / sizeof *seen) {
+        seen[used++] = key;
+        LOG("[RED] [vk] texture %llu view type %d incompatible with backing type %d format %d",
+              (unsigned long long)key.texture, key.requested, key.backing, key.format);
+    } else {
+        VKRED_ONCE(197, "texture dimension diagnostic limit reached; counting further mismatches");
+    }
+    pthread_mutex_unlock(&mu);
+}
+
 VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arrayed, int as_attachment, vkimg_t **img_out, VkFormat vfmt) {
     const int role = as_attachment==VK_VIEW_STORAGE || vfmt ? VK_VIEW_STORAGE : as_attachment ? VK_VIEW_ATTACHMENT : VK_VIEW_SAMPLE;
     as_attachment = role==VK_VIEW_ATTACHMENT;
@@ -2425,6 +2449,14 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
     if (dim != 0xff && !as_attachment) {
         VkImageViewType want = dim == 0 ? (arrayed ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D) : dim == 1 ? (arrayed ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D) :
                                dim == 2 ? VK_IMAGE_VIEW_TYPE_3D : dim == 3 ? (arrayed ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE) : type;
+        // No 2D-view-of-3D descriptor feature is enabled. Return to the
+        // descriptor resolver, which supplies a neutral view in the shader's
+        // declared dimension, array, numeric, and storage class.
+        if (!vk_descriptor_view_dimensions_match(im->vtype, want)) {
+            report_view_dim_mismatch((view_dim_key){t->serial, want, im->vtype, f->vk});
+            if (img_out) *img_out = NULL;
+            return VK_NULL_HANDLE;
+        }
         if (want == VK_IMAGE_VIEW_TYPE_2D && type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) nly = 1;
         if (want == VK_IMAGE_VIEW_TYPE_CUBE || want == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) {
             // Returning a 2D view for a cube shader bypassed tex_desc_for's typed dummy. The saved creation flag also requires a square,
@@ -2434,14 +2466,6 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
                 return VK_NULL_HANDLE;
             }
             if (want == VK_IMAGE_VIEW_TYPE_CUBE) nly = 6;
-        } else {
-            // The backing image type, not its depth extent or the guest view
-            // target, determines which descriptor dimensions are legal.
-            // No 2D-view-of-3D descriptor feature is enabled by this runtime.
-            int backing_1d = im->vtype == VK_IMAGE_VIEW_TYPE_1D || im->vtype == VK_IMAGE_VIEW_TYPE_1D_ARRAY;
-            int want_1d = want == VK_IMAGE_VIEW_TYPE_1D || want == VK_IMAGE_VIEW_TYPE_1D_ARRAY;
-            if (backing_1d != want_1d ||
-                (im->vtype == VK_IMAGE_VIEW_TYPE_3D) != (want == VK_IMAGE_VIEW_TYPE_3D)) return VK_NULL_HANDLE;
         }
         type = want;
     }
@@ -2490,7 +2514,7 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
     for (vview *v = head; v; v = v->next)
         if (v->type == type && v->fmt == fmt && v->lv0 == lv0 && v->nlv == nlv && v->ly0 == ly0 && v->nly == nly && v->aspect == aspect && v->attach == role && !memcmp(&v->swz, &swz, sizeof swz)) { pthread_mutex_unlock(&g_view_mu); vk_view_fmt = fmt; vk_view_layers = nly; vk_view_range = (VkImageSubresourceRange){aspect, lv0, nlv, ly0, nly}; vk_view_swizzle = swz; return v->v; }
     VkImageViewUsageCreateInfo uci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, NULL, 0};
-    VkFormatProperties fp = format_properties_cached(V.pd, fmt);
+    VkFormatProperties fp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, fmt);
     uci.usage = vk_view_usage(role,im->usage,fp.optimalTilingFeatures);
     if (!uci.usage) {
         pthread_mutex_unlock(&g_view_mu);
@@ -2903,7 +2927,7 @@ VkBufferView vk_dummy_tbuf_typed(int storage,int numeric) {
         VkBufferView result=cache.views[storage][numeric];
         pthread_mutex_unlock(&mu);return result;
     }
-    VkFormatProperties fp;vkGetPhysicalDeviceFormatProperties(V.pd,formats[numeric],&fp);
+    VkFormatProperties fp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, formats[numeric]);
     const VkFormatFeatureFlags need=VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT|VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
     if ((fp.bufferFeatures&need)!=need) goto unavailable;
     if (!cache.buffer) {
@@ -3075,6 +3099,7 @@ static void ds_texels(int nvn_format, VkFormat host, const uint8_t *dep, const u
 void mtl_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst, size_t row, size_t img) {
     void mtl_sub_begin(void); uint64_t mtl_sub_commit(void); int mtl_wait(uint64_t, uint64_t);
     mtl_sub_begin();
+    if (!vk_sub_open()) return;
     vkimg_t *im = vk_tex(t); const vkfmt_t *f = vk_fmt(t->d.format);
     if (vk_rs_tracking()) vk_rs_note(im,NX_RO_HOST);
     size_t depth = r->depth ? r->depth : 1;
@@ -3094,7 +3119,7 @@ void mtl_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNc
             VkBufferImageCopy c = {a ? sb_o : db_o, 0, 0, {a ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, level, is3d ? 0 : layer0 + (uint32_t)r->zoffset, is3d ? 1 : (uint32_t)depth},
                                    {r->xoffset, r->yoffset, is3d ? r->zoffset : 0}, {(uint32_t)r->width, (uint32_t)r->height, is3d ? (uint32_t)depth : 1}};
             vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, a ? sb_b : db_b, 1, &c); }
-        mtl_wait(mtl_sub_commit(), ~0ull);
+        if (!mtl_wait(mtl_sub_commit(), ~0ull)) return;
         // Normalize only the observed nonconforming Xclipse D24S8 copy
         // before passing bytes to the original tested NVN ds_texels
         // decoder. This preserves its ABI and all other depth formats.
@@ -3123,6 +3148,6 @@ void mtl_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNc
     VkBufferImageCopy c = {so, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, level, is3d ? 0 : layer0 + (uint32_t)r->zoffset, is3d ? 1 : (uint32_t)depth},
                            {r->xoffset, r->yoffset, is3d ? r->zoffset : 0}, {(uint32_t)r->width, (uint32_t)r->height, is3d ? (uint32_t)depth : 1}};
     vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, sb, 1, &c);
-    mtl_wait(mtl_sub_commit(), ~0ull);
+    if (!mtl_wait(mtl_sub_commit(), ~0ull)) return;
     for (size_t z = 0; z < depth; z++) for (size_t y = 0; y < rows; y++) memcpy(dst + z * img + y * row, p + (z * rows + y) * pitch, pitch < row ? pitch : row);
 }

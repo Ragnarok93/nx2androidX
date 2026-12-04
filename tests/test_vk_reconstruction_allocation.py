@@ -42,7 +42,7 @@ static unsigned first_mandatory, first_optional, attempts, recovery_cancels;
 static void vk_quality_recovery_temporal_finish(int submitted) { assert(!submitted); ++recovery_cancels; }
 '''+match+r'''
 static void spatial_image_drop(spatial_image *s) { if(s==&g_spatial.image[SP_INTERMEDIATE] && s->texture.img) ++evictions; *s=(spatial_image){0}; }
-static int spatial_wait(uint64_t fence,uint64_t *elapsed) { assert(fence); ++*elapsed; return 0; }
+static int spatial_wait(uint64_t fence,uint64_t *elapsed,int required) { assert(fence&&!required); ++*elapsed; return 0; }
 static int spatial_pipeline_ready(int pass) { (void)pass; return 1; }
 static int spatial_flow_rcas_ready(unsigned slot) { assert(!slot);return direct_available; }
 static int spatial_drop_retired_resolve(void) { return 0; }

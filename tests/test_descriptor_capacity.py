@@ -33,7 +33,6 @@ class DescriptorCapacity(unittest.TestCase):
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 #include <assert.h>
-#include <setjmp.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -54,7 +53,6 @@ static int missing_image,missing_sampler,missing_tbuf;
 static VkDescriptorImageInfo *images;
 static uint32_t image_capacity, prefix;
 static int expect_reject, rejected;
-static jmp_buf rejected_jump;
 static void untouched_tail(void) {
     const unsigned char *p = (const unsigned char *)(images + prefix);
     for (size_t i = 0; i < (image_capacity - prefix) * sizeof *images; i++) assert(p[i] == 0xa5);
@@ -64,10 +62,12 @@ static void untouched_view_tail(void) {
     const unsigned char *p = (const unsigned char *)(views + vprefix);
     for (size_t i = 0; i < (view_capacity - vprefix) * sizeof *views; i++) assert(p[i] == 0xa5);
 }
-static void die(const char *fmt, ...) {
-    assert(expect_reject && strstr(fmt, "capacity"));
-    if (view_mode) untouched_view_tail(); else untouched_tail();  // A refused binding must not partially fill the remaining entries.
-    rejected = 1; longjmp(rejected_jump, 1);
+static VkDescriptorSet reject_capacity(void) {
+    assert(expect_reject);
+    if (view_mode) untouched_view_tail(); else untouched_tail();
+    g_rs_collect = NULL;
+    rejected = 1;
+    return VK_NULL_HANDLE;
 }
 static uint64_t vk_tex_slot_handle(const uint64_t *t, const uint64_t *i, unsigned n) {
     (void)t; (void)i; (void)n; return 11;
@@ -128,6 +128,8 @@ static VkDescriptorSet collect(dmsv_bind *bindings, int nbind, uint32_t want_cou
     }
     prefix = nii; untouched_tail();
     return (VkDescriptorSet)(uintptr_t)1;
+capacity_exceeded:
+    return reject_capacity();
 }
 static void run(int kind, int desc, unsigned count, unsigned before, int refuse,
                 unsigned want_count, VkDescriptorType want_type) {
@@ -139,7 +141,9 @@ static void run(int kind, int desc, unsigned count, unsigned before, int refuse,
     }
     b[n++] = (dmsv_bind){.kind=(uint8_t)kind, .desc=(uint8_t)desc, .count=(uint16_t)count, .off=-1};
     prefix = before; expect_reject = refuse; rejected = 0;
-    if (!setjmp(rejected_jump)) assert(collect(b, n, want_count, want_type));
+    g_rs_collect = b;
+    assert(!!collect(b, n, want_count, want_type) == !refuse);
+    if (refuse) assert(!g_rs_collect);
     assert(rejected == refuse);
 }
 static VkDescriptorSet collect_tbuf(dmsv_bind *bindings, int nbind, uint32_t want_count) {
@@ -161,6 +165,8 @@ static VkDescriptorSet collect_tbuf(dmsv_bind *bindings, int nbind, uint32_t wan
     assert(last->pTexelBufferView == bv + vprefix);
     vprefix = nbv; untouched_view_tail();
     return (VkDescriptorSet)(uintptr_t)1;
+capacity_exceeded:
+    return reject_capacity();
 }
 static void run_tbuf(unsigned count, unsigned before, int refuse, unsigned want_count) {
     dmsv_bind b[96]; int n = 0;
@@ -171,7 +177,9 @@ static void run_tbuf(unsigned count, unsigned before, int refuse, unsigned want_
     }
     b[n++] = (dmsv_bind){.kind=RK_TEXD, .desc=RD_TBUF, .count=(uint16_t)count, .off=-1};
     vprefix = before; expect_reject = refuse; rejected = 0;
-    if (!setjmp(rejected_jump)) assert(collect_tbuf(b, n, want_count));
+    g_rs_collect = b;
+    assert(!!collect_tbuf(b, n, want_count) == !refuse);
+    if (refuse) assert(!g_rs_collect);
     assert(rejected == refuse);
 }
 int main(int argc, char **argv) {

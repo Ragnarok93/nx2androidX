@@ -7,6 +7,8 @@ import errno, hashlib, importlib.util, json, mmap, os, re, shutil, socket, struc
 from dataclasses import dataclass
 from pathlib import Path
 
+from porter.file_hash import CHUNK_BYTES, file_hexdigest
+
 from porter import collection, collection_payload, config, datapack, direct_romfs, dumps, fpslocker, glslc_inputs, install, paths, product_cache, profiles, programs, resources, romfs_pack, signing, toolchain
 from porter.revision import PLAYER_API_REVISION
 from porter.adb import NO_ADB, Adb, AdbError
@@ -353,12 +355,29 @@ def oodle_job(roms, tmp):
         jf.write(b'DMOJ' + struct.pack('<I', 0))
         for rom in roms:
             for p in sorted(rom.rglob('*.gfpak')):
-                d = p.read_bytes()
-                if d[:8] != b'GFLXPACK': continue
-                n, _, fo = struct.unpack_from('<IIQ', d, 0x10); label = '/' + p.relative_to(rom).as_posix()
-                for i in range(n):
-                    ct, usz, csz, off = struct.unpack_from('<2xHII4xQ', d, fo + 0x18 * i)
-                    if ct == 3: jf.write(struct.pack('<II', csz, usz) + d[off:off + csz]); recs.append((label, len(d), i))
+                with p.open('rb') as f:
+                    if f.read(8) != b'GFLXPACK':
+                        continue
+                    label = '/' + p.relative_to(rom).as_posix()
+                    with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
+                        n, _, fo = struct.unpack_from('<IIQ', d, 0x10)
+                        for i in range(n):
+                            ct, usz, csz, off = struct.unpack_from('<2xHII4xQ', d, fo + 0x18 * i)
+                            if ct != 3:
+                                continue
+                            jf.write(struct.pack('<II', csz, usz))
+                            # Map the archive for table lookup. Stream payloads
+                            # to keep resident memory independent of member size.
+                            remaining = max(0, min(csz, len(d) - off))
+                            if remaining:
+                                f.seek(off)
+                                while remaining:
+                                    chunk = f.read(min(remaining, CHUNK_BYTES))
+                                    if not chunk:
+                                        raise OSError(f'Short read while building Oodle job from {p}')
+                                    jf.write(chunk)
+                                    remaining -= len(chunk)
+                            recs.append((label, len(d), i))
             for p in sorted(rom.rglob('*.trpfs')):
                 if (packs := trinity.packs(str(p))) is None: continue
                 label = '/' + p.relative_to(rom).as_posix()
@@ -1903,7 +1922,7 @@ class Port:
         self.so = out / ('libdmplay.so' if play else 'libdmhost.so')
         if not self.so.is_file(): raise BuildError(f'build.py made no {self.so}')
         ph = out / 'gen' / self.g.id / 'game_profile.h'   # the profile the host was built from, for the data pack (porter host compares it with its checkout's)
-        self.profile_h = hashlib.sha256(ph.read_bytes()).hexdigest() if ph.is_file() else None
+        self.profile_h = file_hexdigest(ph, 'sha256') if ph.is_file() else None
         if product and not self.profile_h:
             raise BuildError('collection product host lacks its compiled profile identity')
         PROG.end(f'{self.so.stat().st_size / 2**20:.1f} MB')
@@ -2041,7 +2060,7 @@ class Port:
             descriptor.parent.mkdir(parents=True, exist_ok=True)
             descriptor.write_text(json.dumps({
                 'schema': 1, 'folder': pack.name,
-                'manifest_sha256': hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                'manifest_sha256': file_hexdigest(manifest, 'sha256'),
                 'bytes': int(info.get('bytes', 0)),
                 'title_id': str(info.get('title_id', '')),
             }, ensure_ascii=False) + '\n', encoding='utf-8')

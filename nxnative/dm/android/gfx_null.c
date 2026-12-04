@@ -48,6 +48,7 @@ static void post(post_op o) { if (g_npost == g_postcap) { g_postcap = g_postcap 
 
 void mtl_init(void) {}
 void mtl_sub_begin(void) { g_npost = 0; }
+int vk_sub_open(void) { return 1; }
 void mtl_sub_index(const uint64_t *h, int n) { (void)h; (void)n; }
 void mtl_exec_rest(const uint64_t *h, int n) { (void)h; (void)n; }
 void mtl_sub_copy(uint64_t src, uint64_t dst, uint64_t n) { if (n) memmove((void *)(uintptr_t)dst, (const void *)(uintptr_t)src, n); }

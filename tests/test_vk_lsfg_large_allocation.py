@@ -147,8 +147,8 @@ int main(void){
             subprocess.run([str(exe)],check=True,cwd=d)
     def test_failed_extent_does_not_disable_smaller_source(self):
         code=(ROOT/'nxnative/dm/android/dm_framegen.c').read_text()
-        start=code.index('    if (!F.chain || F.ext.width != e.width')
-        end=code.index('\n    }',start)+6
+        start=code.index('    if (F.rebuild_job.running || F.rebuild_ready || F.rebuild_retire_fence || !F.chain ||')
+        end=code.index('    fg_decision.active_flow=F.flow;',start)
         block=code[start:end]
         source=r'''
 #include <assert.h>
@@ -157,7 +157,12 @@ int main(void){
 #include <stddef.h>
 #include "gfx_vk_fg_flow.h"
 typedef struct {unsigned width,height;} VkExtent2D;
-static struct {int chain,flow,state;VkExtent2D ext;dm_fg_rebuild_retry rebuild_retry;} F;
+static struct {
+    int chain,flow,state,rebuild_ready,rebuild_retire_fence;
+    struct { int running; } rebuild_job;
+    VkExtent2D ext;
+    dm_fg_rebuild_retry rebuild_retry;
+} F;
 static atomic_int g_state, g_retirement_failed;
 static int attempts, fail_retirement;
 static double period_result;

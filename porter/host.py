@@ -13,6 +13,7 @@ from pathlib import Path
 from porter import datapack, rewrite_compat, signing, toolchain
 from porter.adb import AdbError
 from porter.driver import installed_apk
+from porter.file_hash import file_hexdigest
 from porter.paths import DM
 from porter.profile_identity import ADDED_DEFINES, older_hashes
 from porter.upstream import BuildError, say
@@ -63,7 +64,7 @@ def stale_sources(record, title_id, tools=DM / 'tools', modules=None):
         p = (tools / rel).resolve()
         if p.name == 'patches.py' and p.parent.parent == (DM / 'games').resolve() and p.parent.name.upper() != title_id.upper(): continue
         if DM.resolve() not in p.parents: continue
-        if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != h: out.append(rel)
+        if not p.is_file() or file_hexdigest(p, 'sha256') != h: out.append(rel)
     if 'sdk_patches.py' in out and modules is not None:
         extra = any(DM.resolve() not in (tools / ln.strip().partition('  ')[2]).resolve().parents for ln in record.splitlines() if ln.strip().partition('  ')[2])
         if sdk_patches_fit(modules, title_id, extra, tools): out.remove('sdk_patches.py')
@@ -74,7 +75,7 @@ def stale_sources(record, title_id, tools=DM / 'tools', modules=None):
     # guest modules. Permit only a pinned transition with exact registered cuts
     # and observation gates; never stamp new rewrite hashes on the old modules.
     if title_id.upper() == '0100606026F12000' and set(out) == {'patch_nso.py', 'nso_asm.py'}:
-        current = {name: hashlib.sha256((tools / name).read_bytes()).hexdigest()
+        current = {name: file_hexdigest(tools / name, 'sha256')
                    for name in rewrite_compat.FFR_CURRENT if (tools / name).is_file()}
         if (rewrite_compat.compatible_ffr_legacy(title_id, record, out, modules, current)
                 and sdk_patches_fit(modules, title_id, False, tools)):

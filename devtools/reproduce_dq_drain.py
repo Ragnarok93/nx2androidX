@@ -44,16 +44,16 @@ static void observed_log(const char *format) {
 #define VKLOG(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); observed_log(FIRST_ARG(__VA_ARGS__, 0)); } while (0)
 static int producer_yielded, producer_reserved, producer_release;
 static _Atomic int producer_done;
-static int observed_yield(void) {
-    if (producer && !producer_yielded) {
+static int observed_space_wait(pthread_cond_t *cv, pthread_mutex_t *mu) {
+    if (producer && cv != &changed) {
         pthread_mutex_lock(&gate);
-        producer_yielded = 1;
+        producer_yielded++;
         pthread_cond_broadcast(&changed);
         pthread_mutex_unlock(&gate);
     }
-    return sched_yield();
+    return pthread_cond_wait(cv, mu);
 }
-#define sched_yield observed_yield
+#define pthread_cond_wait observed_space_wait
 static int observed_wait(pthread_cond_t *cv, pthread_mutex_t *mu,
                          const struct timespec *deadline) {
     pthread_mutex_lock(&gate);
@@ -126,7 +126,7 @@ static void *producer_thread(void *arg) {
         pthread_mutex_unlock(&gate);
     }
     rec_end(payload);
-    atomic_store(&producer_done, 1);
+    atomic_fetch_add(&producer_done, 1);
     return NULL;
 }
 int main(int argc, char **argv) {
@@ -152,7 +152,7 @@ int main(int argc, char **argv) {
     pthread_t recorder, a, b;
     assert(pthread_create(&recorder, NULL, recorder_main, NULL) == 0);
     if (saturation || suspended) {
-        pthread_t producer_thread_id;
+        pthread_t producer_thread_id, other_producer;
         if (saturation) {
             enqueue_size(FIRST, RING/4-sizeof(rec_hdr));
             until(&entered[FIRST], 1);
@@ -161,10 +161,12 @@ int main(int argc, char **argv) {
         assert(pthread_create(&producer_thread_id, NULL, producer_thread,
                               (void *)(intptr_t)saturation) == 0);
         if (saturation) {
-            until(&producer_yielded, 1);
+            assert(pthread_create(&other_producer, NULL, producer_thread, (void *)(intptr_t)1) == 0);
+            until(&producer_yielded, 2);
+            assert(pthread_spin_trylock(&g_pl) == 0);
+            pthread_spin_unlock(&g_pl);
             assert(!atomic_load(&producer_done) && atomic_load(&g_pub) == RING);
             release_record(FIRST);
-            assert(pthread_join(producer_thread_id, NULL) == 0);
             until(&entered[SECOND], 1);
         } else {
             until(&producer_reserved, 1);
@@ -183,8 +185,15 @@ int main(int argc, char **argv) {
         assert(!atomic_load(&done[1]));
         release_record(saturation ? SECOND : FIRST);
         assert(pthread_join(a, NULL) == 0);
+        if (saturation) {
+            assert(pthread_join(producer_thread_id, NULL) == 0);
+            assert(pthread_join(other_producer, NULL) == 0);
+            vk_dq_drain();
+            assert(atomic_load(&producer_done) == 2);
+            assert(atomic_load(&g_ring_full_waits) >= 2 && atomic_load(&g_ring_full_wait_ns));
+        }
         assert(atomic_load(&g_rd) == atomic_load(&g_pub));
-        assert(atomic_load(&g_rd) == (saturation ? 5*(uint64_t)RING/4 : sizeof(rec_hdr)));
+        assert(atomic_load(&g_rd) == (saturation ? 6*(uint64_t)RING/4 : sizeof(rec_hdr)));
         printf("completed=%llu timeouts=%d\n", (unsigned long long)atomic_load(&g_rd), timeouts[1]);
         return timeouts[1] != 0;
     }

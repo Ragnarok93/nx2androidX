@@ -58,6 +58,16 @@ At audit baseline, \`gfx_vk_core.c::vk_pool_set_flags\` writes \`g_pool[i].flags
 
 **Classification:** a **confirmed implementation gap**, *not* a demonstrated cause of this game's missing actors. Instrument producer, acquire sync and queue identity before modifying the scheduling model.
 
+On Android, enable the existing `DM_NVN_SEQ` window before recording
+commands to correlate ignored waits with their producers. The trace
+carries the NVN queue and replay fence for command-buffer waits and
+signals, the sync lifetime token for syncs, and the storage address and
+requested mode/value for events. CPU event signals have their own trace
+entry. Queue fence entries retain their guest queue and NVN fence
+identity. A replay fence in this trace describes the containing
+submission at recording time. WaitSync and WaitEvent still need
+two-title traces to establish producer ordering.
+
 ## What the failing trace positively rules out
 
 1. The imported RADV is positively identified at runtime (RADV MAGELLAN CARL, Vulkan 1.4, driver ID 3). The system-driver fallback is **not** what the captured run used.

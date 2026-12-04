@@ -32,7 +32,7 @@ struct lsfg_chain {
     int bad, serial_refinement;
     lsfg_graph_budget budget;
     const atomic_int *cancel;
-    VkDescriptorPool pool; VkCommandPool cpool;
+    VkDescriptorPool pool;
     VkSampler samp, samp_border, samp_edge;
     VkBuffer ubuf; VkDeviceMemory umem; uint8_t *umap; VkDeviceSize ustride; lubo ubo[MAX_UBO]; int nubo;
     limg imgs[MAX_IMAGES]; int nimg;
@@ -542,34 +542,6 @@ void lsfg_chain_record_init(const lsfg_chain *c,VkCommandBuffer cb) {
         vka_img_barrier(cb,c->imgs[i].img,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL);
 }
 
-// Legacy fixed-chain setup retains the original synchronous contract.
-lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_scale,
-        VkImage outs[LSFG_MAX_GENERATIONS], VkImageView out_views[LSFG_MAX_GENERATIONS]) {
-    lsfg_chain *c=lsfg_chain_build(mods,ext,flow_scale,out_views,UINT64_MAX);
-    if (!c) return NULL;
-    VkResult r;
-    {
-        VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = V.qf};
-        VkCommandBuffer cb = VK_NULL_HANDLE;
-        VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
-        r = vk.vkCreateCommandPool(V.dev, &cpi, NULL, &c->cpool);
-        cai.commandPool = c->cpool;
-        if (!r) r = vk.vkAllocateCommandBuffers(V.dev, &cai, &cb);
-        VkCommandBufferBeginInfo cbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-        if (!r) r = vk.vkBeginCommandBuffer(cb, &cbi);
-        if (!r) {
-            lsfg_chain_record_init(c,cb);
-            for (int t = 0; t < LSFG_MAX_GENERATIONS; t++) vka_img_barrier(cb, outs[t], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-            r = vk.vkEndCommandBuffer(cb);
-        }
-        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
-        if (!r) { pthread_mutex_lock(V.qmu); r = vk.vkQueueSubmit(V.q, 1, &si, VK_NULL_HANDLE); if (!r) r = vk.vkQueueWaitIdle(V.q); pthread_mutex_unlock(V.qmu); }   // (this repo's V keeps the queue mutex as a pointer)
-        if (r) { VRED("lsfg: layout setup: %d", r); c->bad = 1; }
-    }
-    if (c->bad) { lsfg_chain_free(c); return NULL; }
-    return c;
-}
-
 static void pass_free(lpass *p) {
     if (p->pipe) lk.vkDestroyPipeline(V.dev, p->pipe, NULL);
     if (p->pl) lk.vkDestroyPipelineLayout(V.dev, p->pl, NULL);
@@ -588,7 +560,6 @@ void lsfg_chain_free(lsfg_chain *c) {
     for (int i = 0; i < GAMMA_STAGES; i++) pass_free(&c->gamma_pass[i]);
     for (int i = 0; i < DELTA_STAGES; i++) pass_free(&c->delta_pass[i]);
     if (c->pool) lk.vkDestroyDescriptorPool(V.dev, c->pool, NULL);
-    if (c->cpool) lk.vkDestroyCommandPool(V.dev, c->cpool, NULL);
     if (c->samp) vk.vkDestroySampler(V.dev, c->samp, NULL);
     if (c->samp_border) vk.vkDestroySampler(V.dev, c->samp_border, NULL);
     if (c->samp_edge) vk.vkDestroySampler(V.dev, c->samp_edge, NULL);
