@@ -70,7 +70,9 @@ static _Atomic int g_fg_images;
 static int configured=2160,mode=SP_SGSR2,force_fail,fail_resolve,fg_on=1;
 static spatial_image resolve;
 static uint64_t resolved_ticket;
-static unsigned rec_calls,fg_calls,present_calls,capture_calls,reset_flags;
+static unsigned rec_calls,fg_calls,present_calls,capture_calls,reset_flags,poll_calls;
+static uint64_t polled_ticket;
+static void pace_poll(uint64_t ticket){assert(ticket && ticket!=polled_ticket);++poll_calls;polled_ticket=ticket;}
 static VkExtent2D rec_target,fg_input,display={1920,1080};
 static VkImage fg_image;
 static int reject_generated, gen_count=1, suppress_fg;
@@ -117,7 +119,8 @@ static void swap_destroy(void){dm_recon_source_invalidate(&g_recon_source);g_spa
 static int swap_make(void){return 1;}
 static VkExtent2D picture_extent(int w,int h){VkExtent2D p;dm_recon_picture_extent(w,h,display.width,display.height,&p.width,&p.height);return p;}
 static spatial_image *spatial_reconstruct(vkimg_t *im,const int *raw,int flip,uint32_t w,uint32_t h,uint64_t ticket,const vk_reconstruction_input *physical){
-    (void)flip;(void)physical;rec_calls++;rec_target=(VkExtent2D){w,h};
+    (void)flip;(void)physical;assert(polled_ticket==ticket && poll_calls==rec_calls+1);
+    rec_calls++;rec_target=(VkExtent2D){w,h};
     spatial_requested=mode;g_spatial.report_input=(VkExtent2D){(unsigned)raw[2],(unsigned)raw[3]};
     g_spatial.ticket=0;g_spatial.coordination_deferred_ticket=0;g_spatial.temporal_inapplicable_ticket=0;resolved_ticket=0;spatial_active=SP_NATIVE;
     if(mode==SP_NATIVE||force_fail||!w||!h||(w==(unsigned)raw[2]&&h==(unsigned)raw[3]))return NULL;
@@ -150,6 +153,7 @@ static int present_one(vkimg_t *im,VkImage src,const int *crop,VkExtent2D pictur
                        uint64_t source_ticket,uint64_t deadline,const char **reason,VkFence source_dependency){
     (void)im;(void)source_dependency;assert(present_calls<4);unsigned i=present_calls++;
     assert(period<0?!source_ticket:source_ticket!=0);
+    if(period>=0)assert(polled_ticket==source_ticket);
     if(ticket)assert(source_ticket==ticket);
     observed[i].image=src;observed[i].w=crop[2];observed[i].h=crop[3];observed[i].meta=meta;observed[i].display=picture;observed[i].flip=flip;observed[i].ticket=ticket;
     observed[i].period=period;observed[i].deadline=deadline;
@@ -163,6 +167,7 @@ int main(void){
     real(1,1);
     assert(fg_cancelled==1&&temporal_cancelled==1&&!g_pace_source_recovery);
     assert(rec_target.width==3840&&rec_target.height==2160); // must not inherit drawable limit
+    assert(poll_calls==1&&polled_ticket==1);
     assert(rec_calls==1&&fg_calls==1&&fg_input.width==1920&&fg_input.height==1080);
     assert(display_report_calls==1&&display_report_ticket==1);
     assert(present_calls==2&&observed[0].image==33&&observed[1].image==55);
@@ -180,6 +185,7 @@ int main(void){
     // A paused setting change must not generate or reconstruct the old ticket.
     configured=1440;present_calls=0;
     present_window(&src,NULL,-1,1,1,33333333,1,1,0,0,NULL);
+    assert(poll_calls==1&&polled_ticket==1); // redraw does not query feedback
     assert(rec_calls==1&&fg_calls==1&&capture_calls==1&&present_calls==1&&observed[0].w==1920&&observed[0].image==55);
     assert(g_menu_recon.w==3840&&g_menu_recon.h==2160); // paused change is not a real frame
     g_spatial.retry_after=121;g_spatial.rcas_retry_after=121;
@@ -262,6 +268,7 @@ int main(void){
     capture_enabled=1;real(602,1);assert(display_report_calls==3&&display_report_ticket==602);
     assert(!g_present_cpu[0].calls&&!g_present_cpu[1].calls);
     assert(!g_present_reject[0][1].calls&&!g_present_reject[1][0].calls);
+    assert(poll_calls==rec_calls && polled_ticket==602);
     return 0;
 }
 '''
