@@ -60,6 +60,12 @@ static int swap_make(void){recreates++;g_swap=1;return 1;}
 static int vkWaitForFences(int d,int n,int *f,int all,uint64_t timeout){
     (void)d;(void)n;(void)f;(void)all;fence_calls++;fence_timeout=timeout;now+=fence_delay;return wait_result;
 }
+static int vk_wait_one_fence(int (*wait)(int,int,int*,int,uint64_t),int dev,int fence,int required){
+    return wait(dev,1,&fence,VK_TRUE,required?UINT64_C(2000000000):0);
+}
+static void present_fence_failure(const char *source,VkResult result){
+    assert(source&&result!=VK_SUCCESS);g_present_failed=1;
+}
 static void spatial_forget_fence(int f){(void)f;}
 static void vk_native_present_retire(int *registry, VkFence fence){
     assert(registry==&g_native_consumers && wait_result==VK_SUCCESS && fence==g_pfence[(g_pi-1)%8]);

@@ -73,9 +73,10 @@ keeps those targets eligible; guest channel masks still apply. A draw without a
 fragment shader writes no colour.
 
 Vulkan descriptor collection checks each image binding against its 384-entry
-scratch array before writing it. A binding that would exceed capacity stops the
-host with a diagnostic; valid arrays keep their full reflected counts, including
-the existing 32-entry default for a zero count.
+scratch array before writing it. A binding that would exceed capacity skips the
+draw or dispatch and increments `descriptor_capacity_skips` in Performance
+exports. Valid arrays retain their full reflected counts, including the
+32-entry default for a zero count.
 
 The Vulkan descriptor-content cache (`g_setc`) reuses a set within one submission
 only when its hash and complete static key match. The key owns explicit layout,
@@ -97,7 +98,24 @@ not a measured device performance result.
 
 CPU-decoded Vulkan descriptors preflight tracked GPU writes before allocating command scratch or descriptor sets. Later deferred inline updates can cover dependencies from either the open or a prior submission without a wait. GPU-write records stay fence ordered and checks visit only the live suffix, newest first; the newest uncovered dependency determines the one completion wait or internal submission cut. A wait includes copied-pool readback. `DM_VK_CPU_READY=0` disables this readiness path, including linear-target pass endings, for live diagnostic comparisons; it defaults on and is refreshed each submission. This control can expose stale CPU reads and is not a game-profile optimization.
 
-Vulkan pools that cannot use zero-copy keep a CPU snapshot of their synchronized GPU buffer. At completion only bytes changed by the GPU against that snapshot are merged back, preserving independent CPU writes made after synchronization, including writes in the same page. Mapped results are read through a 4 KB CPU buffer before byte comparisons, avoiding repeated byte reads from GPU-mapped memory. The existing cached/uncached pool coverage rules stay in place; a device-to-host memory barrier precedes completion. After a full completion merge, the next incremental sync refreshes only the snapshot blocks it uploads; initialization and untracked pools retain full snapshots. NVN CPU_UNCACHED pools merge only their tracked GPU-write ranges and keep the baseline complete after every merge, as they trusted those ranges before the baseline: an untracked GPU write stays in the GPU copy until a later tracked range over it merges it. A full snapshot at the next sync instead would copy the whole pool before every submission (Unicorn Overlord's 860 MB CPU_UNCACHED pool). The snapshot costs one extra byte of RAM per copied-pool byte and is freed with the pool; zero-copy pools need no snapshot. Games still have to synchronize CPU and GPU writes to the same bytes.
+Copied-pool upload and merge traverse the sorted copied-pool index.
+Uploads skip clean blocks using the dirty page generations.
+`DM_VK_POOL_DIRTY_SCAN=0` restores the full table and block scans for
+comparison. A pool whose baseline allocation fails keeps uploading
+guest changes and disables merge-back. CPU-side replay treats that
+pool's data as potentially stale.
+
+The optional two-stage Vulkan recorder sleeps on ring capacity outside
+its producer lock. `DM_VK_DQ_WAIT_SPACE=0` restores the old producer
+wait for comparison. Performance exports record capacity waits,
+producer wait time and drains.
+
+Vulkan pools that cannot use zero-copy keep a CPU snapshot of their synchronized GPU buffer. At completion only bytes changed by the GPU against that snapshot are merged back, preserving independent CPU writes made after synchronization, including writes in the same page. Mapped results are read through a 4 KB CPU buffer before byte comparisons, avoiding repeated byte reads from GPU-mapped memory. The existing cached/uncached pool coverage rules stay in place; a device-to-host memory barrier precedes completion. After a full completion merge, the next incremental sync refreshes only the snapshot blocks it uploads; initialization and untracked pools retain full snapshots. NVN CPU_UNCACHED pools merge only their tracked GPU-write ranges and keep the baseline complete after every merge, as they trusted those ranges before the baseline: an untracked GPU write stays in the GPU copy until a later tracked range over it merges it. A full snapshot at the next sync instead would copy the whole pool before every submission (Unicorn Overlord's 860 MB CPU_UNCACHED pool). The snapshot costs one extra byte of RAM per copied-pool byte and is freed with the pool; zero-copy pools need no snapshot. One 64-bit digest per 64 KiB
+block would use about 108 KiB for an 860 MiB pool. A digest identifies
+changed blocks and cannot identify the GPU-modified bytes within a block.
+Independent CPU writes inside that block still require the byte baseline
+for the current merge. Games still have to synchronize CPU and GPU writes
+to the same bytes.
 
 Copied pools can opt into host-cached memory with `DM_VK_POOL_CACHED=1` (off by default). A cached allocation is published only after allocation, mapping and binding succeed; failed attempts release their resources and fall back to the existing host-coherent path (device loss remains fatal). Non-coherent pools flush once per uploaded pool before any submission part is sent: initialization covers the whole mapping, while incremental uploads flush the interval from the first changed block to the last, rounded outward to `nonCoherentAtomSize`. Clean gaps between changed blocks may remain in that interval. A range that reaches the pool tail uses `VK_WHOLE_SIZE` from its aligned start to avoid exceeding the allocation. After the GPU-to-host barrier and completion wait, they invalidate before merging results. With eligible range readback, each pool invalidates one atom-aligned interval spanning its clipped GPU-write ranges, or skips invalidation if none intersect. Other submissions invalidate the whole mapping. Each pool owns and maps its whole allocation; a tail range uses `VK_WHOLE_SIZE` from its aligned offset. Cache-maintenance failure stops the host rather than continuing with stale data. Zero-copy pools and other buffer allocations retain their existing paths.
 
@@ -147,6 +165,10 @@ a pass needs physical fragment-coordinate or texture-coordinate scaling.
 A native final composition follows the existing presentation path, including
 reconstruction eligibility before LSFG.
 
+Graphics and compute prewarm retry at 20 ms intervals on speculative
+workers. The workers release pipeline locks before sleeping. Demand
+compilation can proceed while a speculative worker waits for admission.
+
 The standalone Diagnostics page has one Start capture action and a debug
 level selector. Performance (default) records scaling, reconstruction, and
 LSFG telemetry in memory with no added GPU readbacks. Detailed adds the
@@ -161,7 +183,10 @@ An unfinished GPU snapshot is retired after its fence and omitted from the
 archive. The ZIP includes the saved mode and range, latched
 target, actual scaled pass geometry, requested and active filters,
 presentation dimensions, fallback reason, and available replay and
-reconstruction timings in `scaling_frames.tsv`. It also records the first
+reconstruction timings in `scaling_frames.tsv`. Its metadata includes process totals for
+copied-pool uploads, baseline snapshots, descriptor capacity refusals and
+recorder contention. Source-frame interval percentiles use consecutive
+captured tickets and exclude known lifecycle breaks. It also records the first
 scope rejection at the largest rejected extent per frame, the charged
 resolution-backing bytes at the source frame, and their highest published
 value during that frame. These counters cover the resolution-backing budgets,

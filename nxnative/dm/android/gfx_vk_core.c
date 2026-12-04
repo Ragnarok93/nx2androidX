@@ -8,6 +8,8 @@
 //   (event writes, counter reports), as nvn_mtl.m does in its completion handler.
 #define _GNU_SOURCE
 #include "gfx_vk.h"
+#include "gfx_vk_fence_wait.h"
+#include <assert.h>
 #include "driver_selection.h"
 #include "radv_test_flags.h"
 #include "gfx_vk_bc_pressure.h"
@@ -580,6 +582,25 @@ static uint32_t g_pool_gen;   // bumped under the write lock when a pool is adde
 // cache was 18% of the profiler's samples of Super Mario Bros. Wonder's replay in its first level (a draw looks up more pools than the cache holds); with the
 // search its world map's replay took 4.2 ms a frame instead of 4.6-4.9
 static uint16_t g_pool_ord[MAXPOOL];
+// Sorted by dense-table slot so overlapping copied pools retain their
+// previous upload and merge order after a swap removal.
+static uint16_t g_pool_shadow[MAXPOOL];
+static void pool_shadow_add(int slot) {
+    unsigned i = g_nshadow_pool++;
+    while (i && g_pool_shadow[i - 1] > slot) {
+        g_pool_shadow[i] = g_pool_shadow[i - 1];
+        --i;
+    }
+    g_pool_shadow[i] = (uint16_t)slot;
+}
+static void pool_shadow_remove(int slot) {
+    unsigned i = g_nshadow_pool;
+    while (i && g_pool_shadow[i - 1] > slot) --i;
+    assert(i && g_pool_shadow[i - 1] == slot);
+    --g_nshadow_pool;
+    memmove(g_pool_shadow + i - 1, g_pool_shadow + i,
+            (g_nshadow_pool + 1 - i) * sizeof g_pool_shadow[0]);
+}
 enum { POOL_SPAN_BLOCK = 32 };
 // Conservative bounds of dense-table blocks, protected by g_pool_mu. Keep
 // table order (including duplicate starts) and test exact overlap on a hit.
@@ -1501,7 +1522,7 @@ static void pool_add_one(const void *mem, uint64_t size, uint64_t base, uint64_t
     if (g_npool == MAXPOOL) { pthread_rwlock_unlock(&g_pool_mu); die("[vk] too many memory pools"); }
     { static uint64_t ser; p->serial = ++ser; }
     g_pool[g_npool] = q; pool_ord_insert(g_npool++); pool_span_append(g_npool-1); __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);
-    g_nshadow_pool += q.shadow != NULL;
+    if (q.shadow) pool_shadow_add(g_npool - 1);
     int np = g_npool;
     pthread_rwlock_unlock(&g_pool_mu);
     if (inner) pthread_mutex_unlock(&g_nest_mu);
@@ -1592,7 +1613,11 @@ void mtl_pool_del(const void *mem) {
         int i = 0; while (i < g_npool && g_pool[i].base != (uint64_t)(uintptr_t)mem) i++;
         if (i == g_npool) { pthread_rwlock_unlock(&g_pool_mu); pthread_mutex_unlock(&g_nest_mu); pthread_mutex_unlock(&g_lazy_mu); return; }
         vkpool_t p = g_pool[i]; pool_ord_remove(i); g_pool[i] = g_pool[--g_npool]; pool_span_removed(i); __atomic_fetch_add(&g_pool_gen, 1, __ATOMIC_RELEASE);
-        g_nshadow_pool -= p.shadow != NULL;
+        if (p.shadow) pool_shadow_remove(i);
+        if (i != g_npool && g_pool[i].shadow) {
+            pool_shadow_remove(g_npool);
+            pool_shadow_add(i);
+        }
         vkpool_t span = p;
         int nested, inlazy;
         int restore = pool_restore_plan_locked(&span,&nested,&inlazy);
@@ -1722,7 +1747,48 @@ void vk_pool_set_flags(const void *mem, int flags) {
     for (int i = 0; i < g_npool; i++) if (g_pool[i].base == (uint64_t)(uintptr_t)mem) g_pool[i].flags = flags;   // (every chunk of it)
     pthread_rwlock_unlock(&g_pool_mu);
 }
-static uint64_t g_sync_bytes, g_sync_full;   // copied pools: bytes copied by the incremental sync, full copies
+static _Atomic uint64_t g_pool_baseline_failures;
+uint64_t vk_pool_baseline_failures(void) {
+    return atomic_load_explicit(&g_pool_baseline_failures, memory_order_relaxed);
+}
+static void pool_baseline_prepare(vkpool_t *p, uint64_t size) {
+    if (p->baseline || __atomic_load_n(&p->baseline_disabled, __ATOMIC_RELAXED)) return;
+    p->baseline = malloc(size);
+    if (!p->baseline) {
+        // Without the original bytes a whole-shadow merge could overwrite
+        // concurrent CPU writes. Keep uploading, and disable this pool's
+        // download for its remaining lifetime.
+        __atomic_store_n(&p->baseline_disabled, 1, __ATOMIC_RELEASE);
+        atomic_fetch_add_explicit(&g_pool_baseline_failures, 1, memory_order_relaxed);
+        VKRED_ONCE(198, "copied-pool baseline allocation failed (%llu bytes); merge-back disabled",
+                   (unsigned long long)size);
+        return;
+    }
+    p->synced = 0;
+    if (mem_diag_on()) VKLOG("[memdiag] copy-back baseline allocated: %.2f MiB", size / 1048576.0);
+}
+
+static int pool_cpu_view_racy(uint64_t a, uint64_t n) {
+    if (!n || n > UINT64_MAX - a || !vk_pool_baseline_failures()) return 0;
+    int racy = 0;
+    pthread_rwlock_rdlock(&g_pool_mu);
+    for (int i = pool_overlap_next(0, a, a + n); i < g_npool;
+         i = pool_overlap_next(i + 1, a, a + n)) {
+        if (__atomic_load_n(&g_pool[i].baseline_disabled, __ATOMIC_ACQUIRE)) {
+            racy = 1;
+            break;
+        }
+    }
+    pthread_rwlock_unlock(&g_pool_mu);
+    return racy;
+}
+
+static _Atomic uint64_t g_sync_bytes, g_baseline_upload_bytes;
+static uint64_t g_sync_full;
+void vk_pool_sync_stats(uint64_t *synced, uint64_t *baseline) {
+    *synced = atomic_load_explicit(&g_sync_bytes, memory_order_relaxed);
+    *baseline = atomic_load_explicit(&g_baseline_upload_bytes, memory_order_relaxed);
+}
 // Copied pools: the guest's bytes into the GPU copy. The first sync copies the whole pool; later ones copy only the 64 KB blocks with pages the CPU wrote since the last
 // sync (nvn_dirty's write-protect tracking: a block is protected again before it is copied, so a write during the copy is caught by the next sync). An 860 MB
 // pool copied whole at every submission (Unicorn Overlord on a Legion Y700 2023) ran at a few frames a second
@@ -1735,42 +1801,53 @@ static void vk_pools_sync_(VkCommandBuffer cb) {
     (void)cb;
     int diag = mem_diag_on(); uint64_t ns[4] = {0}, amount[4] = {0};
     uint64_t reason_count[4] = {0}, reason_bytes[4] = {0};
+    uint64_t baseline_bytes = 0, sync_bytes = 0;
 #define SYNC_MEASURE(k, n, op) do { if (diag) { uint64_t t_ = mem_diag_ns(); op; ns[k] += mem_diag_ns() - t_; amount[k] += (n); } else { op; } } while (0)
     enum { BLK = 64 << 10 };
+    const char *scan = getenv("DM_VK_POOL_DIRTY_SCAN");
+    int indexed = !scan || atoi(scan) != 0;
     pthread_rwlock_rdlock(&g_pool_mu);
-    for (int i = 0; i < g_npool; i++) {
-        vkpool_t *p = &g_pool[i]; if (!p->shadow) continue;
+    unsigned count = indexed ? g_nshadow_pool : (unsigned)g_npool;
+    for (unsigned i = 0; i < count; ++i) {
+        vkpool_t *p = &g_pool[indexed ? g_pool_shadow[i] : i];
+        if (!p->shadow) continue;
         uint8_t *lo = (uint8_t *)(uintptr_t)p->lo; uint64_t size = p->hi - p->lo, st = nvn_dirty_now();
-        if (!p->baseline) { p->baseline = malloc(size); if (!p->baseline) die("[RED] [vk] copied-pool baseline allocation failed (%llu bytes)", (unsigned long long)size);
-            p->synced = 0; if (mem_diag_on()) VKLOG("[memdiag] copy-back baseline allocated: %.2f MiB", size / 1048576.0); }
+        pool_baseline_prepare(p, size);
         if (!p->span && (p->span = nvn_dirty_span(lo, size))) p->synced = 0;   // tracked only now: copied whole once more, protected
         if (!p->synced || !p->span) {   // untracked: every sync copies all of it, as before
             if (diag) { int reason = !p->synced ? 0 : 1; reason_count[reason]++; reason_bytes[reason] += size; }
             if (p->span) SYNC_MEASURE(1, size, nvn_dirty_protect(lo, size));
-            SYNC_MEASURE(2, size, memcpy(p->shadow, lo, size)); SYNC_MEASURE(3, size, memcpy(p->baseline, p->shadow, size)); pool_cache_sync(p, 0, 0, size); g_sync_bytes += size; g_sync_full++; p->synced = 1; p->baseline_complete = 0; p->stamp0 = p->stamp = st; continue; }
+            SYNC_MEASURE(2, size, memcpy(p->shadow, lo, size)); if (p->baseline) SYNC_MEASURE(3, size, { memcpy(p->baseline, p->shadow, size); baseline_bytes += size; }); pool_cache_sync(p, 0, 0, size); sync_bytes += size; g_sync_full++; p->synced = 1; p->baseline_complete = 0; p->stamp0 = p->stamp = st; continue; }
         // judged against the sync before the last: a write whose fault took its generation before the last sync's stamp but stored it after that sync looked
         // at its block would otherwise never count (its page is writable from then on, and clean by every later stamp). A dirty block is copied twice
         uint64_t first = size, last = 0;
         uint64_t scan_start = diag ? mem_diag_ns() : 0, work_start = ns[1] + ns[2] + ns[3];
         for (uint64_t off = 0; off < size; off += BLK) {
+            if (indexed) {
+                off = nvn_dirty_next_block(p->span, lo, size, off, BLK, p->stamp0);
+                if (off == size) break;
+            }
             uint64_t n = size - off < BLK ? size - off : BLK;
-            if (!nvn_dirty_since_span(p->span, lo + off, n, p->stamp0)) continue;
+            if (!indexed && !nvn_dirty_since_span(p->span, lo + off, n, p->stamp0)) continue;
             SYNC_MEASURE(1, n, nvn_dirty_protect(lo + off, n));
-            SYNC_MEASURE(2, n, memcpy(p->shadow + off, lo + off, n)); g_sync_bytes += n;
+            SYNC_MEASURE(2, n, memcpy(p->shadow + off, lo + off, n)); sync_bytes += n;
             if (off < first) first = off; last = off + n;
-            if (p->baseline_complete) SYNC_MEASURE(3, n, memcpy(p->baseline + off, p->shadow + off, n));
+            if (p->baseline && p->baseline_complete)
+                SYNC_MEASURE(3, n, { memcpy(p->baseline + off, p->shadow + off, n); baseline_bytes += n; });
         }
         // A full merge already refreshed the baseline; only uploaded blocks changed. A pool synced again with no merge since (no completion) takes a full snapshot.
         if (diag) { ns[0] += mem_diag_ns() - scan_start - (ns[1] + ns[2] + ns[3] - work_start); amount[0] += size; }
-        if (!p->baseline_complete) {
+        if (p->baseline && !p->baseline_complete) {
             if (diag) { int reason = p->flags & 0x2 ? 2 : 3; reason_count[reason]++; reason_bytes[reason] += size; }
-            SYNC_MEASURE(3, size, memcpy(p->baseline, p->shadow, size));
+            SYNC_MEASURE(3, size, { memcpy(p->baseline, p->shadow, size); baseline_bytes += size; });
         }
         if (last) pool_cache_sync(p, 0, first, last);
         p->baseline_complete = 0;
         p->stamp0 = p->stamp; p->stamp = st;
     }
     pthread_rwlock_unlock(&g_pool_mu);
+    atomic_fetch_add_explicit(&g_sync_bytes, sync_bytes, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_baseline_upload_bytes, baseline_bytes, memory_order_relaxed);
     if (diag) for (unsigned k = 0; k < 4; k++) mem_diag_note(6 + k, mem_diag_ns() - ns[k], amount[k]);
     if (diag) mem_diag_baselines(reason_count, reason_bytes);
 #undef SYNC_MEASURE
@@ -1854,8 +1931,13 @@ static uint64_t pool_merge_back(vkpool_t *p, uint64_t lo, uint64_t hi) {
 static void pools_copy_back(const struct vksub *s) {
     int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0, bytes = 0;
     uint64_t invalidate_ns = 0, invalidate_calls = 0, invalidate_bytes = 0;
+    const char *scan = getenv("DM_VK_POOL_DIRTY_SCAN");
+    int indexed = !scan || atoi(scan) != 0;
     pthread_rwlock_rdlock(&g_pool_mu);
-    for (int i = 0; i < g_npool; i++) { vkpool_t *p = &g_pool[i]; if (!p->shadow || !p->synced) continue;
+    unsigned count = indexed ? g_nshadow_pool : (unsigned)g_npool;
+    for (unsigned i = 0; i < count; ++i) {
+        vkpool_t *p = &g_pool[indexed ? g_pool_shadow[i] : i];
+        if (!p->shadow || !p->synced || !p->baseline) continue;
         uint64_t first = 0, last = p->hi - p->lo;
         // Mali: full invalidation took 13 ms per submission; eligible ranges cover every GPU write.
         // Other shadow bytes stay unchanged; the next sync overwrites whole dirty blocks before snapshotting them.
@@ -1953,11 +2035,29 @@ uint64_t vk_fence_done(void) { return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE)
 int mtl_wait(uint64_t fence, uint64_t timeout_ns);
 // Without timeline semaphores only the completion thread waits on the ring's fences, in submission order (a fence tells nothing of the submissions before
 // it); everyone else waits for the completion thread to pass the fence (g_done), so a fence is never waited on while the commit resets it for reuse
-static void wait_fence(uint64_t f) {
-    if (!f) return;
-    if (!V.has_timeline) { mtl_wait(f, ~0ull); return; }
+static _Atomic int g_replay_failure;
+int vk_replay_failure(void) {
+    return atomic_load_explicit(&g_replay_failure, memory_order_acquire);
+}
+
+static void replay_fail(const char *source, VkResult result) {
+    int expected = VK_SUCCESS;
+    if (!atomic_compare_exchange_strong(&g_replay_failure, &expected, result)) return;
+    VKLOG("[RED] %s failed (%d); replay stopped with pending work retained", source, result);
+    // A failed wait does not retire any work. Wake callers so they can
+    // decline reads, descriptor resets and subsequent queue submissions.
+    pthread_mutex_lock(&g_done_mu);
+    pthread_cond_broadcast(&g_done_cv);
+    pthread_mutex_unlock(&g_done_mu);
+}
+
+static int wait_fence(uint64_t f) {
+    if (!f) return 1;
+    if (!V.has_timeline) return mtl_wait(f, ~0ull);
     VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, NULL, 0, 1, &g_timeline, &f};
-    VkResult r = vkWaitSemaphores(V.dev, &wi, UINT64_MAX); if (r != VK_SUCCESS) die("[vk] GPU timeline wait did not complete: %d", r);
+    VkResult result = vkWaitSemaphores(V.dev, &wi, VK_REQUIRED_FENCE_WAIT_NS);
+    if (result != VK_SUCCESS) replay_fail("GPU timeline wait", result);
+    return result == VK_SUCCESS;
 }
 // The slot's command buffers are reset on the completion thread once its submission is done (completion_main), not when the replay begins them again: an
 // implicit reset at vkBeginCommandBuffer took 7% of Xenoblade Chronicles 3's replay thread at a submission's start and more at every part (its battles
@@ -1992,9 +2092,11 @@ static void budget_group(vksub_t *s,int early) {
         .last=2u*(s->nmain_used-1)+1};
 }
 
-static void slot_recycle(vksub_t *s) {   // the GPU has passed this slot's last submission: free what it held, rewind its allocators
+static int slot_recycle(vksub_t *s) {   // the GPU has passed this slot's last submission: free what it held, rewind its allocators
     if (g_prereset < 0) { const char *e = getenv("DM_VK_X_NOPRERESET"); g_prereset = !(e && atoi(e)); }
-    if (g_prereset || g_budget_q) mtl_wait(s->fence, ~0ull); else wait_fence(s->fence); // completion must consume queries before reset
+    // The worker consumes completion queries before the slot is reset.
+    if (!(g_prereset || g_budget_q ? mtl_wait(s->fence, ~0ull) : wait_fence(s->fence)))
+        return 0;
     // CPU-decoded images can leave large upload slabs in every ring slot.
     // Reclaim only after this slot's existing completion wait; normal native
     // BC playback retains the original scratch allocator behavior.
@@ -2033,6 +2135,7 @@ static void slot_recycle(vksub_t *s) {   // the GPU has passed this slot's last 
     // The pool is not reset: each command buffer is reset as it is begun again (the pool allows it). A reset of the transient pool made Adreno's driver free the
     // command memory and map it again as the next submission grew (ioctl, mmap and munmap): in Xenoblade Chronicles 3's battles the submission's start took 21%
     // of the replay thread, now 9%, and frames went from about 42 to 38 ms
+    return 1;
 }
 static vksub_t *cur(void) { if (g_cur < 0) die("[vk] no open submission"); return &g_slot[g_cur]; }
 int vk_sub_open(void) { return g_cur >= 0; }
@@ -2043,6 +2146,7 @@ static void pools_readback_barrier(VkCommandBuffer cb);
 void vk_cmd_split(void) { extern int g_prof_on; extern uint64_t g_prof_ns[8]; struct timespec a, b; if (g_prof_on) clock_gettime(CLOCK_MONOTONIC, &a);
     vk_cmd_split_(); if (g_prof_on) { clock_gettime(CLOCK_MONOTONIC, &b); g_prof_ns[6] += (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)); } }
 static void vk_cmd_split_(void) {
+    if (vk_replay_failure()) return;
     vksub_t *s = cur(); if (s->nmain_used == MAIN_CBS || s->nup_used == MAIN_CBS) return;
     pools_readback_barrier(s->main);
     budget_main_end(s);
@@ -2059,7 +2163,8 @@ static void vk_cmd_split_(void) {
             uint64_t submit_start=mem_diag_ns();
             pthread_mutex_lock(&g_vk_queue_mu);
             uint64_t submit_lock=mem_diag_ns();
-            VkResult r=vkQueueSubmit(V.q,1,&si,VK_NULL_HANDLE);
+            VkResult r = vk_replay_failure();
+            if (r == VK_SUCCESS) r = vkQueueSubmit(V.q, 1, &si, VK_NULL_HANDLE);
             uint64_t submit_end=mem_diag_ns();
             vk_submit_timing_add(&g_replay_submit_timing[1],submit_start,submit_lock,submit_end,n);
             pthread_mutex_unlock(&g_vk_queue_mu);
@@ -2067,7 +2172,10 @@ static void vk_cmd_split_(void) {
                 vk_diag_summary("[perf] REPLAY_PART_STALL source=%llu lock_ns=%llu driver_ns=%llu",
                       (unsigned long long)vk_replay_current_source(),
                       (unsigned long long)(submit_lock-submit_start), (unsigned long long)(submit_end-submit_lock));
-            if (r) { void vk_crumbs_report(void); vk_crumbs_report(); die("[vk] vkQueueSubmit (part): %d (device lost?)", r); }
+            if (r != VK_SUCCESS) {
+                replay_fail("Vulkan partial replay submit", r);
+                return;
+            }
             { static int n; if (n++ < 3) VKLOG("a long submission: part %d sent early", s->nmain_used); }
             budget_group(s,1);
             s->nmain_sent = s->nmain_used;
@@ -2161,7 +2269,10 @@ static void *df_main(void *unused) {
         pthread_mutex_unlock(&g_df_mu);
         // Only this worker waits. Completion publishes CPU-visible work
         // before the fence is considered retired on either Vulkan path.
-        if (!mtl_wait(fence, UINT64_MAX)) continue;
+        if (!mtl_wait(fence, UINT64_MAX)) {
+            if (vk_replay_failure()) return NULL;
+            continue;
+        }
         for (;;) {
             pthread_mutex_lock(&g_df_mu);
             vk_retire_entry *d = vk_retire_pop(&g_df, vk_fence_done());
@@ -2405,7 +2516,10 @@ static void begin_segment(int continuing) {
     // for the one before to finish on the GPU, which kept the replay of a frame from overlapping the GPU work of the last)
     static int next; int slot = next; next = (next + 1) % NSLOT; vksub_t *s = &g_slot[slot];
     uint64_t recycle_start=mem_diag_ns();
-    slot_recycle(s);
+    if (vk_replay_failure() || !slot_recycle(s)) {
+        pthread_mutex_unlock(&g_sub_lock);
+        return;
+    }
     uint64_t recycle_ns=mem_diag_ns()-recycle_start;
     if (recycle_ns>=50000000ull && vk_pass_dump_user_active())
         vk_diag_summary("[perf] REPLAY_SLOT_STALL slot=%d fence=%llu total=%.2f source=%llu",slot,(unsigned long long)s->fence,recycle_ns/1e6,(unsigned long long)vk_replay_current_source());
@@ -2428,7 +2542,12 @@ static void begin_segment(int continuing) {
     g_shadow_pools = shadow;
     if (shadow) {
         int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0;
-        mtl_wait(g_fence, ~0ull); if (diag) mem_diag_note(0, t, 0);
+        if (!mtl_wait(g_fence, ~0ull)) {
+            g_cur = -1;
+            pthread_mutex_unlock(&g_sub_lock);
+            return;
+        }
+        if (diag) mem_diag_note(0, t, 0);
         vk_pools_sync(NULL);
     }   // (after the completion thread's copy-back of the last submission, not only its GPU work)
     if (g_tsq) { vkCmdResetQueryPool(s->main, g_tsq, 2 * (uint32_t)g_cur, 2); vkCmdWriteTimestamp(s->main, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_tsq, 2 * (uint32_t)g_cur); }
@@ -2529,6 +2648,14 @@ void vk_ubd_land_drop(void) { for (int i = 0; i < g_nubd; i++) free(g_ubd[i].own
 // memory (shadows detached from moving characters, far pedestrians flickering).
 typedef struct { uint64_t lo, hi, fence; const uint8_t *data; uint8_t *own; } ubd_infl_t;   // data: the update's bytes: its heap copy (own, freed when the entry goes), or its submission's scratch memory, which is not reused before that submission completes
 static ubd_infl_t *g_infl; static int g_ninfl, g_capinfl;
+// If metadata growth fails, keep recording the GPU copies. A conservative
+// range/fence forces CPU preflight to finish them before decoding guest data.
+static uint64_t g_infl_racy_lo, g_infl_racy_hi, g_infl_racy_fence;
+static int infl_racy_overlaps(uint64_t a, uint64_t n, uint64_t done) {
+    return n && n <= UINT64_MAX - a && g_infl_racy_fence > done &&
+           a < g_infl_racy_hi && g_infl_racy_lo < a + n;
+}
+
 static void infl_prune(void) {
     if (!g_ninfl) return;
     uint64_t done = vk_fence_done();
@@ -2556,15 +2683,34 @@ void vk_ubd_land(VkCommandBuffer cb) {   // outside a render pass
         for (int k = g_x_inflkeep ? -1 : g_ninfl - 1; k >= 0; k--) if (g_infl[k].lo == g_ubd[i].lo && g_infl[k].hi == g_ubd[i].hi) { free(g_infl[k].own); memmove(&g_infl[k], &g_infl[k + 1], sizeof *g_infl * (size_t)(g_ninfl - k - 1)); g_ninfl--; break; }
         // Replacing an existing range needs no extra slot. Grow only after
         // supersession, and preserve the old allocation on refusal.
-        if (g_ninfl == g_capinfl) {
-            if (g_capinfl > INT_MAX / 2) die("[vk] landed uniform count overflow");
+        uint64_t fence = g_fence + 1;
+        if (g_ninfl == g_capinfl && g_infl_racy_fence != fence &&
+            g_capinfl <= INT_MAX / 2) {
             int cap = g_capinfl ? 2 * g_capinfl : 256;
-            if ((size_t)cap > SIZE_MAX / sizeof *g_infl) die("[vk] landed uniform size overflow");
-            ubd_infl_t *next = realloc(g_infl, sizeof *g_infl * (size_t)cap);
-            if (!next) die("[vk] landed uniform metadata allocation failed");
-            g_infl = next; g_capinfl = cap;
+            if ((size_t)cap <= SIZE_MAX / sizeof *g_infl) {
+                ubd_infl_t *next = realloc(g_infl, sizeof *g_infl * (size_t)cap);
+                if (next) {
+                    g_infl = next;
+                    g_capinfl = cap;
+                }
+            }
         }
-        g_infl[g_ninfl++] = (ubd_infl_t){g_ubd[i].lo, g_ubd[i].hi, g_fence + 1, g_ubd[i].p, g_ubd[i].own};   // the fence of the submission being recorded; the heap copy goes with it
+        if (g_ninfl == g_capinfl) {
+            uint64_t lo = g_ubd[i].lo, hi = g_ubd[i].hi;
+            if (g_infl_racy_fence <= vk_fence_done()) {
+                g_infl_racy_lo = lo;
+                g_infl_racy_hi = hi;
+            } else {
+                if (lo < g_infl_racy_lo) g_infl_racy_lo = lo;
+                if (hi > g_infl_racy_hi) g_infl_racy_hi = hi;
+            }
+            g_infl_racy_fence = fence;
+            free(g_ubd[i].own);
+            VKRED_ONCE(199, "landed uniform metadata unavailable; using completion waits before CPU reads");
+            continue;
+        }
+        assert(!g_ninfl || g_infl[g_ninfl - 1].fence <= fence);
+        g_infl[g_ninfl++] = (ubd_infl_t){g_ubd[i].lo, g_ubd[i].hi, fence, g_ubd[i].p, g_ubd[i].own};
     }
     vk_img_barrier_all(cb);
     for (int i = 0; i < g_nubd; i++) { VkBuffer db; VkDeviceSize dof; if (vk_buf_at(g_ubd[i].lo, g_ubd[i].hi - g_ubd[i].lo, &db, &dof)) {
@@ -2607,8 +2753,10 @@ void vk_gpu_wrote(uint64_t a, uint64_t n) {
     sub_gpu_wrote(a, n);
 }
 int vk_gpu_pending(uint64_t a, uint64_t n) {
-    if (!g_ngw) return 0;
+    if (pool_cpu_view_racy(a, n)) return 1;
+    if (!g_ngw && !g_infl_racy_fence) return 0;
     uint64_t done = vk_fence_done();
+    if (infl_racy_overlaps(a, n, done)) return 1;
     for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence > done;) if (g_gw[i].lo < a + n && a < g_gw[i].hi) return 1;
     return 0;
 }
@@ -2650,8 +2798,13 @@ int vk_rc_operand(uint64_t a, uint64_t *v) {
 // them first), so they are the donor's later cpu_known ranges. Fills and
 // already-landed updates conservatively retain the GPU wait on this backend.
 void vk_cpu_ready(uint64_t a, uint64_t n) {
-    if (!g_vk_cpu_ready || !n || a > UINT64_MAX - n) return;
+    if (!g_vk_cpu_ready || !n || a > UINT64_MAX - n || pool_cpu_view_racy(a, n)) return;
     uint64_t done = vk_fence_done();
+    if (infl_racy_overlaps(a, n, done)) {
+        if (g_infl_racy_fence <= g_fence) mtl_wait(g_infl_racy_fence, UINT64_MAX);
+        else { mtl_wait(mtl_sub_commit(), UINT64_MAX); vk_sub_resume(); }
+        done = vk_fence_done();
+    }
     // Appends and compaction preserve fence order. Only the live suffix matters;
     // waiting for its newest uncovered overlap also completes every older one.
     for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence > done;) {
@@ -2888,7 +3041,16 @@ static void *completion_main(void *a) {
         pthread_mutex_lock(&g_cmu);
         while (!g_ch) pthread_cond_wait(&g_ccv, &g_cmu);
         cpend *c = g_ch; pthread_mutex_unlock(&g_cmu);
-        if (V.has_timeline) wait_fence(c->fence); else { VkResult r = vkWaitForFences(V.dev, 1, &g_fring[c->fence % NFRING], VK_TRUE, UINT64_MAX); if (r != VK_SUCCESS) die("[vk] GPU fence wait did not complete: %d", r); }
+        if (V.has_timeline) {
+            if (!wait_fence(c->fence)) return NULL;
+        } else {
+            VkResult result = vk_wait_one_fence(
+                vkWaitForFences, V.dev, g_fring[c->fence % NFRING], 1);
+            if (result != VK_SUCCESS) {
+                replay_fail("GPU frame-ring fence wait", result);
+                return NULL;
+            }
+        }
 #ifdef __ANDROID__
         if (dm_crash_trace_available())
             dm_crash_trace_record(DM_TRACE_REPLAY_COMPLETE, mem_diag_ns(),
@@ -3000,6 +3162,14 @@ static void memlog_start(void) {
     pthread_t t; if (!pthread_create(&t, NULL, memlog_main, (void *)(uintptr_t)s)) pthread_detach(t);
 }
 uint64_t mtl_sub_commit(void) {
+    if (vk_replay_failure()) {
+        if (g_cur >= 0) {
+            vk_ubd_land_drop();
+            g_cur = -1;
+            pthread_mutex_unlock(&g_sub_lock);
+        }
+        return g_fence + 1;
+    }
     { void vk_prof_end(void); vk_prof_end(); }
     vksub_t *s = cur();
     vk_end_pass_land();
@@ -3031,16 +3201,27 @@ uint64_t mtl_sub_commit(void) {
     VkTimelineSemaphoreSubmitInfo ts = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, NULL, 0, NULL, 1, &f};
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, &ts, 0, NULL, NULL, ncb, cbs, 1, &g_timeline};
     VkFence fe = VK_NULL_HANDLE;
-    if (!V.has_timeline) {   // the ring's fence for f: free once the completion thread has passed f - NFRING (already so: slot_recycle waited for f - NSLOT)
-        if (f > NFRING) mtl_wait(f - NFRING, ~0ull);
-        fe = g_fring[f % NFRING]; VKCHK(vkResetFences(V.dev, 1, &fe)); si.pNext = NULL; si.signalSemaphoreCount = 0;
+    if (!V.has_timeline) {
+        // Slot recycle has already retired the older user of this fence.
+        fe = g_fring[f % NFRING];
+        VkResult reset = vk_replay_failure();
+        if (reset == VK_SUCCESS) reset = vkResetFences(V.dev, 1, &fe);
+        if (reset != VK_SUCCESS) {
+            replay_fail("GPU frame-ring fence reset", reset);
+            g_cur = -1;
+            pthread_mutex_unlock(&g_sub_lock);
+            return f;
+        }
+        si.pNext = NULL;
+        si.signalSemaphoreCount = 0;
     }
     // Reserve independent CPU completion state before submitting GPU work.
     cpend *c=completion_record_acquire(g_cur,s->post,s->npost);
     uint64_t submit_start=mem_diag_ns();
     pthread_mutex_lock(&g_vk_queue_mu);
     uint64_t submit_lock=mem_diag_ns();
-    VkResult r=vkQueueSubmit(V.q,1,&si,fe);
+    VkResult r = vk_replay_failure();
+    if (r == VK_SUCCESS) r = vkQueueSubmit(V.q, 1, &si, fe);
     uint64_t submit_end=mem_diag_ns();
     vk_submit_timing_add(&g_replay_submit_timing[0],submit_start,submit_lock,submit_end,ncb);
     pthread_mutex_unlock(&g_vk_queue_mu);
@@ -3050,7 +3231,13 @@ uint64_t mtl_sub_commit(void) {
             (unsigned long long)__atomic_load_n(&g_cur_frame,__ATOMIC_RELAXED),
             (unsigned long long)vk_replay_current_source(),
             (unsigned long long)f,(submit_lock-submit_start)/1e6,(submit_end-submit_lock)/1e6,ncb,r);
-    if (r) { void vk_crumbs_report(void); vk_crumbs_report(); die("[vk] vkQueueSubmit: %d (device lost?)", r); }
+    if (r != VK_SUCCESS) {
+        replay_fail("Vulkan replay submit", r);
+        completion_record_release(c);
+        g_cur = -1;
+        pthread_mutex_unlock(&g_sub_lock);
+        return f;
+    }
     void vk_guest_flow_submitted(int accepted, uint64_t fence);
     vk_guest_flow_submitted(er >= 0, f);
     s->fence = f;
@@ -3081,7 +3268,7 @@ int mtl_wait(uint64_t fence, uint64_t timeout_ns) {
     uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600ull * 1000000000ull ? 3600ull * 1000000000ull : timeout_ns);
     dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
     pthread_mutex_lock(&g_done_mu);
-    while (g_done < fence) if (pthread_cond_timedwait(&g_done_cv, &g_done_mu, &dl)) break;
+    while (g_done < fence && !vk_replay_failure()) if (pthread_cond_timedwait(&g_done_cv, &g_done_mu, &dl)) break;
     int ok = g_done >= fence; pthread_mutex_unlock(&g_done_mu);
     return ok;
 }

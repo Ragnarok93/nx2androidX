@@ -41,6 +41,9 @@ static unsigned g_drain_waiters;
 static pthread_spinlock_t g_pl;   // the producers' lock, from rec_begin to rec_end
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER, g_dcv;
+static pthread_cond_t g_space_cv = PTHREAD_COND_INITIALIZER;
+static _Atomic uint64_t g_space_target = UINT64_MAX;
+static _Atomic uint64_t g_ring_full_waits, g_ring_full_wait_ns;
 static int g_on;
 _Atomic uint64_t g_dq_recs, g_dq_drains, g_dq_direct;   // records queued, drains, calls made directly (unknown arguments)
 
@@ -79,7 +82,6 @@ void vk_dq_drain(void) {
     if (atomic_load_explicit(&g_rd, memory_order_acquire) >= w) return;
     atomic_fetch_add_explicit(&g_dq_drains, 1, memory_order_relaxed);
     wake();
-    for (int i = 0; i < 2000 && atomic_load_explicit(&g_rd, memory_order_acquire) < w; i++) sched_yield();
     if (atomic_load_explicit(&g_rd, memory_order_acquire) >= w) return;
     pthread_mutex_lock(&g_mu);
     uint64_t waiter = ++g_drain_waiter_id;
@@ -114,18 +116,80 @@ void vk_dq_drain(void) {
     if (!--g_drain_waiters) atomic_store(&g_drain_target, UINT64_MAX);
     pthread_mutex_unlock(&g_mu);
 }
-static void *rec_begin(uint32_t op, VkCommandBuffer cb, size_t n) {   // room for a record with n bytes after its header
-    size_t need = (sizeof(rec_hdr) + n + 15) & ~(size_t)15;   // 16-byte records: the ring's end always has room for a whole header
-    if (need > RING / 4) return NULL;   // (no call copies that much: such a call is made directly)
-    pthread_spin_lock(&g_pl);   // released by rec_end
-    size_t off = (size_t)(g_w % RING);
-    if (off + need > RING) {   // the rest of the ring is skipped
-        while (g_w + (RING - off) - atomic_load_explicit(&g_rd, memory_order_acquire) > RING) { wake(); sched_yield(); }
-        rec_hdr *h = (rec_hdr *)(g_ring + off); h->op = OP_WRAP; h->size = (uint32_t)(RING - off); g_w += RING - off; atomic_store(&g_pub, g_w); off = 0;
+static uint64_t dq_now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * UINT64_C(1000000000) + (uint64_t)t.tv_nsec;
+}
+
+void vk_dq_wait_stats(uint64_t *full, uint64_t *ns, uint64_t *drains) {
+    *full = atomic_load_explicit(&g_ring_full_waits, memory_order_relaxed);
+    *ns = atomic_load_explicit(&g_ring_full_wait_ns, memory_order_relaxed);
+    *drains = atomic_load_explicit(&g_dq_drains, memory_order_relaxed);
+}
+
+// Publish the read cursor before checking for waiters. Producers arm
+// under the condition mutex and recheck the cursor before sleeping.
+static void rec_space_notify(uint64_t completed) {
+    if (completed < atomic_load(&g_space_target)) return;
+    pthread_mutex_lock(&g_mu);
+    if (completed >= atomic_load(&g_space_target)) {
+        atomic_store(&g_space_target, UINT64_MAX);
+        pthread_cond_broadcast(&g_space_cv);
     }
-    while (g_w + need - atomic_load_explicit(&g_rd, memory_order_acquire) > RING) { wake(); sched_yield(); }
-    rec_hdr *h = (rec_hdr *)(g_ring + off); h->op = op; h->size = (uint32_t)need; h->cb = cb;
-    return h + 1;
+    pthread_mutex_unlock(&g_mu);
+}
+
+static void rec_wait_space(uint64_t target) {
+    uint64_t start = dq_now_ns();
+    atomic_fetch_add_explicit(&g_ring_full_waits, 1, memory_order_relaxed);
+    pthread_mutex_lock(&g_mu);
+    pthread_cond_signal(&g_cv);
+    while (atomic_load(&g_rd) < target) {
+        if (target < atomic_load(&g_space_target))
+            atomic_store(&g_space_target, target);
+        if (atomic_load(&g_rd) >= target) break;
+        pthread_cond_wait(&g_space_cv, &g_mu);
+    }
+    pthread_mutex_unlock(&g_mu);
+    atomic_fetch_add_explicit(&g_ring_full_wait_ns, dq_now_ns() - start, memory_order_relaxed);
+}
+
+static void *rec_begin(uint32_t op, VkCommandBuffer cb, size_t n) {
+    if (n > RING / 4 - sizeof(rec_hdr)) return NULL;
+    size_t need = (sizeof(rec_hdr) + n + 15) & ~(size_t)15;
+    for (;;) {
+        pthread_spin_lock(&g_pl);   // released by rec_end or before waiting
+        size_t off = (size_t)(g_w % RING);
+        size_t padding = off + need > RING ? RING - off : 0;
+        uint64_t end = g_w + padding + need;
+        if (end - atomic_load_explicit(&g_rd, memory_order_acquire) > RING) {
+            const char *option = getenv("DM_VK_DQ_WAIT_SPACE");
+            if (option && atoi(option) == 0) {
+                // One-release comparison with the previous producer wait.
+                while (end - atomic_load_explicit(&g_rd, memory_order_acquire) > RING) {
+                    wake();
+                    sched_yield();
+                }
+            } else {
+                pthread_spin_unlock(&g_pl);
+                rec_wait_space(end - RING);
+                continue;
+            }
+        }
+        if (padding) {
+            rec_hdr *wrap = (rec_hdr *)(g_ring + off);
+            wrap->op = OP_WRAP;
+            wrap->size = (uint32_t)padding;
+            g_w += padding;
+            off = 0;
+        }
+        rec_hdr *h = (rec_hdr *)(g_ring + off);
+        h->op = op;
+        h->size = (uint32_t)need;
+        h->cb = cb;
+        return h + 1;
+    }
 }
 static void rec_end(void *payload) {
     rec_hdr *h = (rec_hdr *)payload - 1; g_w += h->size; atomic_fetch_add_explicit(&g_dq_recs, 1, memory_order_relaxed);
@@ -244,6 +308,7 @@ static void *recorder_main(void *arg) {
             const rec_hdr *h = (const rec_hdr *)(g_ring + r % RING);
             run(h); r += h->size;
             atomic_store(&g_rd, r);
+            rec_space_notify(r);
             drain_notify(r);
         }
     }

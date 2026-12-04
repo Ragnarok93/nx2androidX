@@ -164,7 +164,8 @@ void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
     assert(cb == vk_cmd() && !S.pass_open);
     alias_flush_calls++;
 }
-static void wait_fence(uint64_t fence);
+static int wait_fence(uint64_t fence);
+int vk_replay_failure(void) { return 0; }
 void img_sub_free_(void *p) { abort(); }
 
 // Vulkan allocation and command sink: host and device argument bytes are separate.
@@ -280,7 +281,7 @@ static void run_gpu(void) {
     }
 }
 static int waited;
-static void wait_fence(uint64_t fence) { assert(g_slot[0].blk[0].used != 0); run_gpu(); waited++; }
+static int wait_fence(uint64_t fence) { assert(g_slot[0].blk[0].used != 0); run_gpu(); waited++; return 1; }
 int mtl_wait(uint64_t fence, uint64_t timeout) { wait_fence(fence); return 1; }
 static void make_pool(uint64_t lo, uint64_t hi, uint64_t base, uint64_t end, uint64_t boff) {
     int i = g_npool++; assert(i < MAXPOOL); VkBuffer b = make_buffer(boff + hi - lo, POOL_USAGE); buffers[nbuffer++] = buffer(b);

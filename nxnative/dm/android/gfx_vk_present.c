@@ -3,6 +3,7 @@
 // presented with FIFO (vsync) pacing. Headless (dmhost from adb shell): frames are counted, and DM_VK_SHOT=n1,n2,... writes those presented frames as PPM files to
 // DM_VK_SHOT_DIR (default DM_ROOT), which is how a run without a screen is checked.
 #include "gfx_vk.h"
+#include "gfx_vk_fence_wait.h"
 #include "crash_trace.h"
 #include <android/native_window.h>
 #include <jni.h>
@@ -95,6 +96,16 @@ static VkSurfaceKHR g_surf; static VkSwapchainKHR g_swap; static VkImage g_simg[
 // decodes and encodes them again. UNORM games keep the UNORM swapchain. The overlay drawn after the blit is encoded too in an sRGB swapchain, so it shows a little lighter there
 static VkFormat g_want = VK_FORMAT_R8G8B8A8_UNORM;
 static int g_present_failed;
+static _Atomic int g_present_fence_failure;
+int vk_present_fence_failure(void) {
+    return atomic_load_explicit(&g_present_fence_failure, memory_order_relaxed);
+}
+
+static void present_fence_failure(const char *source, VkResult result) {
+    g_present_failed = 1;
+    atomic_store_explicit(&g_present_fence_failure, result, memory_order_relaxed);
+    VKLOG("[RED] %s fence wait failed (%d); retaining in-flight resources", source, result);
+}
 // Acquire semaphores belong to submission slots. Present wait semaphores
 // belong to swapchain images: reacquisition proves the old present wait
 // has completed, while the graphics submission fence alone does not.
@@ -1768,8 +1779,10 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // queued. The framegen images and paused redraws must not inflate source FPS.
     uint32_t k = g_pi++ % 8;
     uint64_t stall_start = mono_ns();
-    VkResult fence_result = vkWaitForFences(V.dev, 1, &g_pfence[k], VK_TRUE, optional ? 0 : UINT64_MAX);
+    VkResult fence_result = vk_wait_one_fence(vkWaitForFences, V.dev, g_pfence[k], !optional);
     if (fence_result != VK_SUCCESS) {
+        if (!optional || fence_result != VK_TIMEOUT)
+            present_fence_failure("presentation slot", fence_result);
         if (period >= 0) present_fence_rejected(source_ticket, with_meta, stall_start, fence_result);
         if (optional) *optional_reason = "generated slot busy";
         return 0;
@@ -2091,11 +2104,12 @@ static void shot(vkimg_t *im, uint64_t n) {
     void mtl_sub_begin(void); uint64_t mtl_sub_commit(void); int mtl_wait(uint64_t, uint64_t);
     uint32_t w = im->w, h = im->h; VkBuffer sb; VkDeviceSize so;
     mtl_sub_begin();
+    if (!vk_sub_open()) return;
     uint8_t *p = vk_scratch((VkDeviceSize)w * h * 4, 16, &sb, &so);
     VkCommandBuffer cb = vk_cmd(); vk_img_barrier_all(cb);
     VkBufferImageCopy c = {so, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
     vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, sb, 1, &c);
-    mtl_wait(mtl_sub_commit(), ~0ull);
+    if (!mtl_wait(mtl_sub_commit(), ~0ull)) return;
     const char *dir = getenv("DM_VK_SHOT_DIR"); if (!dir) dir = getenv("DM_ROOT"); if (!dir) dir = ".";
     char path[1024]; snprintf(path, sizeof path, "%s/frame_%06llu.ppm", dir, (unsigned long long)n);
     FILE *f = fopen(path, "wb");
@@ -2226,7 +2240,7 @@ static int reconstruction_pressure(dm_flow_cadence cadence, uint64_t ticket) {
 static void present_window(vkimg_t *im, const int *crop, double period, uint64_t ticket, int redraw,
                            uint64_t source_ns, int docked, int flip_y, unsigned replay_flags, uint64_t lifecycle_epoch,
                            const vk_reconstruction_input *physical) {
-    if (g_present_failed) return;
+    if (g_present_failed || vk_replay_failure()) return;
     if (g_spatial.live_sources) spatial_collect_sources();
     if (!redraw) {
         VkFormat want = present_window_format(im->fmt);
@@ -2707,6 +2721,7 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
 void dm_perf_frame(double period); void dm_perf_window(ANativeWindow *w, double fps); void dm_perf_frame_cost(int64_t replay_ns, int64_t gpu_ns);   // perf_android.c
 void dm_perf_frame_source(double period,uint64_t ticket,uint64_t cpu_ns,int cpu_known);
 uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
+    if (vk_replay_failure()) return 0;
     vk_init();
     uint64_t vk_replay_ns(void);
     double vk_gpu_ms_recent(void);

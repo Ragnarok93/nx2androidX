@@ -31,7 +31,10 @@ class Readiness(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 #define die(...) abort()
-static uint64_t g_fence,done;static int waits,cuts,resumes;
+static int vk_replay_failure(void) { return 0; }
+static uint64_t g_fence,done,g_infl_racy_fence;static int waits,cuts,resumes;
+static int pool_cpu_view_racy(uint64_t a,uint64_t n){return 0;}
+static int infl_racy_overlaps(uint64_t a,uint64_t n,uint64_t retired){return 0;}
 typedef struct {uint64_t lo,hi;} ubd_t;
 static ubd_t g_ubd[512];static int g_nubd;
 static void sub_gpu_wrote(uint64_t a,uint64_t n){}

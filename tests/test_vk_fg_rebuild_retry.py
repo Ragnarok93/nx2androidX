@@ -39,7 +39,7 @@ int main(void) {
 """
         replay = (ANDROID / "dm_framegen.c").read_text()
         self.assertLess(replay.index("dm_fg_rebuild_try(&F.rebuild_retry"),
-                        replay.index("if (!rebuild(e, flow))"))
+                        replay.index("int rebuilt = retry ? rebuild(e, flow)"))
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "rebuild_retry.c"
             executable = source.with_suffix("")
