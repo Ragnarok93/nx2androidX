@@ -65,6 +65,12 @@ void lsfg_pacer_resume(lsfg_pacer *p, double now) {
 
 
 static void stabilize(lsfg_pacer *p, double now) {
+    // Interrupted cadence cannot prove the tentative higher generation
+    // limit is profitable. Restore the last accepted limit before rewarming.
+    if (p->probe_until) {
+        p->limit = p->probe_previous_limit;
+        if (p->next_probe < now + PROBE_STEP_DELAY) p->next_probe = now + PROBE_STEP_DELAY;
+    }
     p->stable_until = now + STABILIZATION_DURATION; p->probe_until = 0; p->deficit_since = 0;
     p->smoothed_interval = 0; p->output_credit = 0;
     p->base_deficit_since = p->base_healthy_since = 0;
