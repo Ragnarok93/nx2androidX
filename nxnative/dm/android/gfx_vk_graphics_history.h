@@ -14,9 +14,10 @@
 static inline FILE *vk_graphics_history_open(const char *path,const char *legacy,
         uint32_t magic,uint32_t stride,void **records,size_t *count) {
     const uint32_t hdr[2]={magic,stride}; uint32_t got[2];
-    *records=NULL; *count=0;
+    if (records) *records=NULL;
+    *count=0;
     if (!path || !*path || !stride) return NULL;
-    FILE *f=fopen(path,"r+b"); int existing=f!=NULL, valid=0;
+    FILE *f=fopen(path,"r+b"), *source=NULL; int existing=f!=NULL, valid=0;
     if (!f && errno!=ENOENT) return NULL;
     if (!f && legacy && *legacy && strcmp(path,legacy)) {
         f=fopen(legacy,"rb");
@@ -32,7 +33,7 @@ static inline FILE *vk_graphics_history_open(const char *path,const char *legacy
             // Avoid unbounded allocations from a malformed or huge history.
             if (bytes>(64u<<20)) goto fail;
             size_t n=(size_t)(bytes/stride);
-            if (n) {
+            if (n && records) {
                 *records=malloc(n*(size_t)stride);
                 if (!*records || fread(*records,stride,n,f)!=n) goto fail;
             }
@@ -44,7 +45,9 @@ static inline FILE *vk_graphics_history_open(const char *path,const char *legacy
                 return f;
             }
         }
-        fclose(f); f=NULL;
+        if (valid && !records && *count) source=f; // stream legacy payload during migration
+        else fclose(f);
+        f=NULL;
     }
     // Create or migrate atomically rather than truncating the only copy.
     char tmp[1100]; int len=snprintf(tmp,sizeof tmp,"%s.tmp.XXXXXX",path);
@@ -53,15 +56,44 @@ static inline FILE *vk_graphics_history_open(const char *path,const char *legacy
     if (fd<0) goto fail;
     f=fdopen(fd,"w+b");
     if (!f) { close(fd); unlink(tmp); goto fail; }
-    if (fwrite(hdr,sizeof hdr,1,f)!=1 ||
-        (*count && fwrite(*records,stride,*count,f)!=*count) ||
-        fflush(f) || fsync(fd) || rename(tmp,path)) {
+    int ok=fwrite(hdr,sizeof hdr,1,f)==1;
+    if (ok && records && *count) ok=fwrite(*records,stride,*count,f)==*count;
+    if (ok && source) {
+        unsigned char block[16384];
+        size_t left=*count*(size_t)stride;
+        while (left) {
+            size_t n=left<sizeof block?left:sizeof block;
+            if (fread(block,1,n,source)!=n || fwrite(block,1,n,f)!=n) {ok=0;break;}
+            left-=n;
+        }
+    }
+    if (source) {fclose(source);source=NULL;}
+    if (!ok || fflush(f) || fsync(fd) || rename(tmp,path)) {
         unlink(tmp); goto fail;
     }
     return f;
 fail:
+    if (source) fclose(source);
     if (f) fclose(f);
-    free(*records); *records=NULL; *count=0;
+    if (records) {free(*records); *records=NULL;}
+    *count=0;
     return NULL;
+}
+
+// The append writer and prewarm reader share an inode, not a file position.
+// Bound reads to the original validated count; later appends are not inputs.
+static inline int vk_graphics_history_read(int fd,uint32_t stride,size_t count,
+        size_t index,void *record) {
+    if (fd<0 || !stride || !record || index>=count ||
+        count>(64u<<20)/stride) return 0;
+    off_t off=(off_t)(2*sizeof(uint32_t)+index*(size_t)stride);
+    unsigned char *p=record;size_t left=stride;
+    while (left) {
+        ssize_t n=pread(fd,p,left,off);
+        if (n<0&&errno==EINTR) continue;
+        if (n<=0) return 0;
+        p+=n;off+=n;left-=(size_t)n;
+    }
+    return 1;
 }
 #endif

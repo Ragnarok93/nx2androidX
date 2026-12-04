@@ -2445,16 +2445,19 @@ static void pipe_record(const pkey *k) {   // (under g_pipe_mu: only queued here
     else { unsigned n = ++g_prec_dropped; if (!(n & (n-1))) VKLOG("[RED] graphics pipeline history queue full (%u records dropped)", n); }
     pthread_cond_signal(&g_precq_cv); pthread_mutex_unlock(&g_precq_mu);
 }
-static pkey *g_pw; static size_t g_pw_n; static volatile size_t g_pw_next, g_pw_done;
-// One speculative worker owns the loaded records after successful startup.
-// They are not needed by the append-only history writer or pipeline map.
-static void prewarm_history_release(void) { free(g_pw); g_pw=NULL; g_pw_n=0; }
+static int g_pw_fd=-1; static size_t g_pw_n; static volatile size_t g_pw_next, g_pw_done;
+// One speculative worker owns the read descriptor after successful startup.
+// Positional reads never disturb the append-only writer.
+static void prewarm_history_release(void) { if (g_pw_fd>=0) close(g_pw_fd); g_pw_fd=-1; g_pw_n=0; }
 static void *prewarm_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk prewarm");
     setpriority(PRIO_PROCESS, 0, 10);   // below the game's threads: prewarm uses idle cores
     for (;;) {
         size_t i = __atomic_fetch_add(&g_pw_next, 1, __ATOMIC_RELAXED); if (i >= g_pw_n) break;
-        pkey *k = &g_pw[i];
+        pkey record, *k=&record;
+        if (!vk_graphics_history_read(g_pw_fd,sizeof *k,g_pw_n,i,k)) {
+            VKLOG("[RED] graphics prewarm history read failed at record %zu",i);break;
+        }
         vk_pkey_normalize(k, V.has_independent_blend);
         pthread_mutex_lock(&g_pipe_mu); int have = nvn_hm_get(&g_pipes, k) != NULL; pthread_mutex_unlock(&g_pipe_mu);
         if (have || k->nattr > 16 || k->nbind > 17 || k->ncol > 8 || k->alt || k->guest_filter > SP_BILINEAR) continue;
@@ -2495,15 +2498,18 @@ static void prewarm_start(void) {
         len = snprintf(legacy, sizeof legacy, "%s/vk_pipelines.bin", root);
         if (len < 0 || (size_t)len >= sizeof legacy) legacy[0] = 0;
     }
-    void *records = NULL;
-    g_prec = vk_graphics_history_open(path, legacy, PIPE_MAGIC, (uint32_t)sizeof(pkey), &records, &g_pw_n);
-    g_pw = records;
+    g_prec = vk_graphics_history_open(path, legacy, PIPE_MAGIC, (uint32_t)sizeof(pkey), NULL, &g_pw_n);
     if (!g_prec) VKLOG("[RED] graphics pipeline history unavailable: %s", path);
     if (!g_pw_n || getenv("DM_VK_NOPREWARM")) {
         VKLOG("prewarm: %zu pipelines recorded%s", g_pw_n, g_pw_n ? ", off (DM_VK_NOPREWARM)" : "");
         prewarm_history_release(); return;
     }
-    // One graphics worker owns this temporary array and competes for the
+    g_pw_fd=dup(fileno(g_prec));
+    if (g_pw_fd<0) {
+        VKLOG("[RED] graphics prewarm read descriptor unavailable");
+        prewarm_history_release();return;
+    }
+    // One graphics worker owns the read descriptor and competes for the
     // shared speculative slot with compute. Transfer only on success.
     VKLOG("prewarm: %zu recorded pipelines on 1 thread", g_pw_n);
     pthread_t t; pthread_attr_t a;
