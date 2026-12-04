@@ -3682,21 +3682,49 @@ static void rd_read(const uint64_t *a, int n) {
 // A shader that writes memory: a store through a pointer into a storage buffer, a uniform block (only BufferBlock storage can be written) or an image, an image write, an
 // atomic other than a load, a memory copy into such a pointer (SPIR-V scanned once). Without its SPIR-V: assumed to write
 static int spv_wmem(const uint32_t *w, uint32_t n) {
-    if (!w || n < 5 || w[0] != 0x07230203) return 1;
-    uint32_t bound = w[3]; uint8_t *mp = calloc(bound ? bound : 1, 1); if (!mp) return 1;   // 1: a pointer type into memory, 2: a pointer into memory
-    int wr = 0;
-    for (uint32_t i = 5; i < n && !wr;) {
-        uint32_t op = w[i] & 0xffff, wc = w[i] >> 16; if (!wc || i + wc > n) break;
+    if (!w || n < 5 || w[0] != 0x07230203 || !w[3] || w[3] > 0x3fffff) return 1;
+    uint32_t bound = w[3];
+    enum { MEMORY_POINTER_TYPE = 1, MEMORY_POINTER = 2 };
+    uint8_t *memory = calloc(bound, 1);
+    if (!memory) return 1;
+    int writes = 0;
+    for (uint32_t i = 5; i < n && !writes;) {
         const uint32_t *o = w + i;
-        if (op == 32 && wc >= 4 && o[1] < bound && (o[2] == 2 || o[2] == 11 || o[2] == 12 || o[2] == 5349)) mp[o[1]] = 1;   // OpTypePointer: Uniform, Image, StorageBuffer, PhysicalStorageBuffer
-        else if ((op == 59 || op == 65 || op == 66 || op == 67 || op == 60) && wc >= 3 && o[1] < bound && o[2] < bound && mp[o[1]] == 1) mp[o[2]] = 2;   // OpVariable, access chains, OpImageTexelPointer
-        else if (op == 62 && wc >= 3 && o[1] < bound && mp[o[1]] == 2) wr = 1;   // OpStore
-        else if (op == 63 && wc >= 3 && o[1] < bound && mp[o[1]] == 2) wr = 1;   // OpCopyMemory
-        else if (op == 99) wr = 1;   // OpImageWrite
-        else if ((op >= 228 && op <= 242) || op == 5614 || op == 5615 || op == 6035) wr = 1;   // atomics but OpAtomicLoad (227)
+        uint32_t op = o[0] & 0xffff, wc = o[0] >> 16;
+        if (!wc || wc > n - i) { writes = 1; break; }
+        switch (op) {
+        case 17:   // OpCapability: untyped pointers have no storage class in the result type.
+            if (wc >= 2 && o[1] == 4473) writes = 1;   // UntypedPointersKHR
+            break;
+        case 32:   // OpTypePointer: Uniform (legacy BufferBlock), Image, StorageBuffer, PhysicalStorageBuffer
+            if (wc >= 4 && o[1] < bound && (o[2] == 2 || o[2] == 11 || o[2] == 12 || o[2] == 5349))
+                memory[o[1]] = MEMORY_POINTER_TYPE;
+            break;
+        // Use the pointer result type. The base may itself be a derived pointer
+        // or arrive from another block. Non-pointer results leave the map alone.
+        case 55: case 57: case 59: case 60: case 61:   // parameters, calls, variables, texel pointers, loads
+        case 65: case 66: case 67: case 70: case 5398: // access chains
+        case 81: case 83: case 120: case 124: case 169: case 245: case 400: // pointer-valued SSA results
+            if (wc >= 3 && o[1] < bound && o[2] < bound && memory[o[1]] == MEMORY_POINTER_TYPE)
+                memory[o[2]] = MEMORY_POINTER;
+            break;
+        case 62: case 63: case 64:   // OpStore, OpCopyMemory, OpCopyMemorySized: destination first
+        case 4458: case 5360: case 5368:   // cooperative matrix stores
+            writes = wc >= 3 && o[1] < bound && memory[o[1]] == MEMORY_POINTER;
+            break;
+        case 99:   // OpImageWrite
+            writes = 1;
+            break;
+        default:
+            // Atomic loads are read-only. Other atomics may modify memory.
+            writes = (op >= 228 && op <= 242) || op == 318 || op == 319 ||
+                op == 5614 || op == 5615 || op == 6035;
+            break;
+        }
         i += wc;
     }
-    free(mp); return wr;
+    free(memory);
+    return writes;
 }
 static int shader_wmem(vkshader_t *s) { if (!s) return 0; if (!s->wmem) s->wmem = spv_wmem(s->spv, s->nspv) ? 1 : 2; return s->wmem == 1; }
 static int order_feedback(int nst) {   // a stage of the draw samples one of the open pass's attachments (its images by their storage)
