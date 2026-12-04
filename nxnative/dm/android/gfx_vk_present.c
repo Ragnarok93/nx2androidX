@@ -1267,25 +1267,58 @@ static void ov_theme_upload(VkCommandBuffer cb, uint32_t k, int lay) {
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
     T->t = t; T->upk = k; T->ready = 1;
 }
-static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu,int redraw) {   // k: this present's slot (its fence is not signalled yet)
-    uint32_t w = g_sext.width / 2, h = g_sext.height / 2; int lay = dm_overlay_layout();
-    if (!g_ov.dsl) {
-        VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
-        VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 1, &b}; VKCHK(vkCreateDescriptorSetLayout(V.dev, &li, NULL, &g_ov.dsl));
-        VkPushConstantRange pr = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ov_quad)};
-        VkPipelineLayoutCreateInfo pl = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &g_ov.dsl, 1, &pr}; VKCHK(vkCreatePipelineLayout(V.dev, &pl, NULL, &g_ov.layout));
-        VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3}; VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 3, 1, &ps};   // the procedural texture, a theme atlas per layout
-        VKCHK(vkCreateDescriptorPool(V.dev, &pi, NULL, &g_ov.pool));
-        VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_ov.pool, 1, &g_ov.dsl}; VKCHK(vkAllocateDescriptorSets(V.dev, &ai, &g_ov.set));
-        VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, NULL, 0, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST,
-            VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
-        VKCHK(vkCreateSampler(V.dev, &si, NULL, &g_ov.samp));
+// Optional overlay infrastructure is published only when fully initialized.
+static int overlay_init(void) {
+    if (g_ov.dsl) return 1;
+    VkDescriptorSetLayout dsl=VK_NULL_HANDLE;
+    VkPipelineLayout layout=VK_NULL_HANDLE;
+    VkDescriptorPool pool=VK_NULL_HANDLE;
+    VkDescriptorSet set=VK_NULL_HANDLE;
+    VkSampler samp=VK_NULL_HANDLE;
+    VkDescriptorSetLayoutBinding b={0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,NULL};
+    VkDescriptorSetLayoutCreateInfo li={VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,NULL,0,1,&b};
+    if(vkCreateDescriptorSetLayout(V.dev,&li,NULL,&dsl)!=VK_SUCCESS) return 0;
+    VkPushConstantRange pr={VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(ov_quad)};
+    VkPipelineLayoutCreateInfo pl={VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,NULL,0,1,&dsl,1,&pr};
+    if(vkCreatePipelineLayout(V.dev,&pl,NULL,&layout)!=VK_SUCCESS) goto drop_dsl;
+    VkDescriptorPoolSize ps={VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,3};
+    VkDescriptorPoolCreateInfo pi={VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,NULL,0,3,1,&ps};
+    if(vkCreateDescriptorPool(V.dev,&pi,NULL,&pool)!=VK_SUCCESS) goto drop_layout;
+    VkDescriptorSetAllocateInfo ai={VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,NULL,pool,1,&dsl};
+    if(vkAllocateDescriptorSets(V.dev,&ai,&set)!=VK_SUCCESS) goto drop_pool;
+    VkSamplerCreateInfo si={VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,NULL,0,VK_FILTER_LINEAR,VK_FILTER_LINEAR,VK_SAMPLER_MIPMAP_MODE_NEAREST,
+        VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+    if(vkCreateSampler(V.dev,&si,NULL,&samp)!=VK_SUCCESS) goto drop_pool;
+    g_ov.dsl=dsl;g_ov.layout=layout;g_ov.pool=pool;g_ov.set=set;g_ov.samp=samp;
+    return 1;
+drop_pool:
+    vkDestroyDescriptorPool(V.dev,pool,NULL);
+drop_layout:
+    vkDestroyPipelineLayout(V.dev,layout,NULL);
+drop_dsl:
+    vkDestroyDescriptorSetLayout(V.dev,dsl,NULL);
+    VKRED_ONCE(95,"overlay initialization failed; omitting optional overlay");
+    return 0;
+}
+static int overlay_shader_modules(VkShaderModule *vm,VkShaderModule *fm) {
+    *vm=*fm=VK_NULL_HANDLE;
+    VkShaderModule v=VK_NULL_HANDLE,f=VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo vc={VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,NULL,0,sizeof overlay_vert_spv,overlay_vert_spv};
+    if(vkCreateShaderModule(V.dev,&vc,NULL,&v)!=VK_SUCCESS) return 0;
+    VkShaderModuleCreateInfo fc={VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,NULL,0,sizeof overlay_frag_spv,overlay_frag_spv};
+    if(vkCreateShaderModule(V.dev,&fc,NULL,&f)!=VK_SUCCESS) {
+        vkDestroyShaderModule(V.dev,v,NULL);return 0;
     }
-    if (g_ov.pfmt != g_sfmt) {   // the pipeline renders into the swapchain's format (the last format's goes: swap_destroy waited for the device on every path that changes g_sfmt)
+    *vm=v;*fm=f;return 1;
+}
+static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu,int redraw) {
+    uint32_t w = g_sext.width / 2, h = g_sext.height / 2; int lay = dm_overlay_layout();
+    if (!w || !h || (unsigned)lay>=sizeof g_tt/sizeof g_tt[0]) return 0;
+    if (!overlay_init()) return 0;
+    if (!g_ov.pipe || g_ov.pfmt != g_sfmt) {   // the pipeline renders into the swapchain's format (the last format's goes: swap_destroy waited for the device on every path that changes g_sfmt)
         if (g_ov.pipe) { vkDestroyPipeline(V.dev, g_ov.pipe, NULL); g_ov.pipe = VK_NULL_HANDLE; }
         VkShaderModule vm, fm;
-        VkShaderModuleCreateInfo vc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof overlay_vert_spv, overlay_vert_spv}; VKCHK(vkCreateShaderModule(V.dev, &vc, NULL, &vm));
-        VkShaderModuleCreateInfo fc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof overlay_frag_spv, overlay_frag_spv}; VKCHK(vkCreateShaderModule(V.dev, &fc, NULL, &fm));
+        if (!overlay_shader_modules(&vm,&fm)) return 0;
         VkPipelineShaderStageCreateInfo ss[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, vm, "main", NULL},
                                                 {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fm, "main", NULL}};
         VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -1301,11 +1334,15 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu,int redraw) { 
         VkRenderPass orp = V.has_dynrender ? VK_NULL_HANDLE : ov_rp();
         if (!V.has_dynrender && !orp) { vkDestroyShaderModule(V.dev, vm, NULL); vkDestroyShaderModule(V.dev, fm, NULL); return 0; }
         VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, orp ? NULL : &rci, 0, 2, ss, &vi, &ia, NULL, &vs, &rs, &ms, NULL, &cbs, &dy, g_ov.layout, orp};
-        VkResult r = vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &g_ov.pipe);
-        vk_pipeline_cache_changed();
+        VkPipeline pipe=VK_NULL_HANDLE;
+        VkResult r = vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &pipe);
         vkDestroyShaderModule(V.dev, vm, NULL); vkDestroyShaderModule(V.dev, fm, NULL);
-        if (r) { VKRED_ONCE(92, "overlay pipeline failed: %d", r); return 0; }
-        g_ov.pfmt = g_sfmt;
+        if (r) {
+            if(pipe) vkDestroyPipeline(V.dev,pipe,NULL);
+            VKRED_ONCE(92, "overlay pipeline failed: %d", r); return 0;
+        }
+        g_ov.pipe=pipe;g_ov.pfmt = g_sfmt;
+        vk_pipeline_cache_changed();
     }
     ov_theme_upload(cb, k, lay);
     if (!g_ov.view || g_ov.w != w || g_ov.h != h || g_ov.lay != lay || (g_tt[lay].ready != 1 && g_ov.cver != dm_overlay_custom_ver())) {   // (re)rasterize for this window size and layout
