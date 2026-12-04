@@ -209,17 +209,11 @@ android {
 // behind routes and domain contracts in follow-up changes. The allowlist is intentionally file-specific:
 // moving a call or adding a new one requires an explicit architecture decision.
 val legacyFeatureDataImports = setOf(
-    "feature/builds/BuildsScreen.kt|com.nx.android.data.AppLog",
     "feature/builds/BuildsViewModel.kt|com.nx.android.data.PrefsStore",
     "feature/builds/BuildsViewModel.kt|com.nx.android.data.porting.BuildSessionRepository",
     "feature/debug/DebugScreen.kt|com.nx.android.data.AppLog",
     "feature/environment/EnvChecklistDialog.kt|com.nx.android.data.PhantomFix",
     "feature/environment/PhantomFixDialog.kt|com.nx.android.data.PhantomFix",
-    "feature/gamedetail/GameDetailScreen.kt|com.nx.android.data.GameIcon",
-    "feature/gamedetail/GameDetailScreen.kt|com.nx.android.data.GameLog",
-    "feature/gamedetail/GameDetailScreen.kt|com.nx.android.data.Player",
-    "feature/gamedetail/GameDetailScreen.kt|com.nx.android.data.SaveShare",
-    "feature/gamedetail/GameDetailScreen.kt|com.nx.android.data.StorageVolumes",
     "feature/gamedetail/GameDetailViewModel.kt|com.nx.android.data.saves.SaveIo",
     "feature/library/LibraryStatus.kt|com.nx.android.data.library.GameProfile",
     "feature/settings/SettingsScreen.kt|com.nx.android.data.AppLocale",

@@ -29,3 +29,7 @@ The one-shot consolidation job runs only after all Android APK, host, Vulkan and
 ## Build #916 gate reconciliation
 
 The signed APK, native link, host regression and Vulkan checks completed successfully. The newly restored `checkArchitectureBoundaries` task rejected nine unlisted, pre-existing feature-to-data imports. All nine were confirmed in pre-consolidation commit `d364bffac3141c5475494be0f4481dc434ab2099`. Register those exact file/import pairs as legacy migration debt; retain the domain, new-import and stale-allowlist assertions unchanged. The one-shot consolidation guard is re-armed for the corrected push. No branch ref was changed by the failed cleanup gate.
+
+## Build #917 gate reconciliation
+
+The architecture task now reported six stale allowlist entries after the new-import assertion passed. Audited all 11 distinct feature paths in the existing allowlist against the exact failed commit: BuildsScreen has no feature-to-data imports and GameDetailScreen was removed; the remaining 13 pairs match the source exactly. Remove only those six obsolete entries, retain every architecture assertion, and run builder JVM/architecture checks immediately after SDK setup instead of after signed APK generation to fail early. Re-arm the one-shot guarded consolidation for this transition.

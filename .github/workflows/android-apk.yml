@@ -124,6 +124,9 @@ jobs:
             echo "::error::Android SDK 37.0 is missing after sdkmanager install"
             exit 1
           }
+      - name: Android builder JVM regression tests
+        if: github.event_name != 'pull_request'
+        run: bash android/gradlew -p android :app:testDebugUnitTest :app:checkArchitectureBoundaries -PnoPayload --console=plain
       - name: build standalone Android BC4 driver diagnostic
         run: |
           sudo apt-get update
@@ -279,9 +282,6 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
-      - name: Android builder JVM regression tests
-        if: github.event_name != 'pull_request'
-        run: bash android/gradlew -p android :app:testDebugUnitTest :app:checkArchitectureBoundaries -PnoPayload --console=plain
       - if: startsWith(github.ref, 'refs/tags/')
         run: |
           # The release is made right after the tag is pushed, so it may not be there yet: wait for it, then
@@ -315,7 +315,7 @@ jobs:
   # Owner-authorized one-time consolidation. This exact transition is the
   # only trigger; future android pushes and recreated branches cannot run it.
   consolidate-audited-branches:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/test/ffr-fp-lowering-rollback-20261129' && github.event.before == 'af0214007a54207cf2029297dfe88866a0876b22'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/test/ffr-fp-lowering-rollback-20261129' && github.event.before == '5ecaa8921fcdaa8f5e8dd02ea95aa20773929d31'
     needs: apk
     runs-on: ubuntu-latest
     timeout-minutes: 10
