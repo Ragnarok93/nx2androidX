@@ -216,7 +216,7 @@ private fun TargetCard(
                     label = { Text(stringResource(R.string.builds_output_auto)) })
                 for ((volume, path) in cardExports) {
                     FilterChip(selected = cfg.outputDir == path, onClick = { viewModel.changeOptions(outputDir = path) },
-                        label = { Text(stringResource(R.string.storage_removable_volume, volume)) })
+                        label = { Text(stringResource(R.string.storage_external, volume)) })
                 }
             }
             Text(stringResource(R.string.builder_output_location), style = MaterialTheme.typography.bodyMedium)

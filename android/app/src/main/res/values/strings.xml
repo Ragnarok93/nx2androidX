@@ -653,7 +653,7 @@
     <string name="builder_review">Review build</string>
     <string name="builder_compile">Compile APK</string>
     <string name="builder_view_build">View build</string>
-    <string name="builder_output_location">Auto exports beside an internal source or to writable storage on its SD card. Split APKs and companion data use public storage on the same volume.</string>
+    <string name="builder_output_location">Auto exports beside an internal source or to writable storage on its SD card. Split APKs and companion data use public storage on the same volume. Copy single APKs out of app-specific storage before uninstalling the builder.</string>
     <string name="builds_output_location">Export location</string>
     <string name="builds_output_auto">Auto</string>
     <string name="builds_external_storage_unavailable">The selected removable storage is unavailable or not writable. Choose another export location.</string>
