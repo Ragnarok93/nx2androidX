@@ -166,7 +166,9 @@ static void import_apply(const char *name, const char *req) {
     for (int k = 0; k < 2; k++) {   // both copies first, then both swaps
         snprintf(tmp[k], sizeof tmp[k], "%s.import", to[k]); rm_tree(tmp[k]);
         if (k == 1 && !is_dir(srcd)) continue;   // no device save in the folder: the game's own stays
-        if ((r = copy_tree(from[k], tmp[k], &files, &bytes, err, sizeof err))) { rm_tree(tmp[0]); rm_tree(tmp[1]);
+        if ((r = copy_tree(from[k], tmp[k], &files, &bytes, err, sizeof err))) {
+            // Only paths through k have been initialized; never inspect the next staging slot.
+            for (int j = 0; j <= k; j++) rm_tree(tmp[j]);
             result(req, "result=error\nerror=copying %s failed: %s (%s); the save is unchanged", name, err, strerror(-r)); return; }
     }
     for (int k = 0; k < 2; k++) if (is_dir(tmp[k]) && (r = swap_in(tmp[k], to[k]))) {
