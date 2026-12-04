@@ -40,6 +40,9 @@ def production():
     indirect = indirect[indirect.index('\n}') + 2:]
     ubd = core[core.index('typedef struct { uint64_t lo, hi; VkBuffer sb;'):core.index('// the draw bisection')]
     infl = core[core.index('typedef struct { uint64_t lo, hi, fence; const uint8_t *data; uint8_t *own; }'):core.index('int vk_ubd_overlaps')]
+    # Compile the real overlap index and lookup together; pool additions in
+    # the harness maintain the same bounds as the Android runtime.
+    spans = core[core.index('enum { POOL_SPAN_BLOCK ='):core.index('// The index kept in order')]
     functions = ''.join(function(core, sig) for sig in [
         'static vkpool_t *pool_lookup_locked(',
         'static vkpool_t *pool_find(', 'vkpool_t *vk_pool_of(', 'uint32_t vk_pool_gen(', 'int vk_buf_at(',
@@ -55,7 +58,7 @@ def production():
     wrapper = ('stage_set(st, s, offsets, NULL)' if 'uint32_t *dofs, VkDescriptorBufferInfo *' in replay
                else 'stage_set(st, s, offsets)')
     usage = core[core.index('static const VkBufferUsageFlags POOL_USAGE0'):core.index('static VkResult pool_copied_alloc')]
-    return header, state, slots, functions + ubd + infl + end_pass, driver, lifecycle, wrapper, usage
+    return header, state, slots, spans + functions + ubd + infl + end_pass, driver, lifecycle, wrapper, usage
 
 
 @unittest.skipUnless(shutil.which('cc'), 'a host C compiler is required')

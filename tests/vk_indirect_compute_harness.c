@@ -284,7 +284,7 @@ static void wait_fence(uint64_t fence) { assert(g_slot[0].blk[0].used != 0); run
 int mtl_wait(uint64_t fence, uint64_t timeout) { wait_fence(fence); return 1; }
 static void make_pool(uint64_t lo, uint64_t hi, uint64_t base, uint64_t end, uint64_t boff) {
     int i = g_npool++; assert(i < MAXPOOL); VkBuffer b = make_buffer(boff + hi - lo, POOL_USAGE); buffers[nbuffer++] = buffer(b);
-    g_pool[i] = (vkpool_t){.lo=lo,.hi=hi,.base=base,.end=end,.boff=boff,.buf=b}; g_pool_ord[i]=i; g_pool_gen++;
+    g_pool[i] = (vkpool_t){.lo=lo,.hi=hi,.base=base,.end=end,.boff=boff,.buf=b}; g_pool_ord[i]=i; pool_span_append(i); g_pool_gen++;
 }
 static void produce(uint64_t addr, const uint32_t values[3]) {
     for (int i = 0; i < 3; i++) { VkBuffer b; VkDeviceSize o; assert(vk_buf_at(addr + 4*i, 4, &b, &o));
