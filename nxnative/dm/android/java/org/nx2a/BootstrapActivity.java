@@ -9,11 +9,6 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.ViewTreeObserver;
 import android.widget.LinearLayout;
-import android.widget.FrameLayout;
-import android.view.View;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
-import android.os.Build;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,22 +44,16 @@ public final class BootstrapActivity extends Activity {
         setupPromptShown = state != null && state.getBoolean("setupPromptShown");
         folderPickerPending = state != null && state.getBoolean("folderPickerPending");
         boolean restoringFolderPicker = folderPickerPending;
-        enterImmersiveMode();
-        // Keep ordinary launches quiet. Existing installations can migrate
-        // from the same evidence used by the driver-selection store.
-        LinearLayout status = null;
-        if (StartupPreparation.shouldShow(getNoBackupFilesDir(), DriverSelection.hasRun(getFilesDir()))) {
-            status = ui.page("Preparing game environment", "Checking the files required to start the game.");
-            status.addView(ui.progressBar());
-        }
-        FrameLayout root = ui.showBubble(status);
+        LinearLayout status = ui.page("Preparing game data", "Checking the files required to start the game.");
+        status.addView(ui.progressBar());
+        ui.showBubble(status);
         // Give the Android launch splash a real frame before transferring to the
         // native surface, which may need extra time before it can draw.
-        root.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+        status.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
-                root.getViewTreeObserver().removeOnPreDrawListener(this);
+                status.getViewTreeObserver().removeOnPreDrawListener(this);
                 firstFrameDrawn = true;
-                if (dataReady) root.post(BootstrapActivity.this::checkDriver);
+                if (dataReady) status.post(BootstrapActivity.this::checkDriver);
                 return true;
             }
         });
@@ -89,30 +78,7 @@ public final class BootstrapActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        enterImmersiveMode();
         checkDriver();
-    }
-
-    @Override public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) enterImmersiveMode();
-    }
-
-    @SuppressWarnings("deprecation")
-    private void enterImmersiveMode() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            getWindow().setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null) {
-                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                controller.hide(WindowInsets.Type.systemBars());
-            }
-        } else {
-            getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN |
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN |
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-        }
     }
 
     @Override protected void onPause() {
@@ -218,12 +184,6 @@ public final class BootstrapActivity extends Activity {
             intent.setClassName(getPackageName(), activityName);
             if (verifiedDataPath != null) intent.putExtra(VERIFIED_DATA_PATH, verifiedDataPath);
             startActivity(intent);
-            // Only a successful data/driver-checked handoff completes visual
-            // setup. A cancelled picker or failed launch remains retryable.
-            try { StartupPreparation.markComplete(getNoBackupFilesDir()); }
-            catch (IOException error) {
-                Log.w("nx2a-bootstrap", "Cannot record first-run presentation", error);
-            }
             finish();
         } catch (Exception error) {
             launching = false;

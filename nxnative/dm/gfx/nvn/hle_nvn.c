@@ -863,45 +863,16 @@ NVN(nvnSyncFinalize, void, NVNsync *s) {
 NVN(nvnSyncSetDebugLabel, void, NVNsync *s, const char *l) { (void)s; (void)l; }
 // Fence = "all commands previously submitted to the queue have completed": record the fence value of the most recent submit
 static uint64_t nvn_fence_now(void); static int nvn_fence_wait(uint64_t f, uint64_t timeout_ns);
-static _Atomic uint64_t g_frame;
+static uint64_t g_frame;
 // DM_NVN_SEQ=N (live, a DM_CTL env line): the next N frames' submissions, fences, acquires, sync waits and presents in order, with thread and time
 // (how Xenoblade Chronicles 3's render thread was found waiting in SyncWait on the acquire sync for its whole frame's GPU work)
-static int seq_on(void) {
-    static _Atomic uint64_t until;
-    uint64_t frame = atomic_load_explicit(&g_frame, memory_order_relaxed);
-    const char *option = getenv("DM_NVN_SEQ");
-    if (option && atoi(option) > 0) {
-        atomic_store_explicit(&until, frame + (uint64_t)atoi(option), memory_order_relaxed);
-        setenv("DM_NVN_SEQ", "0", 1);
-    }
-    return frame < atomic_load_explicit(&until, memory_order_relaxed);
-}
+static int seq_on(void) { static uint64_t until; const char *e = getenv("DM_NVN_SEQ"); if (e && atoi(e)) { until = g_frame + (uint64_t)atoi(e); setenv("DM_NVN_SEQ", "0", 1); } return g_frame < until; }
 #define SEQ(...) do { if (seq_on()) { char sb_[256]; snprintf(sb_, sizeof sb_, __VA_ARGS__); LOG("[seq] f%llu t%lx %.3f %s", (unsigned long long)g_frame, (unsigned long)(uintptr_t)pthread_self(), now_ns() / 1e6, sb_); } } while (0)
-#ifdef __ANDROID__
-// submit_now_window sets this for both synchronous and asynchronous replay.
-static _Thread_local const NVNqueue *g_trace_replay_queue;
-void nvn_trace_replay_sync(uint64_t token, uint64_t fence, int wait) {
-    if (!seq_on()) return;
-    uint64_t producer = 0;
-    unsigned kind = wait ? nx_sync_snapshot(&g_sync_registry, token, &producer) : 0;
-    SEQ("%s sync queue=%p token=%llu replay_fence=%llu producer_kind=%u producer_fence=%llu",
-        wait ? "ignored replay wait" : "replay signal", (const void *)g_trace_replay_queue,
-        (unsigned long long)token, (unsigned long long)fence, kind,
-        (unsigned long long)producer);
-}
-void nvn_trace_replay_event(uint64_t address, uint32_t mode, uint32_t value,
-                            uint64_t fence, int wait) {
-    SEQ("%s event queue=%p storage=%#llx mode=%u value=%u replay_fence=%llu",
-        wait ? "ignored replay wait" : "replay signal", (const void *)g_trace_replay_queue,
-        (unsigned long long)address, mode, value, (unsigned long long)fence);
-}
-#endif
 NVN(nvnQueueFenceSync, void, NVNqueue *q, NVNsync *s, NVNsyncCondition c, int f) {
     (void)q; (void)c; (void)f;
     uint64_t fence = nvn_fence_now();
     nx_sync_publish(&g_sync_registry, sync_token(s), 1, fence);
-    SEQ("queue fence queue=%p sync=%p token=%llu fence=%llu", (void *)q, (void *)s,
-        (unsigned long long)sync_token(s), (unsigned long long)fence);
+    SEQ("queue fence queue=%p sync=%p fence=%llu", (void *)q, (void *)s, (unsigned long long)fence);
 }
 // A sync object that was never fenced waits until timeout, as on a real device; a fenced one is released only after the GPU has actually completed up to that fence value
 // A GPU-side wait on a sync: the host has a single Metal queue that executes submissions in order, so commands before the fence are always done first and nothing needs waiting. A sync not fenced yet (fenced later by another thread) is not waited for here; logged once
@@ -943,13 +914,7 @@ NVN(nvnEventInitialize, NVNboolean, NVNevent *e, const NVNeventBuilder *b) {
 NVN(nvnEventFinalize, void, NVNevent *e) { ((ev_t *)e)->magic = 0; }
 NVN(nvnEventGetValue, uint32_t, const NVNevent *e) { return *((const ev_t *)e)->val; }
 static void ev_signal(const ev_t *e, int mode, uint32_t v) { if (mode == NVN_EVENT_SIGNAL_MODE_ADD) *e->val += v; else *e->val = v; }
-NVN(nvnEventSignal, void, NVNevent *e, NVNeventSignalMode m, uint32_t v) {
-    const ev_t *event = (const ev_t *)e;
-    ev_signal(event, m, v);
-#ifdef __ANDROID__
-    SEQ("CPU signal event storage=%p mode=%u value=%u", (const void *)event->val, (unsigned)m, v);
-#endif
-}
+NVN(nvnEventSignal, void, NVNevent *e, NVNeventSignalMode m, uint32_t v) { ev_signal((const ev_t *)e, m, v); }
 
 // ---------- Queue ----------
 #define QB(b) ((queue_builder_t *)(b))
@@ -1834,29 +1799,16 @@ static void submit_now_window(NVNqueue *q,int n,const NVNcommandHandle *h,int wi
         vk_rs_set_sync_snapshot(1);
     }
 #endif
-    mtl_sub_begin();
-#ifdef __ANDROID__
-    extern int vk_sub_open(void);
-    if (vk_sub_open())
-#endif
-    {
-#ifdef __ANDROID__
-        g_trace_replay_queue = q;
-#endif
-        ft_del_drain();
-        nvn_ft_poll();
-        mtl_sub_index((const uint64_t *)h, n);
-        for (int i=0;i<n;i++) {
-            mtl_exec_rest((const uint64_t *)h+i+1,window_n-i-1);
-            mtl_exec((const uint8_t *)h[i]);
-        }
-        if (window_n>n) mtl_exec_rest(h+n,window_n-n);
-        else mtl_exec_rest(NULL,0);
-        mtl_sub_commit();
-#ifdef __ANDROID__
-        g_trace_replay_queue = NULL;
-#endif
+    mtl_sub_begin(); ft_del_drain();
+    nvn_ft_poll();
+    mtl_sub_index((const uint64_t *)h, n);
+    for (int i=0;i<n;i++) {
+        mtl_exec_rest((const uint64_t *)h+i+1,window_n-i-1);
+        mtl_exec((const uint8_t *)h[i]);
     }
+    if (window_n>n) mtl_exec_rest(h+n,window_n-n);
+    else mtl_exec_rest(NULL,0);
+    mtl_sub_commit();
 #ifdef __ANDROID__
     if (snapshot) vk_rs_set_sync_snapshot(0);
     // Match asynchronous replay's ownership of the previous command records.
@@ -1886,32 +1838,11 @@ static void trace_depth_bounds(NVNcommandBuffer *c, uint32_t enable, float near,
 }
 #endif
 static void trace_cmd_wait(NVNcommandBuffer *c, const NVNsync *sync) {
-#ifdef __ANDROID__
-    if (seq_on()) {
-        uint64_t token = sync_token(sync);
-        uint8_t *p = cmd_alloc(CB(c), 16);
-        put_hdr(p, OP_TRACE_WAIT_SYNC, 16);
-        memcpy(p + 8, &token, 8);
-    }
-#else
+    // Capture identity at record time. A producer may fence later or on
+    // another thread, so the recording's observation alone cannot order it.
     SEQ("ignored command wait cmd=%p sync=%p", (void *)c, (const void *)sync);
-#endif
 }
 static const NVNT_nvnCommandBufferWaitSync g_check_wait __attribute__((unused)) = trace_cmd_wait;
-#ifdef __ANDROID__
-static void trace_cmd_wait_event(NVNcommandBuffer *c, const NVNevent *event,
-                                 NVNeventWaitMode mode, uint32_t value) {
-    if (!seq_on()) return;
-    uint64_t address = (uintptr_t)((const ev_t *)event)->val;
-    uint32_t m = mode;
-    uint8_t *p = cmd_alloc(CB(c), 24);
-    put_hdr(p, OP_TRACE_WAIT_EVENT, 24);
-    memcpy(p + 8, &address, 8);
-    memcpy(p + 16, &m, 4);
-    memcpy(p + 20, &value, 4);
-}
-static const NVNT_nvnCommandBufferWaitEvent g_check_wait_event __attribute__((unused)) = trace_cmd_wait_event;
-#endif
 static const char *const g_nops[] = {
     "nvnCommandBufferSetPatchSize",
 #ifndef __ANDROID__
@@ -1942,9 +1873,6 @@ __attribute__((constructor)) static void nvn_nops_register(void) {
         else
 #endif
         if (!strcmp(g_nops[k], "nvnCommandBufferWaitSync")) nvn_slot[i].fn = (void *)trace_cmd_wait;
-#ifdef __ANDROID__
-        else if (!strcmp(g_nops[k], "nvnCommandBufferWaitEvent")) nvn_slot[i].fn = (void *)trace_cmd_wait_event;
-#endif
         else nvn_slot[i].fn = (void *)nvn_nop;
     }
     unsigned nnop = sizeof g_nops / sizeof *g_nops;
@@ -2045,6 +1973,7 @@ __attribute__((weak)) void dm_thread_cpu(char *out, size_t n, double secs) { (vo
 void mtl_res_stats(char *out, size_t n);
 void mtl_barrier_stats(uint64_t *skip, uint64_t *full);
 extern uint32_t mtl_present_qos(void);
+static uint64_t g_frame;
 static uint64_t g_pq_job_ns, g_pq_retire_ns, g_acq_drain_ns;
 static uint64_t g_acq_wait_ns, g_pq_wait_ns;   // Accumulated display-link wait / wait for the present queue to return inside acquire, recorded per frame at present (there can be several acquires within one frame)
 static uint64_t g_fs_start, g_fs_wait, g_fs_pq;   // frame step (fstep_tick): when the first acquire after a present returned (the frame's start, 0 = none yet), its pacing wait, and its present-queue wait

@@ -15,12 +15,3 @@ static inline VkImageUsageFlags vk_view_usage(int role,VkImageUsageFlags image,
     }
     return wanted&image;
 }
-
-// View arrays retain the dimension of their underlying Vulkan image.
-static inline int vk_descriptor_view_dimensions_match(VkImageViewType backing,
-                                                       VkImageViewType requested) {
-    int backing_1d = backing == VK_IMAGE_VIEW_TYPE_1D || backing == VK_IMAGE_VIEW_TYPE_1D_ARRAY;
-    int requested_1d = requested == VK_IMAGE_VIEW_TYPE_1D || requested == VK_IMAGE_VIEW_TYPE_1D_ARRAY;
-    return backing_1d == requested_1d &&
-           (backing == VK_IMAGE_VIEW_TYPE_3D) == (requested == VK_IMAGE_VIEW_TYPE_3D);
-}

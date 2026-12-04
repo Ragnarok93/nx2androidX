@@ -53,7 +53,7 @@ def production():
     # Dynamic sampler arrays now use the production generation-validated memo.
     driver = (function(replay, 'static uint64_t c2_handle(') + drvs
               + function(replay, 'static VkSampler samp_cached(') + cache + memo + indirect)
-    lifecycle = function(core, 'static int slot_recycle(')
+    lifecycle = function(core, 'static void slot_recycle(')
     end_pass = next(x for x in replay.splitlines() if x.startswith('void vk_end_pass_land(')) + '\n'
     wrapper = ('stage_set(st, s, offsets, NULL)' if 'uint32_t *dofs, VkDescriptorBufferInfo *' in replay
                else 'stage_set(st, s, offsets)')

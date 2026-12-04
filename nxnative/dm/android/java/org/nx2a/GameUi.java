@@ -95,27 +95,19 @@ final class GameUi {
         return scroll;
     }
 
-    FrameLayout showBubble(LinearLayout content) {
+    void showBubble(LinearLayout content) {
         FrameLayout backdrop = new FrameLayout(activity);
         backdrop.setBackgroundColor(background);
         backdrop.setOnApplyWindowInsetsListener((view, insets) -> {
-            // Reserve the same space on opposite edges: a landscape cutout or
-            // navigation bar must not shift the bubble off the screen center.
-            int horizontal = Math.max(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetRight());
-            int vertical = Math.max(insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetBottom());
-            view.setPadding(horizontal, vertical, horizontal, vertical);
+            view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
-        if (content != null) {
-            FrameLayout.LayoutParams panel = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-            panel.setMargins(dp(20), dp(16), dp(20), dp(16));
-            backdrop.addView(bubble(content), panel);
-        }
-        activity.setContentView(backdrop, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        backdrop.requestApplyInsets();
-        return backdrop;
+        FrameLayout.LayoutParams panel = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        panel.setMargins(dp(20), dp(16), dp(20), dp(16));
+        backdrop.addView(bubble(content), panel);
+        activity.setContentView(backdrop);
     }
 
     Button action(LinearLayout column, String label, boolean primary, Runnable callback) {

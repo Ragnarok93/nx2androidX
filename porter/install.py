@@ -5,12 +5,11 @@
 # access over adb, and the installer writes DM_ROMFS=<folder> into the device's env.txt under ROMFS_MARK. The pack's env.txt is the same on every device, and the folder is
 # a fact of one device, so the row is the installer's, not the pack's: a later install without --romfs-at carries it over from the device's env.txt (and checks the folder
 # again), and --romfs-at app moves the RomFS back into the files folder. The DLC (aoc/) stays in the files folder: small for most games, and laid out by the port.
-import posixpath, re, shlex, tempfile, zipfile
+import hashlib, posixpath, re, shlex, tempfile, zipfile
 from pathlib import Path
 
 from porter import datapack, paths
 from porter.adb import Adb, AdbError, long_path
-from porter.file_hash import file_hexdigests
 from porter.upstream import BuildError, PROG, say
 
 # A pack of a profile with romfs zstd holds packed RomFS files (porter/romfs_pack.py), which only this app reads: pushed into a folder another app reads (--romfs-at, --romfs-push),
@@ -71,8 +70,7 @@ def romfs_changed(adb, data, target, rom, there):
     if not sample: return []
     got = adb.remote_md5(target, sample)
     if not got: return None
-    local = ((r, long_path(Path(data) / datapack.ROMFS / r)) for r in sample if r in got)
-    return sorted(r for r, digest in file_hexdigests(local, 'md5') if got[r] != digest)
+    return sorted(r for r in sample if r in got and got[r] != hashlib.md5(Path(long_path(Path(data) / datapack.ROMFS / r)).read_bytes()).hexdigest())
 
 
 def romfs_mismatch(folder, want, have, n=5, changed=()):

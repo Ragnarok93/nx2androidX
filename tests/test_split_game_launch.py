@@ -136,7 +136,7 @@ class SplitGameExportTests(unittest.TestCase):
         self.assertIn("void launchGame(String verifiedDataPath)", java)
         self.assertIn("firstFrameDrawn = true;", java)
         self.assertIn("!firstFrameDrawn", java)
-        self.assertIn("root.post(BootstrapActivity.this::checkDriver)", java)
+        self.assertIn("status.post(BootstrapActivity.this::checkDriver)", java)
 
     def test_standalone_apk_matches_builder_legacy_runtime_target(self):
         mkapk = (ROOT / "nxnative/dm/android/apk/mkapk.py").read_text(encoding="utf-8")

@@ -21,7 +21,6 @@ class CubeViews(unittest.TestCase):
         code = r'''
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
-#include "nxnative/dm/android/gfx_vk_format_properties.h"
 #include <stdint.h>
 #include <assert.h>
 #include <stdlib.h>
@@ -38,11 +37,9 @@ class CubeViews(unittest.TestCase):
 #include "nxnative/dm/gfx/nvn/nvn_hmap.h"
 #include "nxnative/dm/gfx/nvn/gfx_vk_resolution_ownership.h"
 #define VKLOG(...) ((void)0)
-static unsigned view_logs;
 static int red_calls;
 static char last_red[512];
 static void capture_red(const char *fmt, ...) {
-    if (!strncmp(fmt, "[RED] [vk] texture ", 19)) { view_logs++; return; }
     va_list ap; va_start(ap,fmt); vsnprintf(last_red,sizeof last_red,fmt,ap); va_end(ap); red_calls++;
 }
 #define LOG capture_red
@@ -370,8 +367,6 @@ int main(int argc, char **argv) {
     assert(vk_tex_view(&texture,NULL,1,0,0,NULL));
     dmsv_bind volume={.dim=2};
     int previous_views=view_calls;
-    uint64_t previous_mismatches=vk_view_dim_mismatches();
-    unsigned previous_logs=view_logs;
     assert(tex_desc_for(1,&volume,1,&info,0,0)==0);
     assert(info.imageView==dummy&&dummy_dim==2&&view_calls==previous_views);
     assert(tex_desc_for(1,&volume,1,&info,0,1)==0);
@@ -385,8 +380,6 @@ int main(int argc, char **argv) {
     previous_views=view_calls;
     assert(!vk_tex_view(&texture,&subview,1,0,0,NULL)&&view_calls==previous_views);
     assert(!vk_tex_view(&texture,NULL,1,1,0,NULL)&&view_calls==previous_views);
-    assert(vk_view_dim_mismatches()==previous_mismatches+5);
-    assert(view_logs==previous_logs+4);
     // The sampled/storage restriction does not disable valid slice attachments.
     assert(vk_tex_view(&texture,NULL,0xff,0,1,NULL));
     assert(last_view.viewType==VK_IMAGE_VIEW_TYPE_2D_ARRAY);

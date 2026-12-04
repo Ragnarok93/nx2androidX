@@ -22,27 +22,6 @@ def gfpak(entries):
 
 
 class OodleJob(unittest.TestCase):
-    def test_gfpak_chunked_job_matches_original_bytes(self):
-        import hashlib
-        from porter.file_hash import CHUNK_BYTES, file_hexdigests
-
-        payload = bytes(range(256)) * (CHUNK_BYTES // 128 + 17)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            rom = root / 'rom'
-            rom.mkdir()
-            archive = rom / 'large.gfpak'
-            arc = gfpak([(3, len(payload) * 2, payload), (1, 1, b'x')])
-            archive.write_bytes(arc)
-            entries, job = oodle_job([rom], root)
-            expected = b'DMOJ' + struct.pack('<III', 1, len(payload), len(payload) * 2) + payload
-            self.assertEqual(job.read_bytes(), expected)
-            self.assertEqual(entries, [('/large.gfpak', len(arc), 0)])
-            files = [('job', job), ('pack', archive)]
-            for algorithm in ('md5', 'sha256'):
-                wanted = [(key, hashlib.new(algorithm, path.read_bytes()).hexdigest()) for key, path in files]
-                self.assertEqual(list(file_hexdigests(files, algorithm)), wanted)
-
     def test_gfpak_entries(self):
         """Only the Oodle entries (compression 3) go into the job file, in order"""
         with tempfile.TemporaryDirectory() as t:

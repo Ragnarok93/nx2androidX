@@ -98,7 +98,7 @@ class UbdInflight(unittest.TestCase):
         a = src.index('typedef struct { uint64_t lo, hi, fence; const uint8_t *data; uint8_t *own; } ubd_infl_t;'); infl = src[a:src.index('\n', a)]
         a = src.index('void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst) {'); read = 'static ' + src[a:src.index('\n}\n', a) + 3]
         a = src.index('for (int k = g_x_inflkeep ? -1 : g_ninfl - 1; k >= 0; k--) if (g_infl[k].lo == g_ubd[i].lo'); dedupe = src[a:src.index('\n', a)]
-        a = src.index('g_infl[g_ninfl++] = (ubd_infl_t){g_ubd[i].lo, g_ubd[i].hi, fence, g_ubd[i].p, g_ubd[i].own};'); append = src[a:src.index('\n', a)].replace(', fence,', ', g_fence + 1,')   # the copy goes with the entry
+        a = src.index('g_infl[g_ninfl++] = (ubd_infl_t){g_ubd[i].lo, g_ubd[i].hi, g_fence + 1, g_ubd[i].p, g_ubd[i].own};'); append = src[a:src.index('\n', a)]   # the copy goes with the entry
         a = src.index('static void infl_prune(void) {'); prune = src[a:src.index('\n}\n', a) + 3]
         code = HARNESS.replace('@INFL@', infl).replace('@READ@', read).replace('@DEDUPE@', dedupe).replace('@APPEND@', append).replace('@PRUNE@', prune)
         with tempfile.TemporaryDirectory(prefix='nx2a_ubd_inflight_') as d:

@@ -69,33 +69,6 @@ void vk_capture_scale_queue(uint64_t ticket, dm_present_queue_trace sample) {
     pthread_mutex_unlock(&g_capture_lock);
 }
 
-static int compare_duration(const void *a, const void *b) {
-    uint64_t left = *(const uint64_t *)a, right = *(const uint64_t *)b;
-    return (left > right) - (left < right);
-}
-
-static void capture_source_intervals(FILE *out, uint64_t first, uint64_t end) {
-    uint64_t intervals[SCALE_CAPTURE_FRAMES - 1];
-    size_t count = 0;
-    for (uint64_t ticket = first; ticket < end; ++ticket) {
-        const scale_capture_row *prev = &g_scale_capture[ticket % SCALE_CAPTURE_FRAMES];
-        const scale_capture_row *next = &g_scale_capture[(ticket + 1) % SCALE_CAPTURE_FRAMES];
-        uint64_t before = prev->replay.source_time_ns, after = next->replay.source_time_ns;
-        if (prev->ticket == ticket && next->ticket == ticket + 1 && before && after > before &&
-            !next->present.source_reset && prev->present.lifecycle_epoch == next->present.lifecycle_epoch)
-            intervals[count++] = after - before;
-    }
-    fprintf(out, "# source_frame_interval_samples=%zu\n", count);
-    if (!count) return;
-    qsort(intervals, count, sizeof intervals[0], compare_duration);
-    fprintf(out, "# source_frame_p50_ms=%.3f\n"
-                 "# source_frame_p95_ms=%.3f\n"
-                 "# source_frame_p99_ms=%.3f\n",
-            intervals[(count * 50 + 99) / 100 - 1] / 1e6,
-            intervals[(count * 95 + 99) / 100 - 1] / 1e6,
-            intervals[(count * 99 + 99) / 100 - 1] / 1e6);
-}
-
 static int capture_scale_write(const char *root) {
     if (!g_scale_capture) return 1;
     char path[1024], tmp[1024];
@@ -123,28 +96,6 @@ static int capture_scale_write(const char *root) {
             0,
 #endif
             VK_CAPTURE_DRIVER_ID, VK_CAPTURE_DRIVER_VERSION);
-    uint64_t ring_full, ring_wait_ns, ring_drains;
-    vk_dq_wait_stats(&ring_full, &ring_wait_ns, &ring_drains);
-    fprintf(out, "# recorder_ring_full_waits=%llu\n"
-                 "# recorder_ring_full_wait_ns=%llu\n"
-                 "# recorder_drains=%llu\n",
-            (unsigned long long)ring_full, (unsigned long long)ring_wait_ns,
-            (unsigned long long)ring_drains);
-    fprintf(out, "# descriptor_capacity_skips=%llu\n"
-                 "# texture_view_dimension_mismatches=%llu\n"
-                 "# copied_pool_baseline_failures=%llu\n"
-                 "# present_fence_failure=%d\n"
-                 "# replay_failure=%d\n",
-            (unsigned long long)vk_descriptor_capacity_skips(),
-            (unsigned long long)vk_view_dim_mismatches(),
-            (unsigned long long)vk_pool_baseline_failures(), vk_present_fence_failure(), vk_replay_failure());
-    uint64_t synced_bytes, baseline_bytes;
-    vk_pool_sync_stats(&synced_bytes, &baseline_bytes);
-    fprintf(out, "# copied_pool_sync_bytes=%llu\n# copied_pool_baseline_bytes=%llu\n",
-            (unsigned long long)synced_bytes, (unsigned long long)baseline_bytes);
-    uint64_t end = g_scale_capture_ticket;
-    uint64_t first = end >= SCALE_CAPTURE_FRAMES ? end - SCALE_CAPTURE_FRAMES + 1 : 1;
-    capture_source_intervals(out, first, end);
     fprintf(out, "# overwritten_rows=%llu\n"
                  "# runtime_elf_build_id=%s\n"
                  "ticket\tmode\tmin_pct\tmax_pct\tlatched_pct\tscaled_passes\tpasses_total\t"
@@ -155,6 +106,8 @@ static int capture_scale_write(const char *root) {
                  "source_w\tsource_h\toutput_w\toutput_h\tgenerated_frames\t"
                  "reconstruction_timing_ticket\treconstruction_gpu_ms\treason\tfirst_scope_rejection\trejected_w\trejected_h\tbacking_bytes\tpeak_published_backing_bytes\ttiming_backend\ttiming_iw\ttiming_ih\ttiming_ow\ttiming_oh\ttiming_budget_ms\ttiming_cadence_us\ttiming_generation\ttiming_history_epoch\ttiming_history_reset\tsharpness_requested\tsharpness_applied\tstage_input_ms\tstage_motion_ms\tstage_accumulate_ms\tstage_output_ms\tsource_enqueue_ns\tsource_reset_flags\tdocked_at_enqueue\treconstruction_alloc_attempts\treconstruction_allocations\treconstruction_alloc_waits\treconstruction_alloc_wait_ns\treconstruction_slot_wait_ns\tdisplay_w\tdisplay_h\tactual_reconstruction_w\tactual_reconstruction_h\tconfigured_output_short_edge\tsupersampling\tguest_w\tguest_h\tguest_crop_x\tguest_crop_y\tguest_crop_w\tguest_crop_h\tfinal_source_w\tfinal_source_h\tdrawable_w\tdrawable_h\tswapchain_w\tswapchain_h\treconstruction_submitted\tpresent_accepted\tgenerated_accepted\tscene_image\tguest_image\tscene_crop_x\tscene_crop_y\tscene_crop_w\tscene_crop_h\treconstruction_allocated_w\treconstruction_allocated_h\treconstruction_recorded\treconstruction_completed_ticket\tfg_reason\tfg_period_ms\tfg_measured_ms\tfg_refresh_ns\tfg_planned\tfg_warm_streak\tfg_requested_flow\tfg_active_flow\tfg_submission_serial\tfg_timing_serial\tfg_timing_epoch\tfg_timing_scale\tfg_timing_w\tfg_timing_h\tfg_timing_generated\tfg_copy_ms\tfg_mip_ms\tfg_shared_ms\tfg_refine_ms\tfg_output_ms\tfg_total_ms\tfg_graph_phase\tfg_pending_flow\tfg_seed_policy\tfg_seed_count\tfg_active_bytes\tfg_extra_bytes\tfg_build_limit\tfg_governor_status\tfg_governor_workload\tfg_governor_matched_serial\tfg_governor_cap\tfg_governor_budget_ms\tfg_governor_requested_pct\tfg_governor_reason\tfg_governor_live\tfg_governor_recovery_allowed\tfg_governor_matched\tfg_pressure_sample_ns\tfg_pressure_age_ns\tfg_pressure_fresh\tfg_os_available_bytes\tfg_heap_available_bytes\tfg_thermal_status\tfg_down_cap_bytes\tfg_up_cap_bytes\tfg_hold_ms\tfg_present_reason" DM_PRESENT_QUEUE_COLUMNS "\tlifecycle_epoch\n",
             (unsigned long long)g_scale_capture_overwritten, runtime_id);
+    uint64_t end = g_scale_capture_ticket;
+    uint64_t first = end >= SCALE_CAPTURE_FRAMES ? end - SCALE_CAPTURE_FRAMES + 1 : 1;
     static const char *const modes[] = {"Off", "Fixed", "Adaptive"};
     for (uint64_t ticket = first; ticket <= end; ticket++) {
         const scale_capture_row *row = &g_scale_capture[ticket % SCALE_CAPTURE_FRAMES];

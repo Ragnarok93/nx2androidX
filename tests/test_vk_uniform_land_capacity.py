@@ -8,7 +8,7 @@ ROOT=Path(__file__).resolve().parents[1]
 class UniformLandCapacity(unittest.TestCase):
     def test_replacement_pruning_and_growth(self):
         s=(ROOT/'nxnative/dm/android/gfx_vk_core.c').read_text()
-        a=s.index('static uint64_t g_infl_racy_lo')
+        a=s.index('static void infl_prune(')
         fn=s[a:s.index('\nint vk_ubd_overlaps',a)]
         fixture=r'''
 #include <assert.h>
@@ -17,6 +17,7 @@ class UniformLandCapacity(unittest.TestCase):
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <setjmp.h>
 typedef uint64_t VkBuffer,VkDeviceSize,VkCommandBuffer;
 typedef struct {uint64_t srcOffset,dstOffset,size;} VkBufferCopy;
 typedef struct {uint64_t lo,hi,fence;const uint8_t *data;uint8_t *own;} ubd_infl_t;
@@ -30,7 +31,8 @@ static uint64_t done,g_fence=9,g_ubd_landed,g_ubd_gen;
 static uint64_t vk_fence_done(void){return done;}
 static void *count_realloc(void *p,size_t n){allocs++;return fail_alloc?NULL:realloc(p,n);}
 static void count_free(void *p){if(p)frees++;free(p);}
-#define VKRED_ONCE(id, ...) ((void)0)
+static jmp_buf failure;
+static _Noreturn void die(const char *s){assert(s);longjmp(failure,1);}
 #define realloc count_realloc
 #define free count_free
 static void vk_img_barrier_all(VkCommandBuffer cb){assert(cb);barriers++;}
@@ -55,16 +57,7 @@ int main(void){
  done=9;infl_prune();assert(g_ninfl==2&&frees==256&&entries[0].fence==10&&entries[1].lo==9999);
  g_x_inflkeep=1;add(9999);vk_ubd_land(1);assert(g_ninfl==3&&entries[1].lo==9999&&entries[2].lo==9999);
  done=10;infl_prune();assert(!g_ninfl&&frees==259);free(entries);entries=NULL;g_capinfl=0;
- g_fence=10;add(1234);fail_alloc=1;vk_ubd_land(1);
- assert(!entries&&!g_ninfl&&!g_capinfl&&!g_nubd&&frees==260);
- assert(infl_racy_overlaps(1234,8,10)&&!infl_racy_overlaps(1,8,10));
- assert(!infl_racy_overlaps(1234,8,11));
- unsigned attempts=allocs;
- add(4321);vk_ubd_land(1);assert(allocs==attempts);
- assert(infl_racy_overlaps(4321,8,10)&&copies==5&&writes==5);
- done=11;g_fence=11;fail_alloc=0;add(1234);vk_ubd_land(1);
- assert(g_ninfl==1&&entries[0].fence==12&&!infl_racy_overlaps(1234,8,done));
- done=12;infl_prune();free(entries);
+ add(1234);fail_alloc=1;if(!setjmp(failure)){vk_ubd_land(1);assert(0);}assert(!entries&&!g_ninfl&&!g_capinfl&&g_nubd==1);free(g_ubd[0].own);
  puts("replacement, genuine growth, ordered pruning, keep mode and allocation refusal PASS");return 0;
 }
 '''

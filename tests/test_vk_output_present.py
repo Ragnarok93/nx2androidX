@@ -52,7 +52,6 @@ static struct {
     double flow_budget_ms, gpu_ms, measured_budget, measured_stage_ms[4];
     spatial_image image[1];
 } g_spatial;
-static int vk_replay_failure(void) { return 0; }
 static int g_present_failed,g_want=37,g_sfmt=37,spatial_requested,spatial_active;
 static const char *spatial_reason;
 static _Atomic uint64_t g_fg_out_ns,g_hud_last_ns;

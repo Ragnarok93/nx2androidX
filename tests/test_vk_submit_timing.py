@@ -94,7 +94,6 @@ int main(void){
         for tag in ('REPLAY_SUBMIT_WINDOW','REPLAY_PART_STALL','REPLAY_SUB_LOCK',
                     'REPLAY_SLOT_STALL','REPLAY_SUBMIT_STALL'):
             self.assertIn('vk_diag_summary("[perf] '+tag+' ',core)
-        self.assertIn('replay_fail("Vulkan replay submit", r)', core)
-        self.assertIn('VKLOG("[RED] %s failed (%d); replay stopped', core)
+        self.assertIn('die("[vk] vkQueueSubmit:',core)
         present=(android/'gfx_vk_present.c').read_text()
         self.assertIn('VKLOG("[perf] REPLAY_CPU ',present)

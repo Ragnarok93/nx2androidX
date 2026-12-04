@@ -19,12 +19,11 @@ class ShadowPoolPresence(unittest.TestCase):
         # statements for registration, removal and presence are compiled.
         check=segment('    pthread_rwlock_rdlock(&g_pool_mu); int shadow =', '    g_shadow_pools = shadow;')
         check=check.replace('shadow |= g_pool[i].shadow != NULL', 'shadow |= (visits++, g_pool[i].shadow != NULL)')
-        span=segment('static uint16_t g_pool_shadow[MAXPOOL];', '// The index kept in order')
+        span=segment('enum { POOL_SPAN_BLOCK =', '// The index kept in order')
         code=r'''
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <string.h>
 #include <pthread.h>
 #define MAXPOOL 8192
 typedef struct {void *shadow; uint64_t serial,lo,hi;} vkpool_t;
@@ -58,13 +57,6 @@ int main(void){
  drop(0);assert(!has_shadow());
  // Empty table, re-registration and repeated swap-removal.
  while(g_npool)drop(g_npool/2);
- for(unsigned i=0;i<512;i++)add((vkpool_t){.shadow=i%3?(void*)1:NULL,.serial=i+1});
- while(g_npool){
-    unsigned j=0;
-    for(int i=0;i<g_npool;i++)if(g_pool[i].shadow)assert(j<g_nshadow_pool&&g_pool_shadow[j++]==i);
-    assert(j==g_nshadow_pool);
-    drop((g_npool*7/11+13)%g_npool);
- }
  assert(!has_shadow());add((vkpool_t){.shadow=(void*)3,.serial=4099});assert(has_shadow());drop(0);assert(!has_shadow());
  puts("shadow presence, insertion, last-entry swap, and removal PASS");
 }

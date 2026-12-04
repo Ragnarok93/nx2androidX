@@ -10,7 +10,6 @@ class DummyTexelAllocation(unittest.TestCase):
         code=r'''
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
-#include "gfx_vk_format_properties.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,7 +63,7 @@ int main(void){
     assert(vk_dummy_tbuf(1)&&views==3&&creates==6);
     assert(destroys==4&&frees==2);
     unsupported=1;assert(!vk_dummy_tbuf_typed(0,0)&&views==3);
-    unsupported=0;V.pd=(VkPhysicalDevice)(uintptr_t)1;VkBufferView fv=vk_dummy_tbuf_typed(0,0);
+    unsupported=0;VkBufferView fv=vk_dummy_tbuf_typed(0,0);
     assert(fv&&fv!=v&&last_format==VK_FORMAT_R32_SFLOAT&&views==4);
     assert(vk_dummy_tbuf_typed(0,0)==fv&&views==4);
     assert(vk_dummy_tbuf_typed(1,2)&&last_format==VK_FORMAT_R32_SINT&&views==5);
@@ -79,7 +78,7 @@ int main(void){
 '''
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
-            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-missing-field-initializers','-pthread','-I',str(A),'-I',str(A.parent/'third_party/vulkan-headers/include'),str(p),'-o',str(exe)],check=True)
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-missing-field-initializers','-pthread','-I',str(A.parent/'third_party/vulkan-headers/include'),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)
 
     def test_all_descriptor_paths_check_missing_views(self):

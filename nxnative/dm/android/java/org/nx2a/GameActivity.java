@@ -221,27 +221,21 @@ public class GameActivity extends NativeActivity {
     static void prepareEmbeddedPack(Activity activity) {
         if (CompanionImporter.prepare(activity)) return; // large APK + data: SAF first-run importer
         if (!hasEmbeddedPack(activity)) return;  // old desktop APKs retain the native folder picker
-        // The launcher may already have prepared the pack. Keep the fast
-        // receipt check and cleanup on the worker, but only show extraction UI
-        // if the installed content is actually missing or changed.
-        final GameUi.Progress[] dialog = {null};
+        GameUi.Progress dialog = new GameUi(activity).progress("Preparing game data", "Verifying bundled files…");
+        dialog.show();
         Thread worker = new Thread(() -> {
             try {
-                extractEmbeddedPack(activity, () -> activity.runOnUiThread(() -> {
-                    if (activity.isFinishing() || activity.isDestroyed()) return;
-                    dialog[0] = new GameUi(activity).progress("Preparing game data", "Extracting bundled files…");
-                    dialog[0].show();
-                }));
+                extractEmbeddedPack(activity);
                 activity.runOnUiThread(() -> {
                     if (activity.isFinishing() || activity.isDestroyed()) return;
-                    if (dialog[0] != null) dialog[0].dismiss();
+                    dialog.dismiss();
                     embeddedPackReady();
                 });
             } catch (Exception error) {
                 Log.e("nx2a-export", "Could not prepare the bundled game data", error);
                 activity.runOnUiThread(() -> {
                     if (activity.isFinishing() || activity.isDestroyed()) return;
-                    if (dialog[0] != null) dialog[0].dismiss();
+                    dialog.dismiss();
                     new GameUi(activity).message("Game data extraction failed",
                             error.getMessage() == null ? error.toString() : error.getMessage(),
                             "Close", activity::finish);
@@ -267,16 +261,12 @@ public class GameActivity extends NativeActivity {
     @Override protected void onDestroy() { keyboard.pause(true); super.onDestroy(); }
 
     static void extractEmbeddedPack(Context activity) throws Exception {
-        extractEmbeddedPack(activity, null);
-    }
-
-    private static void extractEmbeddedPack(Context activity, Runnable onExtraction) throws Exception {
         synchronized (CompanionImporter.PACK_LOCK) {
-            extractEmbeddedPackLocked(activity, onExtraction);
+            extractEmbeddedPackLocked(activity);
         }
     }
 
-    private static void extractEmbeddedPackLocked(Context activity, Runnable onExtraction) throws Exception {
+    private static void extractEmbeddedPackLocked(Context activity) throws Exception {
         // Legacy split-folder APKs do not carry this marker; keep their NativeActivity data-folder flow intact.
         try (InputStream marker = activity.getAssets().open("nx2a-export-mode")) {
             if (marker.read() < 0) throw new IOException("empty export marker");
@@ -300,8 +290,6 @@ public class GameActivity extends NativeActivity {
             deleteTree(backup);  // a prior process may have died after activating the new directory
             return;
         }
-
-        if (onExtraction != null) onExtraction.run();
 
         // Recover a previous directory if the process died between the two rename operations.
         if (!target.exists() && backup.isDirectory() && !backup.renameTo(target))

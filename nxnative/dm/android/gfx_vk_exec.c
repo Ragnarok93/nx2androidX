@@ -4,8 +4,6 @@
 // buffers) and the draw. Render passes open lazily at the first draw or clear after SetRenderTargets and close before anything that is not drawing.
 // Version 1 orders everything with whole-pipeline barriers around passes, copies and dispatches.
 #include "gfx_vk.h"
-#include "gfx_vk_format_properties.h"
-#include "gfx_vk_replay_config.h"
 #include "gfx_vk_view_ranges.h"
 #include "spatial_upscaler.h"
 #include "gfx_vk_slot.h"
@@ -224,42 +222,11 @@ static void cpu_ready_config(void) {
     const char *e = getenv("DM_VK_CPU_READY");
     g_vk_cpu_ready = !(e && !atoi(e));   // live A/B: =0 leaves CPU reads unsynchronized
 }
-static _Atomic uint64_t g_x_config_epoch;
-static vk_replay_config_refresh g_x_config_refresh;
-static int g_prof_env;
-static uint64_t g_config_ns, g_config_reads, g_config_submissions;
-
-void vk_replay_config_changed(void) {
-    atomic_fetch_add_explicit(&g_x_config_epoch, 1, memory_order_release);
-}
-
-static void x_read_options(void) { cpu_ready_config(); const char *c = getenv("DM_VK_CB_DRAWS"); g_x_cbdraws = c ? atoi(c) : 128;
+static void x_read(void) { cpu_ready_config(); const char *c = getenv("DM_VK_CB_DRAWS"); g_x_cbdraws = c ? atoi(c) : 128; g_sub_pass = 0;
     const char *fy = getenv("DM_VK_FLIPY"); g_flipy = !(fy && !atoi(fy));   // on unless DM_VK_FLIPY=0
-    const char *e;
-    g_order_keep = (e = getenv("DM_VK_ORDER_KEEP")) ? atoi(e) != 0 : DM_GAME_ORDER_KEEP;
-    g_prof_env = (e = getenv("DM_VK_PROF")) && atoi(e);
-    g_x_nobar = (e = getenv("DM_VK_X_NOBAR")) && atoi(e); g_x_depth = (e = getenv("DM_VK_X_DEPTH")) && atoi(e); g_x_color = (e = getenv("DM_VK_X_COLOR")) && atoi(e);
-    g_x_nosetc = (e = getenv("DM_VK_X_NOSETC")) && atoi(e); g_x_nodrvc = (e = getenv("DM_VK_X_NODRVC")) && atoi(e); g_x_landcut = (e = getenv("DM_VK_X_LANDCUT")) && atoi(e);
-    g_x_nodispbar = (e = getenv("DM_VK_X_NODISPBAR")) && atoi(e);
-    g_x_nokeep = (e = getenv("DM_VK_X_NOKEEP")) && atoi(e); g_x_nobc = (e = getenv("DM_VK_X_NOBC")) && atoi(e); g_x_noshc = (e = getenv("DM_VK_X_NOSHC")) && atoi(e); g_x_cutany = (e = getenv("DM_VK_X_CUTANY")) && atoi(e); g_x_nogs = (e = getenv("DM_VK_X_NOGS")) && atoi(e); g_spv_alt = (e = getenv("DM_VK_SPV_ALT")) && atoi(e); g_rd_touch = !((e = getenv("DM_VK_RD_TOUCH")) && !atoi(e));
-    g_lrz_touch = (e = getenv("DM_VK_LRZ_TOUCH")) ? atoi(e) : 1; if (g_lrz_touch == 1) g_lrz_touch = LRZ_ALL;   /* 0 none, 1 all, else LRZ_* bits */ g_fdz = !((e = getenv("DM_VK_FDZ")) && !atoi(e)); g_xfb_on = !((e = getenv("DM_VK_XFB")) && !atoi(e));
-    g_psplit = (e = getenv("DM_VK_PASS_SPLIT")) ? atoi(e) : 0; g_setsplit = (e = getenv("DM_VK_SETSPLIT")) && atoi(e); g_x_inflkeep = (e = getenv("DM_VK_UBD_KEEP")) && atoi(e); g_ubd_heap = !((e = getenv("DM_VK_UBD_HEAP")) && !atoi(e)); g_pool_slots = !((e = getenv("DM_VK_POOL_SLOTS")) && !atoi(e)); g_psplit_depth = (e = getenv("DM_VK_PASS_SPLIT_DEPTH")) && atoi(e);
-    g_x_rdkeep = (e = getenv("DM_VK_X_RDKEEP")) && atoi(e); g_vbound = !((e = getenv("DM_VK_VBOUND")) && !atoi(e)); g_x_logfs = (e = getenv("DM_VK_LOG_FS")) ? strtoull(e, NULL, 16) : 0; g_x_nflat = 0; if ((e = getenv("DM_VK_X_FLAT_VS"))) for (char *q = (char *)e; *q && g_x_nflat < 8; ) { char *nx; uint64_t v = strtoull(q, &nx, 16); if (nx == q) break; int m = 7; if (*nx == ':') m = (int)strtol(nx + 1, &nx, 10); g_x_flat_mode[g_x_nflat] = m; g_x_flat[g_x_nflat++] = v; q = *nx ? nx + 1 : nx; } g_samp_snap = !((e = getenv("DM_NVN_SAMP_SNAP")) && !atoi(e)); g_lin_back = !((e = getenv("DM_VK_LIN_BACK")) && !atoi(e)); g_async_pipe = !((e = getenv("DM_VK_ASYNC_PIPE")) && !atoi(e)); g_prof_on = (e = getenv("DM_VK_PROF_SLOW")) && atoi(e); { extern volatile int g_vk_samp_log, g_vk_samp_log_boot; static int first = 1;   // the first read sees the start-up value, which mtl_reg_samp (game threads, no setenv there) may have taken already: not armed twice
-      if ((e = getenv("DM_VK_SAMP_LOG")) && atoi(e) > 0) { if (!(first && atoi(e) == g_vk_samp_log_boot)) g_vk_samp_log = atoi(e); setenv("DM_VK_SAMP_LOG", "0", 1); } first = 0; } g_x_nosetmemo = (e = getenv("DM_VK_X_NOSETMEMO")) && atoi(e); g_x_setverify = (e = getenv("DM_VK_X_SETVERIFY")) && atoi(e);
-    g_x_nskipvs = 0; for (const char *q = getenv("DM_VK_X_SKIPVS"); q && *q && g_x_nskipvs < 8;) { char *n; uint64_t v = strtoull(q, &n, 16); if (n == q) break; if (v) g_x_skipvs[g_x_nskipvs++] = v; q = *n ? n + 1 : n; } }
-
-static void x_read(void) {
-    g_sub_pass = 0;
-    g_order_pending = g_order_check = 0;
-    int measure = g_prof_env;
-    uint64_t start = measure ? tick() : 0;
-    uint64_t epoch = atomic_load_explicit(&g_x_config_epoch, memory_order_acquire);
-    int refresh = vk_replay_config_needs_refresh(&g_x_config_refresh, epoch);
-    if (refresh) x_read_options();
-
-    // These options also carry per-submission state or one-shot triggers.
     if (g_x_listpasses) { g_x_listpasses = 0; setenv("DM_VK_TRACE_PASS", "-1", 1); }
     const char *tp = getenv("DM_VK_TRACE_PASS"); g_x_tracepass = tp ? atoi(tp) : -1;
+    { const char *e = getenv("DM_VK_ORDER_KEEP"); g_order_keep = e ? atoi(e) != 0 : DM_GAME_ORDER_KEEP; g_order_pending = g_order_check = 0; }
     { static uint64_t until, last_start = UINT64_MAX; const char *la = getenv("DM_VK_LIST_AT");   // re-arm when a later in-game capture requests a new present
       uint64_t at = la && *la ? strtoull(la, NULL, 10) : UINT64_MAX;
       if (at != UINT64_MAX && at != last_start && g_tex_frame >= at) { last_start = at; until = g_tex_frame + 2; }
@@ -272,14 +239,15 @@ static void x_read(void) {
       snprintf(last, sizeof last, "%s", w ? w : ""); }
     if (g_x_traceframe_on) { g_x_traceframe_on = 0; setenv("DM_VK_TRACE_FRAME", "", 1); }   // one submission traced
     { const char *tf = getenv("DM_VK_TRACE_FRAME"); snprintf(g_x_traceframe, sizeof g_x_traceframe, "%s", tf && strcmp(tf, "0") ? tf : ""); }
-    { const char *tz = getenv("DM_VK_TRACE_SIZE"); snprintf(g_x_tracesize, sizeof g_x_tracesize, "%s", tz ? tz : ""); }
-    if (measure) {
-        g_config_ns += tick() - start;
-        g_config_reads += refresh;
-        g_config_submissions++;
-    }
-}
-
+    { const char *tz = getenv("DM_VK_TRACE_SIZE"); snprintf(g_x_tracesize, sizeof g_x_tracesize, "%s", tz ? tz : ""); } const char *e; g_x_nobar = (e = getenv("DM_VK_X_NOBAR")) && atoi(e); g_x_depth = (e = getenv("DM_VK_X_DEPTH")) && atoi(e); g_x_color = (e = getenv("DM_VK_X_COLOR")) && atoi(e);
+    g_x_nosetc = (e = getenv("DM_VK_X_NOSETC")) && atoi(e); g_x_nodrvc = (e = getenv("DM_VK_X_NODRVC")) && atoi(e); g_x_landcut = (e = getenv("DM_VK_X_LANDCUT")) && atoi(e);
+    g_x_nodispbar = (e = getenv("DM_VK_X_NODISPBAR")) && atoi(e);
+    g_x_nokeep = (e = getenv("DM_VK_X_NOKEEP")) && atoi(e); g_x_nobc = (e = getenv("DM_VK_X_NOBC")) && atoi(e); g_x_noshc = (e = getenv("DM_VK_X_NOSHC")) && atoi(e); g_x_cutany = (e = getenv("DM_VK_X_CUTANY")) && atoi(e); g_x_nogs = (e = getenv("DM_VK_X_NOGS")) && atoi(e); g_spv_alt = (e = getenv("DM_VK_SPV_ALT")) && atoi(e); g_rd_touch = !((e = getenv("DM_VK_RD_TOUCH")) && !atoi(e));
+    g_lrz_touch = (e = getenv("DM_VK_LRZ_TOUCH")) ? atoi(e) : 1; if (g_lrz_touch == 1) g_lrz_touch = LRZ_ALL;   /* 0 none, 1 all, else LRZ_* bits */ g_fdz = !((e = getenv("DM_VK_FDZ")) && !atoi(e)); g_xfb_on = !((e = getenv("DM_VK_XFB")) && !atoi(e));
+    g_psplit = (e = getenv("DM_VK_PASS_SPLIT")) ? atoi(e) : 0; g_setsplit = (e = getenv("DM_VK_SETSPLIT")) && atoi(e); g_x_inflkeep = (e = getenv("DM_VK_UBD_KEEP")) && atoi(e); g_ubd_heap = !((e = getenv("DM_VK_UBD_HEAP")) && !atoi(e)); g_pool_slots = !((e = getenv("DM_VK_POOL_SLOTS")) && !atoi(e)); g_psplit_depth = (e = getenv("DM_VK_PASS_SPLIT_DEPTH")) && atoi(e);
+    g_x_rdkeep = (e = getenv("DM_VK_X_RDKEEP")) && atoi(e); g_vbound = !((e = getenv("DM_VK_VBOUND")) && !atoi(e)); g_x_logfs = (e = getenv("DM_VK_LOG_FS")) ? strtoull(e, NULL, 16) : 0; g_x_nflat = 0; if ((e = getenv("DM_VK_X_FLAT_VS"))) for (char *q = (char *)e; *q && g_x_nflat < 8; ) { char *nx; uint64_t v = strtoull(q, &nx, 16); if (nx == q) break; int m = 7; if (*nx == ':') m = (int)strtol(nx + 1, &nx, 10); g_x_flat_mode[g_x_nflat] = m; g_x_flat[g_x_nflat++] = v; q = *nx ? nx + 1 : nx; } g_samp_snap = !((e = getenv("DM_NVN_SAMP_SNAP")) && !atoi(e)); g_lin_back = !((e = getenv("DM_VK_LIN_BACK")) && !atoi(e)); g_async_pipe = !((e = getenv("DM_VK_ASYNC_PIPE")) && !atoi(e)); g_prof_on = (e = getenv("DM_VK_PROF_SLOW")) && atoi(e); { extern volatile int g_vk_samp_log, g_vk_samp_log_boot; static int first = 1;   // the first read sees the start-up value, which mtl_reg_samp (game threads, no setenv there) may have taken already: not armed twice
+      if ((e = getenv("DM_VK_SAMP_LOG")) && atoi(e) > 0) { if (!(first && atoi(e) == g_vk_samp_log_boot)) g_vk_samp_log = atoi(e); setenv("DM_VK_SAMP_LOG", "0", 1); } first = 0; } g_x_nosetmemo = (e = getenv("DM_VK_X_NOSETMEMO")) && atoi(e); g_x_setverify = (e = getenv("DM_VK_X_SETVERIFY")) && atoi(e);
+    g_x_nskipvs = 0; for (const char *q = getenv("DM_VK_X_SKIPVS"); q && *q && g_x_nskipvs < 8;) { char *n; uint64_t v = strtoull(q, &n, 16); if (n == q) break; if (v) g_x_skipvs[g_x_nskipvs++] = v; q = *n ? n + 1 : n; } }
 // ---------------- conditional rendering (profile render_cond) ----------------
 // As nvn_mtl.m (OP_RENDER_COND): SetRenderEnableConditional draws while the 64-bit counters of the reports at addr and addr + 16 are equal / differ, until SetRenderEnable(true).
 // Evaluated on the CPU at replay from the records in memory: a report replayed earlier in this submission is not written yet (that happens when the GPU completes), so a timestamp
@@ -894,7 +862,8 @@ static void pass_dump_depth_control(VkFormat format) {
     VkImageFormatProperties supported;
     VkResult r = vkGetPhysicalDeviceImageFormatProperties(V.pd, ci.format, ci.imageType,
                                                            ci.tiling, ci.usage, ci.flags, &supported);
-    VkFormatProperties features = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, ci.format);
+    VkFormatProperties features;
+    vkGetPhysicalDeviceFormatProperties(V.pd, ci.format, &features);
     VKLOG("[depthcontrol] format %d optimal features %#x, requested usage %#x, image-format query %d",
           format, features.optimalTilingFeatures, ci.usage, r);
     g_pd_control_written |= bit;
@@ -1241,7 +1210,7 @@ static void pass_dump(void) {
 }
 static void texdump_flush(void) {   // DM_VK_TEXDUMP: outside a render pass (pass_dump runs after its end)
     vkimg_t *im = g_td_im; if (!im || g_pd_state != 1) return; g_td_im = NULL; g_td_done = 1;
-    VkFormatProperties fp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, im->fmt);
+    VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, im->fmt, &fp);
     if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) { VKLOG("texdump: format %d cannot be blitted", im->fmt); return; }
     const char *tl = getenv("DM_VK_TEXDUMP_LEVEL"); uint32_t lv = tl && *tl ? (uint32_t)atoi(tl) : 0; if (lv >= im->levels) lv = im->levels - 1;   // =n: that mip level instead of level 0
     uint32_t w = im->w >> lv ? im->w >> lv : 1, h = im->h >> lv ? im->h >> lv : 1;
@@ -1542,7 +1511,7 @@ static void pass_dump_poll_locked(uint64_t done_fence, vkimg_t *present, const i
                 int slot = g_npd;
                 uint64_t submission = g_set_epoch;
                 vk_sub_resume();
-                if (vk_sub_open()) captured = pass_dump_image(present, present->fmt, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, -202, -4, crop);
+                captured = pass_dump_image(present, present->fmt, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, -202, -4, crop);
                 if (captured) g_pd[slot].submission = submission;
                 mtl_sub_commit();
             }
@@ -2280,7 +2249,7 @@ static VkFormat vertex_format(int f, int want_int, int want_sint) {
     else if (f >= 0x5D && f <= 0x62) v = (VkFormat)rgb_scaled[f - 0x5D];
     else { const vkfmt_t *e = vk_fmt(f); v = e ? e->vk : VK_FORMAT_UNDEFINED; }
     static uint8_t checked[0x100];   // a format the device cannot read as a vertex attribute gives undefined values: named once
-    if (v != VK_FORMAT_UNDEFINED && f > 0 && f < 0x100 && !checked[f]) { checked[f] = 1; VkFormatProperties fp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, v);
+    if (v != VK_FORMAT_UNDEFINED && f > 0 && f < 0x100 && !checked[f]) { checked[f] = 1; VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, v, &fp);
         if (!(fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)) VKLOG("[RED] vertex attribute format %#x (vk %d): the device cannot read it as a vertex attribute", f, v); }
     if (want_int) {   // the shader declared an integer input: the attribute must be an integer format of the same layout
         switch (v) {
@@ -2906,7 +2875,7 @@ static uint64_t c2_handle(int st, int off) {   // the driver's handle table c2, 
 // nxnative shader_cpu_ready/uniform_ready: finish CPU-decoded descriptor
 // dependencies before this command can allocate scratch or descriptor sets.
 static void cpu_ready(uint64_t addr, uint64_t size) {
-    if (vk_replay_failure() || !g_vk_cpu_ready || !size || addr > UINT64_MAX - size) return;
+    if (!g_vk_cpu_ready || !size || addr > UINT64_MAX - size) return;
     for (int i = 0; S.pass_open && g_lin_back && (g_pass_draws || P_cleared || P_color_cleared) && i < S.ncol && i < 8; i++) {
         const tex_t *t = S.rt_has_col[i] ? &S.rt_col[i] : NULL;
         if (!t || !t->mem || !(t->d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) continue;
@@ -3496,20 +3465,9 @@ static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs) {
     memcpy(dofs, m->dofs, sizeof *dofs * (size_t)s->ndyn); g_num_um = m->um; g_num_im = m->im; g_num_r32 = 0;
     return 1;
 }
-// Overflow invalidates the entire descriptor set. Callers already skip
-// the draw/dispatch when a stage cannot supply a set.
-static _Atomic uint64_t g_descriptor_capacity_skips;
-uint64_t vk_descriptor_capacity_skips(void) {
-    return atomic_load_explicit(&g_descriptor_capacity_skips, memory_order_relaxed);
-}
-
 // dofs (at least s->ndyn entries): the dynamic offsets of the set's dynamic uniform buffers, in binding order as vkCmdBindDescriptorSets takes them
 // indirect_c0 (compute only): a fresh segment for this dispatch's GPU-written counts; never put mutable bytes in drv_shared's content cache.
 static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescriptorBufferInfo *indirect_c0) {
-    // The shader's fixed-size dynamic-offset table bounds valid reflection.
-    if (s->nbind < 0 || s->nbind > (int)sizeof s->dyn ||
-        s->ndyn < 0 || s->ndyn > (int)sizeof s->dyn)
-        goto capacity_exceeded;
     unsigned traits=vk_descriptor_traits_get(&s->desc_traits,s->b,s->nbind);
     // Check before descriptor memo hits: storage/unknown descriptors can write beyond tracked transfer ranges.
     if(vk_readback_ranges()&&(traits&VK_DESC_WRITE_UNKNOWN))vk_readback_unknown();
@@ -3529,8 +3487,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     int ncb = 0; uint8_t mci[MEMO_CB]; VkDescriptorBufferInfo mcd[MEMO_CB];   // the constant buffers, for the memo
     g_num_um = g_num_im = g_num_r32 = 0;
     int dynslots=DM_GAME_TEX_DYN_SLOTS&&(traits&VK_DESC_DYNAMIC);
-    for (int i = 0; i < s->nbind; i++) {
-        if (nw >= sizeof w / sizeof *w) goto capacity_exceeded;
+    for (int i = 0; i < s->nbind && nw < 96; i++) {
         const dmsv_bind *b = &s->b[i];
         if (memo && b->kind == RK_IMG) clear_revision = initial_clear_revision;
         VkWriteDescriptorSet *wr = &w[nw]; memset(wr, 0, sizeof *wr);
@@ -3583,7 +3540,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         case RK_TEX: case RK_TEX_UBO: case RK_TEX_C2A: {
             int cnt = b->count ? b->count : 32;
             // Twelve 32-entry arrays fill ii; even a scalar after them needs a capacity check, never a truncated write.
-            if (nii + (uint32_t)cnt > sizeof ii / sizeof *ii) goto capacity_exceeded;
+            if (nii + (uint32_t)cnt > sizeof ii / sizeof *ii) die("[RED] [vk] image descriptor array exceeds capacity");
             for (int k = 0; k < cnt; k++) {
                 uint64_t h = b->kind == RK_TEX ? vk_tex_slot_handle(S.tex[st], S.img[st], (unsigned)b->reg) :
                              b->kind == RK_TEX_UBO ? mem_handle(ubo_word(st, b->reg, b->off + 8 * k)) : (b->off >= 0 ? c2_handle(st, b->off + 8 * k) : 0);
@@ -3598,7 +3555,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             int cnt = b->count ? b->count : 32;
             // Niagara particle factories index live uniform texel-buffer arrays by c2 slots.
             if (b->desc == RD_TBUF) {
-                if (cnt > 32 || nbv + (uint32_t)cnt > sizeof bv / sizeof *bv) goto capacity_exceeded;
+                if (cnt > 32 || nbv + (uint32_t)cnt > sizeof bv / sizeof *bv) die("[RED] [vk] dynamic texel buffer array exceeds capacity");
                 for (int k = 0; k < cnt; k++) {
                     uint64_t h = dynslots ? vk_dyn_tex_slot_handle(S.tex[st],(unsigned)k,1) : 0;
                     const view_t *v = NULL; const tex_t *t = NULL;
@@ -3612,7 +3569,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                 wr->descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
                 nw++; continue;
             }
-            if (cnt > 32 || nii + (uint32_t)cnt > sizeof ii / sizeof *ii) goto capacity_exceeded;
+            if (cnt > 32 || nii + (uint32_t)cnt > sizeof ii / sizeof *ii) die("[RED] [vk] dynamic texture array exceeds capacity");
             for (int k = 0; k < cnt; k++) {
                 VkDescriptorImageInfo *di = &ii[nii + k]; memset(di, 0, sizeof *di);
                 if (b->kind == RK_SAMPD) {
@@ -3635,14 +3592,14 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             nw++; continue;
         }
         case RK_IMG: case RK_IMG_UBO: {
-            if (nii >= sizeof ii / sizeof *ii) goto capacity_exceeded;
+            if (nii >= sizeof ii / sizeof *ii) die("[RED] [vk] storage image descriptor exceeds capacity");
             uint64_t h = b->kind == RK_IMG ? (b->reg >= 0 && b->reg < 32 ? S.img[st][b->reg] : 0) : mem_handle(ubo_word(st, b->reg, b->off));
             tex_desc_for(st, b, h, &ii[nii], 0, 1);
             if (!ii[nii].imageView) {g_rs_collect=NULL;return VK_NULL_HANDLE;}
             wr->pImageInfo = &ii[nii++]; wr->descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; nw++;
             continue; }
         case RK_TBUF: case RK_TBUF_UBO: case RK_IMG_TBUF: {
-            if (nbv >= sizeof bv / sizeof *bv) goto capacity_exceeded;
+            if (nbv >= sizeof bv / sizeof *bv) die("[RED] [vk] texel buffer descriptor exceeds capacity");
             uint64_t h = texel_handle(st, b);
             const view_t *v; const tex_t *t = NULL; int tid = vk_host_tid(h);
             int found = tid && vk_tex_by_id(tid, &v, &t) && t && t->d.target == NVN_TEXTURE_TARGET_BUFFER;
@@ -3688,14 +3645,14 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             if (b->desc == RD_UBO || b->desc == RD_SSBO) bi[nw] = (VkDescriptorBufferInfo){vk_zero_buffer(), 0, 65536};
             else if (b->desc == RD_SAMPLED || b->desc == RD_STORAGE) {
                 int cnt = b->count ? b->count : 32;
-                if (nii + (uint32_t)cnt > sizeof ii / sizeof *ii) goto capacity_exceeded;
+                if (nii + (uint32_t)cnt > sizeof ii / sizeof *ii) die("[RED] [vk] fallback image descriptor array exceeds capacity");
                 ii[nii] = (VkDescriptorImageInfo){b->desc == RD_SAMPLED ? vk_dummy_sampler() : VK_NULL_HANDLE, vk_dummy_view(b->dim == 0xff ? 1 : b->dim, b->flags & 1, (b->flags & 2) != 0, b->desc == RD_STORAGE, 0), VK_IMAGE_LAYOUT_GENERAL};
                 if (!ii[nii].imageView || (b->desc==RD_SAMPLED && !ii[nii].sampler)) {g_rs_collect=NULL;return VK_NULL_HANDLE;}
                 for (int k = 1; k < cnt; k++) ii[nii + k] = ii[nii];
                 wr->pImageInfo = &ii[nii]; nii += (uint32_t)cnt; wr->descriptorCount = (uint32_t)cnt;
                 wr->descriptorType = b->desc == RD_SAMPLED ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; nw++; continue;
             } else if (b->desc == RD_TBUF || b->desc == RD_STORAGE_TBUF) {
-                if (nbv >= sizeof bv / sizeof *bv) goto capacity_exceeded;
+                if (nbv >= sizeof bv / sizeof *bv) die("[RED] [vk] texel buffer descriptor exceeds capacity");
                 bv[nbv] = b->desc==RD_STORAGE_TBUF ? vk_dummy_storage_tbuf(b->fmt) : vk_dummy_tbuf(0);
                 if (!bv[nbv]) {g_rs_collect=NULL;return VK_NULL_HANDLE;}
                 wr->pTexelBufferView = &bv[nbv++];
@@ -3759,13 +3716,6 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         m->h = h; m->um = g_num_um; m->im = g_num_im; m->set = set; memcpy(m->dofs, dofs, sizeof *dofs * (size_t)s->ndyn); m->ncb = ncb; memcpy(m->ci, mci, (size_t)ncb); memcpy(m->cd, mcd, sizeof *mcd * (size_t)ncb);
         for (int c = 0; c < ncb; c++) { m->cpos[c] = 0xff; for (int j = 0; j < nd; j++) if (dp[j].i == mci[c]) m->cpos[c] = (uint8_t)j; } }
     return set;
-
-capacity_exceeded:
-    g_rs_collect = NULL;
-    atomic_fetch_add_explicit(&g_descriptor_capacity_skips, 1, memory_order_relaxed);
-    VKRED_ONCE(196, "descriptor staging capacity exceeded in stage %d shader %016llx; command skipped",
-               st, (unsigned long long)s->key);
-    return VK_NULL_HANDLE;
 }
 
 // ---------------- draws ----------------
@@ -4953,7 +4903,6 @@ static void draw(const p_draw *d) {
         resolution_draw_preflight(0,0,d->count,0,d->ind,d->mdi_cnt,d->mdi_i,d->mdi_max,d->mdi_stride);
     graphics_updates_ready();
     graphics_cpu_ready();
-    if (vk_replay_failure()) return;
     for (int st = 0; st < 3; st++) texel_snapshots(st, S.sh[st]);
     VkBuffer mcb = VK_NULL_HANDLE; VkDeviceSize mco = 0; if (mdi_group(d->mdi_cnt, d->ind, d->mdi_i, d->mdi_max, d->mdi_stride, 16, &mcb, &mco)) return;
     int prim = d->prim;
@@ -5114,7 +5063,6 @@ static void draw_idx(const p_draw_idx *d) {
         resolution_draw_preflight(d->ibuf,d->itype,d->count,1,d->ind,d->mdi_cnt,d->mdi_i,d->mdi_max,d->mdi_stride);
     graphics_updates_ready();
     graphics_cpu_ready();
-    if (vk_replay_failure()) return;
     for (int st = 0; st < 3; st++) texel_snapshots(st, S.sh[st]);
     VkBuffer mcb = VK_NULL_HANDLE; VkDeviceSize mco = 0; if (mdi_group(d->mdi_cnt, d->ind, d->mdi_i, d->mdi_max, d->mdi_stride, 20, &mcb, &mco)) return;
     int prim = d->prim;
@@ -5580,7 +5528,6 @@ static void dispatch(const p_dispatch *d) {
     if (g_rs_replay && vk_rs_cache_has_scaled() && !resolution_preflight_compute(cs,d))
         resolution_restore_before_recording();
     shader_cpu_ready(cs, 5);
-    if (vk_replay_failure()) return;
     VkBuffer src[3]; VkBufferCopy spans[3]; int nspans = 0;
     if (d->ind && !(nspans = dispatch_indirect_spans(d->ind, src, spans))) { g_compute_failed++; VKRED_ONCE(61, "indirect dispatch arguments are not a valid aligned memory pool range: %#llx", (unsigned long long)d->ind); return; }
     vk_end_pass_land();
@@ -5704,7 +5651,6 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
         // This may cut the current submission. Do it before keeping its
         // command buffer or allocating transfer scratch from its arena.
         cpu_ready(c->src, source_bytes);
-        if (vk_replay_failure()) return;
     }
     vkimg_t *im = vk_tex(c->tex);
     if (!im) return;
@@ -5845,7 +5791,7 @@ static int resolution_display_copy_format(const p_copy_t2t *c) {
     if (!nx_rs_display_copy_shape(c)) return 0;
     const vkfmt_t *f=vk_fmt(c->src->d.format);
     if (!f || f->compressed || f->dec || f->is_int || f->depth || f->stencil) return 0;
-    VkFormatProperties p = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, f->vk);
+    VkFormatProperties p;vkGetPhysicalDeviceFormatProperties(V.pd,f->vk,&p);
     VkFormatFeatureFlags required=VK_FORMAT_FEATURE_BLIT_SRC_BIT|VK_FORMAT_FEATURE_BLIT_DST_BIT;
     if (c->flags&1) required|=VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     return (p.optimalTilingFeatures&required)==required;
@@ -5914,8 +5860,7 @@ static void copy_t2t(const p_copy_t2t *c) {
     if (k.dr.yoffset + k.dr.height > dh) { VKRED_ONCE(74, "texture copy destination region clipped to its image"); k.dr.height = dh - k.dr.yoffset; if (same) k.sr.height = k.dr.height; }
     if (k.sr.width <= 0 || k.sr.height <= 0 || k.dr.width <= 0 || k.dr.height <= 0) { vk_img_barrier_all(cb); return; }
     if (!(c->flags & DM_COPY_RESOLVE) && (mir || !(k.sr.width == k.dr.width && k.sr.height == k.dr.height && sf->vk == df->vk))) {   // a blit: both formats must allow it (and linear filtering)
-        VkFormatProperties sp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, sf->vk);
-        VkFormatProperties dp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, df->vk);
+        VkFormatProperties sp, dp; vkGetPhysicalDeviceFormatProperties(V.pd, sf->vk, &sp); vkGetPhysicalDeviceFormatProperties(V.pd, df->vk, &dp);
         if (!(sp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) || !(dp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) || (s->aspect != d->aspect)) {
             if (depth_scale(cb, s, d, ss, ds, &k)) return;
             VKRED_ONCE(75, "texture blit between formats %d → %d that cannot be blitted (%dx%d → %dx%d, present %llu): skipped", s->fmt, d->fmt, k.sr.width, k.sr.height, k.dr.width, k.dr.height, (unsigned long long)g_tex_frame); vk_img_barrier_all(cb); return; }
@@ -6136,12 +6081,6 @@ static void prof_tick(void) {
             struct sigevent ev; memset(&ev, 0, sizeof ev); ev.sigev_notify = SIGEV_THREAD_ID; ev.sigev_signo = SIGPROF; ev._sigev_un._tid = tid;
             timer_t tm; if (!timer_create(clk, &ev, &tm)) { struct itimerspec it = {{0, 1000000}, {0, 1000000}}; timer_settime(tm, 0, &it, NULL); VKLOG("[prof] sampling thread %d every 1 ms of its CPU time", (int)tid); } else VKLOG("[RED] [prof] timer_create for thread %d failed", (int)tid); } }
     if (!on) return; uint64_t now = tnow(); if (!last) last = now; if (now - last < 20000000000ull) return; last = now;
-    if (g_config_submissions) {
-        VKLOG("[prof] replay configuration: %llu ns across %llu submissions (%llu option reloads)",
-              (unsigned long long)g_config_ns, (unsigned long long)g_config_submissions,
-              (unsigned long long)g_config_reads);
-        g_config_ns = g_config_reads = g_config_submissions = 0;
-    }
     uint32_t n = atomic_exchange(&g_prof_n, 0); if (n > 16384) n = 16384;
     { const char *po = getenv("DM_VK_PROF_OUT"); FILE *pf = po ? fopen(po, "ab") : NULL;
       if (pf) { for (uint32_t i = 0; i < n; i++) { uint64_t v[8] = {atomic_load(&g_prof_leaf[i]), atomic_load(&g_prof_lr[i])}; for (int k = 0; k < 6; k++) v[2 + k] = atomic_load(&g_prof_st[i][k]); fwrite(v, sizeof v, 1, pf); } fclose(pf); } }
@@ -6184,11 +6123,8 @@ void mtl_exec(const uint8_t *p) {   // timed at the top level only (OP_CALL nest
         vk_replay_cpu_add(&g_active_replay_cpu,epoch,dm_front_lifecycle_epoch(),cpu_start,cpu_end);
     }
 }
-extern void nvn_trace_replay_sync(uint64_t token, uint64_t fence, int wait);
-extern void nvn_trace_replay_event(uint64_t address, uint32_t mode, uint32_t value,
-                                  uint64_t fence, int wait);
 static void exec_ops(const uint8_t *p) {
-    while (!vk_replay_failure()) {
+    for (;;) {
         op_hdr h; memcpy(&h, p, sizeof h);
         if (h.op < 64) g_sub_ops[h.op]++;
         static uint64_t skip = ~0ull; if (skip == ~0ull) { skip = 0; const char *e = getenv("DM_VK_SKIP_OPS"); for (const char *q = e; q && *q;) { char *n; long v = strtol(q, &n, 10); if (n == q) break; if (v > 0 && v < 64) skip |= 1ull << v; q = *n ? n + 1 : n; } }   // debugging: record ops not replayed
@@ -6209,25 +6145,9 @@ static void exec_ops(const uint8_t *p) {
         case OP_BEGIN: break;
         case OP_JUMP: { const uint8_t *t; memcpy(&t, a, 8); p = t; continue; }
         case OP_CALL: { uint64_t t; memcpy(&t, a, 8); if (g_rs_scopes) g_rs_scope_nested++; exec_ops((const uint8_t *)(uintptr_t)t); if (g_rs_scopes) g_rs_scope_nested--; break; }
-        case OP_TRACE_WAIT_SYNC: {
-            uint64_t token;
-            memcpy(&token, a, 8);
-            nvn_trace_replay_sync(token, mtl_last_fence() + 1, 1);
-            break;
-        }
-        case OP_TRACE_WAIT_EVENT: {
-            uint64_t address;
-            uint32_t mode, value;
-            memcpy(&address, a, 8);
-            memcpy(&mode, a + 8, 4);
-            memcpy(&value, a + 12, 4);
-            nvn_trace_replay_event(address, mode, value, mtl_last_fence() + 1, 1);
-            break;
-        }
         case OP_SIGNAL_EVENT: { volatile uint32_t *val; uint32_t m, v; memcpy(&val, a, 8); memcpy(&m, a + 8, 4); memcpy(&v, a + 12, 4);
             if (g_rs_replay && vk_rs_cache_has_scaled() &&
                 !vk_rs_preflight_buffer((uintptr_t)val,4)) resolution_restore_before_recording();
-            nvn_trace_replay_event((uintptr_t)val, m, v, mtl_last_fence() + 1, 0);
             mtl_sub_event(val, m, v); break; }
         case OP_REPORT_COUNTER: { uint64_t t, ad; memcpy(&t, a, 8); memcpy(&ad, a + 8, 8);
             if (g_rs_replay && vk_rs_cache_has_scaled() &&
@@ -6235,9 +6155,7 @@ static void exec_ops(const uint8_t *p) {
             if (DM_GAME_RENDER_COND) rc_note(ad, t == 0 || t == 0x10 ? 1 : 2); if (g_x_tracepass == -2) VKLOG("--- report counter type %#llx to %#llx", (unsigned long long)t, (unsigned long long)ad); mtl_sub_counter(ad, (uint32_t)t); break; }
         case OP_RESET_COUNTER: break;
         case OP_FENCE_SYNC: { uint64_t token; memcpy(&token, a, 8);
-            if (sync_replay_fence(token, mtl_last_fence() + 1))
-                nvn_trace_replay_sync(token, mtl_last_fence() + 1, 0);
-            else { static int n; if (n++ < 4) VKLOG("fence on retired sync token %llu skipped", (unsigned long long)token); }
+            if (!sync_replay_fence(token, mtl_last_fence() + 1)) { static int n; if (n++ < 4) VKLOG("fence on retired sync token %llu skipped", (unsigned long long)token); }
             break; }
         // (DM_VK_TRACE_PASS=-2 lists the buffer writes too: copies, clears and uniform updates, by address)
         case OP_COPY_B2B: { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, a + 8, 8); memcpy(&n, a + 16, 8);

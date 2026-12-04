@@ -51,7 +51,6 @@ static struct {
     uint64_t coordination_deferred_ticket, temporal_inapplicable_ticket;
     uint64_t report_alloc_wait_ns, report_slot_wait_ns;
     unsigned report_alloc_attempts, report_allocations, report_alloc_waits;
-    int image_reclaim_pending;
     uint64_t query_ticket[SP_SLOTS];
     int query_mode[SP_SLOTS], measured_mode;
     VkExtent2D query_input[SP_SLOTS], query_output[SP_SLOTS], measured_input, measured_output;
@@ -231,11 +230,9 @@ static int spatial_pipeline_ready(int pass) {
     return 1;
 }
 
-#include "gfx_vk_format_properties.h"
-#include "gfx_vk_fence_wait.h"
-
 static VkFormatFeatureFlags spatial_features(VkFormat fmt) {
-    VkFormatProperties props = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, fmt);
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(V.pd, fmt, &props);
     return props.optimalTilingFeatures;
 }
 
@@ -259,18 +256,14 @@ static uint64_t spatial_clock_ns(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &t)) return 0;
     return (uint64_t)t.tv_sec * UINT64_C(1000000000) + (uint64_t)t.tv_nsec;
 }
-static VkResult spatial_wait(VkFence fence, uint64_t *elapsed, int required) {
+static VkResult spatial_wait(VkFence fence, uint64_t *elapsed) {
     int measure = vk_pass_dump_user_active();
     uint64_t before = measure ? spatial_clock_ns() : 0;
-    VkResult result = vk_wait_one_fence(vkWaitForFences, V.dev, fence, required);
+    VkResult result = vkWaitForFences(V.dev, 1, &fence, VK_TRUE, UINT64_MAX);
     if (before) {
         uint64_t after = spatial_clock_ns();
         if (after >= before) *elapsed += after - before;
     }
-#ifndef SPATIAL_HOST_PROBE
-    if (result != VK_SUCCESS && (required || result != VK_TIMEOUT))
-        present_fence_failure(required ? "reconstruction slot" : "reconstruction reclaim", result);
-#endif
     return result;
 }
 static int spatial_image_matches(const spatial_image *s, uint32_t w, uint32_t h,
@@ -291,15 +284,12 @@ static int spatial_image_ready(int index, uint32_t w, uint32_t h, VkImageUsageFl
     for (unsigned i = 0; i < SP_IMAGE_COUNT; ++i)
         if (i != (unsigned)index) used += g_spatial.image[i].bytes;
 
-    // A resize may replace this image only after its last user retires.
-    // Keep the old image and try again on the next frame if it is busy.
+    // Descriptor writes and image retirement wait only for the last user of this
+    // particular allocation, on resize or a backend change. In steady state GPU
+    // barriers order all reads and writes, with immutable descriptors.
     if (s->last_use) {
         g_spatial.report_alloc_waits++;
-        VkResult result = spatial_wait(s->last_use, &g_spatial.report_alloc_wait_ns, 0);
-        if (result != VK_SUCCESS) {
-            g_spatial.image_reclaim_pending = result == VK_TIMEOUT;
-            return 0;
-        }
+        if (spatial_wait(s->last_use, &g_spatial.report_alloc_wait_ns)) return 0;
     }
     g_spatial.report_alloc_attempts++;
     spatial_image_drop(s);
@@ -898,7 +888,7 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
     }
 #endif
     // Retire and consume timing before deciding which backend records this frame.
-    if (spatial_wait(fence, &g_spatial.report_slot_wait_ns, 1)) goto submit_error;
+    if (spatial_wait(fence, &g_spatial.report_slot_wait_ns)) goto submit_error;
     spatial_forget_fence(fence);
     spatial_release_source(slot);
     g_spatial.report_completed_ticket = g_spatial.completion_ticket[slot];
@@ -1029,8 +1019,6 @@ select_backend:;
     // Without RCAS, a native-size or implicit downsample pass adds no value
     // over the existing presentation blit. Avoid allocating optional images.
     if ((native_grid || implicit_downsample) && !post) {
-        if (wants_post && !disable_post && ticket >= g_spatial.rcas_retry_after)
-            g_spatial.rcas_retry_after = ticket + 120;
         if (temporal_inapplicable) g_spatial.temporal_inapplicable_ticket = ticket;
         spatial_report(requested, SP_NATIVE, native_grid ? "native-size sharpening unavailable" :
             "display-size sharpening unavailable", ticket);
@@ -1048,7 +1036,6 @@ select_backend:;
     // Do not destroy a working narrower allocation solely to retry a wider
     // usage combination. Retry the combination only on a real replacement.
     VkFormat out_view = raster_output ? sample_fmt : g_sfmt;
-    g_spatial.image_reclaim_pending = 0;
     int output_ready = spatial_image_matches(output, w, h, out_usage, out_view) ||
         spatial_image_matches(output, w, h, shared_usage, sample_fmt);
     if (!output_ready && dm_recon_shared_allowed(&g_spatial.shared_output_retry,
@@ -1056,25 +1043,20 @@ select_backend:;
         (raster_features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
         output_ready = spatial_image_ready(SP_OUTPUT, w, h, shared_usage, sample_fmt);
         if (output_ready) dm_recon_shared_succeeded(&g_spatial.shared_output_retry);
-        else if (!g_spatial.image_reclaim_pending)
-            dm_recon_shared_failed(&g_spatial.shared_output_retry, (uint32_t)g_sfmt, w, h, ticket);
+        else dm_recon_shared_failed(&g_spatial.shared_output_retry, (uint32_t)g_sfmt, w, h, ticket);
     }
-    if (!output_ready && !g_spatial.image_reclaim_pending)
+    if (!output_ready)
         output_ready = spatial_image_ready(SP_OUTPUT, w, h, out_usage, out_view);
     g_spatial.report_allocated = output_ready ?
         (VkExtent2D){output->texture.w, output->texture.h} : (VkExtent2D){0};
     int base_ready = output_ready && (!stage_needed ||
         spatial_image_ready(SP_SOURCE, iw, ih, stage_usage, raster ? sample_fmt : g_sfmt));
-    if (g_spatial.image_reclaim_pending) {
-        spatial_report(requested, SP_NATIVE, "previous reconstruction image still in flight", ticket);
-        goto recovery_failed;
-    }
     // A cached optional image may have consumed the budget for mandatory
     // output/source storage. Retire it once before degrading the base filter.
     if (!base_ready && spatial_drop_retired_resolve()) goto select_spatial_bilinear;
     if (!base_ready && !reclaimed_optional && intermediate->texture.img) {
         reclaimed_optional = 1;
-        if (!intermediate->last_use || !spatial_wait(intermediate->last_use, &g_spatial.report_alloc_wait_ns, 0)) {
+        if (!intermediate->last_use || !spatial_wait(intermediate->last_use, &g_spatial.report_alloc_wait_ns)) {
             if (intermediate->last_use) g_spatial.report_alloc_waits++;
             spatial_image_drop(intermediate);
             goto select_spatial_bilinear;

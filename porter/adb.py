@@ -5,8 +5,6 @@
 import contextlib, hashlib, os, re, shlex, shutil, subprocess, tarfile, tempfile, time
 from pathlib import Path
 
-from porter.file_hash import file_hexdigests
-
 
 class AdbError(Exception):
     pass
@@ -280,12 +278,9 @@ class Adb:
         local, remote = Path(local), remote.rstrip('/')
         files = sorted((p.relative_to(local).as_posix(), p) for top in local.iterdir() if top.name not in exclude for p in (top.rglob('*') if top.is_dir() else [top]) if p.is_file())
         if have is None: have = self.remote_sizes(remote)
-        same = [(rel, p) for rel, p in files if verify and verify(rel) and rel not in keep and rel not in skip
-                and have.get(rel) == p.stat().st_size]
-        rmd5 = self.remote_md5(remote, [rel for rel, _ in same]) if same else {}
-        changed = {rel for rel, _ in same if rel not in rmd5}
-        changed.update(rel for rel, digest in file_hexdigests(
-            ((rel, p) for rel, p in same if rel in rmd5), 'md5') if rmd5[rel] != digest)
+        same = [rel for rel, p in files if verify and verify(rel) and rel not in keep and rel not in skip and have.get(rel) == p.stat().st_size]
+        rmd5 = self.remote_md5(remote, same) if same else {}
+        changed = {rel for rel, p in files if rel in same and rmd5.get(rel) != hashlib.md5(p.read_bytes()).hexdigest()}
         todo = [(rel, p, p.stat().st_size) for rel, p in files
                 if rel not in skip and not rel.startswith('.dmpart') and (rel not in have if rel in keep else have.get(rel) != p.stat().st_size or rel in changed)]
         total, done = sum(s for _, _, s in todo), 0

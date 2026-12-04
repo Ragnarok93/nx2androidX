@@ -13,7 +13,6 @@ import zipfile
 from pathlib import Path
 
 from porter import config, host, resources, runtime_update, shader_provenance, signing, toolchain
-from porter.file_hash import file_hexdigest
 from porter.upstream import BuildError
 from porter.paths import DM
 from porter.revision import PLAYER_API_REVISION
@@ -171,7 +170,7 @@ def metadata(apk, data, *, runtime=True):
                     return read_compatibility(z, descriptor, read_pack)
                 raise BuildError('This older companion APK needs its matching original data folder for compatibility checks.')
             data = Path(data)
-            if file_hexdigest(data/'nx2a-data.json', 'sha256') != descriptor['manifest_sha256']:
+            if hashlib.sha256((data/'nx2a-data.json').read_bytes()).hexdigest() != descriptor['manifest_sha256']:
                 raise BuildError('Companion data does not match this APK.')
             names = {p.relative_to(data).as_posix() for p in (data/'mods').glob('*.tsv')}
             shader_path = data / shader
@@ -236,7 +235,7 @@ def upgrade_game(apk, output, *, package, version_floor, patch, base, keys, data
             if old_dlc and data is None and old_path:
                 data = Path(old_path)
             if old_dlc and (data is None or not Path(data).is_dir() or
-                            file_hexdigest(Path(data) / 'nx2a-data.json', 'sha256') != descriptor['manifest_sha256']):
+                            hashlib.sha256((Path(data) / 'nx2a-data.json').read_bytes()).hexdigest() != descriptor['manifest_sha256']):
                 raise BuildError('Choose the original matching companion data folder to preserve installed DLC.')
         # Preserve an explicit runtime FPS update when rebuilding content.
         fps60 = fps60 or 'assets/nx2a-fps60' in archive.namelist()
@@ -375,7 +374,7 @@ def upgrade(apk, output, *, data=None, key=None, jobs=None, no_lsfg=False, debug
         # The old APK/companion manifest remains unchanged. The selected
         # profile is certified against that original fingerprint above.
         # Require the compiler to use exactly the certified current header.
-        if file_hexdigest(header, 'sha256') != chosen:
+        if hashlib.sha256(header.read_bytes()).hexdigest() != chosen:
             raise BuildError('Built runtime profile does not match the selected compatible profile.')
         library = built/'libdmhost.so'
         with library.open('rb') as lib:

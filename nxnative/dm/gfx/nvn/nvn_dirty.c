@@ -449,34 +449,6 @@ int nvn_dirty_since_span(const void *span, const void *addr, size_t len, uint64_
     pthread_mutex_unlock(&g_slot_mu);
     return dirty;
 }
-// Find the first dirty block at or after a block-aligned pool offset.
-size_t nvn_dirty_next_block(const void *span, const void *addr, size_t len,
-                            size_t off, size_t block, uint64_t stamp) {
-    uintptr_t base = (uintptr_t)addr;
-    if (!block || off >= len || len > UINTPTR_MAX - base) return len;
-    uintptr_t end = base + len;
-    const range_t *r = span;
-    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) ||
-        base < r->base || end > r->end) {
-        while (off < len) {
-            size_t n = len - off < block ? len - off : block;
-            if (nvn_dirty_since_span(span, (const void *)(base + off), n, stamp)) return off;
-            off += n;
-        }
-        return len;
-    }
-    if (atomic_load(&r->last) <= stamp) return len;
-    uintptr_t first = (base + off - r->base) >> g_shift;
-    uintptr_t last = (end - 1 - r->base) >> g_shift;
-    for (uintptr_t page = first; page <= last; ++page) {
-        if (atomic_load(&r->gen[page]) <= stamp) continue;
-        uintptr_t dirty = r->base + (page << g_shift);
-        // A host page can straddle a boundary between two blocks. Clamp
-        // to the current block when that page began before its first byte.
-        return dirty <= base + off ? off : ((dirty - base) / block) * block;
-    }
-    return len;
-}
 int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) { return nvn_dirty_since_span(NULL, addr, len, stamp); }
 void nvn_dirty_slot_stats(int *live, int *used_slots, uint64_t *adds_total) {
     int n = atomic_load(&g_nr), active = 0;

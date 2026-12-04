@@ -66,7 +66,7 @@ final class DriverSelection {
         }
     }
 
-    static boolean hasRun(File files) {
+    private static boolean hasRun(File files) {
         // A prepared data pack alone does not prove the game was launched.
         return new File(files, "save").isDirectory()
                 || new File(files, "player-settings.txt").isFile()

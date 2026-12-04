@@ -1,6 +1,5 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
-#include "nxnative/dm/android/gfx_vk_format_properties.h"
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
