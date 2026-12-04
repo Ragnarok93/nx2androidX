@@ -15,7 +15,7 @@ class AttachmentAlias(unittest.TestCase):
         start=source.index('static void color_alias_map(')
         helpers=source[start:source.index('// Render passes.',start)]
         start=source.index('static void clear_color(const p_clear_color *c)')
-        clear=source[start:source.index('static void clear_ds(',start)]
+        clear=source[start:source.index('\n}',start)+2]
         a=source.index('static int fragment_attachment_class(VkFormat fmt) {')
         classifier=source[a:source.index('\n}',a)+2]
         code=r'''
