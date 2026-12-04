@@ -2264,9 +2264,10 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
             dm_recon_headroom_clear(&g_recon_headroom);
             present_cost_reset();
             if (source_reset & DM_RECON_SOURCE_PAUSE) {
-                // Resume the cadence, not the old future deadline or HUD span.
-                g_pace_target = g_pace_ideal = 0;
-                memset(&g_native_fifo,0,sizeof g_native_fifo);
+                // Keep pre-pause feedback for accounting, never for the new grid.
+                g_pace_target = g_pace_ideal = g_pace_anchor = 0;
+                g_pace_anchor_first = g_pace_id + 1;
+                vk_native_fifo_refresh_epoch(&g_native_fifo,g_pace_anchor_first);
                 atomic_store(&g_hud_last_ns, 0);
                 g_pace_source_recovery = 0;
             } else if (source_reset & (DM_RECON_SOURCE_GAP | DM_RECON_SOURCE_STALL)) {
