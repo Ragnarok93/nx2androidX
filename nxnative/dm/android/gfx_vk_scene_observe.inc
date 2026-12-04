@@ -1,3 +1,5 @@
+#include "spatial_upscaler.h"
+
 // Metadata-only replay observation. Resource handles are identities only and
 // never retained by the presenter. The most recent plausible enlargement is
 // reported as evidence, without authorizing replacement of the guest draw.
@@ -104,10 +106,7 @@ static const surface_binding_t *scene_observe_source(const surface_binding_t *sh
             if (stable && full_areas == 1 && source->view_format == output->view_format) {
                 uint64_t sw = source->w >> source->mip, sh = source->h >> source->mip;
                 uint64_t dw = output->w >> output->mip, dh = output->h >> output->mip;
-                uint64_t lhs = sw * dh, rhs = sh * dw;
-                if (sw && sh && sw <= dw && sh <= dh && (sw < dw || sh < dh) &&
-                    (lhs > rhs ? lhs - rhs : rhs - lhs) <= 2 * (dw > dh ? dw : dh))
-                    return source;
+                if (spatial_guest_enlargement(sw, sh, dw, dh)) return source;
             }
         }
         if (event->load != 0) return NULL;

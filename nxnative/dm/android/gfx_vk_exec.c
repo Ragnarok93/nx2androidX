@@ -3117,7 +3117,7 @@ static void guest_check_source(const vkimg_t *im, VkImageView view) {
         vk_view_range.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT && !vk_view_range.baseMipLevel &&
         vk_view_range.levelCount == 1 && !vk_view_range.baseArrayLayer && vk_view_range.layerCount == 1 &&
         im->w < P_att[0].w && im->h < P_att[0].h &&
-        (uint64_t)im->w * P_att[0].h == (uint64_t)im->h * P_att[0].w;
+        spatial_guest_enlargement(im->w, im->h, P_att[0].w, P_att[0].h);
     g_guest_sample_view=g_guest_source_ok?view:VK_NULL_HANDLE;
     if (!g_guest_source_ok || im->samples != 1 || !(im->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) return;
     const VkComponentMapping swz = vk_view_swizzle;

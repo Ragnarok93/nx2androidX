@@ -32,6 +32,18 @@ static inline int spatial_guest_disjoint(uint64_t ap,int64_t ao,int64_t an,
     return ap!=bp || ao+an<=bo || bo+bn<=ao;
 }
 
+// Scene allocations can round the two axes independently. Treat a mismatch
+// of at most two source texels as the same aspect, without accepting a crop
+// or an axis shrinking. Sampling proof still validates the actual grid.
+static inline int spatial_guest_enlargement(uint64_t sw, uint64_t sh,
+                                            uint64_t dw, uint64_t dh) {
+    if (!sw || !sh || sw > dw || sh > dh || (sw == dw && sh == dh) ||
+        dw > UINT32_MAX || dh > UINT32_MAX) return 0;
+    uint64_t lhs = sw * dh, rhs = sh * dw;
+    uint64_t delta = lhs > rhs ? lhs - rhs : rhs - lhs;
+    return delta <= 2 * (dw > dh ? dw : dh);
+}
+
 // Sampler capabilities for the certified composition draw. Spatial
 // Bilinear's original-program patch needs linear clamp; full-grid
 // replacements use their own sampler or independently sampled snapshot.
