@@ -111,7 +111,7 @@ static int g_psplit, g_psplit_depth, g_psplit_now, g_ord_parts, g_setsplit;   //
 static int g_var_now;   // the bisection's change for the draw being recorded (see g_bis_var)
 static int g_tracing;   // the draw being recorded is the one the bisection found (its descriptors are logged)
 // replay counters, printed by gfx_vk_present.c every 600 presents (draws done and skipped by reason, passes, clears folded into load ops, dispatches)
-struct { uint64_t draws, skip_prog, skip_rt, skip_pipe, passes, folded, dispatches, pipes_built, rt_kept, ns_exec, ns_desc, ns_pipe, max_pass_draws; } g_vkst; static uint64_t g_pass_draws;   // ns_*: time in the replay, its descriptor sets, its pipeline keys and lookups
+struct { uint64_t draws, skip_prog, skip_rt, skip_pipe, passes, folded, dispatches, pipes_built, rt_kept, ns_exec, ns_desc, ns_pipe, max_pass_draws; } g_vkst; static uint64_t g_pass_draws, g_pass_blended_draws;   // ns_*: time in the replay, its descriptor sets, its pipeline keys and lookups
 static inline uint64_t tnow(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 void vk_pipeline_prewarm_source(uint64_t ticket,uint64_t epoch,int stressed) {
     vk_prewarm_source(&g_prewarm_admission,ticket,epoch,tnow(),stressed);
@@ -734,7 +734,7 @@ static int pass_commit(void) {
         const char *h = strchr(g_x_tracesize, '#'); size_t l = h ? (size_t)(h - g_x_tracesize) : strlen(g_x_tracesize);   // #n: the (n+1)th such pass
         if (!strncmp(b, g_x_tracesize, l)) { if (h && atoi(h + 1) > 0) { snprintf(g_x_tracesize + l, sizeof g_x_tracesize - l, "#%d", atoi(h + 1) - 1); setenv("DM_VK_TRACE_SIZE", g_x_tracesize, 1); }
             else { g_x_tracepass = g_sub_pass - 1; g_x_tracesize[0] = 0; setenv("DM_VK_TRACE_SIZE", "", 1); } } }
-    if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) VKLOG("=== traced pass %d: %ux%u, colour formats %d %d, depth format %d", g_x_tracepass, S.pass_w, S.pass_h, S.cfmt[0], S.cfmt[1], S.dfmt); g_pass_draws = 0; g_pass_bb[0] = g_pass_bb[1] = INT32_MAX; g_pass_bb[2] = g_pass_bb[3] = INT32_MIN;
+    if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) VKLOG("=== traced pass %d: %ux%u, colour formats %d %d, depth format %d", g_x_tracepass, S.pass_w, S.pass_h, S.cfmt[0], S.cfmt[1], S.dfmt); g_pass_draws = g_pass_blended_draws = 0; g_pass_bb[0] = g_pass_bb[1] = INT32_MAX; g_pass_bb[2] = g_pass_bb[3] = INT32_MIN;
     return 1;
 }
 void vk_ubd_land(VkCommandBuffer cb); int vk_ubd_shadow(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off); void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst);
@@ -761,6 +761,7 @@ static pdump_t g_pd[PD_MAX]; static int g_npd, g_pd_state, g_pd_skip, g_pd_frame
 static int g_pd_prepass_written; // only the first eligible depth-only pass of a one-shot capture
 static int g_pd_full, g_pd_effects, g_pd_shadow_reads;
 static int g_pd_mrt_written, g_pd_effect_passes, g_pd_small_effect_passes, g_pd_alias_images;
+static int g_pd_composition_base_written, g_pd_composition_passes;
 static atomic_int g_pd_user_pending;
 static int g_pd_frame_has_scene;
 static nx_rs_raster g_capture_largest_scaled;
@@ -1049,6 +1050,18 @@ static void pass_dump_full_attachments(void) {
         if (g_pd_mrt_written) {
             g_pd_scene_w = S.pass_w;
             g_pd_scene_h = S.pass_h;
+        }
+    } else if (g_pd_mrt_written && colors == 1 && bound[0] && !S.daspect &&
+               g_pd_scene_w && g_pd_scene_h && S.pass_w >= g_pd_scene_w && S.pass_h >= g_pd_scene_h &&
+               ((!g_pd_composition_base_written && g_pass_draws == 1 && !g_pass_blended_draws &&
+                 (S.pass_w > g_pd_scene_w || S.pass_h > g_pd_scene_h)) ||
+                (g_pass_blended_draws >= 8 && g_pd_composition_passes < 2))) {
+        // Preserve a pre-HUD composite and two substantial blended batches
+        // independently of the early effect-pass quota. The existing global
+        // readback budget and reserved presentation slot still apply.
+        if (pass_dump_color(0)) {
+            if (g_pass_blended_draws) ++g_pd_composition_passes;
+            else g_pd_composition_base_written = 1;
         }
     } else if (g_pass_draws && vk_pd_effect_color(colors, S.pass_w, S.pass_h, g_pd_scene_w, g_pd_scene_h)) {
         // The 32x32 fog passes used up the full-image quota before the
@@ -1476,6 +1489,7 @@ static void pass_dump_poll_locked(uint64_t done_fence, vkimg_t *present, const i
         g_pd_shadow_reads = 0;
         g_pd_mrt_written = g_pd_effect_passes = g_pd_small_effect_passes = g_pd_alias_images = 0;
         g_pd_prepass_written = 0; g_pd_control_written = 0;
+        g_pd_composition_base_written = g_pd_composition_passes = 0;
         if (!(g_pd_full && g_sc.metadata_only)) input_capture_arm();
         setenv("DM_VK_PASSDUMP", "0", 1);
         unsetenv("DM_VK_PASSDUMP_FULL");
@@ -4540,6 +4554,8 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
     if (g_ubolog_key && g_ubolog_n > 0 && S.sh[0] && S.sh[0]->key == g_ubolog_key) {   // DM_VK_UBO_LOG: the pipeline the draw got, and its key's hash
         uint64_t kh = fnv(1469598103934665603ull, &k, sizeof k); VKLOG("ubo: present %llu pipeline %p key %016llx um %llx/%llx im %llx/%llx", (unsigned long long)g_tex_frame, (void *)p, (unsigned long long)kh,
               (unsigned long long)k.um[0], (unsigned long long)k.um[1], (unsigned long long)k.im[0], (unsigned long long)k.im[1]); }
+    if (g_pd_state == 1 && g_pd_full && !g_sc.metadata_only && k.ncol == 1 &&
+        (k.blend_en & 1u) && k.wmask[0] && !k.raster_discard) ++g_pass_blended_draws;
     g_vkst.draws++; if (++g_pass_draws > g_vkst.max_pass_draws) g_vkst.max_pass_draws = g_pass_draws;
     if (p != S.bound_pipe) { uint64_t tb = g_prof_on ? tick() : 0; vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); S.bound_pipe = p; if (g_prof_on) g_prof_ns[4] += tick() - tb; }
     set_dynamic(cb, (k.depth_clamp & 2) != 0);
