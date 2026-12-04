@@ -174,6 +174,27 @@ int main(void) {
     assert(present_time_get(4) == 4);
     present_time_begin(5, 0);  // failed, headless or unsupported presents get no result
     assert(present_time_get(5) == 0);
+    // A rebuild can erase registrations of sources already queued. Only
+    // confirmed real output on the new swapchain may re-arm an empty slot.
+    present_time_begin(10,0);present_time_begin(11,0);
+    present_time_map(90,10,10,1,1,2);
+    present_time_reset();
+    assert(!present_time_record(90,9000000000ull));
+    present_time_map(91,10,10,1,1,2);
+    assert(present_time_get(10)==0);
+    assert(present_time_record(91,10000000000ull));
+    assert(present_time_get(10)==10);
+    present_time_map(92,11,11,1,1,2);
+    assert(present_time_record(92,11000000000ull));
+    assert(present_time_get(11)==11);
+    present_time_begin(12+PRES_TIMES,0);
+    present_time_map(93,12,12,1,1,2);
+    assert(present_time_record(93,12000000000ull));
+    assert(present_time_get(12)==0&&present_time_get(12+PRES_TIMES)==0);
+    present_time_map(94,0,13,1,1,2);
+    assert(present_time_record(94,13000000000ull));
+    assert(present_time_get(13)==0&&present_time_get(0)==0);
+    assert(!present_time_record(91,14000000000ull)&&present_time_get(10)==10);
     return 0;
 }
 '''

@@ -72,7 +72,9 @@ static const dm_display_output *present_time_record(uint32_t id,uint64_t ns) {
     if(!m||!m->ticket)return m; // generated and redraw never update guest timing
     pthread_mutex_lock(&g_pres_mu);
     typeof(g_pres_t[0]) *p=&g_pres_t[m->ticket%PRES_TIMES];
-    if(p->ticket==m->ticket){p->ns=ns;g_pres_recorded++;}
+    // A swapchain rebuild may have cleared a queued ticket's registration.
+    // The current mapping proves real delivery; restore only an empty slot.
+    if(!p->ticket||p->ticket==m->ticket){p->ticket=m->ticket;p->ns=ns;g_pres_recorded++;}
     pthread_mutex_unlock(&g_pres_mu);
     return m;
 }
