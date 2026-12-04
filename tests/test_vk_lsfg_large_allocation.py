@@ -155,8 +155,9 @@ int main(void){
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stddef.h>
+#include "gfx_vk_fg_flow.h"
 typedef struct {unsigned width,height;} VkExtent2D;
-static struct {int chain,flow,state,failed_flow;VkExtent2D ext,failed_extent;double rebuild_retry_at;} F;
+static struct {int chain,flow,state;VkExtent2D ext;dm_fg_rebuild_retry rebuild_retry;} F;
 static atomic_int g_state, g_retirement_failed;
 static int attempts, fail_retirement;
 static double period_result;
@@ -184,20 +185,21 @@ int main(void){
     assert(!run((VkExtent2D){3840,2160},50,3));assert(attempts==2);
     assert(run((VkExtent2D){2560,1440},50,3.1));assert(attempts==3);
     assert(run((VkExtent2D){2560,1440},50,3.2));assert(attempts==3);
-    assert(!run((VkExtent2D){3840,2160},50,3.3));assert(attempts==4);
-    // A failed retirement is not a retryable geometry allocation failure.
-    VkExtent2D previous_failed=F.failed_extent;
-    double previous_retry=F.rebuild_retry_at;
+    assert(!run((VkExtent2D){3840,2160},50,3.3));assert(attempts==3 && F.chain);
+    assert(!run((VkExtent2D){3840,2160},50,5.0));assert(attempts==4);
+    // A failed retirement preserves the last allocation failure and deadline.
+    dm_fg_rebuild_retry previous=F.rebuild_retry;
     atomic_store(&g_state,1);fail_retirement=1;period_result=.01;
-    assert(!run((VkExtent2D){1920,1080},50,4));assert(attempts==5);
+    assert(!run((VkExtent2D){1920,1080},50,5.1));assert(attempts==5);
     assert(atomic_load(&g_retirement_failed)&&atomic_load(&g_state)==1&&!period_result);
-    assert(F.failed_extent.width==previous_failed.width&&F.failed_extent.height==previous_failed.height);
-    assert(F.rebuild_retry_at==previous_retry);
+    assert(F.rebuild_retry.width==previous.width&&F.rebuild_retry.height==previous.height);
+    assert(F.rebuild_retry.flow==previous.flow&&F.rebuild_retry.after==previous.after);
 }
 '''
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'case.c';p.write_text(source);exe=p.with_suffix('')
-            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',str(p),'-o',str(exe)],check=True)
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',
+                            '-I',str(ROOT/'nxnative/dm/android'),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,cwd=d)
 
 if __name__=='__main__':unittest.main()
