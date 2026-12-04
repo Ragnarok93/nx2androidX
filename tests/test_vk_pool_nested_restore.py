@@ -15,6 +15,11 @@ class PoolNestedRestore(unittest.TestCase):
             start = source.index(signature)
             return source[start:source.index('\n}', start) + 2]
 
+        span_start = source.index('enum { POOL_SPAN_BLOCK =')
+        span_end = source.index('static void pool_span_rebuild(', span_start)
+        overlap = source[span_start:span_end] + extract('static inline int pool_overlap_next(') + r'''
+static void rebuild_spans(void){for(int i=0;i<g_npool;i++)pool_span_append(i);}
+'''
         finalize = extract('void mtl_pool_del(')
         self.assertIn('vkpool_t span = p;', finalize)
         self.assertIn('pool_restore_plan_locked(&span,&nested,&inlazy)', finalize)
@@ -35,7 +40,9 @@ class PoolNestedRestore(unittest.TestCase):
 /* All addresses in this nested ownership fixture are mapped. */
 static int64_t dm_alias_unmapped(uint64_t addr,size_t n) {(void)addr;(void)n;return 0;}
 typedef struct {uint64_t base,end,lo,hi,boff;int zero_copy,fd;uint64_t left;int lazy;} vkpool_t;
-static vkpool_t g_pool[8];static int g_npool;
+#define MAXPOOL 4096
+static vkpool_t g_pool[MAXPOOL];static int g_npool;
+static unsigned ownership_visits;
 static pthread_rwlock_t g_pool_mu=PTHREAD_RWLOCK_INITIALIZER;
 static uint8_t memory[256], backing[4][256];
 static unsigned writes[256], owner[256];
@@ -48,7 +55,9 @@ static int mock_munmap(void *at,size_t n){(void)at;(void)n;return 0;}
 #define mmap mock_mmap
 #define munmap mock_munmap
 #define VKLOG(...) ((void)0)
-''' + '\n'.join(extract(signature) for signature in (
+''' + overlap + '\n'.join(extract(signature).replace(
+            'static int pool_range_within(const vkpool_t *q, const vkpool_t *p) {',
+            'static int pool_range_within(const vkpool_t *q, const vkpool_t *p) { ownership_visits++;') for signature in (
             'static int pool_range_within(', 'static int pool_within(',
             'static void pool_copy_back(', 'static int pool_restore_plan_locked(',
             'static void pool_restore_pages(')) + r'''
@@ -84,17 +93,28 @@ int main(void){
     g_pool[g_npool++]=pool(0,256,0,256,3);
     int nested=0,inlazy=0;
     vkpool_t span=p;
+    rebuild_spans();
     if(pool_restore_plan_locked(&span,&nested,&inlazy))pool_restore_pages(&span,nested);
     for(unsigned i=32;i<160;i++)assert(writes[i]==(i<64||(i>=96&&i<128))&&"failed lazy restoration overwrote live child or untouched suffix");
     assert(nested&&!inlazy&&reads==2&&!anonymous);
     reset();p=pool(32,160,32,160,0);p.left=32;
     g_pool[g_npool++]=pool(0,256,0,256,0);g_pool[0].lazy=1;
     span=p;nested=inlazy=0;
+    rebuild_spans();
     assert(pool_restore_plan_locked(&span,&nested,&inlazy)&&nested&&inlazy);
     pool_restore_pages(&span,nested);
     assert(anonymous==1 && writes[32] && !writes[64]);
     reset();p=pool(32,160,32,160,0);span=p;
     assert(!pool_restore_plan_locked(&span,&nested,&inlazy)&&!nested&&!inlazy);
+    // A localized restore span must not inspect unrelated logical owners.
+    g_npool=MAXPOOL;
+    for(int i=0;i<g_npool;i++){
+        uint64_t a=(uint64_t)(i+1)*65536;
+        g_pool[i]=(vkpool_t){.base=a,.end=a+4096,.lo=a,.hi=a+4096,.zero_copy=1,.fd=1};
+    }
+    rebuild_spans();ownership_visits=0;
+    span=(vkpool_t){.base=65528,.end=73728,.lo=65528,.hi=73728,.zero_copy=1};
+    assert(pool_restore_plan_locked(&span,&nested,&inlazy)&&nested&&!inlazy&&ownership_visits==2);
     puts("nested restore boundaries passed");
 }
 '''

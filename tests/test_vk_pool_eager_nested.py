@@ -15,6 +15,11 @@ class PoolEagerNested(unittest.TestCase):
             start = source.index(signature)
             return source[start:source.index('\n}', start) + 2]
 
+        span_start = source.index('enum { POOL_SPAN_BLOCK =')
+        span_end = source.index('static void pool_span_rebuild(', span_start)
+        overlap = source[span_start:span_end] + extract('static inline int pool_overlap_next(') + r'''
+static void rebuild_spans(void){for(int i=0;i<g_npool;i++)pool_span_append(i);}
+'''
         # The single-line comparator and struct definitions have no multiline ending.
         comparator = next(line for line in source.splitlines()
                           if line.startswith('static int pair_cmp('))
@@ -39,11 +44,15 @@ static int mock_munmap(void *at,size_t n){(void)at;(void)n;return 0;}
 #define munmap mock_munmap
 static int nvn_dirty_swap(void *at,size_t n,int (*fill)(void*,size_t,size_t,void*),void *ctx,size_t *done){(void)at;(void)n;(void)fill;(void)ctx;(void)done;assert(0);return -1;}
 typedef struct {uint64_t base,end,lo,hi;int zero_copy;} vkpool_t;
-static vkpool_t g_pool[16];static int g_npool;
+#define MAXPOOL 4096
+static vkpool_t g_pool[MAXPOOL];static int g_npool;
+static unsigned ownership_visits;
 typedef struct { const uint64_t *r; int n; } zcin_t;
 typedef struct { int fd; uint64_t off; uint8_t *map; int prot; const zcin_t *in; } zcfill_t;
 static int zc_anon_fill(void *at,size_t n,size_t off,void *ctx){(void)at;(void)n;(void)off;(void)ctx;ro_rollbacks++;return 0;}
-''' + comparator + '\n' + '\n'.join(extract(signature) for signature in (
+''' + overlap + comparator + '\n' + '\n'.join(extract(signature).replace(
+            'static int pool_range_within(const vkpool_t *q, const vkpool_t *p) {',
+            'static int pool_range_within(const vkpool_t *q, const vkpool_t *p) { ownership_visits++;') for signature in (
             'static void zc_next_in(', 'static void zc_restore_writable(',
             'static int zc_fill(', 'static uint64_t zc_unplace(',
             'static int pool_range_within(', 'static int pool_within(',
@@ -65,8 +74,19 @@ int main(void){
     g_pool[2]=(vkpool_t){m+90,m+100,m+90,m+100,1};
     g_pool[3]=(vkpool_t){m+1,m+20,m+1,m+20,0};g_npool=4;
     uint64_t *r=NULL;int n=0;
+    rebuild_spans();
     assert(!pool_collect_inner_locked(&p,&r,&n));n=pool_merge_inner_ranges(r,n);
     assert(n==2&&r[0]==m+32&&r[1]==m+80&&r[2]==m+90&&r[3]==m+100);free(r);
+    // A localized child range in a large table must not test unrelated ownership.
+    g_npool=MAXPOOL;
+    for(int i=0;i<g_npool;i++){
+        uint64_t a=(uint64_t)(i+1)*65536;
+        g_pool[i]=(vkpool_t){a,a+4096,a,a+4096,1};
+    }
+    rebuild_spans();ownership_visits=0;
+    p=(vkpool_t){65528,73728,65528,73728,0};r=NULL;n=0;
+    assert(!pool_collect_inner_locked(&p,&r,&n)&&n==1);
+    assert(r[0]==65536&&r[1]==69632&&ownership_visits==1);free(r);
     puts("eager nested placement and rollback passed");
 }
 '''

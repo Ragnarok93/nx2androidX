@@ -1432,7 +1432,7 @@ static int pair_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_
 static int pool_collect_inner_locked(const vkpool_t *p,uint64_t **out,int *count) {
     uint64_t *r=NULL;int n=0,cap=0;
     *out=NULL;*count=0;
-    for(int j=0;j<g_npool;j++)if(pool_within(&g_pool[j],p)) {
+    for(int j=pool_overlap_next(0,p->lo,p->hi);j<g_npool;j=pool_overlap_next(j+1,p->lo,p->hi))if(pool_within(&g_pool[j],p)) {
         if(n==cap) {
             cap=cap?2*cap:8;
             uint64_t *next=realloc(r,(size_t)cap*2*sizeof *r);
@@ -1572,7 +1572,8 @@ static int pool_restore_plan_locked(vkpool_t *p,int *nested,int *inlazy) {
         if (!p->left) return 0;
         p->hi = p->lo + p->left;
     }
-    for (int j=0;j<g_npool;j++) {
+    // Only overlapping live chunks can own any part of the restore span.
+    for (int j=pool_overlap_next(0,p->lo,p->hi);j<g_npool;j=pool_overlap_next(j+1,p->lo,p->hi)) {
         int parent=pool_range_within(p,&g_pool[j]);
         *nested|=parent||pool_within(&g_pool[j],p);
         *inlazy|=parent&&__atomic_load_n(&g_pool[j].lazy,__ATOMIC_ACQUIRE)==1;
