@@ -68,7 +68,7 @@ static int vk_native_present_submit(int *registry,VkFence fence,void *backing) {
 #define die(...) abort()
 static uint64_t mono_ns(void){return 100000000;}
 static _Atomic int g_fg_images;
-static int configured=2160,mode=SP_SGSR2,force_fail,fail_resolve,fg_on=1;
+static int configured=2160,mode=SP_SGSR2,force_fail,fail_resolve,fg_on=1,native_rcas;
 static spatial_image resolve;
 static uint64_t resolved_ticket;
 static unsigned rec_calls,fg_calls,present_calls,capture_calls,reset_flags,poll_calls;
@@ -124,6 +124,10 @@ static spatial_image *spatial_reconstruct(vkimg_t *im,const int *raw,int flip,ui
     rec_calls++;rec_target=(VkExtent2D){w,h};
     spatial_requested=mode;g_spatial.report_input=(VkExtent2D){(unsigned)raw[2],(unsigned)raw[3]};
     g_spatial.ticket=0;g_spatial.coordination_deferred_ticket=0;g_spatial.temporal_inapplicable_ticket=0;resolved_ticket=0;spatial_active=SP_NATIVE;
+    if(mode==SP_NATIVE&&native_rcas&&!force_fail){
+        g_spatial.ticket=ticket;g_spatial.image[0].texture=(vkimg_t){(unsigned)raw[2],(unsigned)raw[3],im->fmt,22,NULL};
+        return &g_spatial.image[0];
+    }
     if(mode==SP_NATIVE||force_fail||!w||!h||(w==(unsigned)raw[2]&&h==(unsigned)raw[3]))return NULL;
     int downscale=w<=(unsigned)raw[2]&&h<=(unsigned)raw[3];
     if(downscale&&!g_spatial.explicit_target)return NULL;
@@ -270,6 +274,13 @@ int main(void){
     assert(!g_present_cpu[0].calls&&!g_present_cpu[1].calls);
     assert(!g_present_reject[0][1].calls&&!g_present_reject[1][0].calls);
     assert(poll_calls==rec_calls && polled_ticket==602);
+    // Native-size RCAS can render below the drawable size. The measured
+    // query extent must join the real submission, not the display target.
+    mode=SP_NATIVE;native_rcas=1;fg_on=0;src.w=1280;src.h=720;display=(VkExtent2D){1920,1080};
+    real(603,0);
+    assert(cap.reconstruction_submitted&&cap.actual_w==1280&&cap.actual_h==720);
+    assert(rec_target.width==1920&&rec_target.height==1080);
+    assert(dm_source_budget_recon(&g_source_budget,603,SP_NATIVE,1280,720,.7));
     return 0;
 }
 '''

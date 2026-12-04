@@ -58,3 +58,42 @@ int main(void){
             subprocess.run(cmd,check=True)
             r=subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+
+    def test_actual_submission_extent_not_requested_target(self):
+        android=ROOT/'nxnative/dm/android'
+        source=(android/'gfx_vk_present.c').read_text()
+        start=source.index('    dm_source_budget_begin(&g_source_budget,ticket,')
+        block=source[start:source.index(';',start)+1]
+        code=r'''
+#include <assert.h>
+#include "gfx_vk_source_budget.h"
+static dm_source_budget g_source_budget;
+typedef struct {struct {unsigned w,h;} texture;} spatial_image;
+static void begin(uint64_t ticket, unsigned spatial_active, spatial_image *reconstructed) {
+    struct {unsigned width,height;} target={1920,1080};
+    struct {unsigned period_us;} cadence={16667};
+    uint64_t fg_workload=42;
+'''+block+r'''
+}
+int main(void){
+    spatial_image rc={{1280,720}}, scaled={{2560,1440}};
+    begin(1,0,&rc);
+    assert(!dm_source_budget_recon(&g_source_budget,1,0,1920,1080,.7));
+    assert(dm_source_budget_recon(&g_source_budget,1,0,1280,720,.7));
+    assert(g_source_budget.rows[1].recon_known&&g_source_budget.rows[1].recon_ms==.7);
+    assert(dm_source_budget_display(&g_source_budget,1,1.2));
+    assert(dm_source_budget_track_fg(&g_source_budget,1,2,0,0,0,0,0,0,0));
+    uint64_t epoch=0;
+    assert(fabs(dm_source_budget_full_gpu(&g_source_budget,1,10.,&epoch)-11.9)<1e-6&&epoch==2);
+    begin(2,4,&scaled);
+    assert(dm_source_budget_recon(&g_source_budget,2,4,2560,1440,2.5));
+    begin(3,0,NULL);assert(g_source_budget.rows[3].recon_known&&!g_source_budget.rows[3].separate_recon);
+    assert(!dm_source_budget_recon(&g_source_budget,3,0,1920,1080,1));
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'budget.c';p.write_text(code);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                            '-fno-sanitize-recover=all','-I',str(android),str(p),'-lm','-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=5)

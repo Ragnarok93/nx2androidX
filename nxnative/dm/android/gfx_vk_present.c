@@ -2378,8 +2378,12 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     // The replay total already includes any replay-integrated temporal pass.
     dm_source_budget_recon(&g_source_budget,g_spatial.measured_ticket,g_spatial.measured_mode,
         g_spatial.measured_output.width,g_spatial.measured_output.height,g_spatial.gpu_ms);
+    // Match the submitted reconstruction extent, not the requested target.
+    // Native-size RCAS can render at the source crop while target is display-sized.
     dm_source_budget_begin(&g_source_budget,ticket,fg_workload,cadence.period_us/1000.0,
-        reconstructed!=NULL,spatial_active,target.width,target.height);
+        reconstructed!=NULL,spatial_active,
+        reconstructed?reconstructed->texture.w:target.width,
+        reconstructed?reconstructed->texture.h:target.height);
     int temporal_fallback=dm_spatial_mode()==SP_SGSR2 && spatial_active!=SP_SGSR2 && !(replay_flags&SP_REPLAY_TEMPORAL);
     // A successful, stable GSR1 submission deferred only by recovery
     // ownership is not evidence of pressure. Do not let it cancel the FG
