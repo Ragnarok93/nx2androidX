@@ -47,6 +47,17 @@ int main(void) {
     S.rt_col[0].d.format=0; run(1); assert(k.blend_en==1);
     run(0); assert(k.blend_en==0 && k.wmask[0]==0);
     S.cfmt[0]=VK_FORMAT_UNDEFINED; run(1); assert(k.blend_en==0 && k.wmask[0]==0);
+    // MIN/MAX ignore factors, including secondary-source factors. Other
+    // equations must retain their exact factors, independently for RGB/alpha.
+    S.cfmt[0]=VK_FORMAT_R8G8B8A8_UNORM; S.color.blend_en=1;
+    S.blend[0].src_rgb=0x10; S.blend[0].dst_rgb=0x11;
+    S.blend[0].src_a=0x12; S.blend[0].dst_a=0x13;
+    for(unsigned rgb=1;rgb<=5;rgb++) for(unsigned alpha=1;alpha<=5;alpha++){
+        S.blend[0].eq_rgb=rgb; S.blend[0].eq_a=alpha; run(1);
+        assert(k.blend_en==1 && k.wmask[0]==15 && k.bl[0].eq==rgb && k.bl[0].eqa==alpha);
+        assert(k.bl[0].src==(rgb>=4?2:0x10) && k.bl[0].dst==(rgb>=4?2:0x11));
+        assert(k.bl[0].srca==(alpha>=4?2:0x12) && k.bl[0].dsta==(alpha>=4?2:0x13));
+    }
     S.cfmt[0]=VK_FORMAT_R8G8B8A8_UNORM; S.color.blend_en=0;
     run(1); assert(k.blend_en==0 && k.wmask[0]==15);
     return 0;

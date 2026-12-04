@@ -4423,6 +4423,10 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
         if (((S.color.blend_en >> i) & 1) && k.cfmt[i] && !fragment_attachment_class(k.cfmt[i])) {
             k.blend_en |= 1u << i;
             k.bl[i].src = S.blend[i].src_rgb; k.bl[i].dst = S.blend[i].dst_rgb; k.bl[i].srca = S.blend[i].src_a; k.bl[i].dsta = S.blend[i].dst_a; k.bl[i].eq = S.blend[i].eq_rgb; k.bl[i].eqa = S.blend[i].eq_a;
+            // MIN/MAX consume the unweighted components, not the factors.
+            // Canonicalize before dual-source selection, independently for RGB/alpha.
+            if (k.bl[i].eq == 4 || k.bl[i].eq == 5) k.bl[i].src = k.bl[i].dst = 2;
+            if (k.bl[i].eqa == 4 || k.bl[i].eqa == 5) k.bl[i].srca = k.bl[i].dsta = 2;
         }
     }
     if (S.ncol > 1 && P_att[0].im == &g_s0_image) { k.wmask[0] = 0; k.blend_en &= ~1u; }   // slot 0's scratch (DM_VK_SLOT0_FILL): nothing written there
