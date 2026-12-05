@@ -5,7 +5,6 @@ import subprocess
 import tempfile
 import unittest
 
-from porter.toolchain import find_ndk
 import sys; sys.path.insert(0, str(Path(__file__).resolve().parent))
 import host_cc   # noqa: E402
 
@@ -13,19 +12,17 @@ import host_cc   # noqa: E402
 class CopyBack(unittest.TestCase):
     @unittest.skipUnless(shutil.which('cc'), 'a host C compiler is required')
     def test_readback_dependency(self):
-        ndk, _ = find_ndk()
-        headers = next(ndk.glob('toolchains/llvm/prebuilt/*/sysroot/usr/include'), None) if ndk else None
-        if not headers:
-            self.skipTest('NDK Vulkan headers are required')
-        core = (Path(__file__).resolve().parents[1] / 'nxnative/dm/android/gfx_vk_core.c').read_text()
-        start = core.index('static void pools_readback_barrier(VkCommandBuffer cb) {')
+        dm = Path(__file__).resolve().parents[1] / 'nxnative/dm'
+        headers = dm / 'third_party/vulkan-headers/include'
+        core = (dm / 'android/gfx_vk_core.c').read_text()
+        start = core.index('static void pools_readback_barrier(VkCommandBuffer cb, int copied_pools) {')
         function = core[start:core.index('\n}\n', start)+3]
         harness = r'''
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 #include <assert.h>
 #include <stddef.h>
-static int g_shadow_pools, calls;
+static int calls;
 static void vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkPipelineStageFlags dst, VkDependencyFlags flags,
     uint32_t nm, const VkMemoryBarrier *m, uint32_t nb, const VkBufferMemoryBarrier *b, uint32_t ni, const VkImageMemoryBarrier *i) {
     assert(cb && !flags && nm==1 && !nb && !b && !ni && !i);
@@ -38,9 +35,9 @@ static void vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStageFlags src, V
 FUNCTION
 int main(void) {
     VkCommandBuffer cb = (VkCommandBuffer)(uintptr_t)1;
-    pools_readback_barrier(cb); assert(calls==0); // zero-copy: no new synchronization
-    g_shadow_pools=1; pools_readback_barrier(cb); pools_readback_barrier(cb); assert(calls==2);
-    g_shadow_pools=0; pools_readback_barrier(cb); assert(calls==2);
+    pools_readback_barrier(cb, 0); assert(calls==0); // zero-copy: no new synchronization
+    pools_readback_barrier(cb, 1); pools_readback_barrier(cb, 1); assert(calls==2);
+    pools_readback_barrier(cb, 0); assert(calls==2);
 }
 '''.replace('FUNCTION', function)
         with tempfile.TemporaryDirectory(prefix='nx2a-readback-') as tmp:

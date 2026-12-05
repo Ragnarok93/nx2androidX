@@ -17,7 +17,7 @@ class ShadowPoolPresence(unittest.TestCase):
         drop=segment('        vkpool_t p = g_pool[i];', '        vkpool_t span = p;')
         # Instrument only the old full-table traversal. The real production
         # statements for registration, removal and presence are compiled.
-        check=segment('    pthread_rwlock_rdlock(&g_pool_mu); int shadow =', '    g_shadow_pools = shadow;')
+        check=segment('    pthread_rwlock_rdlock(&g_pool_mu); int shadow =', '    s->copied_pools = shadow;')
         check=check.replace('shadow |= g_pool[i].shadow != NULL', 'shadow |= (visits++, g_pool[i].shadow != NULL)')
         span=segment('static uint16_t g_pool_shadow[MAXPOOL];', '// The index kept in order')
         code=r'''

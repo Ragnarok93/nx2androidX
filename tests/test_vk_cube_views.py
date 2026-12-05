@@ -53,7 +53,7 @@ static void capture_red(const char *fmt, ...) {
         code += between(header, 'typedef struct vkimg vkimg_t;', '// Replay thread, outside any render pass.')
         code += between(header, 'enum { RK_SUPPORT', '_Static_assert(sizeof(dmsv_bind)')
         code += r'''
-static struct { VkDevice dev; VkPhysicalDevice pd; VkDriverId driver_id; } V;
+static struct { VkDevice dev; VkPhysicalDevice pd; int radv_bc4_bc3_requested; } V;
 static uint64_t g_wseq, g_tex_gen=1, g_set_epoch=1, g_x_logfs;
 static int g_var_now, g_tracing, g_pd_state, g_pd_effects, g_pd_full, g_sub_pass;
 static uint64_t g_pd_capture_id;

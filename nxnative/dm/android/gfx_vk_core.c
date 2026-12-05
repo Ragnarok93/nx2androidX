@@ -1898,6 +1898,7 @@ struct vksub {
     VkDescriptorPool *dp; int ndp, capdp, dp_cur;
     uint32_t dp_used[9], dp_sets; int dp_counted; int no_ts;   // what pool dp_cur has given out (vk_alloc_set)
     post_op *post; int npost, cappost;
+    int copied_pools;
     struct { uint64_t lo, hi; } gw[64]; int ngw, readback_ranges;   // GPU writes into pool memory in this submission (sub_gpu_wrote), for pools_copy_back: nearby ones merged, and once full each joins the nearest
 };
 enum { GW_SUB = 64 };
@@ -2102,8 +2103,9 @@ static void budget_group(vksub_t *s,int early) {
 
 static int slot_recycle(vksub_t *s) {   // the GPU has passed this slot's last submission: free what it held, rewind its allocators
     if (g_prereset < 0) { const char *e = getenv("DM_VK_X_NOPRERESET"); g_prereset = !(e && atoi(e)); }
-    // The worker consumes completion queries before the slot is reset.
-    if (!(g_prereset || g_budget_q ? mtl_wait(s->fence, ~0ull) : wait_fence(s->fence)))
+    // The worker consumes completion queries and copied-pool write ranges
+    // before their slot can be reset.
+    if (!(g_prereset || g_budget_q || s->copied_pools ? mtl_wait(s->fence, ~0ull) : wait_fence(s->fence)))
         return 0;
     // CPU-decoded images can leave large upload slabs in every ring slot.
     // Reclaim only after this slot's existing completion wait; normal native
@@ -2150,13 +2152,13 @@ int vk_sub_open(void) { return g_cur >= 0; }
 // A long submission is recorded into several command buffers, submitted together in order: Adreno's driver refuses a command buffer past some size at
 // vkEndCommandBuffer (VK_ERROR_OUT_OF_HOST_MEMORY), which NEO's handheld frames reached at about the 712th draw. The caller has ended the render pass.
 static void vk_cmd_split_(void);
-static void pools_readback_barrier(VkCommandBuffer cb);
+static void pools_readback_barrier(VkCommandBuffer cb, int copied_pools);
 void vk_cmd_split(void) { extern int g_prof_on; extern uint64_t g_prof_ns[8]; struct timespec a, b; if (g_prof_on) clock_gettime(CLOCK_MONOTONIC, &a);
     vk_cmd_split_(); if (g_prof_on) { clock_gettime(CLOCK_MONOTONIC, &b); g_prof_ns[6] += (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)); } }
 static void vk_cmd_split_(void) {
     if (vk_replay_failure()) return;
     vksub_t *s = cur(); if (s->nmain_used == MAIN_CBS || s->nup_used == MAIN_CBS) return;
-    pools_readback_barrier(s->main);
+    pools_readback_barrier(s->main, s->copied_pools);
     budget_main_end(s);
     if (vkEndCommandBuffer(s->main) < 0) { s->cb_err = 1; static int n; if (n++ < 3) VKLOG("[RED] a part of a long submission was refused at its end (part %d)", s->nmain_used); }
     // what is recorded so far goes to the GPU now, as a submission of its own (with its uploads first): Adreno refuses a single submission past about
@@ -2506,9 +2508,8 @@ static void post(post_op o) {
     s->post[s->npost++]=o;
 }
 void mtl_init(void) { vk_init(); }
-static int g_shadow_pools;
-static void pools_readback_barrier(VkCommandBuffer cb) {
-    if (!g_shadow_pools) return;
+static void pools_readback_barrier(VkCommandBuffer cb, int copied_pools) {
+    if (!copied_pools) return;
     // The last part can be dropped after earlier ones were sent; each part must publish its writes for the CPU merge.
     VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &b, 0, NULL, 0, NULL);
@@ -2547,7 +2548,7 @@ static void begin_segment(int continuing) {
     // copied pools: what the game wrote before submitting goes into the GPU copy before any part of the submission can reach the GPU (DM_VK_CB_DRAWS sends
     // parts early; synced at the commit, those parts read the copy as the last submission left it), and only once no earlier submission still reads it
     pthread_rwlock_rdlock(&g_pool_mu); int shadow = g_nshadow_pool != 0; pthread_rwlock_unlock(&g_pool_mu);
-    g_shadow_pools = shadow;
+    s->copied_pools = shadow;
     if (shadow) {
         int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0;
         if (!mtl_wait(g_fence, ~0ull)) {
@@ -2933,7 +2934,7 @@ void mtl_sub_index(const uint64_t *h, int n) { (void)h; (void)n; }
 // completion: a queue of committed submissions, each with its CPU-visible effects
 enum { CPEND_INLINE_POST = 64 };
 typedef struct cpend { uint64_t fence, frame, source_ticket; int source_timing_valid;
-    unsigned budget_mains,budget_uploads,budget_group_count; vk_replay_span budget_groups[MAIN_CBS]; post_op *ops; int n; int slot, rslot; int npass; pass_meta pmeta[PASSQ]; struct cpend *next;
+    unsigned budget_mains,budget_uploads,budget_group_count; vk_replay_span budget_groups[MAIN_CBS]; post_op *ops; int n; int slot, rslot; int copied_pools; int npass; pass_meta pmeta[PASSQ]; struct cpend *next;
     post_op inline_ops[CPEND_INLINE_POST];
 } cpend;
 // Normal slot reuse waits for the completion worker, not just GPU retirement.
@@ -3064,7 +3065,7 @@ static void *completion_main(void *a) {
             dm_crash_trace_record(DM_TRACE_REPLAY_COMPLETE, mem_diag_ns(),
                                   c->source_ticket, c->fence, 0);
 #endif
-        if (g_shadow_pools && c->rslot >= 0) pools_copy_back(&g_slot[c->rslot]);
+        if (c->copied_pools) pools_copy_back(&g_slot[c->rslot]);
         // The completed slot's timestamp pair is immutable until g_done.
         // Reuse it for both GPU duration and guest counter-clock anchoring.
         uint64_t tend=0;
@@ -3181,7 +3182,7 @@ uint64_t mtl_sub_commit(void) {
     { void vk_prof_end(void); vk_prof_end(); }
     vksub_t *s = cur();
     vk_end_pass_land();
-    pools_readback_barrier(s->main);
+    pools_readback_barrier(s->main, s->copied_pools);
     budget_main_end(s);
     if (g_tsq) vkCmdWriteTimestamp(s->main, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_tsq, 2 * (uint32_t)g_cur + 1);
     VkResult er = vkEndCommandBuffer(s->main); if (s->cb_err && er >= 0) er = VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -3197,7 +3198,7 @@ uint64_t mtl_sub_commit(void) {
             s->main = s->mains[0]; s->nmain_used = 1; s->cb_err = 0; s->no_ts = 1;   // no timestamps: the slot's queries still hold an older submission's
             if (s->nup_used > 1) { s->up = s->ups[0]; s->nup_used = 1; }
             VKCHK(vkBeginCommandBuffer(s->main, &bi)); g_cmd_gen++; s->up_used = 0; vk_ubd_land_drop();
-            pools_readback_barrier(s->main);
+            pools_readback_barrier(s->main, s->copied_pools);
             VKCHK(vkEndCommandBuffer(s->main));
         }
     }
@@ -3250,6 +3251,7 @@ uint64_t mtl_sub_commit(void) {
     vk_guest_flow_submitted(er >= 0, f);
     s->fence = f;
     c->fence = f; c->frame = __atomic_load_n(&g_cur_frame, __ATOMIC_RELAXED); c->slot = s->no_ts ? -1 : g_cur; s->no_ts = 0;
+    c->copied_pools = s->copied_pools;
     // The actual present boundary, not the guest's diagnostics counter,
     // closes this batch. All accepted early and final groups share the
     // final retirement fence; dropped or untimed work remains unknown.
