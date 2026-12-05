@@ -121,6 +121,7 @@ static void gpu_turbo(void) {
     if (g_turbo_dead) { pthread_mutex_unlock(&g_turbo_mu); return; }
     const char *e = getenv("DM_GPU_TURBO");
     int need = e && !strcmp(e, "need");
+    int automatic = e && !strcmp(e, "auto");
     if (need != g_turbo_need_mode) {
         memset(&g_turbo_need, 0, sizeof g_turbo_need);
         if (need && g_turbo_on) g_turbo_need.since = perf_now();
@@ -128,14 +129,27 @@ static void gpu_turbo(void) {
     }
     // Upstream #516: a held source frame can be on time at the longer
     // interval, so late-display observations alone cannot request recovery.
-    int want = need ? dm_turbo_need_step(&g_turbo_need, g_turbo_on, perf_now(),
-                                         shown_late(), turbo_frame_held(), g_gpu_mean)
-                    : e && !strcmp(e, "auto") ? turbo_auto(g_turbo_on) : e && atoi(e) > 0;
+    int thermal_limited = (need || automatic) && !thermal_boost_allowed();
+    int want = 0;
+    if (!thermal_limited) {
+        if (need) want = dm_turbo_need_step(&g_turbo_need, g_turbo_on, perf_now(),
+                                           shown_late(), turbo_frame_held(), g_gpu_mean);
+        else if (automatic) want = turbo_auto(g_turbo_on);
+        else want = e && atoi(e) > 0;
+    }
     if (want != g_turbo_on) {
+        static int release_failed;
         if (turbo_set(want)) {
-            g_turbo_dead = 1;
-            LOG("[RED] [perf] DM_GPU_TURBO=%s: the GPU's power control could not be set (%s); not tried again", e ? e : "0", strerror(errno));
+            if (want) {
+                g_turbo_dead = 1;
+                LOG("[RED] [perf] DM_GPU_TURBO=%s: turbo unavailable (%s)", e, strerror(errno));
+            } else if (!release_failed) {
+                release_failed = 1;
+                LOG("[RED] [perf] DM_GPU_TURBO: restoring GPU governor failed (%s); retrying", strerror(errno));
+            }
         } else {
+            release_failed = 0;
+            if (thermal_limited) g_turbo_need.off_at = 0;
             g_turbo_on = want; LOG("[perf] DM_GPU_TURBO=%d: %s", want, want ? "the GPU at its highest clock (power control off)" : "the GPU's own clock control again");
         }
     }
@@ -255,7 +269,8 @@ static void replay_need(void) {
     static _Thread_local unsigned calls, refused;
     if (++calls % 60) return;
     int64_t mean = atomic_load_explicit(&g_replay_mean, memory_order_relaxed);
-    int action = dm_replay_need_step(&policy, perf_now(), mean);
+    int thermal_limited = !thermal_boost_allowed();
+    int action = thermal_limited ? -policy.pinned : dm_replay_need_step(&policy, perf_now(), mean);
     if (!action) return;
     cpu_set_t target;
     if (action > 0) {
@@ -282,6 +297,7 @@ static void replay_need(void) {
         return;
     }
     dm_replay_need_commit(&policy, action);
+    if (thermal_limited) policy.off_at = 0;
     refused = 0;
     LOG("[perf] DM_PIN_REPLAY=need: %s (source replay mean %.1f ms)", action > 0 ? "prime cores" : "original affinity restored", mean / 1e6);
 }
