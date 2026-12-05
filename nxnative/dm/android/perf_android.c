@@ -4,6 +4,7 @@
 // - ADPF (APerformanceHint, Android 13): the presenting thread reports how long each frame's work took against the frame period, so the
 //   CPU governor raises clocks before a frame runs late instead of after (the hint is ignored where the API is missing).
 #include <android/native_window.h>
+#include <android/thermal.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -55,6 +56,28 @@ static int64_t perf_thread_cpu(void) {
     struct timespec ts;
     if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts))return -1;
     return (int64_t)ts.tv_sec*1000000000+ts.tv_nsec;
+}
+
+static _Atomic int g_thermal_boost_blocked;
+
+// The pressure worker is the only writer. Keep reporting actual work to
+// Android, while withholding optional workload-increase notifications during
+// severe throttling and until the device has stayed at Light or below.
+void dm_perf_thermal_sample(int status, int64_t now_ns) {
+    static int64_t cool_since_ns;
+    if (status >= ATHERMAL_STATUS_SEVERE)
+        atomic_store_explicit(&g_thermal_boost_blocked, 1, memory_order_relaxed);
+    if (status < 0 || status > ATHERMAL_STATUS_LIGHT) {
+        cool_since_ns = 0;
+        return;
+    }
+    if (!cool_since_ns) cool_since_ns = now_ns;
+    if (now_ns - cool_since_ns >= INT64_C(6000000000))
+        atomic_store_explicit(&g_thermal_boost_blocked, 0, memory_order_relaxed);
+}
+
+static int thermal_boost_allowed(void) {
+    return !atomic_load_explicit(&g_thermal_boost_blocked, memory_order_relaxed);
 }
 
 // DM_GPU_TURBO=1 (live, read every 60 presents): Adreno's GPU at its highest clock (thermal limits still apply) through the KGSL property libadrenotools'
@@ -407,7 +430,7 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     static int over; static int64_t last;
     int64_t worst = w - pace > g_frame_gpu ? w - pace : g_frame_gpu;
     over = worst > target * 105 / 100 ? over + 1 : 0;
-    if (H.increase && over >= 3 && now - last > 500000000ll) {
+    if (H.increase && over >= 3 && now - last > 500000000ll && thermal_boost_allowed()) {
         last = now; int r = H.increase(g_hint, true, g_frame_gpu > target * 70 / 100, "frame over its period");
         static int n; if (n++ < 5) LOG("[perf] ADPF load increase signalled (work %.1f ms, GPU %.1f ms, target %.1f ms)%s", w / 1e6, g_frame_gpu / 1e6, target / 1e6, r ? " refused" : "");
     }
@@ -464,7 +487,7 @@ static void hint_source_drain(uint64_t ticket,uint64_t epoch) {
         int64_t limit=r.target+r.target/20;
         cpu_run=r.cpu>limit?(cpu_run<3?cpu_run+1:3):0;
         gpu_run=r.gpu_known&&r.gpu>limit?(gpu_run<3?gpu_run+1:3):0;
-        if(H.increase&&(cpu_run>=3||gpu_run>=3)&&now-last_increase>500000000ll){
+        if(H.increase&&(cpu_run>=3||gpu_run>=3)&&now-last_increase>500000000ll&&thermal_boost_allowed()){
             last_increase=now;
             H.increase(g_hint,cpu_run>=3,gpu_run>=3,"measured source workload over its period");
         }

@@ -943,13 +943,13 @@ static int fg_thermal_status(void) {
     if(!manager || !status)return -1;
     int s=status(manager);return s>=0&&s<=6?s:-1;
 }
-static void fg_pressure_publish(uint64_t available_kb) {
+static void fg_pressure_publish(uint64_t available_kb, int thermal) {
     extern int dm_fg_adaptive_auto_selected(void);
     extern int vk_pass_dump_user_active(void);
     if(!dm_fg_adaptive_auto_selected()&&!vk_pass_dump_user_active()&&dm_spatial_mode()!=SP_SGSR2)return;
     dm_fg_heap_snapshot heaps={.sampled_ns=mem_diag_ns(),
         .os_available=available_kb<=UINT64_MAX/1024?available_kb*1024:0,
-        .thermal=fg_thermal_status()};
+        .thermal=thermal};
     uint64_t available=fg_heap_available(&heaps);
     dm_fg_pressure s={.sampled_ns=heaps.sampled_ns,.os_available=heaps.os_available,
         .heap_available=available,.thermal=heaps.thermal};
@@ -960,8 +960,11 @@ static void *zcf_pressure_main(void *unused) {
     vk_pool_recovery recovery={0};
     char sgpu_path[1024]={0}; int sgpu_probed=0;
     extern int vk_pass_dump_user_active(void);
+    extern void dm_perf_thermal_sample(int status, int64_t now_ns);
     for (;;) {
         sleep(2);
+        int thermal = fg_thermal_status();
+        dm_perf_thermal_sample(thermal, (int64_t)mem_diag_ns());
         FILE *f = fopen("/proc/meminfo", "r");
         if (!f) { recovery=(vk_pool_recovery){0}; continue; }
         char line[192]; vk_pool_meminfo mem={0};
@@ -972,7 +975,7 @@ static void *zcf_pressure_main(void *unused) {
         int valid=!ferror(f)&&vk_pool_meminfo_valid(&mem);
         fclose(f);
         uint64_t available=valid?mem.available:0,total=valid?mem.total:0;
-        fg_pressure_publish(total?available:0);
+        fg_pressure_publish(total?available:0, thermal);
         // Sample only while capturing, on the Samsung RADV device.
         // Missing/denied sysfs nodes are not a reason to request root.
         if (V.props.vendorID==0x144d && V.driver_id==VK_DRIVER_ID_MESA_RADV &&
