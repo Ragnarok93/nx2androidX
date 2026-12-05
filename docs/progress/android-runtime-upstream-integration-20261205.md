@@ -26,3 +26,17 @@ Use commit `3052393c89c594d351312ce4c6ddcfce49dc9400` as the control. Compile th
 | Descriptor key, 12 buffers and four 32-entry image arrays | 1,000.9 ns | 816.1 ns |
 
 Uniform regression tests cover ordered pending and landed updates, disjoint tails, and fence completion during the guest-memory read. Descriptor tests verify the original hash, exact-key matching under forced collisions, dynamic offsets, and submission-epoch boundaries. The slot harness checks that the capture timestamp follows the wait. Real Vulkan raster and BC4 pixel tests cover the software driver's graphics path. These fixtures measure host work and preserve functional coverage. They provide no estimate of mobile frame rates or the cause of the historical FFR stalls.
+
+## Pipeline and pacing sandbox pass
+
+Use commit `184b70b48c0318f02e5127416102356963aac978` as the control. Exercise the old and new production memo with exact graphics keys and a warmed shared pipeline map. Compare seven alternating samples of 262,144 lookups for each shape. Apply the same compiler options and check the pipeline handle returned on every lookup.
+
+| Lookup workload | Shared map alone | Old RADV memo | Candidate memo |
+| --- | ---: | ---: | ---: |
+| Eight depth variants of one shader pair | 261 ns, 262,144 shared lookups | 300 ns, 262,144 shared lookups | 27 ns, 0 shared lookups |
+| 32 mixed shader and raster states | 277 ns, 262,144 shared lookups | 311 ns, 262,144 shared lookups | 54 ns, 24,576 shared lookups |
+| 256 distinct shader keys cycling across the cache | 270 ns, 262,144 shared lookups | 297 ns, 242,688 shared lookups | 281 ns, 244,736 shared lookups |
+
+The memo is enabled on all drivers. The lookup index uses more fixed pipeline state, and a replay-owned memo entry provides the last key directly on hits. Full-key comparison, the prewarm file layout, and pipeline ownership claims retain their existing semantics. The 256-key workload shows the cost of enabling the memo on a working set that mostly misses.
+
+The pacing harness advances one admitted source at a time, including a 3× output-ID sequence, repeated window votes, a blocked driver query, and a swapchain reset. Fast polling lasts 300 admitted sources after the vote. An overdue poll resumes at the first source whose clock clears the driver cooldown. The harness measures refresh-query scheduling and preserves the existing display feedback path. It does not reproduce Android compositor timing.

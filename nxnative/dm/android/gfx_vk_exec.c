@@ -2364,13 +2364,21 @@ static nvn_hmap g_pipes = {.klen = sizeof(pkey)}; static pthread_mutex_t g_pipe_
 static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshader_t *const stg[3]);
 static void pipe_record(const pkey *k);
 // The last key and its pipeline (the replay thread's only; pipelines are never dropped): runs of draws with one pipeline skip the 992-byte hash and the lock
-static pkey g_last_k; static VkPipeline g_last_p;
+static pkey g_last_failed_key;
+static const pkey *g_last_k;
+static VkPipeline g_last_p;
 // Graphics map entries are immutable once published; only replay owns this memo.
 static vk_pkey_memo g_graphics_memo;
 static void graphics_remember(const pkey *k, VkPipeline p) {
-    g_last_k = *k; g_last_p = p;
-    if (V.driver_id == VK_DRIVER_ID_MESA_RADV && p && p != (VkPipeline)VK_PIPE_FAILED && p != (VkPipeline)VK_PIPE_PENDING && p != (VkPipeline)VK_PIPE_BUILDING)
-        vk_pkey_memo_put(&g_graphics_memo, k, p);
+    if (p && p != (VkPipeline)VK_PIPE_FAILED && p != (VkPipeline)VK_PIPE_PENDING && p != (VkPipeline)VK_PIPE_BUILDING) {
+        // Only this function changes memo entries, and it replaces the last
+        // pointer immediately. Memo hits need no second copy of the large key.
+        g_last_k = &vk_pkey_memo_put(&g_graphics_memo, k, p)->key;
+    } else {
+        g_last_failed_key = *k;
+        g_last_k = &g_last_failed_key;
+    }
+    g_last_p = p;
 }
 // Pipelines built in the background. A pipeline met for the first time costs the driver's compile on the replay thread, 20-35 ms each on Adreno 830 (no pipeline
 // libraries there): in Super Mario Odyssey the first cap throw at a breakable object, the first swim, made 2-7 new pipelines a frame (175 ms frames, seen as 40, 30
@@ -2490,10 +2498,10 @@ void mtl_create_ns(uint64_t *libs, uint64_t *pipelines) {
     *pipelines = atomic_load_explicit(&g_demand_build_ns, memory_order_relaxed);
 }
 static VkPipeline graphics_pipeline(const pkey *k, VkPipelineLayout layout) {
-    if (g_last_p && !memcmp(k, &g_last_k, sizeof *k)) return g_last_p == (void *)1 ? VK_NULL_HANDLE : g_last_p;
-    VkPipeline p = V.driver_id == VK_DRIVER_ID_MESA_RADV ? vk_pkey_memo_get(&g_graphics_memo, k) : VK_NULL_HANDLE;
-    if (p) { g_last_k = *k; g_last_p = p; return p; }
-    pthread_mutex_lock(&g_pipe_mu); p=graphics_lookup_locked(k); pthread_mutex_unlock(&g_pipe_mu);
+    if (g_last_p && !memcmp(k, g_last_k, sizeof *k)) return g_last_p == (void *)1 ? VK_NULL_HANDLE : g_last_p;
+    const vk_pkey_memo_entry *cached = vk_pkey_memo_find(&g_graphics_memo, k);
+    if (cached) { g_last_k = &cached->key; g_last_p = cached->pipeline; return g_last_p; }
+    pthread_mutex_lock(&g_pipe_mu); VkPipeline p=graphics_lookup_locked(k); pthread_mutex_unlock(&g_pipe_mu);
     if (p == PIPE_PENDING) return VK_NULL_HANDLE;
     if (p) { graphics_remember(k, p); return p == (void *)1 ? VK_NULL_HANDLE : p; }
     if (async_pipe(k)) return VK_NULL_HANDLE;

@@ -1441,7 +1441,7 @@ static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC
 // panel stays at the game's own rate and the extra presents do not fit into its refreshes, which slows the game down (the FIFO swapchain carries one image a refresh)
 // The images presented per game frame (1 = the game alone): the adaptive frame rate judges the game's own wait for the present thread by it (with the frame
 // generation on that wait is longer by design, not a slow frame)
-static _Atomic uint64_t g_fg_out_ns; static _Atomic int g_fg_images = 1; static _Atomic int g_refresh_polls;
+static _Atomic uint64_t g_fg_out_ns; static _Atomic int g_fg_images = 1; static _Atomic int g_refresh_voted;
 int vk_fg_images(void) { return atomic_load(&g_fg_images); }
 // The rate the window asks the system for: the game's own, or the frame generation's output rate while it is on (the panel has to carry the extra images: with the
 // game's own rate the panel stays at 60 Hz, where two images do not fit into one refresh — the FIFO swapchain carries one a refresh — and the present thread then runs
@@ -1489,10 +1489,15 @@ void dm_present_sample(uint64_t out[5]) {
     out[4] = vk_refresh_cycle_ns();
 }
 static uint64_t g_refresh_query_at, g_feedback_query_at, g_pace_poll_n;
+static uint64_t g_refresh_next_source, g_refresh_fast_until;
 static void pace_reset(void) {
     memset(&g_native_fifo, 0, sizeof g_native_fifo);
     g_pace_target = g_pace_ideal = g_pace_anchor = g_refresh_ns = 0;
+    // Rebuilding the swapchain changes the source counter, not the vote's age.
+    g_refresh_fast_until = g_refresh_fast_until > g_pace_poll_n ?
+        g_refresh_fast_until - g_pace_poll_n : 0;
     g_refresh_query_at = g_feedback_query_at = g_pace_poll_n = 0;
+    g_refresh_next_source = 0;
     g_pace_anchor_first = g_pace_id + 1;
     g_pace_last_fence = VK_NULL_HANDLE;
     g_pace_source_recovery = 0;
@@ -1517,15 +1522,17 @@ static void pace_poll(uint64_t source) {
     if (!V.has_dtiming || !g_swap) return;
     uint64_t poll_n = g_pace_poll_n++;
     if (poll_n % 30 == 0) { const char *e = getenv("DM_VK_PACE"); g_pace_on = !(e && !atoi(e)); }
-    {   // The panel's refresh: a window rate change may take a few frames to follow (read it often for a while), and while the frame generation is on the panel may
-        // change on its own (LTPO, thermal): a slow poll then, too
-        int polls = atomic_load(&g_refresh_polls);
-        int poll = !g_refresh_ns || poll_n % 120 == 0;
-        int vote_poll = !poll && polls > 0 && poll_n % 30 == 0;
-        if (vote_poll) poll = 1;
+    // A vote starts a 300-source window, not a budget of 300 queries.
+    // Schedule from admitted sources and leave the driver cooldown intact.
+    if (atomic_load_explicit(&g_refresh_voted, memory_order_relaxed) &&
+        atomic_exchange_explicit(&g_refresh_voted, 0, memory_order_relaxed)) {
+        g_refresh_fast_until = poll_n + 300;
+        if (g_refresh_next_source > poll_n + 3) g_refresh_next_source = poll_n + 3;
+    }
+    if (!g_refresh_ns || poll_n >= g_refresh_next_source) {
         uint64_t start = mono_ns();
-        if (poll && start >= g_refresh_query_at) {
-            if (vote_poll) atomic_compare_exchange_strong(&g_refresh_polls, &polls, polls - 1);
+        if (start >= g_refresh_query_at) {
+            g_refresh_next_source = poll_n + (poll_n < g_refresh_fast_until ? 30 : 120);
             VkRefreshCycleDurationGOOGLE rc;
             VkResult result = vkGetRefreshCycleDurationGOOGLE(V.dev, g_swap, &rc);
             g_refresh_query_at = pace_query_next("refresh", source, start, mono_ns(), result);
@@ -2764,7 +2771,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         if (!changed) rate_fps = fps;
         dm_perf_window(rate_win, fps);
         ANativeWindow_release(rate_win);
-        atomic_store(&g_refresh_polls, 300);   // the panel follows the vote after a few frames: read its refresh often for a while
+        atomic_store_explicit(&g_refresh_voted, 1, memory_order_relaxed);
     }
     uint64_t n = ++g_presents;
     // without display times (no VK_GOOGLE_display_timing, no window, or none came back) the hand-over time stands in, as before: the governor's late check needs readings

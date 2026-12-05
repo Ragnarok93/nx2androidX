@@ -43,7 +43,7 @@ class WindowRate(unittest.TestCase):
 
 ''' + block + r'''
 int main(void) {
-    (void)g_refresh_polls;
+    (void)g_refresh_voted;
     // the frame generation is off: the window asks for the game's own rate
     assert(window_fps(1.0 / 60.0) == 60.0);
     assert(window_fps(1.0 / 30.0) == 30.0);

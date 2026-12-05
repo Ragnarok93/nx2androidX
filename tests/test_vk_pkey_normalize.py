@@ -17,11 +17,15 @@ class VkPkeyNormalize(unittest.TestCase):
 #include "gfx_vk_pkey_normalize.h"
 typedef uintptr_t VkPipeline;
 #include "gfx_vk_pkey_memo.h"
+static VkPipeline vk_pkey_memo_get(vk_pkey_memo *memo,const pkey *key) {
+    const vk_pkey_memo_entry *e=vk_pkey_memo_find(memo,key);
+    return e ? e->pipeline : 0;
+}
 int main(void) {
     vk_pkey_memo memo = {0};
     pkey x = {0}, y = {0};
     x.key[0]=123; x.key[1]=456; x.ncol=1; x.cfmt[0]=37;
-    y=x; y.bl[0].src=7; // same short hash, unequal full key
+    y=x; y.bl[0].eq=7; // same short hash, unequal full key
     assert(!vk_pkey_memo_get(&memo, &x));
     vk_pkey_memo_put(&memo, &x, 42);
     assert(vk_pkey_memo_get(&memo, &x)==42);
@@ -34,7 +38,7 @@ int main(void) {
         assert(vk_pkey_memo_get(&memo,&x)==42);
         assert(vk_pkey_memo_get(&memo,&y)==43);
     }
-    pkey z=x; z.bl[0].src=8;
+    pkey z=x; z.bl[0].eq=8;
     assert(!vk_pkey_memo_get(&memo,&z));
     // x is least recently used; z must not evict the just-used y.
     vk_pkey_memo_put(&memo,&z,44);
@@ -51,6 +55,19 @@ int main(void) {
     y=x; y.key[1]=999;
     assert(!vk_pkey_memo_get(&memo, &y));
     assert(!vk_pkey_memo_get(&memo, &(pkey){0}));
+    // Cycle through actual fixed-state variants of the same shader pair.
+    // Three of these keys necessarily evicted one another under the old hash.
+    vk_pkey_memo states = {0};
+    pkey variants[8];
+    for (unsigned i=0;i<8;i++) {
+        variants[i]=x;
+        variants[i].dt=1;
+        variants[i].df=i;
+        const vk_pkey_memo_entry *e=vk_pkey_memo_put(&states,&variants[i],100+i);
+        assert(e==vk_pkey_memo_find(&states,&variants[i]) && e->pipeline==100+i);
+    }
+    for (unsigned repeat=0;repeat<100;repeat++)
+        for (unsigned i=0;i<8;i++) assert(vk_pkey_memo_get(&states,&variants[i])==100+i);
     pkey a = {0};
     a.ncol = 3; a.cfmt[0] = 37; a.cfmt[2] = 37; a.dfmt = 129;
     a.wmask[0] = 15; a.wmask[2] = 3; a.blend_en = 4;
