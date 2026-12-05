@@ -15,7 +15,6 @@ class AdpfThermal(unittest.TestCase):
 #include <assert.h>
 #include <stdint.h>
 #include <stdatomic.h>
-enum { ATHERMAL_STATUS_LIGHT = 1, ATHERMAL_STATUS_SEVERE = 3 };
 ''' + gate + '''
 int main(void) {
     const int64_t second = 1000000000;

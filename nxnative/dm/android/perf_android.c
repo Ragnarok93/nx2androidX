@@ -4,7 +4,6 @@
 // - ADPF (APerformanceHint, Android 13): the presenting thread reports how long each frame's work took against the frame period, so the
 //   CPU governor raises clocks before a frame runs late instead of after (the hint is ignored where the API is missing).
 #include <android/native_window.h>
-#include <android/thermal.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -64,10 +63,13 @@ static _Atomic int g_thermal_boost_blocked;
 // Android, while withholding optional workload-increase notifications during
 // severe throttling and until the device has stayed at Light or below.
 void dm_perf_thermal_sample(int status, int64_t now_ns) {
+    // Android's AThermalStatus values. The platform APIs are loaded by
+    // gfx_vk_core.c without requiring the NDK thermal header in C builds.
+    enum { THERMAL_LIGHT = 1, THERMAL_SEVERE = 3 };
     static int64_t cool_since_ns;
-    if (status >= ATHERMAL_STATUS_SEVERE)
+    if (status >= THERMAL_SEVERE)
         atomic_store_explicit(&g_thermal_boost_blocked, 1, memory_order_relaxed);
-    if (status < 0 || status > ATHERMAL_STATUS_LIGHT) {
+    if (status < 0 || status > THERMAL_LIGHT) {
         cool_since_ns = 0;
         return;
     }
