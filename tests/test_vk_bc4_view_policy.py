@@ -29,11 +29,15 @@ static VKAPI_ATTR VkResult VKAPI_CALL query(VkPhysicalDevice pd, VkFormat f,
     return plain;
 }
 int main(void) {
-    assert(vk_bc4_carrier_policy(1,1,"1"));
-    assert(!vk_bc4_carrier_policy(0,1,"1"));
-    assert(!vk_bc4_carrier_policy(1,0,"1"));
-    assert(!vk_bc4_carrier_policy(1,1,"0"));
-    assert(!vk_bc4_carrier_policy(1,1,NULL));
+    assert(vk_bc4_carrier_requested("1", NULL));
+    assert(vk_bc4_carrier_requested(NULL, "1"));
+    assert(vk_bc4_carrier_requested("", "1"));
+    assert(vk_bc4_carrier_requested("1", "0"));
+    assert(!vk_bc4_carrier_requested("0", "1"));
+    assert(!vk_bc4_carrier_requested("0false", "1"));
+    assert(!vk_bc4_carrier_requested(NULL, "0"));
+    assert(!vk_bc4_carrier_requested(NULL, ""));
+    assert(!vk_bc4_carrier_requested(NULL, NULL));
     VkImageCreateInfo c = {.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .flags=VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT |
             VK_IMAGE_CREATE_EXTENDED_USAGE_BIT | VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
@@ -47,10 +51,10 @@ int main(void) {
     assert(c.flags==VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT);
     assert(c.usage==(saved.usage & ~(VkImageUsageFlags)VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT));
     assert(c.extent.depth==32 && c.mipLevels==6);
-    assert(vk_bc4_standin_mode(1,1,0)==2);
-    assert(vk_bc4_standin_mode(0,1,0)==0);
-    assert(vk_bc4_standin_mode(1,0,0)==1);
-    assert(vk_bc4_standin_mode(1,1,1)==1);
+    assert(vk_bc4_standin_mode(1,1)==2);
+    assert(vk_bc4_standin_mode(0,1)==0);
+    assert(vk_bc4_standin_mode(1,0)==1);
+    assert(vk_bc4_standin_mode(2,1)==2);
     c=saved; calls=0; original=VK_SUCCESS;
     assert(vk_bc4_plain_image(&c,VK_NULL_HANDLE,query)==0 && calls==1 && c.flags==saved.flags);
     c=saved; calls=0; original=plain=VK_ERROR_FORMAT_NOT_SUPPORTED;

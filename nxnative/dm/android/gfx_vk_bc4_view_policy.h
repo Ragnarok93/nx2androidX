@@ -1,14 +1,12 @@
 #pragma once
-#include <string.h>
-
-// JimVulkan v1.9.0 rejects BLOCK_TEXEL_VIEW_COMPATIBLE for emulated BC.
-// Restrict the stand-in policy to the BC4 UNORM -> BC3 carrier: different
-// block sizes keep the original and carrier planes distinct (no EAC alias).
-static inline int vk_bc4_carrier_policy(int radv, int bc4_unorm, const char *carrier) {
-    return radv && bc4_unorm && carrier && !strcmp(carrier, "1");
+// Match radv_xclipse_bc4_bc3 in JimVulkan v1.9.0 (cc87fdf712):
+// a nonempty environment value wins over the Android property.
+static inline int vk_bc4_carrier_requested(const char *env, const char *property) {
+    const char *value = env && *env ? env : property;
+    return value && *value && *value != '0';
 }
-static inline int vk_bc4_standin_mode(int mode, int policy, int block_compatible) {
-    return mode == 1 && policy && !block_compatible ? 2 : mode;
+static inline int vk_bc4_standin_mode(int mode, int plain_backing) {
+    return mode == 1 && plain_backing ? 2 : mode;
 }
 // 0: original combination supported; 1: verified plain sampled backing;
 // -1: neither valid. Never mutate the request on a failed fallback.

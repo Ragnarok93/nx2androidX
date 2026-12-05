@@ -13,6 +13,7 @@
 #include "driver_selection.h"
 #include "radv_test_flags.h"
 #include "gfx_vk_bc_pressure.h"
+#include "gfx_vk_bc4_view_policy.h"
 #include "gfx_vk_sgpu_freq.h"
 #include "crash_trace.h"
 #include "gfx_vk_img_alloc_plan.h"
@@ -502,6 +503,13 @@ void vk_init(void) {
     V.has_bc = ff.features.textureCompressionBC; V.has_astc = ff.features.textureCompressionASTC_LDR; V.has_gs = ff.features.geometryShader;
     { const char *e = getenv("DM_VK_X_BC_CPU"); if (e && atoi(e)) V.has_bc = 0; }   // (start-up) BC textures decoded on the CPU as on a device without them (gfx_vk_tex.c bc_decode)
     V.bc_cpu_mask = V.driver_id == VK_DRIVER_ID_MESA_RADV ? radv_test_cpu_mask() : 0;
+    if (V.driver_id == VK_DRIVER_ID_MESA_RADV) {
+        const char *env = getenv(radv_test_flags[RADV_TEST_BC4_BC3].env);
+        char property[PROP_VALUE_MAX] = {0};
+        if (!env || !*env)
+            __system_property_get(radv_test_flags[RADV_TEST_BC4_BC3].property, property);
+        V.radv_bc4_bc3_requested = vk_bc4_carrier_requested(env, property);
+    }
     if (V.bc_cpu_mask) VKLOG("selective CPU BC decode mask=%#x (native BC=%d)", V.bc_cpu_mask, V.has_bc);
     V.max_aniso = ff.features.samplerAnisotropy ? fminf(16, V.props.limits.maxSamplerAnisotropy) : 1;
     // subgroups: where the shaders' votes, ballots and shuffles may run; a module whose stage lacks them runs as subgroups of one invocation (gfx_vk_shader.c, spv_one_lane).

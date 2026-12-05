@@ -398,8 +398,7 @@ static vkimg_t *img_new_description(const tex_t *t, const vkfmt_t *f, int unboun
     // JimVulkan emulates BC4 with a separate BC3 sampling plane. Its
     // format query rejects block-texel attachment views: negotiate a legal
     // sampled image before allocating, then use the existing block stand-in.
-    if (vk_bc4_carrier_policy(V.driver_id == VK_DRIVER_ID_MESA_RADV,
-            f->vk == VK_FORMAT_BC4_UNORM_BLOCK && !f->dec, getenv("RADV_XCLIPSE_BC4_BC3"))) {
+    if (V.radv_bc4_bc3_requested && f->vk == VK_FORMAT_BC4_UNORM_BLOCK && !f->dec) {
         int backing = vk_bc4_plain_image(&ci, V.pd, vkGetPhysicalDeviceImageFormatProperties);
         if (backing < 0) {
             VKRED_ONCE(128, "RADV BC4 backing unsupported: %ux%ux%u mips %u layers %u",
@@ -2421,9 +2420,9 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
     { static int mode = -1; if (mode < 0) { const char *e = getenv("DM_VK_BC_DRAW"); mode = e ? atoi(e) : 0; }
       const vkfmt_t *cf = vk_fmt(im->nvn_format); uint32_t bw = 0, bh = 0;
       const int bc4_plain = as_attachment && cf && cf->vk == VK_FORMAT_BC4_UNORM_BLOCK && !cf->dec &&
-          vk_bc4_carrier_policy(V.driver_id == VK_DRIVER_ID_MESA_RADV, 1, getenv("RADV_XCLIPSE_BC4_BC3")) &&
+          V.radv_bc4_bc3_requested &&
           !(im->cflags & VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT);
-      int draw_mode = vk_bc4_standin_mode(mode, bc4_plain, !bc4_plain);
+      int draw_mode = vk_bc4_standin_mode(mode, bc4_plain);
       if (as_attachment && vw && vw->set_format && bc_standin_ok(im, cf, f, draw_mode, &bw, &bh)) {
           if (!im->bc_draw && !im->bc_tried) {
               im->bc_tried = 1;
