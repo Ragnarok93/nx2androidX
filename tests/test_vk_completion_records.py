@@ -75,10 +75,10 @@ int main(void) {
 
     def test_copied_pool_state_is_owned_by_the_submission(self):
         s=CORE.read_text()
-        recycle=s.split('static int slot_recycle(vksub_t *s) {',1)[1].split('static vksub_t *cur',1)[0]
+        recycle=s.split('static int slot_recycle(vksub_t *s, uint64_t *wait_end) {',1)[1].split('static vksub_t *cur',1)[0]
         self.assertIn('g_prereset || g_budget_q || s->copied_pools ? mtl_wait',recycle)
         begin=s.split('static void begin_segment(int continuing) {',1)[1].split('void mtl_sub_begin',1)[0]
-        self.assertLess(begin.index('slot_recycle(s)'),begin.index('s->copied_pools ='))
+        self.assertLess(begin.index('slot_recycle(s,'),begin.index('s->copied_pools ='))
         submit=s.split('uint64_t mtl_sub_commit(void) {',1)[1].split('uint64_t mtl_last_fence',1)[0]
         self.assertLess(submit.index('c->copied_pools = s->copied_pools;'),submit.index('g_ct->next = c'))
         worker=s.split('static void *completion_main(void *a) {',1)[1].split('static void completion_start',1)[0]

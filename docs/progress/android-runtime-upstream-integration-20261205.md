@@ -12,3 +12,17 @@ The starting commit was `c4fe414a1bf0c49ea762b23e3c966dd9a5a5cf5c` with tree `50
 The changes implement source behavior and API requirements in the fork's code. No third-party implementation was imported.
 
 The nine FFR replay-slot stalls span 550–606 ms in a snapshot capture. The copyback fix addresses a confirmed race. Causal attribution of the stalls still requires separating GPU wait, host retirement, and snapshot readback on device. The archived trace rings do not contain Android exit reasons. Use ordinary gameplay for sustained pacing and thermal comparisons and targeted snapshots for rendering provenance.
+
+## Sandbox replay validation
+
+Use commit `3052393c89c594d351312ce4c6ddcfce49dc9400` as the control. Compile the production uniform and descriptor-key functions for both revisions with the same host C compiler and `-O2`. Run seven samples per input shape, alternate revision order, and compare median time per operation. Validate the resulting bytes and hashes independently. Measure array accesses in a separate instrumented build to keep counting overhead out of the timings.
+
+| Sandbox workload | Control | Candidate |
+| --- | ---: | ---: |
+| Uniform shadow, one overlapping write and 31 disjoint trailing writes | 166 accesses, 73.7 ns | 42 accesses, 34.6 ns |
+| Uniform shadow, eight overlapping writes and 120 disjoint trailing writes | 660 accesses, 258.7 ns | 180 accesses, 111.8 ns |
+| Uniform shadow, one overlapping write and no trailing writes | 11 accesses, 18.1 ns | 11 accesses, 20.3 ns |
+| Descriptor key, two uniform buffers | 23.3 ns | 14.5 ns |
+| Descriptor key, 12 buffers and four 32-entry image arrays | 1,000.9 ns | 816.1 ns |
+
+Uniform regression tests cover ordered pending and landed updates, disjoint tails, and fence completion during the guest-memory read. Descriptor tests verify the original hash, exact-key matching under forced collisions, dynamic offsets, and submission-epoch boundaries. The slot harness checks that the capture timestamp follows the wait. Real Vulkan raster and BC4 pixel tests cover the software driver's graphics path. These fixtures measure host work and preserve functional coverage. They provide no estimate of mobile frame rates or the cause of the historical FFR stalls.

@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class UniformLandedCover(unittest.TestCase):
     def test_latest_pending_cover_and_ordered_fallback(self):
         source = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text()
-        start = source.index('void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst) {')
-        production = source[start:source.index('\n}', start) + 2]
+        start = source.index('static void ubd_read_pending(')
+        production = source[start:source.index('// The last intersecting pending update', start)]
         code = r'''
 #include <stdint.h>
 #include <assert.h>
@@ -44,6 +44,11 @@ static void compare(unsigned pos,unsigned n){
         if(lo<hi)memcpy(expect+(lo-a),g_ubd[i].p+(lo-g_ubd[i].lo),hi-lo);
     }
     copied=0;snapshots=0;vk_ubd_read(a,n,actual);assert(!memcmp(actual,expect,n));assert(snapshots<=1);
+    int pending = g_nubd;
+    while (pending && (g_ubd[pending-1].lo >= a+n || g_ubd[pending-1].hi <= a)) --pending;
+    size_t full_copied=copied;
+    copied=0;snapshots=0;ubd_read_pending(a,n,actual,pending);
+    assert(!memcmp(actual,expect,n));assert(snapshots<=1);assert(copied==full_copied);
 }
 static uint32_t rng=19283;
 static unsigned rnd(void){rng=rng*1664525u+1013904223u;return rng>>8;}

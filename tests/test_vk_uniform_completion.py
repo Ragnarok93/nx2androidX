@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class UniformCompletion(unittest.TestCase):
     def test_completion_after_snapshot(self):
         source = (ROOT/'nxnative/dm/android/gfx_vk_core.c').read_text()
-        start = source.index('void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst) {')
-        fn = source[start:source.index('\n}', start)+2]
+        start = source.index('static void ubd_read_pending(')
+        fn = source[start:source.index('// The last intersecting pending update', start)]
         fixture = r'''#include <stdint.h>
 #include <assert.h>
 #include <string.h>

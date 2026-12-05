@@ -26,7 +26,8 @@ static vk_prewarm_admission g_prewarm_admission=VK_PREWARM_ADMISSION_INIT;
 #define MAXPOOL 8
 vkdev_t V = {.has_bc = 1};
 static _Atomic uint64_t g_bc_available_ns, g_bc_available_kb, g_bc_scratch_bytes;
-static uint64_t mem_diag_ns(void) { return 0; }
+static uint64_t clock_reads;
+static uint64_t mem_diag_ns(void) { return ++clock_reads * 100; }
 #define DEFINE(f) PFN_##f f;
 VK_FNS(DEFINE) VK_DEV_FNS(DEFINE)
 /* STATE */
@@ -329,7 +330,13 @@ int main(int argc, char **argv) {
         assert(first.c2.buffer==second.c2.buffer && first.c2.offset==second.c2.offset);
         S.sh[5]=&noc0; produce(addr,a); invoke(addr); assert(events[nevent-2].nc0==0);
         assert(cpu_args[0]==0 && cpu_args[1]==0 && cpu_args[2]==0);
-        if (!strcmp(argv[1],"lifetime")) { g_slot[0].fence=1; slot_recycle(&g_slot[0]); assert(waited==1 && g_slot[0].blk[0].used==0); }
+        if (!strcmp(argv[1],"lifetime")) {
+            g_slot[0].fence=1;
+            uint64_t reads=clock_reads, wait_end=0;
+            assert(slot_recycle(&g_slot[0], &wait_end));
+            assert(wait_end==(reads+1)*100 && clock_reads==reads+1);
+            assert(waited==1 && g_slot[0].blk[0].used==0);
+        }
         else run_gpu();
         assert(*(uint32_t *)(buffer(gd.buffer)->bytes+gd.offset+0x644)==0);
         assert(*(uint64_t *)(buffer(first.c2.buffer)->bytes+first.c2.offset+0x20)==0x5678);

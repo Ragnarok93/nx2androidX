@@ -3382,19 +3382,51 @@ static inline uint64_t fnv(uint64_t h, const void *p, size_t n) {
 }
 // Static descriptor content only: stage_set has already moved dynamic buffer offsets to the bind.
 // 2048 words cover its 96 writes, 384 image entries and 96 buffer/texel entries; larger keys bypass caching.
-static size_t set_key(uint64_t key[SET_KEY_WORDS], VkDescriptorSetLayout layout, const VkWriteDescriptorSet *w, uint32_t nw) {
-    size_t n = 0; key[n++] = (uint64_t)layout; key[n++] = nw;
+static inline void set_key_word(uint64_t *key, size_t *count, uint64_t *hash, uint64_t value) {
+    key[(*count)++] = value;
+    *hash = (*hash ^ value) * UINT64_C(0x9E3779B97F4A7C15);
+    *hash ^= *hash >> 29;
+}
+
+static size_t set_key(uint64_t key[SET_KEY_WORDS], VkDescriptorSetLayout layout,
+                      const VkWriteDescriptorSet *w, uint32_t nw, uint64_t *hash) {
+    size_t n = 0;
+    uint64_t h = UINT64_C(0xcbf29ce484222325);
+    set_key_word(key, &n, &h, (uint64_t)layout);
+    set_key_word(key, &n, &h, nw);
     for (uint32_t i = 0; i < nw; i++) {
-        const VkWriteDescriptorSet *x = &w[i]; unsigned kind = x->pBufferInfo ? 1 : x->pImageInfo ? 2 : x->pTexelBufferView ? 3 : 0;
-        size_t stride = kind == 3 ? 1 : kind ? 3 : 0;
-        if (!kind || SET_KEY_WORDS - n < 5 || x->descriptorCount > (SET_KEY_WORDS - n - 5) / stride) return 0;
-        key[n++] = x->dstBinding; key[n++] = x->dstArrayElement; key[n++] = (uint64_t)x->descriptorType; key[n++] = x->descriptorCount; key[n++] = kind;
-        for (uint32_t j = 0; j < x->descriptorCount; j++) {
-            if (kind == 1) { const VkDescriptorBufferInfo *b = &x->pBufferInfo[j]; key[n++] = (uint64_t)b->buffer; key[n++] = b->offset; key[n++] = b->range; }
-            else if (kind == 2) { const VkDescriptorImageInfo *im = &x->pImageInfo[j]; key[n++] = (uint64_t)im->sampler; key[n++] = (uint64_t)im->imageView; key[n++] = (uint64_t)im->imageLayout; }
-            else key[n++] = (uint64_t)x->pTexelBufferView[j];
+        const VkWriteDescriptorSet *x = &w[i];
+        unsigned kind = x->pBufferInfo ? 1 : x->pImageInfo ? 2 : x->pTexelBufferView ? 3 : 0;
+        size_t stride = kind == 3 ? 1 : 3;
+        if (!kind || SET_KEY_WORDS - n < 5 || x->descriptorCount > (SET_KEY_WORDS - n - 5) / stride) {
+            *hash = UINT64_C(0xcbf29ce484222325);
+            return 0;
+        }
+        set_key_word(key, &n, &h, x->dstBinding);
+        set_key_word(key, &n, &h, x->dstArrayElement);
+        set_key_word(key, &n, &h, (uint64_t)x->descriptorType);
+        set_key_word(key, &n, &h, x->descriptorCount);
+        set_key_word(key, &n, &h, kind);
+        if (kind == 1) {
+            for (uint32_t j = 0; j < x->descriptorCount; j++) {
+                const VkDescriptorBufferInfo *b = &x->pBufferInfo[j];
+                set_key_word(key, &n, &h, (uint64_t)b->buffer);
+                set_key_word(key, &n, &h, b->offset);
+                set_key_word(key, &n, &h, b->range);
+            }
+        } else if (kind == 2) {
+            for (uint32_t j = 0; j < x->descriptorCount; j++) {
+                const VkDescriptorImageInfo *im = &x->pImageInfo[j];
+                set_key_word(key, &n, &h, (uint64_t)im->sampler);
+                set_key_word(key, &n, &h, (uint64_t)im->imageView);
+                set_key_word(key, &n, &h, (uint64_t)im->imageLayout);
+            }
+        } else {
+            for (uint32_t j = 0; j < x->descriptorCount; j++)
+                set_key_word(key, &n, &h, (uint64_t)x->pTexelBufferView[j]);
         }
     }
+    *hash = h;
     return n;
 }
 static void drv_shared(int st, int bank, VkBuffer *buf, VkDeviceSize *off, int dyn) {   // the driver segment: built, then one copy per distinct content in the submission
@@ -3730,8 +3762,8 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     }
     // the set's content, then an earlier identical set of this submission or a new one
     uint64_t tb1 = diag_timing ? tick() : 0; if (diag_timing) g_ns_set_build += tb1 - tb0;
-    uint64_t key[SET_KEY_WORDS]; size_t nk = set_key(key, s->dsl, w, nw);
-    uint64_t h = fnv(0xcbf29ce484222325ull, key, nk * sizeof *key);
+    uint64_t key[SET_KEY_WORDS], h;
+    size_t nk = set_key(key, s->dsl, w, nw, &h);
     if (g_set_key_epoch != g_set_epoch) { g_set_key_used = 0; g_set_key_epoch = g_set_epoch; }
     int cacheable = nk && !g_tracing && !g_x_nosetc;
     // set_key includes the layout handle, and the lookup compares the full key.

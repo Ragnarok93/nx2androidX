@@ -22,6 +22,7 @@ typedef struct {uint64_t lo,hi; VkBuffer sb; VkDeviceSize so; const uint8_t *p; 
 static ubd_t g_ubd[4]; static int g_nubd=1; int g_x_noshc;
 static uint64_t g_ubd_gen=1,g_ubd_bytes,g_ubd_shadows;
 static unsigned scans,copies;
+static int overlay_pending;
 static struct {struct {struct {uint64_t minUniformBufferOffsetAlignment;} limits;} props;} V={{{16}}};
 #define vk_ubd_newest_overlap actual_overlap
 '''
@@ -31,7 +32,7 @@ static int vk_ubd_newest_overlap(uint64_t a,uint64_t n){scans++;return actual_ov
 static void *vk_scratch(uint64_t n,uint64_t al,VkBuffer *b,VkDeviceSize *o){
     static uint8_t storage[64];assert(n<=sizeof storage);(void)al;*b=42;*o=++copies*64;return storage;
 }
-static void vk_ubd_read(uint64_t a,uint64_t n,uint8_t *d){(void)a;memset(d,0,n);}
+static void ubd_read_pending(uint64_t a,uint64_t n,uint8_t *d,int pending){(void)a;overlay_pending=pending;memset(d,0,n);}
 '''
         cases=r'''
 int main(void){VkBuffer b=99;VkDeviceSize o=99;
@@ -45,8 +46,9 @@ int main(void){VkBuffer b=99;VkDeviceSize o=99;
     assert(vk_ubd_shadow(116,8,&b,&o));assert(b==77&&o==48&&copies==0);
     assert(vk_ubd_shadow(104,8,&b,&o));assert(b==42&&copies==1);
     assert(vk_ubd_shadow(160,8,&b,&o));assert(b==42&&copies==2);
-    g_ubd[1]=(ubd_t){.lo=102,.hi=104,.sb=88,.so=64};g_nubd=2;g_ubd_gen++;
-    assert(vk_ubd_shadow(100,8,&b,&o));assert(b==42&&copies==3);
+    g_ubd[1]=(ubd_t){.lo=102,.hi=104,.sb=88,.so=64};
+    g_ubd[2]=(ubd_t){.lo=300,.hi=308,.sb=90,.so=64};g_nubd=3;g_ubd_gen++;
+    assert(vk_ubd_shadow(100,8,&b,&o));assert(b==42&&copies==3&&overlay_pending==2);
     g_ubd[2]=(ubd_t){.lo=100,.hi=108,.sb=89,.so=80};g_nubd=3;g_ubd_gen++;
     assert(vk_ubd_shadow(100,8,&b,&o));assert(b==89&&o==80&&copies==3);
     g_x_noshc=1;assert(vk_ubd_shadow(100,8,&b,&o));assert(b==42&&copies==4);

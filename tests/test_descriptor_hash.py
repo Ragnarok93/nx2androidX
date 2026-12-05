@@ -17,9 +17,13 @@ class DescriptorHash(unittest.TestCase):
         fnv = source[source.index('static inline uint64_t fnv('):
                      source.index('static void drv_shared(')]
         cache = source[source.index('enum { SETC ='):source.index('static struct { uint64_t h, epoch; VkBuffer b;')]
-        start = source.index('    uint64_t key[SET_KEY_WORDS]; size_t nk = set_key(',
+        start = source.index('    uint64_t key[SET_KEY_WORDS], h;',
                              source.index('static VkDescriptorSet stage_set('))
         block = source[start:source.index('    // verify: the same content', start)]
+        block = block.replace('size_t nk = set_key(key, s->dsl, w, nw, &h);',
+                              'size_t nk = set_key(key, s->dsl, w, nw, &h); '
+                              'assert(h == fnv(UINT64_C(0xcbf29ce484222325), key, nk*sizeof *key)); '
+                              'h = forced_hash ? forced_hash : force_collision ? 0x1234 : h;')
         dynamic_start = source.index('        if (s->dyn[i]) {')
         dynamic = source[dynamic_start:source.index('        nw++;', dynamic_start)]
         code = r'''
@@ -44,11 +48,7 @@ VKAPI_ATTR void VKAPI_CALL vkUpdateDescriptorSets(VkDevice device, uint32_t nw,
     const VkWriteDescriptorSet *writes, uint32_t nc, const VkCopyDescriptorSet *copies) {
     (void)device; (void)nw; (void)writes; (void)nc; (void)copies; updates++;
 }
-''' + cache + fnv.replace('static inline uint64_t fnv(', 'static inline uint64_t fnv_real(', 1) + r'''
-// Inject collisions deterministically; never search for a naturally colliding key.
-static uint64_t fnv(uint64_t h, const void *p, size_t n) {
-    return forced_hash ? forced_hash : force_collision ? 0x1234 : fnv_real(h, p, n);
-}
+''' + cache + fnv + r'''
 
 static VkDescriptorSet cached(VkDescriptorSetLayout layout, VkWriteDescriptorSet *w, uint32_t nw) {
     struct { VkDescriptorSetLayout dsl; } shader = {layout}, *s = &shader;

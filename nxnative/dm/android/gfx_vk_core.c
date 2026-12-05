@@ -2104,12 +2104,13 @@ static void budget_group(vksub_t *s,int early) {
         .last=2u*(s->nmain_used-1)+1};
 }
 
-static int slot_recycle(vksub_t *s) {   // the GPU has passed this slot's last submission: free what it held, rewind its allocators
+static int slot_recycle(vksub_t *s, uint64_t *wait_end) {   // the GPU has passed this slot's last submission: free what it held, rewind its allocators
     if (g_prereset < 0) { const char *e = getenv("DM_VK_X_NOPRERESET"); g_prereset = !(e && atoi(e)); }
     // The worker consumes completion queries and copied-pool write ranges
     // before their slot can be reset.
     if (!(g_prereset || g_budget_q || s->copied_pools ? mtl_wait(s->fence, ~0ull) : wait_fence(s->fence)))
         return 0;
+    if (wait_end) *wait_end = mem_diag_ns();
     // CPU-decoded images can leave large upload slabs in every ring slot.
     // Reclaim only after this slot's existing completion wait; normal native
     // BC playback retains the original scratch allocator behavior.
@@ -2519,22 +2520,32 @@ static void pools_readback_barrier(VkCommandBuffer cb, int copied_pools) {
 }
 static void begin_segment(int continuing) {
     vk_init();
-    uint64_t lock_start=mem_diag_ns();
+    int capture = vk_pass_dump_user_active();
+    uint64_t lock_start = capture ? mem_diag_ns() : 0;
     pthread_mutex_lock(&g_sub_lock);
-    uint64_t lock_ns=mem_diag_ns()-lock_start;
-    if (lock_ns>=25000000ull && vk_pass_dump_user_active())
+    uint64_t recycle_start = capture ? mem_diag_ns() : 0;
+    uint64_t lock_ns = recycle_start - lock_start;
+    if (lock_ns >= 25000000ull)
         vk_diag_summary("[perf] REPLAY_SUB_LOCK source=%llu wait_ns=%llu",(unsigned long long)vk_replay_current_source(),(unsigned long long)lock_ns);
     // the next slot of the ring (g_cur is -1 between submissions, so it cannot say where the ring is: every submission took slot 0 and waited in slot_recycle
     // for the one before to finish on the GPU, which kept the replay of a frame from overlapping the GPU work of the last)
     static int next; int slot = next; next = (next + 1) % NSLOT; vksub_t *s = &g_slot[slot];
-    uint64_t recycle_start=mem_diag_ns();
-    if (vk_replay_failure() || !slot_recycle(s)) {
+    uint64_t wait_end = 0;
+    if (vk_replay_failure() || !slot_recycle(s, capture ? &wait_end : NULL)) {
         pthread_mutex_unlock(&g_sub_lock);
         return;
     }
-    uint64_t recycle_ns=mem_diag_ns()-recycle_start;
-    if (recycle_ns>=50000000ull && vk_pass_dump_user_active())
-        vk_diag_summary("[perf] REPLAY_SLOT_STALL slot=%d fence=%llu total=%.2f source=%llu",slot,(unsigned long long)s->fence,recycle_ns/1e6,(unsigned long long)vk_replay_current_source());
+    if (capture) {
+        uint64_t recycle_end = mem_diag_ns();
+        uint64_t recycle_ns = recycle_end - recycle_start;
+        if (recycle_ns >= 50000000ull)
+            vk_diag_summary("[perf] REPLAY_SLOT_STALL slot=%d fence=%llu total=%.2f source=%llu wait_ns=%llu reset_ns=%llu wait_path=%s",
+                slot, (unsigned long long)s->fence, recycle_ns/1e6,
+                (unsigned long long)vk_replay_current_source(),
+                (unsigned long long)(wait_end - recycle_start),
+                (unsigned long long)(recycle_end - wait_end),
+                (g_prereset || g_budget_q || s->copied_pools || !V.has_timeline) ? "retirement" : "timeline");
+    }
     // Do not publish a recycled slot (or its future fence) until the old
     // submission and command-buffer/descriptor reset have completed.
     pthread_mutex_lock(&g_df_mu);
@@ -2840,14 +2851,14 @@ void vk_cpu_ready(uint64_t a, uint64_t n) {
     }
 }
 // what a GPU read of [a, a + n) sees at this point of the command stream, into dst (memory, then the deferred updates in order)
-void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst) {
-    if (vk_gpu_pending(a, n)) { static int k; g_ubd_racy++; if (k < 20) { k++; int cov = 0; for (int i = 0; i < g_nubd; i++) if (g_ubd[i].lo <= a && a + n <= g_ubd[i].hi) cov = 1;
+static void ubd_read_pending(uint64_t a, uint64_t n, uint8_t *dst, int pending) {
+    if (vk_gpu_pending(a, n)) { static int k; g_ubd_racy++; if (k < 20) { k++; int cov = 0; for (int i = 0; i < pending; i++) if (g_ubd[i].lo <= a && a + n <= g_ubd[i].hi) cov = 1;
         VKLOG("[RED] a CPU read of %#llx +%llu (%s) overlaps a GPU write not known to be complete", (unsigned long long)a, (unsigned long long)n, cov ? "covered by a deferred update" : "partly from memory"); } }
     // Start at the newest deferred write that covers the whole requested
     // interval. It supersedes base memory and every earlier overlay, but
     // later partial updates must still be applied in command order.
     int first = 0;
-    for (int i = g_nubd; i-- > 0;) {
+    for (int i = pending; i-- > 0;) {
         if (g_ubd[i].lo <= a && a <= g_ubd[i].hi && n <= g_ubd[i].hi - a) {
             memcpy(dst, g_ubd[i].p + (a - g_ubd[i].lo), n);
             first = i + 1;
@@ -2889,8 +2900,11 @@ void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst) {
     if (!first && g_ninfl) {
         for (int i = infl_first; i < g_ninfl; i++) { if (g_infl[i].fence <= done) continue; uint64_t lo = g_infl[i].lo > a ? g_infl[i].lo : a, hi = g_infl[i].hi < a + n ? g_infl[i].hi : a + n;
             if (lo < hi) memcpy(dst + (lo - a), g_infl[i].data + (lo - g_infl[i].lo), hi - lo); } }
-    for (int i = first; i < g_nubd; i++) { uint64_t lo = g_ubd[i].lo > a ? g_ubd[i].lo : a, hi = g_ubd[i].hi < a + n ? g_ubd[i].hi : a + n;
+    for (int i = first; i < pending; i++) { uint64_t lo = g_ubd[i].lo > a ? g_ubd[i].lo : a, hi = g_ubd[i].hi < a + n ? g_ubd[i].hi : a + n;
         if (lo < hi) memcpy(dst + (lo - a), g_ubd[i].p + (lo - g_ubd[i].lo), hi - lo); }
+}
+void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst) {
+    ubd_read_pending(a, n, dst, g_nubd);
 }
 // The last intersecting pending update determines whether a read can use
 // that update's immutable scratch range directly, without an overlay copy.
@@ -2927,7 +2941,9 @@ int vk_ubd_shadow(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) {
         a-u->lo <= UINT64_MAX-u->so && al && (u->so+(a-u->lo))%al == 0) {
         *buf = u->sb; *off = u->so+(a-u->lo);
     } else {
-        uint8_t *d = vk_scratch(n, V.props.limits.minUniformBufferOffsetAlignment, buf, off); vk_ubd_read(a, n, d); g_ubd_bytes += n; g_ubd_shadows++;
+        uint8_t *d = vk_scratch(n, V.props.limits.minUniformBufferOffsetAlignment, buf, off);
+        // The overlap lookup already proved that all later entries are disjoint.
+        ubd_read_pending(a, n, d, latest + 1); g_ubd_bytes += n; g_ubd_shadows++;
     }
     c[k].a = a; c[k].n = n; c[k].gen = g_ubd_gen; c[k].b = *buf; c[k].o = *off; c[k].overlaps = 1;
     return 1;
