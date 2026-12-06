@@ -26,6 +26,7 @@
 #include "gfx_vk_resolution_live.h"
 #include "gfx_vk_resolution_window.h"
 #include "gfx_vk_perf_work.h"
+#include "gfx_vk_adpf_threads.h"
 #endif
 #include "gfx_vk_resolution_plan.h"
 #include "../../host/front.h"
@@ -1604,6 +1605,9 @@ static void job_present_complete(const nvn_job *job, uint64_t id, uint64_t ticke
 }
 static void *replay_main(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "nvn replay"); dm_perf_replay_thread();
+#ifdef __ANDROID__
+    dm_perf_critical_thread(DM_ADPF_WORKER_REPLAY,1);
+#endif
     { void crash_thread_init(void); crash_thread_init(); }
     uint64_t fs_racc=0;
     static nvn_job prev;
@@ -1671,6 +1675,9 @@ static void *replay_main(void *arg) {
         }
         replay_complete_job();
     }
+#ifdef __ANDROID__
+    dm_perf_critical_thread(DM_ADPF_WORKER_REPLAY,0);
+#endif
     return NULL;
 }
 // For the backend's texture table (gfx_vk_tex.c mtl_reg_tex / vk_tex_by_id): the jobs queued so far, and the one being replayed (0: none, or no replay thread)

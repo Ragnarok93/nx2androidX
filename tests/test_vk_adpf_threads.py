@@ -26,7 +26,15 @@ int main(void) {
     n=dm_adpf_pick_tasks(bigprev,512,bigcur,512,1,15,pick);
     assert(n==6&&pick[1]==512&&pick[5]==508);
     assert(dm_adpf_pick_tasks(NULL,0,bigcur,512,1,15,pick)==1);
-    puts("ADPF selection: zero baseline, sorted ties, reset, new TID, top five and 512-thread workload PASS");
+    int32_t roles[]={7,8,9}, sampled[]={7,3,4,5,6,10};
+    n=dm_adpf_merge_tasks(7,2,roles,3,sampled,6,pick);
+    assert(n==6 && pick[0]==7 && pick[1]==2 && pick[2]==8 && pick[3]==9 && pick[4]==3 && pick[5]==4);
+    roles[2]=0; roles[1]=12;
+    n=dm_adpf_merge_tasks(7,2,roles,3,sampled,6,pick);
+    assert(n==6 && pick[2]==12 && pick[3]==3 && pick[4]==4 && pick[5]==5);
+    n=dm_adpf_merge_tasks(7,7,roles,3,NULL,0,pick);
+    assert(n==2&&pick[0]==7&&pick[1]==12);
+    puts("ADPF selection: measured utilization, registered critical membership, replacement and bounded selection PASS");
 }
 '''
         with tempfile.TemporaryDirectory() as d:
@@ -40,6 +48,9 @@ int main(void) {
         source=(ANDROID/"perf_android.c").read_text()
         scan=source.split("static void hint_threads_scan(int32_t self) {",1)[1].split("\n}",1)[0]
         self.assertIn("tid > 0 && task_ticks(tid, &ticks)",scan)
-        self.assertIn("dm_adpf_pick_tasks(prev, np, cur, nc, self, need, pick)",scan)
-        self.assertLess(scan.index("if (!nc) return;"),scan.index("last = now;"))
+        self.assertIn("dm_adpf_pick_tasks(prev, np, cur, nc, self, need, sampled)",scan)
+        self.assertLess(scan.index("if (nc) {"),scan.index("last=now;"))
+        self.assertIn("frames++ % 300",scan)
+        self.assertIn("hint_critical_pick(self,critical)",scan)
+        self.assertIn("if (now<retry_at) return;",scan)
         self.assertIn("0.15 * secs",scan)

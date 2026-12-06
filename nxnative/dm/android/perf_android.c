@@ -49,6 +49,23 @@ static struct {
 } H;
 static APerformanceHintSession *g_hint; static int64_t g_hint_target; static int32_t g_hint_tids[8]; static int g_hint_n;
 static uint64_t g_hint_thread_revision;
+// Worker-owned publication; the hint session itself remains replay-owned.
+static _Atomic int32_t g_hint_critical[DM_ADPF_WORKER_COUNT];
+static int32_t g_hint_producer;
+static uint64_t g_hint_producer_epoch;
+void dm_perf_critical_thread(unsigned role, int active) {
+    if (role>=DM_ADPF_WORKER_COUNT) return;
+    int32_t tid=(int32_t)gettid();
+    if (active) atomic_store_explicit(&g_hint_critical[role],tid,memory_order_release);
+    else atomic_compare_exchange_strong_explicit(&g_hint_critical[role],&tid,0,
+        memory_order_acq_rel,memory_order_relaxed);
+}
+static int hint_critical_pick(int32_t self,int32_t pick[DM_ADPF_MAX_THREADS]) {
+    int32_t roles[DM_ADPF_WORKER_COUNT];
+    for (unsigned i=0;i<DM_ADPF_WORKER_COUNT;++i)
+        roles[i]=atomic_load_explicit(&g_hint_critical[i],memory_order_acquire);
+    return dm_adpf_merge_tasks(self,g_hint_producer,roles,DM_ADPF_WORKER_COUNT,NULL,0,pick);
+}
 static AWorkDuration *g_wd;   // made once, its fields set for each frame's report
 
 static int64_t perf_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec; }
@@ -193,9 +210,18 @@ static void hint_init(int64_t target) {
     APerformanceHintManager *m = H.get();
     if (m) {
         int32_t tid = (int32_t)gettid();
-        g_hint = H.create(m, &tid, 1, target);
+        int32_t pick[DM_ADPF_MAX_THREADS];
+        int npick=hint_critical_pick(tid,pick);
+        g_hint = H.create(m, pick, (size_t)npick, target);
+        // Android 13 can create a multi-TID session but lacks setThreads.
+        // If a startup TID races worker exit, preserve the owner-only path.
+        if (!g_hint && npick>1) {
+            npick=1;
+            g_hint=H.create(m,&tid,1,target);
+        }
         if (g_hint) {
-            g_hint_tids[0] = tid; g_hint_n = 1; g_hint_target = target;
+            memcpy(g_hint_tids,pick,(size_t)npick*sizeof pick[0]);
+            g_hint_n=npick; g_hint_target = target;
             LOG("[perf] ADPF session open (target %.2f ms, thread %d; GPU time %s, load increases %s)", target / 1e6, tid,
                 H.report2 ? "reported" : "not reported", H.increase ? "signalled" : "not signalled");
             return;
@@ -235,25 +261,57 @@ static int task_ticks(int tid, uint64_t *ticks) {
 static void hint_threads_scan(int32_t self) {
     if (!g_hint || !H.set_threads) return; // no /proc scan when hints cannot use it
     static dm_adpf_task prev[512]; static int np; static int64_t last;
-    int64_t now = perf_now(); double secs = last && now > last ? (now - last) / 1e9 : 0;
-    DIR *d = opendir("/proc/self/task"); if (!d) return;
-    dm_adpf_task cur[512]; int nc = 0; struct dirent *e;
-    while ((e = readdir(d)) && nc < 512) {
-        int tid = atoi(e->d_name); uint64_t ticks;
-        if (tid > 0 && task_ticks(tid, &ticks)) cur[nc++] = (dm_adpf_task){tid, ticks};
+    static int32_t sampled[DM_ADPF_MAX_THREADS], prior[DM_ADPF_MAX_THREADS];
+    static int nsampled, nprior;
+    static int64_t retry_at;
+    static unsigned frames;
+    int64_t now = perf_now();
+    // Only this bounded periodic path reads all task counters. A newly
+    // registered role changes membership on the next source without a scan.
+    if (frames++ % 300 == 0) {
+        uint64_t ticks;
+        if (g_hint_producer && !task_ticks(g_hint_producer,&ticks)) g_hint_producer=0;
+        double secs = last && now > last ? (now - last) / 1e9 : 0;
+        DIR *d = opendir("/proc/self/task");
+        if (d) {
+            dm_adpf_task cur[512]; int nc = 0; struct dirent *e;
+            while ((e = readdir(d)) && nc < 512) {
+                int tid = atoi(e->d_name);
+                if (tid > 0 && task_ticks(tid, &ticks)) cur[nc++] = (dm_adpf_task){tid, ticks};
+            }
+            closedir(d);
+            if (nc) {
+                nsampled=0;
+                if (secs > 0) {
+                    long hz = sysconf(_SC_CLK_TCK);
+                    double need = 0.15 * secs * (double)(hz > 0 ? hz : 100);
+                    nsampled = dm_adpf_pick_tasks(prev, np, cur, nc, self, need, sampled);
+                }
+                memcpy(prev, cur, (size_t)nc * sizeof *prev); np=nc; last=now;
+            }
+        }
     }
-    closedir(d);
-    if (!nc) return;
-    int32_t pick[8]; int npick = 1; pick[0] = self;
-    if (secs > 0) {
-        long hz = sysconf(_SC_CLK_TCK); double need = 0.15 * secs * (double)(hz > 0 ? hz : 100);
-        npick = dm_adpf_pick_tasks(prev, np, cur, nc, self, need, pick);
+    int32_t critical[DM_ADPF_MAX_THREADS],pick[DM_ADPF_MAX_THREADS];
+    int ncritical=hint_critical_pick(self,critical);
+    // A departed critical worker must not survive in the cached utilization
+    // list until the next scan. A current role always wins over that cache.
+    for (int i=0;i<nprior;++i) {
+        int present=0;
+        for (int j=0;j<ncritical;++j) present|=prior[i]==critical[j];
+        if (!present) for (int j=0;j<nsampled;++j)
+            if (sampled[j]==prior[i]) sampled[j]=0;
     }
-    memcpy(prev, cur, (size_t)nc * sizeof *prev); np = nc; last = now;
-    if (!g_hint || !H.set_threads) return;
+    memcpy(prior,critical,(size_t)ncritical*sizeof prior[0]); nprior=ncritical;
+    int npick=dm_adpf_merge_tasks(self,0,critical,ncritical,sampled,nsampled,pick);
     int same = npick == g_hint_n; for (int i = 0; same && i < npick; i++) { int in = 0; for (int j = 0; j < g_hint_n; j++) in |= g_hint_tids[j] == pick[i]; same = in; }
-    if (same) return;
-    if (H.set_threads(g_hint, pick, (size_t)npick)) { LOG("[perf] ADPF: the session refused threads"); return; }
+    if (same) { retry_at=0; return; }
+    if (now<retry_at) return;
+    if (H.set_threads(g_hint, pick, (size_t)npick)) {
+        retry_at=now+500000000ll;
+        LOG("[perf] ADPF: the session refused threads");
+        return;
+    }
+    retry_at=0;
     memcpy(g_hint_tids, pick, sizeof(int32_t) * (size_t)npick); g_hint_n = npick;
     ++g_hint_thread_revision;
     char l[160]; size_t o = 0; for (int i = 0; i < npick; i++) o += snprintf(l + o, sizeof l - o, " %d", pick[i]);
@@ -671,7 +729,7 @@ void dm_perf_frame(double period) {
     }
     g_prev_present = t;
     g_prev_epoch = epoch;
-    static unsigned frames; if (frames++ % 300 == 0) hint_threads_scan((int32_t)gettid());
+    hint_threads_scan((int32_t)gettid());
 }
 
 // The window's frame rate: the game's rate, so the display can pick a mode it divides (60 / 120 Hz rather than 144 Hz for a 60 fps game).
@@ -685,6 +743,18 @@ void dm_perf_window(ANativeWindow *w, double fps) {
 // Source-aware NVN entry point. The legacy GL path has no backend GPU join.
 void dm_perf_frame_source(double period,uint64_t ticket,uint64_t cpu_ns,int cpu_known) {
     g_adpf_ticket=ticket;g_adpf_epoch=dm_front_lifecycle_epoch();
+    // The immutable queued sample belongs to this source, not to the
+    // next acquire on the producer. Do not sample all threads to learn it.
+    if (!g_bound_frame_set || g_hint_producer_epoch!=g_adpf_epoch) g_hint_producer=0;
+    if (g_bound_frame_set && g_bound_frame_work.start &&
+            dm_lifecycle_source_current(g_bound_frame_work.epoch,g_adpf_epoch) &&
+            g_bound_frame_work.producer_tid>0 && g_hint_producer!=g_bound_frame_work.producer_tid) {
+        uint64_t ticks;
+        if (task_ticks(g_bound_frame_work.producer_tid,&ticks))
+            g_hint_producer=g_bound_frame_work.producer_tid;
+        else g_hint_producer=0;
+    }
+    g_hint_producer_epoch=g_adpf_epoch;
     g_adpf_replay_cpu=cpu_ns;g_adpf_cpu_known=cpu_known;
     g_bound_hint_report=hint_report_source;
     dm_perf_frame(period);

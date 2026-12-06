@@ -17,6 +17,7 @@ class AdpfSessionRetry(unittest.TestCase):
 #include <string.h>
 #include <stdlib.h>
 #define RTLD_NOW 2
+#define DM_ADPF_MAX_THREADS 6
 #define LOG(...) do {if(0)printf(__VA_ARGS__);}while(0)
 typedef int APerformanceHintManager;
 typedef int APerformanceHintSession;
@@ -29,6 +30,7 @@ static unsigned turbo,loads,lookups,gets,creates,wd_creates;
 static int manager_ready,session_ready,disabled,missing;
 static int64_t perf_now(void){return now;}
 static int gettid(void){return 42;}
+static int hint_critical_pick(int32_t self,int32_t pick[DM_ADPF_MAX_THREADS]) { pick[0]=self; return 1; }
 static void gpu_turbo(void){turbo++;}
 static char *mock_getenv(const char *s){assert(!strcmp(s,"DM_NO_ADPF"));return disabled?"1":NULL;}
 #define getenv mock_getenv

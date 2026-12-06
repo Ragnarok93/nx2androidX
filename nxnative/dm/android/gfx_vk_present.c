@@ -4,6 +4,7 @@
 // DM_VK_SHOT_DIR (default DM_ROOT), which is how a run without a screen is checked.
 #include "gfx_vk.h"
 #include "gfx_vk_fence_wait.h"
+#include "gfx_vk_adpf_threads.h"
 #include "crash_trace.h"
 #include <android/native_window.h>
 #include <jni.h>
@@ -2606,6 +2607,9 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
 
 static void *present_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk present"); crash_thread_init();
+#ifdef __ANDROID__
+    dm_perf_critical_thread(DM_ADPF_WORKER_PRESENT,1);
+#endif
     for (;;) {
         pthread_mutex_lock(&g_pq_mu);
         while (g_pq_tail == g_pq_head && !atomic_load(&g_redraw)) pthread_cond_wait(&g_pq_cv, &g_pq_mu);
@@ -2670,6 +2674,9 @@ static void *present_thread(void *arg) {
 #endif
         if (e.trace.source_ns) vk_capture_scale_queue(e.n, e.trace);
     }
+#ifdef __ANDROID__
+    dm_perf_critical_thread(DM_ADPF_WORKER_PRESENT,0);
+#endif
     return NULL;
 }
 static _Atomic int g_present_thread_started; // published by the worker startup

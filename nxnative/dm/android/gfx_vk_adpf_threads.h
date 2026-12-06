@@ -2,6 +2,28 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+enum { DM_ADPF_MAX_THREADS=6 };
+enum { DM_ADPF_WORKER_REPLAY, DM_ADPF_WORKER_PRESENT, DM_ADPF_WORKER_COMPLETE, DM_ADPF_WORKER_COUNT };
+void dm_perf_critical_thread(unsigned role, int active);
+
+// Critical workers can be almost idle in CPU sampling while still owning
+// the next frame's completion. Keep their TIDs ahead of sampled workers.
+static inline int dm_adpf_push_tid(int32_t pick[DM_ADPF_MAX_THREADS], int n, int32_t tid) {
+    if (tid <= 0 || n >= DM_ADPF_MAX_THREADS) return n;
+    for (int i=0; i<n; ++i) if (pick[i]==tid) return n;
+    pick[n++]=tid;
+    return n;
+}
+static inline int dm_adpf_merge_tasks(int32_t self, int32_t producer,
+        const int32_t *critical, int nc, const int32_t *sampled, int ns,
+        int32_t pick[DM_ADPF_MAX_THREADS]) {
+    int n=dm_adpf_push_tid(pick,0,self);
+    n=dm_adpf_push_tid(pick,n,producer);
+    for (int i=0; i<nc; ++i) n=dm_adpf_push_tid(pick,n,critical[i]);
+    for (int i=0; i<ns; ++i) n=dm_adpf_push_tid(pick,n,sampled[i]);
+    return n;
+}
+
 typedef struct { int32_t tid; uint64_t ticks; } dm_adpf_task;
 static inline int dm_adpf_task_compare(const void *a, const void *b) {
     int32_t x = ((const dm_adpf_task *)a)->tid, y = ((const dm_adpf_task *)b)->tid;

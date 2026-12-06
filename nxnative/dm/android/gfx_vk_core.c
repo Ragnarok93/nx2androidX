@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include "gfx_vk.h"
 #include "gfx_vk_fence_wait.h"
+#include "gfx_vk_adpf_threads.h"
 #include <assert.h>
 #include "driver_selection.h"
 #include "radv_test_flags.h"
@@ -3462,18 +3463,21 @@ static void guest_completion_publish(uint64_t fence) {
 }
 static void *completion_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "dm-vk-complete"); crash_thread_init();
+#ifdef __ANDROID__
+    dm_perf_critical_thread(DM_ADPF_WORKER_COMPLETE,1);
+#endif
     for (;;) {
         pthread_mutex_lock(&g_cmu);
         while (!g_ch) pthread_cond_wait(&g_ccv, &g_cmu);
         cpend *c = g_ch; pthread_mutex_unlock(&g_cmu);
         if (V.has_timeline) {
-            if (!wait_fence(c->fence)) return NULL;
+            if (!wait_fence(c->fence)) break;
         } else {
             VkResult result = vk_wait_one_fence(
                 vkWaitForFences, V.dev, g_fring[c->fence % NFRING], 1);
             if (result != VK_SUCCESS) {
                 replay_fail("GPU frame-ring fence wait", result);
-                return NULL;
+                break;
             }
         }
 #ifdef __ANDROID__
@@ -3570,6 +3574,9 @@ static void *completion_main(void *a) {
         completion_record_release(c);
         pthread_mutex_lock(&g_done_mu); if (retired_fence > g_done) __atomic_store_n(&g_done, retired_fence, __ATOMIC_RELEASE); pthread_cond_broadcast(&g_done_cv); pthread_mutex_unlock(&g_done_mu);
     }
+#ifdef __ANDROID__
+    dm_perf_critical_thread(DM_ADPF_WORKER_COMPLETE,0);
+#endif
     return NULL;
 }
 static void completion_start(void) {
