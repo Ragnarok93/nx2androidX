@@ -25,6 +25,7 @@ static struct {unsigned im;} P_att[8];
 static int vk_cmd(void){return 1;}
 static void vkCmdEndRenderPass(int cb){(void)cb;}
 static void vkCmdEndRendering(int cb){(void)cb;}
+static void guest_staged_timing_end(int cb){(void)cb;} /* timing is exercised by its own fixture */
 static void input_capture_end_pass(void){}
 static void bc_draw_back(unsigned mask){backed=mask;}
 static void vk_tex_bc_alias_publish(int cb,unsigned slot){(void)cb;published|=1u<<slot;}

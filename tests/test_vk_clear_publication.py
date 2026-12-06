@@ -64,6 +64,7 @@ static int vk_cmd(void){return 0;}
 static void vkCmdClearAttachments(int cb,int n,const VkClearAttachment *a,int nr,const VkClearRect *r){(void)cb;(void)n;(void)a;(void)nr;(void)r;recorded++;}
 static void vkCmdEndRenderPass(int cb){(void)cb;}
 static void vkCmdEndRendering(int cb){(void)cb;}
+static void guest_staged_timing_end(int cb){(void)cb;} /* timing is exercised by its own fixture */
 static void input_capture_end_pass(void){}
 enum { VK_CONTENT_GPU = 1 };
 static void vk_tex_note_content_write(int *im,unsigned kind){(void)im;(void)kind;}
