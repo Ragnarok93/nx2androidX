@@ -1056,6 +1056,28 @@ static void pkg_copy_linear(uint8_t *dst,const uint8_t *src,size_t pitch,size_t 
     for (uint32_t y=0;y<rows;y++) memcpy(dst+(size_t)y*pitch,src+(size_t)y*stride,pitch);
 }
 
+enum { PKG_COPY_REGIONS = 16 };
+typedef struct {
+    VkBuffer buffer;
+    uint32_t count;
+    VkBufferImageCopy regions[PKG_COPY_REGIONS];
+} pkg_copy_batch;
+
+static void pkg_copy_flush(VkCommandBuffer cb, VkImage image, pkg_copy_batch *batch) {
+    if (!batch->count) return;
+    vkCmdCopyBufferToImage(cb, batch->buffer, image, VK_IMAGE_LAYOUT_GENERAL,
+                           batch->count, batch->regions);
+    batch->count = 0;
+}
+
+static void pkg_copy_add(VkCommandBuffer cb, VkImage image, pkg_copy_batch *batch,
+                         VkBuffer buffer, VkBufferImageCopy region) {
+    if (batch->count && (buffer != batch->buffer || batch->count == PKG_COPY_REGIONS))
+        pkg_copy_flush(cb, image, batch);
+    batch->buffer = buffer;
+    batch->regions[batch->count++] = region;
+}
+
 static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
     { static int n; const char *e = getenv("DM_VK_LOG_UPLOADS"); if (e && atoi(e) && n < 60) { n++;   // which packaged textures are (re-)uploaded
         VKLOG("upload: serial %llu %ux%ux%u nvn format %#x (vk %d) target %d levels %u layers %u flags %#x stride %u size %llu mem %p, tileH*100+pkg_block_h %d%s",
@@ -1095,19 +1117,32 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
     int linear = (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) != 0;
     unsigned bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1, bpb = f->bpb;
     if (!bpb) { free(copy); VKRED_ONCE(12, "packaged texture format %#x has no block size", t->d.format); return; }
+    // Keep each region's original scratch offset. Only independent native
+    // color mip/layer writes can share a command. The other upload paths
+    // retain their original ordering and one-region calls.
+    int batch_color = (im->levels > 1 || im->layers > 1) && !sparse &&
+        !f->compressed && !f->dec && f->vk == im->fmt &&
+        im->aspect == VK_IMAGE_ASPECT_COLOR_BIT && im->samples == 1 &&
+        !im->novl && !im->plain_alias_layout.bpb && !im->rs_backing && !im->bc_of && !im->bc_draw;
+    pkg_copy_batch batch = {.count = 0};
     int recorded_upload = 0;
     for (unsigned lv = 0; lv < im->levels; lv++) {
         uint32_t w = im->w >> lv ? im->w >> lv : 1, h = im->h >> lv ? im->h >> lv : 1, z = im->d >> lv ? im->d >> lv : 1;
         uint32_t bx = (w + bw - 1) / bw, by = (h + bh - 1) / bh; size_t pitch = (size_t)bx * bpb, slab = pitch * by * z;
         for (unsigned ly = 0; ly < im->layers; ly++) {
-            VkBuffer sb; VkDeviceSize so; uint8_t *blocks = f->dec ? malloc(slab) : NULL, *dst = blocks ? blocks : vk_scratch(slab, 16, &sb, &so);
-            if (f->dec && !blocks) { free(copy); return; }
+            VkBuffer sb;
+            VkDeviceSize so;
+            uint8_t *blocks = f->dec ? malloc(slab) : NULL;
+            if (f->dec && !blocks) goto finish;
+            uint8_t *dst = blocks ? blocks : vk_scratch(slab, 16, &sb, &so);
             if (linear) {   // linear storage: rows of the texture's stride, one level, one layer
                 size_t stride = t->d.stride ? t->d.stride : pitch;
                 pkg_copy_linear(dst,mem,pitch,stride,by*z);
             } else if (nvn_deswizzle(&t->d, lv, ly, mem, dst, pitch)) {
                 if (defer_init) vk_tex_prepare(cb,im);
-                free(blocks); free(copy); VKRED_ONCE(13, "deswizzle refused texture format %#x target %d", t->d.format, t->d.target); return;
+                free(blocks);
+                VKRED_ONCE(13, "deswizzle refused texture format %#x target %d", t->d.format, t->d.target);
+                goto finish;
             }
             if (blocks) { dst = vk_scratch((size_t)w * h * z * f->dbpp, 16, &sb, &so); bc_decode(f, blocks, pitch, w, h, z, dst); free(blocks); }   // (BC the device lacks)
             VkBufferImageCopy r = {so, 0, 0, {im->aspect & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : t->d.format==0x31 ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, lv, ly, 1}, {0, 0, 0}, {w, h, z}};
@@ -1135,10 +1170,17 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
             // All fallible staging work is complete. The deferred path has
             // exactly one native color subresource and no sparse/decode allocation.
             if (defer_init) linear_upload_prepare(cb,im,f,im->w);
-            vkCmdCopyBufferToImage(cb, sb, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
-            if (!recorded_upload) { vk_tex_note_content_write(im, VK_CONTENT_CPU); recorded_upload = 1; }
+            if (batch_color) pkg_copy_add(cb, im->img, &batch, sb, r);
+            else vkCmdCopyBufferToImage(cb, sb, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+            recorded_upload = 1;
         }
     }
+finish:
+    // A failed later subresource still leaves previously staged writes in
+    // order. Multi-subresource images follow the existing initialization
+    // path, including its clear of untouched native color subresources.
+    pkg_copy_flush(cb, im->img, &batch);
+    if (recorded_upload) vk_tex_note_content_write(im, VK_CONTENT_CPU);
     free(copy);
 }
 static int packaged_tex(const tex_t *t);
