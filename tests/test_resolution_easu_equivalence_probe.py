@@ -12,7 +12,7 @@ class EasuEquivalenceProbe(unittest.TestCase):
         self.assertIn('#include "vk_easu_equivalence.inc"',host)
         self.assertIn("check_temporal();\n    check_easu_equivalence();",host)
         probe = (ROOT/"tests/vk_easu_equivalence.inc").read_text()
-        for contract in ("guest_spatial_frag_spv","guest_temporal_frag_spv","vk_replay_easu_pass_record(",
-                         "assert(max_error<=2)","assert(!memcmp(reference,mapped,sizeof reference))",
+        for contract in ("guest_spatial_frag_spv","guest_staged_frag_spv","vk_replay_easu_pass_record(",
+                         "assert(max_error<=2)","assert(!memcmp(reference,mapped,image_bytes))",
                          "assert(reference[i+3]==0&&mapped[i+3]==0)"):
             self.assertIn(contract,probe)

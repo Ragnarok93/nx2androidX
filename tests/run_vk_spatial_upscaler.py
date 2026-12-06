@@ -63,6 +63,7 @@ def main():
         shaders = [ANDROID / "shaders" / name for name in SHADERS]
         if args.gsr2:
             shaders.append(ROOT / "tests/guest_grid.vert")
+            shaders.append(ANDROID / "shaders/guest_staged.frag")
             sys.path.insert(0, str(ANDROID / "tools"))
             from sgsr2_shaders import shader_sources
             shaders += shader_sources(ANDROID.parent / "third_party/sgsr2/include", build / "sgsr2")

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
-SHADER=ROOT/"nxnative/dm/android/shaders/guest_spatial.frag"
+SHADER=ROOT/"nxnative/dm/android/shaders/include/guest_fsr_core.h"
 
 class GuestFsrEdgeReuse(unittest.TestCase):
     def test_exact_edge_callback(self):

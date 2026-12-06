@@ -17,6 +17,8 @@ class RcasSharedSetup(unittest.TestCase):
         self.assertNotRegex(body,r"\bcon\.(?:y|z|w)\b|\bcon\s*\[")
         for name,sampler in (("guest_spatial.frag",None),("guest_temporal.frag","reconstructed"),("fsr_rcas.frag","tex")):
             source=(SH/name).read_text()
+            if name=="guest_spatial.frag":
+                source+=(SH/"include/guest_fsr_core.h").read_text()
             self.assertNotIn("FsrRcasCon(",source)
             self.assertIn("floatBitsToUint(",source)
             if name.startswith("guest_"):
