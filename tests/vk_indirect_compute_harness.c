@@ -209,7 +209,18 @@ static unsigned bound_set, bound_ndyn; static uint32_t bound_offsets[96];
 static Event *event(int op) { assert(nevent < 256); Event *e = &events[nevent++]; memset(e, 0, sizeof *e); e->op = op; return e; }
 static void pipeline_barrier(VkCommandBuffer cb, VkPipelineStageFlags from, VkPipelineStageFlags to, VkDependencyFlags f,
     uint32_t nm, const VkMemoryBarrier *m, uint32_t nb, const VkBufferMemoryBarrier *b, uint32_t ni, const VkImageMemoryBarrier *im) {
-    assert(!S.pass_open && nm == 1 && !nb && !ni); Event *e = event(BARRIER); e->from = from; e->to = to; e->barrier = *m;
+    assert(!S.pass_open && !ni && !f);
+    Event *e = event(BARRIER); e->from = from; e->to = to;
+    if (nb) {
+        assert(nb==1 && !nm && !m && b && b->sType==VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER);
+        assert(!b->pNext && b->srcQueueFamilyIndex==VK_QUEUE_FAMILY_IGNORED && b->dstQueueFamilyIndex==VK_QUEUE_FAMILY_IGNORED);
+        assert(b->size==12 && b->offset%4==0 && b->offset<=buffer(b->buffer)->size && b->size<=buffer(b->buffer)->size-b->offset);
+        assert(from==VK_PIPELINE_STAGE_TRANSFER_BIT && to==(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT));
+        assert(b->srcAccessMask==VK_ACCESS_TRANSFER_WRITE_BIT &&
+               b->dstAccessMask==(VK_ACCESS_UNIFORM_READ_BIT|VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_INDIRECT_COMMAND_READ_BIT));
+        e->dst=b->buffer; e->copy.dstOffset=b->offset; e->copy.size=b->size;
+        e->barrier=(VkMemoryBarrier){VK_STRUCTURE_TYPE_MEMORY_BARRIER,NULL,b->srcAccessMask,b->dstAccessMask};
+    } else { assert(nm==1 && m); e->barrier=*m; }
 }
 static void copy_buffer(VkCommandBuffer cb, VkBuffer src, VkBuffer dst, uint32_t n, const VkBufferCopy *r) {
     assert(!S.pass_open && n > 0);
@@ -259,6 +270,7 @@ static void run_gpu(void) {
     for (; completed < nevent; completed++) { Event *e = &events[completed];
         if (e->op == PRODUCE) { memcpy(buffer(e->dst)->bytes + e->copy.dstOffset, e->values, e->copy.size); buffer(e->dst)->write_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT; buffer(e->dst)->visible = 0; }
         if (e->op == BARRIER) for (int i = 0; i < nbuffer; i++) { Buffer *b = buffers[i];
+            if (e->dst && buffer(e->dst)!=b) continue;
             if (!(e->from & (VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | b->write_stage))) continue;
             if (!(e->barrier.srcAccessMask & (VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT))) continue;
             int all = e->barrier.dstAccessMask & VK_ACCESS_MEMORY_READ_BIT;
@@ -270,7 +282,20 @@ static void run_gpu(void) {
             assert(!s->write_stage || (s->visible & READ_TRANSFER)); memcpy(d->bytes + e->copy.dstOffset, s->bytes + e->copy.srcOffset, e->copy.size);
             d->write_stage = VK_PIPELINE_STAGE_TRANSFER_BIT; d->visible = 0; }
         if (e->op == DISPATCH) { uint32_t groups[3]; memcpy(groups, e->values, 12);
-            if (e->indirect) { Buffer *b = buffer(e->src); assert(!b->write_stage || (b->visible & READ_INDIRECT)); memcpy(groups, b->bytes + e->copy.srcOffset, 12); }
+            if (e->indirect) {
+                assert(completed>0); Event *sync=&events[completed-1];
+                assert(sync->op==BARRIER && sync->dst==e->src && sync->copy.dstOffset==e->copy.srcOffset && sync->copy.size==12);
+                // Every copied argument byte must belong to the synchronized range.
+                unsigned covered=0;
+                for(int j=completed-2;j>=0 && events[j].op==COPY;j--) {
+                    Event *c=&events[j]; assert(c->dst==sync->dst && c->copy.dstOffset>=sync->copy.dstOffset);
+                    uint64_t delta=c->copy.dstOffset-sync->copy.dstOffset;
+                    assert(delta<12 && c->copy.size<=12-delta && !(delta%4) && !(c->copy.size%4));
+                    for(uint64_t k=0;k<c->copy.size;k+=4) { unsigned bit=1u<<((delta+k)/4); assert(!(covered&bit)); covered|=bit; }
+                }
+                assert(covered==7);
+                Buffer *b = buffer(e->src); assert(!b->write_stage || (b->visible & READ_INDIRECT)); memcpy(groups, b->bytes + e->copy.srcOffset, 12);
+            }
             memcpy(e->values, groups, 12);
             for (int c = 0; c < e->nc0; c++) { VkDescriptorBufferInfo d = e->c0[c]; Buffer *b = buffer(d.buffer);
                 assert(!b->write_stage || (b->visible & READ_UNIFORM));
