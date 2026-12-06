@@ -25,12 +25,12 @@ class GuestStagedIntegration(unittest.TestCase):
     def test_opt_in_and_fallback(self):
         s=(A/"gfx_vk_exec.c").read_text()
         self.assertIn('getenv("DM_VK_GUEST_STAGED_FSR")',s)
-        self.assertIn('enabled = value && !strcmp(value,"1");',s)
+        self.assertIn('enabled = value && !strcmp(value,"auto") ? 2 : value && !strcmp(value,"1");',s)
         admission=s.split("static int guest_staged_admit(",1)[1].split("\n}",1)[0]
         for guard in ("dm_fsr_sharpness()<=0","guest_easu.pending","guest_easu.ticket==g_tex_frame+1",
                       "!g_guest_scene.image","S.pass_open!=2","P_ri.layerCount!=1","sc.extent.width!=ow.width"):
             self.assertIn(guard,admission)
-        draw=s.split("if (!p && k.guest_filter==SP_FSR1 && defer_pass && guest_staged_admit())",1)[1]
+        draw=s.split("if (!p && k.guest_filter==SP_FSR1 && defer_pass && guest_staged_admit() && guest_staged_choose(cb,&k))",1)[1]
         self.assertLess(draw.index("graphics_pipeline(&k,guest_layout)"),draw.index("guest_staged_record(cb)"))
         self.assertLess(draw.index("k.guest_filter=SP_FSR1;"),draw.index("if (!p) {"))
         self.assertLess(draw.index("guest_staged_record(cb)"),draw.index("pass_commit()"))

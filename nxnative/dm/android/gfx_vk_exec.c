@@ -15,6 +15,7 @@
 #include "gfx_vk_flow_budget.h"
 #include "gfx_vk_flow_feedback.h"
 #include "gfx_vk_guest_flow_cost.h"
+#include "gfx_vk_easu_policy.h"
 #include "gfx_vk_graphics_history.h"
 #include "gfx_vk_pipeline_claim.h"
 #include "gfx_vk_prewarm_admission.h"
@@ -1780,6 +1781,7 @@ static unsigned bc_copyback_mask(unsigned written) {
     return written;
 }
 
+static void guest_staged_timing_end(VkCommandBuffer cb);
 void vk_end_pass(void) {
     if (g_x_listpasses && S.pass_open == 1) { Dl_info di; void *ra = __builtin_return_address(0); uintptr_t base = dladdr((void *)vk_end_pass, &di) ? (uintptr_t)di.dli_fbase : 0; VKLOG("    ended from %#llx (%llu draws)", (unsigned long long)((uintptr_t)ra - base), (unsigned long long)g_pass_draws); list_reads("it"); }   // (DM_VK_TRACE_PASS=-2: who ends each pass)
     if (S.pass_open == 1 && g_pass_draws >= 8 && P_ri.pDepthAttachment &&
@@ -1789,7 +1791,9 @@ void vk_end_pass(void) {
     unsigned written = 0;
     if (S.pass_open == 1) {
         written = g_pass_draws ? 0xffu : P_color_cleared;
-        if (S.rp_pass) vkCmdEndRenderPass(vk_cmd()); else vkCmdEndRendering(vk_cmd()); if (g_input_pending) input_capture_end_pass();
+        if (S.rp_pass) vkCmdEndRenderPass(vk_cmd()); else vkCmdEndRendering(vk_cmd());
+        guest_staged_timing_end(vk_cmd());
+        if (g_input_pending) input_capture_end_pass();
         for (int a = 0; a < 8; ++a) if ((P_color_cleared | P_color_drawn) & (1u << a)) vk_tex_note_content_write(P_att[a].im, VK_CONTENT_GPU);
         bc_draw_back(bc_copyback_mask(written));
         for (int a = 0; a < 8; ++a) if ((P_color_cleared | P_color_drawn) & (1u << a)) vk_tex_bc_alias_publish(vk_cmd(), P_att[a].im);
@@ -4321,12 +4325,102 @@ static int guest_staged_enabled(void) {
     static int enabled = -1;
     if (enabled < 0) {
         const char *value = getenv("DM_VK_GUEST_STAGED_FSR");
-        enabled = value && !strcmp(value,"1");
+        enabled = value && !strcmp(value,"auto") ? 2 : value && !strcmp(value,"1");
     }
     return enabled;
 }
 
+// A single independently retired query pair avoids waits and unbounded
+// sampling. Only actual, single-draw passes contribute to the comparison.
+static struct {
+    dm_easu_policy policy;
+    VkQueryPool queries;
+    uint64_t fence, ticket, generation, pass;
+    unsigned sharpness;
+    int failed, recording, ended, drawn, mark_draw, mode;
+} easu_timing;
+
+static void guest_staged_timing_end(VkCommandBuffer cb) {
+    if (!easu_timing.recording || easu_timing.ended ||
+        easu_timing.pass!=(uint64_t)g_sub_pass || !easu_timing.drawn ||
+        g_pass_draws!=1) return;
+    vkCmdWriteTimestamp(cb,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,easu_timing.queries,1);
+    easu_timing.ended=1;
+}
+
+static void guest_staged_timing_submit(int accepted,uint64_t fence) {
+    if (!easu_timing.recording) return;
+    easu_timing.recording=0;
+    easu_timing.mark_draw=0;
+    easu_timing.ended=accepted && easu_timing.ended;
+    // Rejected commands can still have earlier submitted parts. Protect
+    // the query pair until the whole submission's retirement fence.
+    easu_timing.fence=fence;
+}
+
+static void guest_staged_timing_collect(uint64_t now) {
+    if (!easu_timing.fence || easu_timing.fence>vk_fence_done()) return;
+    uint64_t stamps[2];
+    unsigned us=0;
+    if (easu_timing.ended &&
+        vkGetQueryPoolResults(V.dev,easu_timing.queries,0,2,sizeof stamps,stamps,
+            sizeof stamps[0],VK_QUERY_RESULT_64_BIT)==VK_SUCCESS) {
+        uint64_t mask=V.timestamp_bits>=64?UINT64_MAX:(UINT64_C(1)<<V.timestamp_bits)-1;
+        double elapsed=(double)((stamps[1]-stamps[0])&mask)*V.props.limits.timestampPeriod/1000.0;
+        if (elapsed>=1.0 && elapsed<=100000.0) us=(unsigned)(elapsed+0.5);
+    }
+    if (easu_timing.generation==easu_timing.policy.generation) {
+        if (!us || now-easu_timing.ticket>60) dm_easu_policy_block(&easu_timing.policy,now);
+        else dm_easu_policy_observe(&easu_timing.policy,easu_timing.generation,
+                 easu_timing.ticket,easu_timing.mode,us);
+    }
+    easu_timing.fence=0;
+}
+
+static int guest_staged_choose(VkCommandBuffer cb,const pkey *key) {
+    if (guest_staged_enabled()!=2) return 1;
+    const uint64_t now=g_tex_frame+1;
+    const unsigned sharpness=(unsigned)dm_fsr_sharpness();
+    const uint64_t epoch=dm_front_lifecycle_epoch();
+    const uint32_t geometry[]={g_guest_scene.extent.width,g_guest_scene.extent.height,
+        P_att[0].w,P_att[0].h,sharpness};
+    uint64_t workload=fnv(1469598103934665603ull,key,sizeof *key);
+    workload=fnv(workload,geometry,sizeof geometry);
+    workload=fnv(workload,&epoch,sizeof epoch);
+    dm_easu_policy_workload(&easu_timing.policy,workload);
+    guest_staged_timing_collect(now);
+    dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
+    if (dm_recon_pressure_critical(&pressure)) {
+        dm_easu_policy_block(&easu_timing.policy,now);
+        return 0;
+    }
+    if (!V.timestamp_bits || easu_timing.failed) return 0;
+    if (easu_timing.recording || easu_timing.fence || easu_timing.ticket==now)
+        return easu_timing.policy.preferred;
+    const int probe=dm_easu_policy_probe(&easu_timing.policy,now);
+    if (!probe) return easu_timing.policy.preferred;
+    if (!easu_timing.queries) {
+        VkQueryPoolCreateInfo info={VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,NULL,0,VK_QUERY_TYPE_TIMESTAMP,2};
+        if (vkCreateQueryPool(V.dev,&info,NULL,&easu_timing.queries)) {
+            easu_timing.failed=1;
+            return 0;
+        }
+    }
+    vkCmdResetQueryPool(cb,easu_timing.queries,0,2);
+    vkCmdWriteTimestamp(cb,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,easu_timing.queries,0);
+    easu_timing.recording=1;
+    easu_timing.drawn=easu_timing.ended=0;
+    easu_timing.mark_draw=1;
+    easu_timing.mode=probe;
+    easu_timing.ticket=now;
+    easu_timing.generation=easu_timing.policy.generation;
+    easu_timing.pass=(uint64_t)g_sub_pass+1;
+    easu_timing.sharpness=sharpness;
+    return probe==DM_EASU_STAGED;
+}
+
 static void guest_staged_submitted(int accepted, uint64_t fence) {
+    guest_staged_timing_submit(accepted,fence);
     if (!guest_easu.pending) return;
     // The producer may have been recorded even when the consumer was skipped.
     // Retire by the whole submission, not by whether the guest draw executed.
@@ -4335,6 +4429,10 @@ static void guest_staged_submitted(int accepted, uint64_t fence) {
 }
 
 static void guest_staged_source_trim(void) {
+    if (easu_timing.policy.valid && (dm_spatial_mode()!=SP_FSR1 || dm_fsr_sharpness()<=0)) {
+        dm_easu_policy_block(&easu_timing.policy,g_tex_frame+1);
+        easu_timing.policy.valid=0;
+    }
     if (!guest_easu.pass || guest_easu.pending) return;
     uint64_t done = vk_fence_done();
     if (dm_spatial_mode()!=SP_FSR1 || dm_fsr_sharpness()<=0) {
@@ -4608,6 +4706,7 @@ static VkDescriptorSet guest_flow_record(VkCommandBuffer cb, uint64_t stream) {
 
 static int prepare_draw(int prim, int indexed, int temporal_draw) {
     g_guest_filter_bound = g_guest_sharpness_bound = 0;
+    easu_timing.mark_draw=0;
     // DM_VK_CB_DRAWS (read every submission, default 128, 0 = never): the replay is cut every that many draws and what is recorded goes to the GPU at once
     // (vk_cmd_split), so the GPU works on the frame while the rest is replayed instead of after all of it: NEO's Scramble Crossing 36.7 → 15.7 ms a frame
     g_cb_draws++;   // the cut itself happens between passes (begin_pass); inside one only with DM_VK_PASS_SPLIT (below): a pass cut in two stores and reloads its attachments
@@ -4840,7 +4939,7 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
             if (!k.guest_filter) guest_rejection = "temporal unavailable; native fallback";
         }
     }
-    if (!p && k.guest_filter==SP_FSR1 && defer_pass && guest_staged_admit()) {
+    if (!p && k.guest_filter==SP_FSR1 && defer_pass && guest_staged_admit() && guest_staged_choose(cb,&k)) {
         k.guest_filter=SP_GUEST_STAGED_FSR;
         guest_layout=guest_spatial_layout(dsl,2);
         p=guest_layout?graphics_pipeline(&k,guest_layout):VK_NULL_HANDLE;
@@ -4883,6 +4982,8 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
     if (diag_timing) g_vkst.ns_pipe += tick() - t0 - tdesc;
     if (!p) { g_vkst.skip_pipe++; return 0; }
     g_guest_filter_bound = spatial_guest_report_mode(k.guest_filter);
+    if (easu_timing.mark_draw && k.guest_filter!=(easu_timing.mode==DM_EASU_STAGED?SP_GUEST_STAGED_FSR:SP_FSR1))
+        easu_timing.mark_draw=0;
     // A per-pass trace of the *actual* Vulkan raster/depth pipeline state.
     // Read only for an explicitly armed one-shot capture; at most three
     // samples from each depth-using pass and 72 lines per submission. The
@@ -5451,6 +5552,8 @@ static void draw_idx(const p_draw_idx *d) {
         vkCmdDrawIndexed(cb, (uint32_t)d->count, inst, 0, d->base_vertex, (uint32_t)d->base_instance);
         note_color_draw(d->count > 0);
         if (g_guest_filter_bound == SP_SGSR2) guest_flow.drawn = 1;
+        if (easu_timing.mark_draw && d->count>0 && easu_timing.sharpness==(unsigned)g_guest_sharpness_bound)
+            easu_timing.drawn=1;
         if (g_guest_sharpness_bound && d->count > 0) {
             g_guest_sharpen_pending = g_tex_frame + 1;
             g_guest_sharpness_pending = (unsigned)g_guest_sharpness_bound;
