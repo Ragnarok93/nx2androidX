@@ -3452,8 +3452,21 @@ static void *completion_main(void *a) {
             uint64_t rec[2] = {o->type == 0 || o->type == 0x10 ? (DM_GAME_RENDER_COND ? 0 : ts) : o->type == NVN_COUNTER_TYPE_SAMPLES_PASSED ? (1u << 20) : 0, ts}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
         }
         pthread_mutex_lock(&g_cmu); g_ch = c->next; if (!g_ch) g_ct = NULL; pthread_mutex_unlock(&g_cmu);
-        if (g_prereset > 0 && c->rslot >= 0) { vksub_t *s = &g_slot[c->rslot];   // its command buffers reset here (slot_recycle); the slot is not taken before g_done passes this fence
-            if (s->fence == c->fence) { for (int i = 0; i < s->nmain_alloc; i++) vkResetCommandBuffer(s->mains[i], 0); for (int i = 0; i < s->nup_alloc; i++) vkResetCommandBuffer(s->ups[i], 0); } }
+        if (g_prereset > 0 && c->rslot >= 0) {
+            vksub_t *s = &g_slot[c->rslot];
+            if (s->fence == c->fence) {
+                // The replay cannot reuse this slot until g_done advances.
+                // Buffers beyond this submission's used prefixes were never
+                // begun or were already reset at an earlier retirement.
+                for (int i = 0; i < s->nmain_used; i++)
+                    vkResetCommandBuffer(s->mains[i], 0);
+                // A dropped submission can clear up_used even if its last
+                // upload buffer was begun. Keep that reset on the error path.
+                int uploads = s->nup_used - (c->slot >= 0 && !s->up_used);
+                for (int i = 0; i < uploads; i++)
+                    vkResetCommandBuffer(s->ups[i], 0);
+            }
+        }
         uint64_t retired_fence=c->fence;
         completion_record_release(c);
         pthread_mutex_lock(&g_done_mu); if (retired_fence > g_done) __atomic_store_n(&g_done, retired_fence, __ATOMIC_RELEASE); pthread_cond_broadcast(&g_done_cv); pthread_mutex_unlock(&g_done_mu);

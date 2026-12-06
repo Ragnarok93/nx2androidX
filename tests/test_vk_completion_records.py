@@ -61,6 +61,69 @@ int main(void) {
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all',str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)
 
+    def test_retirement_resets_only_command_buffers_touched_by_this_submission(self):
+        source = CORE.read_text()
+        start = source.index("        if (g_prereset > 0 && c->rslot >= 0)")
+        end = source.index("        uint64_t retired_fence", start)
+        fixture = r"""
+#include <assert.h>
+#include <stdint.h>
+typedef unsigned VkCommandBuffer;
+typedef struct {
+    uint64_t fence;
+    int nmain_alloc, nup_alloc, nmain_used, nup_used, up_used;
+    VkCommandBuffer mains[4], ups[4];
+} vksub_t;
+typedef struct { uint64_t fence; int slot, rslot; } cpend;
+static vksub_t g_slot[] = {{
+    .fence = 5, .nmain_alloc = 4, .nup_alloc = 4,
+    .mains = {1, 2, 3, 4}, .ups = {5, 6, 7, 8}
+}};
+static int g_prereset = 1;
+static unsigned resets, seen;
+static int vkResetCommandBuffer(VkCommandBuffer cmd, unsigned flags) {
+    assert(cmd >= 1 && cmd <= 8 && !flags);
+    assert(!(seen & (1u << cmd)));
+    resets++;
+    seen |= 1u << cmd;
+    return 0;
+}
+static void retire(const cpend *c, unsigned expected, unsigned mask) {
+    resets = seen = 0;
+    (void)c->slot;
+""" + source[start:end] + r"""
+    assert(resets == expected && seen == mask);
+}
+int main(void) {
+    cpend done = {.fence = 5, .slot = 0, .rslot = 0};
+    vksub_t *s = &g_slot[0];
+    s->nmain_used = s->nup_used = 1;
+    retire(&done, 1, 1u << 1); // small submission after a burst
+    s->nmain_used = 2;
+    s->nup_used = 3;
+    retire(&done, 4, 0x66); // earlier split uploads, unused last upload slot
+    s->up_used = 1;
+    retire(&done, 5, 0xe6); // last upload was also recorded
+    s->up_used = 0;
+    done.slot = -1;
+    retire(&done, 5, 0xe6); // failure may have left the last upload recording
+    done.fence = 4;
+    retire(&done, 0, 0);
+    g_prereset = 0;
+    done.fence = 5;
+    retire(&done, 0, 0);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "reset.c"
+            exe = src.with_suffix("")
+            src.write_text(fixture)
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-fsanitize=undefined", "-fno-sanitize-recover=all",
+                            str(src), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True, timeout=5)
+
     def test_production_retirement_order(self):
         s=CORE.read_text()
         main=s.split('static void *completion_main(void *a) {',1)[1].split('static void completion_start(void) {',1)[0]
