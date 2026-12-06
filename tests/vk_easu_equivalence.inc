@@ -169,6 +169,40 @@ static void check_easu_equivalence(void) {
             assert(max_error<=2);
             if(max_error>global_max) global_max=max_error;
             ++comparisons;
+            if(e==0 && k==0 && g==0) {
+                // Deliberately violate the same-source contract in this test
+                // only: an unmistakable constant intermediate proves that
+                // canonical fragments actually read it, not just fused taps.
+                spatial_image poison=source_image(32);
+                VkDescriptorImageInfo different={sampler,poison.view,VK_IMAGE_LAYOUT_GENERAL};
+                write.pImageInfo=&different;
+                vkUpdateDescriptorSets(V.dev,1,&write,0,NULL);
+                const VkClearColorValue constant={{0.25f,0.5f,0.75f,0.0f}};
+                begin();
+                vkCmdClearColorImage(test_cb,poison.texture.img,VK_IMAGE_LAYOUT_GENERAL,&constant,1,&temporal_color);
+                vk_img_barrier_all(test_cb);
+                easu_equivalence_draw(staged,layout,staged_sets,dst,extent,coverage,gains[g]);
+                for(unsigned i=0;i<32*32;i++) {
+                    assert(abs((int)mapped[i*4]-64)<=1);
+                    assert(abs((int)mapped[i*4+1]-128)<=1);
+                    assert(abs((int)mapped[i*4+2]-191)<=1);
+                    assert(mapped[i*4+3]==0);
+                }
+                // Off-grid UV phase must ignore the different intermediate.
+                easu_grid_transform[2]=0.25f/extent.width;
+                easu_grid_transform[3]=0.25f/extent.height;
+                begin();
+                easu_equivalence_draw(fused,layout,fused_sets,dst,extent,coverage,gains[g]);
+                memcpy(reference,mapped,image_bytes);
+                begin();
+                easu_equivalence_draw(staged,layout,staged_sets,dst,extent,coverage,gains[g]);
+                assert(!memcmp(reference,mapped,image_bytes));
+                easu_grid_transform[2]=easu_grid_transform[3]=0;
+                write.pImageInfo=&result;
+                vkUpdateDescriptorSets(V.dev,1,&write,0,NULL);
+                spatial_image_drop(&poison);
+                puts("Staged EASU canonical reads and off-grid fused fallback independently verified");
+            }
             // Both production shaders must preserve native smoothstep on a
             // cropped source. The retired result stays alive until next acquire.
             constants[4]=0.2f;
