@@ -16,6 +16,7 @@
 #include "gfx_vk_flow_feedback.h"
 #include "gfx_vk_guest_flow_cost.h"
 #include "gfx_vk_easu_policy.h"
+#include "gfx_vk_easu_headroom.h"
 #include "gfx_vk_graphics_history.h"
 #include "gfx_vk_pipeline_claim.h"
 #include "gfx_vk_prewarm_admission.h"
@@ -4377,24 +4378,64 @@ static void guest_staged_timing_collect(uint64_t now) {
     easu_timing.fence=0;
 }
 
+// Use only a joined observation from the current lifecycle and cadence.
+// A missing or contended snapshot must never grant optional GPU work.
+static int guest_staged_headroom(const dm_fg_pressure_report *pressure,uint64_t epoch,
+        uint32_t *cadence) {
+    *cadence=0;
+    if (pressure->fresh && pressure->thermal>=2) return DM_EASU_BUDGET_STRESSED;
+    if (!pressure->fresh || pressure->thermal<0) return DM_EASU_BUDGET_UNKNOWN;
+    const uint64_t source=vk_replay_current_source();
+    dm_flow_feedback_view view={0};
+    if (!source || !dm_flow_feedback_read(&guest_flow_feedback,source,epoch,&view))
+        return DM_EASU_BUDGET_UNKNOWN;
+    for (unsigned i=view.count;i;--i) {
+        const dm_flow_feedback_row *row=&view.rows[i-1];
+        if (!dm_flow_feedback_fresh(row,source,epoch)) continue;
+        if (!*cadence) {
+            if (row->stressed) return DM_EASU_BUDGET_STRESSED;
+            if (!row->cadence_us) return DM_EASU_BUDGET_UNKNOWN;
+            *cadence=row->cadence_us;
+        }
+        if ((row->cadence_us+500u)/1000u!=(*cadence+500u)/1000u) break;
+        if (row->stressed) return DM_EASU_BUDGET_STRESSED;
+        if (!row->external_known || !row->display_known) continue;
+        uint32_t period=row->cadence_us<*cadence?row->cadence_us:*cadence;
+        return dm_easu_headroom_gate(pressure->fresh,pressure->thermal,row->stressed,period,
+            vk_replay_source_ms(row->ticket),row->external_known,row->external_ms,
+            row->display_known,row->display_ms);
+    }
+    return DM_EASU_BUDGET_UNKNOWN;
+}
+
 static int guest_staged_choose(VkCommandBuffer cb,const pkey *key) {
     if (guest_staged_enabled()!=2) return 1;
     const uint64_t now=g_tex_frame+1;
     const unsigned sharpness=(unsigned)dm_fsr_sharpness();
     const uint64_t epoch=dm_front_lifecycle_epoch();
+    dm_easu_policy_advance(&easu_timing.policy,now);
+    dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
+    uint32_t cadence=0;
+    int budget=dm_recon_pressure_critical(&pressure)?DM_EASU_BUDGET_STRESSED:
+        guest_staged_headroom(&pressure,epoch,&cadence);
+    if (budget!=DM_EASU_BUDGET_READY) {
+        if (budget==DM_EASU_BUDGET_STRESSED && easu_timing.policy.valid)
+            dm_easu_policy_block(&easu_timing.policy,now);
+        // Retire completed query ownership even during a missing/stressed
+        // sample; never publish a timing preference from an unsafe interval.
+        if (easu_timing.fence && easu_timing.fence<=vk_fence_done()) {
+            easu_timing.fence=0;
+            easu_timing.ended=0;
+        }
+        return 0;
+    }
     const uint32_t geometry[]={g_guest_scene.extent.width,g_guest_scene.extent.height,
-        P_att[0].w,P_att[0].h,sharpness};
+        P_att[0].w,P_att[0].h,sharpness,(cadence+500u)/1000u};
     uint64_t workload=fnv(1469598103934665603ull,key,sizeof *key);
     workload=fnv(workload,geometry,sizeof geometry);
     workload=fnv(workload,&epoch,sizeof epoch);
     dm_easu_policy_workload(&easu_timing.policy,workload);
-    dm_easu_policy_advance(&easu_timing.policy,now);
     guest_staged_timing_collect(now);
-    dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
-    if (dm_recon_pressure_critical(&pressure)) {
-        dm_easu_policy_block(&easu_timing.policy,now);
-        return 0;
-    }
     if (!V.timestamp_bits || easu_timing.failed) return 0;
     if (easu_timing.recording || easu_timing.fence || easu_timing.ticket==now)
         return easu_timing.policy.preferred;
