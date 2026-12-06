@@ -15,7 +15,7 @@ class MaskedStencilClear(unittest.TestCase):
 #include <stdio.h>
 #define VKLOG(...) ((void)0)
 #define VKRED_ONCE(...) ((void)0)
-enum {VK_IMAGE_ASPECT_DEPTH_BIT=2,VK_IMAGE_ASPECT_STENCIL_BIT=4,VK_ATTACHMENT_STORE_OP_NONE=2,VK_ATTACHMENT_LOAD_OP_CLEAR=1};
+enum {VK_IMAGE_ASPECT_DEPTH_BIT=2,VK_IMAGE_ASPECT_STENCIL_BIT=4,VK_ATTACHMENT_STORE_OP_STORE=0,VK_ATTACHMENT_STORE_OP_NONE=2,VK_ATTACHMENT_LOAD_OP_CLEAR=1};
 typedef unsigned VkImageAspectFlags;
 typedef struct{struct{int x,y;}offset;struct{unsigned width,height;}extent;} VkRect2D;
 typedef struct{float depth;uint32_t stencil;} DS;

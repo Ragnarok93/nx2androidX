@@ -26,14 +26,14 @@ static int put_n(vec_t *v,const uint32_t *x,size_t n) {
     return 1;
 }
 // Only ordinary location-decorated scalar/vector 32-bit float outputs.
-static uint32_t nx_spv_float_outputs(const uint32_t *w,size_t nw) {
+static int nx_spv_float_outputs_checked(const uint32_t *w,size_t nw,uint32_t *out) {
     if (!w || nw<5 || w[0]!=0x07230203 || !w[3] || w[3]>0x400000u) return 0;
     uint32_t bound=w[3], result=0;
     unsigned char *ty=calloc(bound,1),*loc=calloc(bound,1);
     if(!ty||!loc) { free(ty);free(loc);return 0; }
     for(size_t i=5;i<nw;) {
         unsigned len=w[i]>>16,op=w[i]&0xffff;
-        if(!len||len>nw-i) { result=0;break; }
+        if(!len||len>nw-i) { free(ty);free(loc);return 0; }
         if(op==OpDecorate&&len>=4&&w[i+1]<bound&&w[i+2]==DecLocation&&w[i+3]<32) loc[w[i+1]]=w[i+3]+1;
         if(op==OpTypeFloat&&len>=3&&w[i+1]<bound&&w[i+2]==32) ty[w[i+1]]=1;
         if(op==OpTypeVector&&len>=4&&w[i+1]<bound&&w[i+2]<bound&&ty[w[i+2]]==1&&w[i+3]>=2&&w[i+3]<=4) ty[w[i+1]]=1;
@@ -42,7 +42,23 @@ static uint32_t nx_spv_float_outputs(const uint32_t *w,size_t nw) {
         if(op==OpFunction) break;
         i+=len;
     }
-    free(ty);free(loc);return result;
+    free(ty);free(loc);*out=result;return 1;
+}
+static inline uint32_t nx_spv_float_outputs(const uint32_t *w,size_t nw) {
+    uint32_t out=0;
+    (void)nx_spv_float_outputs_checked(w,nw,&out);
+    return out;
+}
+// Immutable SPIR-V: publish only a successful classification, including zero.
+// Relaxed atomics suffice because the cache word contains the entire result;
+// simultaneous first requests may compute the same mask independently.
+static inline int nx_spv_float_outputs_cached(uint64_t *cache,const uint32_t *w,size_t nw,uint32_t *out) {
+    const uint64_t valid=UINT64_C(1)<<32;
+    uint64_t value=__atomic_load_n(cache,__ATOMIC_RELAXED);
+    if (value&valid) { *out=(uint32_t)value;return 1; }
+    if (!nx_spv_float_outputs_checked(w,nw,out)) return 0;
+    __atomic_store_n(cache,valid|*out,__ATOMIC_RELAXED);
+    return 1;
 }
 static uint32_t *nx_spv_fout_retype(const uint32_t *w, size_t nw, uint32_t umask, uint32_t smask, size_t *out_nw, char *err, size_t errn) {
 #define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)

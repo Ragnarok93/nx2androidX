@@ -734,7 +734,13 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
     const uint64_t typed=um|im|r32;
     if (dual && s->stage != 1) dual = 0;
     if (!s->spv) return (typed || dual || fu || fi) ? VK_NULL_HANDLE : s->mod;
-    if (fu | fi) { uint32_t fm = nx_spv_float_outputs(s->spv, s->nspv); fu &= fm; fi &= fm; }
+    if (fu | fi) {
+        uint32_t fm;
+        // An unavailable classification is not proof of integer outputs.
+        // Refuse this request without publishing a permanent failed variant.
+        if (!nx_spv_float_outputs_cached(&s->float_outputs_cache,s->spv,s->nspv,&fm)) return VK_NULL_HANDLE;
+        fu &= fm; fi &= fm;
+    }
     if (fu | fi) xo &= ~(1u << 31); // never use an unchecked alternate module for an integer target
     if (fd && (s->stage != 1 || s->depth_repl)) fd = 0;
     if (fd || dual || typed) xo &= ~(1u << 31); // required variants take precedence over debug alternate code
