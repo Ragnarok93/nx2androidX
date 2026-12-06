@@ -34,6 +34,9 @@ class WindowRate(unittest.TestCase):
             self.skipTest('a C compiler is needed for the window rate check')
         src = PRESENT.read_text(encoding='utf-8')
         block = src[src.index('// ---- the frame generation\'s state'):src.index('// ---- the performance HUD\'s counters')]
+        vote_end = src.index("    int changed;", src.index("    int unlocked ="))
+        vote_start = src.rindex("    int dm_graphics_target_fps(void);", 0, vote_end)
+        vote = src[vote_start:vote_end]
         harness = r'''
 #include <assert.h>
 #include <stdatomic.h>
@@ -42,18 +45,32 @@ class WindowRate(unittest.TestCase):
 #include <math.h>
 
 ''' + block + r'''
+static int configured_target;
+int dm_graphics_target_fps(void) { return configured_target; }
+
+static double vote_for(double wperiod, int target) {
+    configured_target = target;
+''' + vote + r'''
+    return fps;
+}
+
 int main(void) {
     (void)g_refresh_voted;
     // the frame generation is off: the window asks for the game's own rate
-    assert(window_fps(1.0 / 60.0) == 60.0);
-    assert(window_fps(1.0 / 30.0) == 30.0);
-    assert(window_fps(0.0) == 60.0);          // no period: the default
+    assert(vote_for(1.0 / 60.0, 0) == 60.0);
+    assert(vote_for(1.0 / 30.0, 30) == 30.0);
+    assert(vote_for(0.0, 0) == 60.0);          // no period: the default
 
+    // The game's preferred 60 Hz period must not override a pinned 40 fps.
+    assert(vote_for(1.0 / 60.0, 40) == 40.0);
+    assert(vote_for(1.0 / 30.0, 40) == 40.0);
+    assert(vote_for(1.0 / 60.0, -1) == 0.0);
     // the frame generation is on: the output rate (2x at 60 fps -> 120)
     atomic_store(&g_fg_out_ns, 8333333ull);
-    assert(window_fps(1.0 / 60.0) > 119.9 && window_fps(1.0 / 60.0) < 120.1);
+    assert(vote_for(1.0 / 60.0, 40) > 119.9 && vote_for(1.0 / 60.0, 40) < 120.1);
     atomic_store(&g_fg_out_ns, 11111111ull);  // the target rate 90
-    assert(window_fps(1.0 / 60.0) > 89.9 && window_fps(1.0 / 60.0) < 90.1);
+    assert(vote_for(1.0 / 60.0, 40) > 89.9 && vote_for(1.0 / 60.0, 40) < 90.1);
+    assert(vote_for(1.0 / 60.0, -1) == 0.0);
     atomic_store(&g_fg_out_ns, 0);
 
     // the vote: a higher rate at once, a lower one after the current one held for 60 presents

@@ -24,7 +24,7 @@ class UnlockedRateTest(unittest.TestCase):
     def test_ui_and_fg(self):
         s = (ROOT / "android/gfx_vk_present.c").read_text()
         self.assertIn('dm_menu_rate() == -1) snprintf(value, sizeof value, "Unlocked")', s)
-        self.assertIn("double fps = unlocked ? 0.0 : window_fps(wperiod);", s)
+        self.assertIn("double fps = unlocked ? 0.0 : window_fps(wperiod, configured_fps);", s)
         self.assertIn("uncapped source rate; select a fixed FPS mode", (ROOT / "android/dm_framegen.c").read_text())
 if __name__ == "__main__":
     unittest.main()

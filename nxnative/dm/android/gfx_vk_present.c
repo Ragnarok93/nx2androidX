@@ -1450,7 +1450,15 @@ int vk_fg_images(void) { return atomic_load(&g_fg_images); }
 // The rate the window asks the system for: the game's own, or the frame generation's output rate while it is on (the panel has to carry the extra images: with the
 // game's own rate the panel stays at 60 Hz, where two images do not fit into one refresh — the FIFO swapchain carries one a refresh — and the present thread then runs
 // at half the game's rate with the game waiting behind it)
-static double window_fps(double period) { uint64_t out_ns = atomic_load(&g_fg_out_ns); return out_ns ? 1e9 / (double)out_ns : (period > 0 ? 1.0 / period : 60.0); }
+static double window_fps(double period, int configured_fps) {
+    uint64_t out_ns = atomic_load(&g_fg_out_ns);
+    if (out_ns) return 1e9 / (double)out_ns;
+    // A 60 Hz vote from a game's preferred cadence can choose a display
+    // mode that cannot show evenly spaced 25 ms frames. Vote for the user's
+    // pinned 40 fps so Android can choose a compatible multiple.
+    if (configured_fps == 40) return 40.0;
+    return period > 0 ? 1.0 / period : 60.0;
+}
 // Whether the window's rate has to be asked for again: a higher rate at once, a lower one only after the current one held for 60 presents (a panel that changes its
 // mode for every vote flickers, and the game that switches its own present interval would send it back and forth)
 static int window_rate_changed(double fps, double *rate_fps, double *want_fps, uint64_t *want_since, uint64_t presents) {
@@ -2769,8 +2777,9 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     // rate and the game waits behind it: the game slows down
     static uint64_t rate_window_generation; static double rate_fps, want_fps; static uint64_t want_since;
     int dm_graphics_target_fps(void);
-    int unlocked = dm_graphics_target_fps() == -1;
-    double fps = unlocked ? 0.0 : window_fps(wperiod);
+    int configured_fps = dm_graphics_target_fps();
+    int unlocked = configured_fps == -1;
+    double fps = unlocked ? 0.0 : window_fps(wperiod, configured_fps);
     int changed;
     if (unlocked) {
         changed = rate_fps != 0.0;

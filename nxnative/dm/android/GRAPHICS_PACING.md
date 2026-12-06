@@ -13,7 +13,9 @@ the game's CVar copies on subsequent presents and sets the matching
 NVN/Android pacing deadline; it does not create missing game frames.
 
 * 30: 33.333 ms / source frame
-* 40: 25.000 ms / source frame; a 120 Hz panel can show each for 3 refreshes
+* 40: 25.000 ms / source frame. Standalone Vulkan requests 40 FPS when LSFG is
+  off so Android can select a compatible mode, such as 120 Hz for three
+  refreshes per frame. With LSFG active, the request follows its output rate.
 * 60: 16.667 ms / source frame
 
 The selected mode bypasses the host's automatic 60→40→30 rate
