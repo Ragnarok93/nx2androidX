@@ -41,21 +41,41 @@ int nvn_deswizzle_geom(const nvn_texdesc *d, unsigned level, unsigned layer,
     return 0;
 }
 
+static void move_rows(uint8_t *bl,uint8_t *lin,size_t pitch,uint32_t row_bytes,uint32_t rows,uint32_t slices,uint32_t lb,unsigned th,unsigned td,int to_linear) {
+    const uint64_t block = 512ull << (th + td);
+    const uint32_t full = row_bytes & ~63u;
+    for (uint32_t z = 0; z < slices; z++)
+        for (uint32_t y = 0; y < rows; y++) {
+            uint8_t *row = lin + ((size_t)z * rows + y) * pitch;
+            uint64_t origin = nvn_bl_offset(0, y, z, lb, rows, th, td);
+            for (uint32_t x = 0; x < full; x += 64) {
+                uint8_t *p = bl + origin + (x / 64) * block;
+                if (to_linear) {
+                    memcpy(row+x, p, 16); memcpy(row+x+16, p+32, 16);
+                    memcpy(row+x+32, p+256, 16); memcpy(row+x+48, p+288, 16);
+                } else {
+                    memcpy(p, row+x, 16); memcpy(p+32, row+x+16, 16);
+                    memcpy(p+256, row+x+32, 16); memcpy(p+288, row+x+48, 16);
+                }
+            }
+            // The partial final GOB must not touch row or storage padding.
+            static const unsigned segment[4] = {0,32,256,288};
+            for (uint32_t x = full; x < row_bytes;) {
+                uint32_t n = row_bytes - x < 16 ? row_bytes - x : 16;
+                uint8_t *p = bl + origin + (full / 64) * block + segment[(x-full)/16];
+                if (to_linear) memcpy(row+x,p,n); else memcpy(p,row+x,n);
+                x += n;
+            }
+        }
+}
+
 static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *bl, uint8_t *lin, size_t pitch, int to_linear) {
     uint32_t row_bytes, rows, slices, bpb; uint64_t base; unsigned th, td;
     if (nvn_deswizzle_geom(d, level, layer, &row_bytes, &rows, &slices, &base, &th, &td, &bpb)) return -1;
     if (pitch < row_bytes) return -1;
     bl += base; uint32_t lb = nvn_tex_level_gobs(d, level) * 64;   // the row as laid out (padded in a sparse texture's tiled levels)
     if (lb < row_bytes) lb = row_bytes;
-    for (uint32_t z = 0; z < slices; z++)
-        for (uint32_t y = 0; y < rows; y++) {
-            uint8_t *row = lin + ((size_t)z * rows + y) * pitch;
-            for (uint32_t x = 0; x < row_bytes; x += 16) {             // 16-byte segments: 16 bytes are contiguous within a GOB, and 16 divides all block widths
-                uint32_t n = row_bytes - x < 16 ? row_bytes - x : 16;
-                uint8_t *p = bl + nvn_bl_offset(x, y, z, lb, rows, th, td);
-                if (to_linear) memcpy(row + x, p, n); else memcpy(p, row + x, n);
-            }
-        }
+    move_rows(bl,lin,pitch,row_bytes,rows,slices,lb,th,td,to_linear);
     return 0;
 }
 
