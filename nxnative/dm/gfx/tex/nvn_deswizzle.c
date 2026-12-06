@@ -69,6 +69,30 @@ static int gob_storage_disjoint(const uint8_t *bl,const uint8_t *lin,size_t pitc
     size_t linear=(size_t)rows*slices*pitch;
     return a<b ? bytes<=b-a : a>b && linear<=a-b;
 }
+static inline void gob_tail(uint8_t *p, uint8_t *l, uint32_t tail, int to_linear) {
+    // Full 16-byte segments can use vector loads/stores even in the final
+    // partial GOB. Only the last incomplete segment needs a variable copy.
+    if (tail < 16) {
+        if (to_linear) memcpy(l,p,tail); else memcpy(p,l,tail);
+        return;
+    }
+    if (to_linear) memcpy(l,p,16); else memcpy(p,l,16);
+    if (tail == 16) return;
+    if (tail < 32) {
+        if (to_linear) memcpy(l+16,p+32,tail-16); else memcpy(p+32,l+16,tail-16);
+        return;
+    }
+    if (to_linear) memcpy(l+16,p+32,16); else memcpy(p+32,l+16,16);
+    if (tail == 32) return;
+    if (tail < 48) {
+        if (to_linear) memcpy(l+32,p+256,tail-32); else memcpy(p+256,l+32,tail-32);
+        return;
+    }
+    if (to_linear) memcpy(l+32,p+256,16); else memcpy(p+256,l+32,16);
+    if (tail > 48) {
+        if (to_linear) memcpy(l+48,p+288,tail-48); else memcpy(p+288,l+48,tail-48);
+    }
+}
 static void move_rows(uint8_t *bl,uint8_t *lin,size_t pitch,uint32_t row_bytes,uint32_t rows,uint32_t slices,uint32_t lb,unsigned th,unsigned td,int to_linear) {
     const uint64_t block = 512ull << (th + td);
     const uint32_t full = row_bytes & ~63u;
@@ -101,16 +125,10 @@ static void move_rows(uint8_t *bl,uint8_t *lin,size_t pitch,uint32_t row_bytes,u
                     }
                 }
             }
-            static const unsigned segment[4] = {0,32,256,288};
             for (uint32_t r=0; full<row_bytes && r<nr; r++) {
                 uint8_t *p = bl + origin + (full/64)*block + (r/2)*64 + (r%2)*16;
-                uint8_t *l = row + (size_t)r*pitch;
-                for (uint32_t x=full; x<row_bytes;) {
-                    uint32_t n = row_bytes-x < 16 ? row_bytes-x : 16;
-                    uint8_t *q = p + segment[(x-full)/16];
-                    if (to_linear) memcpy(l+x,q,n); else memcpy(q,l+x,n);
-                    x += n;
-                }
+                uint8_t *l = row + (size_t)r*pitch + full;
+                gob_tail(p,l,row_bytes-full,to_linear);
             }
             y += nr;
         }
