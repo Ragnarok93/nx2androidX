@@ -4388,6 +4388,7 @@ static int guest_staged_choose(VkCommandBuffer cb,const pkey *key) {
     workload=fnv(workload,geometry,sizeof geometry);
     workload=fnv(workload,&epoch,sizeof epoch);
     dm_easu_policy_workload(&easu_timing.policy,workload);
+    dm_easu_policy_advance(&easu_timing.policy,now);
     guest_staged_timing_collect(now);
     dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
     if (dm_recon_pressure_critical(&pressure)) {
@@ -4429,18 +4430,23 @@ static void guest_staged_submitted(int accepted, uint64_t fence) {
 }
 
 static void guest_staged_source_trim(void) {
-    if (easu_timing.policy.valid && (dm_spatial_mode()!=SP_FSR1 || dm_fsr_sharpness()<=0)) {
-        dm_easu_policy_block(&easu_timing.policy,g_tex_frame+1);
-        easu_timing.policy.valid=0;
-    }
-    if (!guest_easu.pass || guest_easu.pending) return;
-    uint64_t done = vk_fence_done();
+    if (!guest_easu.pass && !easu_timing.policy.valid) return;
+    uint64_t now=g_tex_frame+1;
     if (dm_spatial_mode()!=SP_FSR1 || dm_fsr_sharpness()<=0) {
-        if (vk_replay_easu_pass_destroy(guest_easu.pass,done)) guest_easu.pass=NULL;
+        if (easu_timing.policy.valid) {
+            dm_easu_policy_block(&easu_timing.policy,now);
+            easu_timing.policy.valid=0;
+        }
+        if (guest_easu.pass && !guest_easu.pending &&
+            vk_replay_easu_pass_destroy(guest_easu.pass,vk_fence_done())) guest_easu.pass=NULL;
         return;
     }
+    dm_easu_policy_advance(&easu_timing.policy,now);
     dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
-    if (dm_recon_pressure_critical(&pressure)) vk_replay_easu_pass_trim(guest_easu.pass,done);
+    if (dm_recon_pressure_critical(&pressure)) {
+        if (easu_timing.policy.valid) dm_easu_policy_block(&easu_timing.policy,now);
+        if (guest_easu.pass && !guest_easu.pending) vk_replay_easu_pass_trim(guest_easu.pass,vk_fence_done());
+    }
 }
 
 static int guest_staged_admit(void) {

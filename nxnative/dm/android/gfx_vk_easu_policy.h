@@ -3,7 +3,7 @@
 #include <stdint.h>
 enum { DM_EASU_NONE, DM_EASU_FUSED, DM_EASU_STAGED };
 typedef struct {
-    uint64_t key, generation, retry_after, last_sample;
+    uint64_t key, generation, retry_after, last_sample, verified;
     unsigned baseline, pairs, wins;
     int valid, preferred;
 } dm_easu_policy;
@@ -16,13 +16,23 @@ static inline void dm_easu_policy_workload(dm_easu_policy *p,uint64_t key) {
 }
 static inline void dm_easu_policy_block(dm_easu_policy *p,uint64_t t) {
     p->preferred=0; p->baseline=p->pairs=p->wins=0;
-    p->retry_after=dm_easu_after(t); p->generation++; p->last_sample=0;
+    p->retry_after=dm_easu_after(t); p->generation++; p->last_sample=p->verified=0;
+}
+// Bound the evidence lifetime even when eligible draws or query retirement stop.
+static inline int dm_easu_policy_expired(const dm_easu_policy *p,uint64_t t) {
+    return ((p->baseline || p->pairs) && t>p->last_sample && t-p->last_sample>60) ||
+           (p->preferred && t>p->verified && t-p->verified>240);
+}
+static inline void dm_easu_policy_advance(dm_easu_policy *p,uint64_t t) {
+    if (p->valid && dm_easu_policy_expired(p,t)) dm_easu_policy_block(p,t);
 }
 static inline int dm_easu_policy_probe(const dm_easu_policy *p,uint64_t t) {
-    if (!p->valid || !t || t<p->retry_after || t<=p->last_sample) return DM_EASU_NONE;
+    if (!p->valid || !t || t<p->retry_after || t<=p->last_sample || dm_easu_policy_expired(p,t)) return DM_EASU_NONE;
     return p->baseline?DM_EASU_STAGED:DM_EASU_FUSED;
 }
 static inline void dm_easu_policy_observe(dm_easu_policy *p,uint64_t generation,uint64_t t,int mode,unsigned us) {
+    if (generation!=p->generation) return;
+    dm_easu_policy_advance(p,t);
     if (generation!=p->generation || mode!=dm_easu_policy_probe(p,t) || mode==DM_EASU_NONE) return;
     if (!us || us>100000) { dm_easu_policy_block(p,t); return; }
     p->last_sample=t;
@@ -34,6 +44,7 @@ static inline void dm_easu_policy_observe(dm_easu_policy *p,uint64_t generation,
     p->baseline=0;
     if (++p->pairs==4) {
         p->preferred=p->wins>=3; p->pairs=p->wins=0;
+        p->verified=p->preferred?t:0;
         p->retry_after=dm_easu_after(t);
     }
 }
