@@ -28,7 +28,7 @@ class AttachmentAlias(unittest.TestCase):
 typedef struct {int is_int,is_sint;} vkfmt_t;
 static struct {int pass_open,ncol;struct {uint32_t mask;} chmask;VkFormat cfmt[8];
  int rt_has_cview[8];struct {int set_format,format;} rt_cview[8];struct {struct {int format;} d;} rt_col[8];} S;
-static VkImageView P_alias_views[8];static uint8_t P_alias[8];
+static VkImageView P_alias_views[8];static uint8_t P_alias[8];static uint32_t P_alias_slots;
 static VkRenderingAttachmentInfo P_ca[8];static VkRenderingInfo P_ri;static int P_cleared,ended,clears;static uint32_t cleared_slot;static unsigned P_color_cleared;
 static struct {unsigned folded;} g_vkst;
 typedef struct {int w;} vkimg_t;static vkimg_t g_s0_image;static struct {vkimg_t *im;} P_att[8];
@@ -58,13 +58,14 @@ int main(void) {
  color_alias_map(8,views,0x0000f000u,map);assert(map[3]==3 && map[4]==3 && map[6]==3);
  color_alias_map(0,views,0,map);for(int i=0;i<8;i++)assert(map[i]==i);
  memcpy(P_alias_views,views,sizeof views);S.ncol=8;S.pass_open=1;S.chmask.mask=0x0000f000u;
+ P_alias_slots=color_alias_slots(8,views);
  color_alias_map(8,views,S.chmask.mask,P_alias);
  bind_chmask(0x0000a000u);assert(ended==0); // channel subset, same writer
  bind_chmask(0x000f0000u);assert(ended==1 && S.pass_open==0 && S.chmask.mask==0x000f0000u);
  bind_chmask(0);assert(ended==1); // no open pass
  // Restore the slot-3 writer. Clearing logical alias 4 must clear physical 3,
  // both when folded into the load op and after rendering has begun.
- S.ncol=5;S.chmask.mask=0x0000f000u;color_alias_map(5,views,S.chmask.mask,P_alias);
+ S.ncol=5;S.chmask.mask=0x0000f000u;P_alias_slots=color_alias_slots(5,views);color_alias_map(5,views,S.chmask.mask,P_alias);
  S.cfmt[3]=VK_FORMAT_A2B10G10R10_UNORM_PACK32;S.cfmt[4]=VK_FORMAT_UNDEFINED;S.pass_open=2;
  p_clear_color c={4,15,{.25f,.5f,.75f,1}};clear_color(&c);
  assert(P_ca[3].loadOp==VK_ATTACHMENT_LOAD_OP_CLEAR && P_ca[3].clearValue.color.float32[1]==.5f);

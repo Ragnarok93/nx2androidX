@@ -462,6 +462,7 @@ static void note_color_draw(unsigned count) {
 // Keep writable aliases and route inactive duplicates to the first writer, or
 // the first slot when none writes. Distinct views/layers are never combined.
 static VkImageView P_alias_views[8]; static uint8_t P_alias[8];
+static uint32_t P_alias_slots;
 static void color_alias_map(uint32_t n, const VkImageView views[8], uint32_t mask, uint8_t map[8]) {
     for (uint32_t i=0;i<8;i++) map[i]=(uint8_t)i;
     for (uint32_t i=0;i<n && i<8;i++) if (views[i] && map[i]==i) {
@@ -470,8 +471,20 @@ static void color_alias_map(uint32_t n, const VkImageView views[8], uint32_t mas
         for (uint32_t j=0;j<n && j<8;j++) if (j!=keep && views[j]==views[i] && !((mask>>(4*j))&15u)) map[j]=(uint8_t)keep;
     }
 }
+// Only slots with duplicate non-null views can change alias routing.
+static uint32_t color_alias_slots(uint32_t n, const VkImageView views[8]) {
+    uint32_t slots=0;
+    for (uint32_t i=0;i<n && i<8;i++) if (views[i])
+        for (uint32_t j=i+1;j<n && j<8;j++) if (views[i]==views[j])
+            slots |= (1u<<(4*i)) | (1u<<(4*j));
+    return slots;
+}
+static uint32_t color_writer_slots(uint32_t mask) {
+    return (mask | (mask>>1) | (mask>>2) | (mask>>3)) & 0x11111111u;
+}
 static void bind_chmask(uint32_t mask) {
-    if (S.pass_open && mask!=S.chmask.mask) {
+    if (S.pass_open && P_alias_slots &&
+        ((color_writer_slots(mask)^color_writer_slots(S.chmask.mask)) & P_alias_slots)) {
         uint8_t map[8];color_alias_map((uint32_t)S.ncol,P_alias_views,mask,map);
         if (memcmp(map,P_alias,sizeof map)) vk_end_pass();
     }
@@ -1922,6 +1935,7 @@ static int begin_pass(void) {
         if (P_att[i].layers < layers) layers = P_att[i].layers;
     }
     for (int i=0;i<8;i++) P_alias_views[i]=ca[i].imageView;
+    P_alias_slots=color_alias_slots((uint32_t)ncol,P_alias_views);
     color_alias_map((uint32_t)ncol,P_alias_views,S.chmask.mask,P_alias);
     for (int i=0;i<ncol;i++) if (P_alias[i]!=i) {
         ca[i].imageView=VK_NULL_HANDLE;ca[i].loadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;ca[i].storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
