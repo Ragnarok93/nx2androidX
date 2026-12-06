@@ -4609,7 +4609,9 @@ static VkDescriptorSet guest_staged_record(VkCommandBuffer cb) {
 
 // Replay-owned source boundary: even a frame without a certified temporal
 // draw can retire a previously allocated graph. No wait or allocation.
+static void transfer_image_trim(void);
 void vk_guest_flow_source_trim(uint64_t source_ticket) {
+    if (source_ticket) transfer_image_trim();
     if (source_ticket) guest_staged_recovery_collect();
     if (source_ticket) guest_staged_source_trim();
     if (!source_ticket || !guest_flow.ctx || guest_flow.pending) return;
@@ -6365,21 +6367,84 @@ static int depth_scale(VkCommandBuffer cb, vkimg_t *s, vkimg_t *d, VkImageSubres
 enum { CF_MIRROR_X = 4, CF_MIRROR_Y = 8 };   // NVNcopyFlags (copy_t2t)
 // Transfer commands interpret image formats, not views. Family images are UNORM,
 // so an sRGB resolve/blit needs a temporary image in the texture's logical format.
-// Copying bytes into/out of it preserves encoding; retire it with this submission.
+// Copying bytes into/out of it preserves encoding; reuse only retired images.
+// Replay-thread-owned cache of private, individually allocated transfer images.
+// No entry can be reused or destroyed before its last submission retires.
+#define TRANSFER_CACHE_CAP (16ull<<20)
+static struct {
+    VkImage image; VkDeviceMemory memory;
+    VkFormat format; uint32_t width,height;
+    uint64_t bytes,fence;
+} transfer_cache[4];
+static uint64_t transfer_cache_bytes;
+static uint64_t transfer_cache_limit(uint64_t cap) {
+    return cap<TRANSFER_CACHE_CAP?cap:TRANSFER_CACHE_CAP;
+}
+static VkImage transfer_cache_take(VkFormat fmt,uint32_t w,uint32_t h,
+        uint64_t fence,uint64_t done,uint64_t cap) {
+    if (!fence || done>=fence || transfer_cache_bytes>transfer_cache_limit(cap)) return VK_NULL_HANDLE;
+    for (unsigned i=0;i<sizeof transfer_cache/sizeof *transfer_cache;i++) {
+        if (!transfer_cache[i].image || transfer_cache[i].fence>done ||
+            transfer_cache[i].format!=fmt || transfer_cache[i].width!=w || transfer_cache[i].height!=h) continue;
+        transfer_cache[i].fence=fence;
+        return transfer_cache[i].image;
+    }
+    return VK_NULL_HANDLE;
+}
+static int transfer_cache_keep(VkImage image,VkDeviceMemory memory,VkFormat fmt,
+        uint32_t w,uint32_t h,uint64_t bytes,uint64_t fence,uint64_t cap) {
+    uint64_t limit=transfer_cache_limit(cap);
+    if (!image || !memory || !fence || !bytes || bytes>limit || transfer_cache_bytes>limit-bytes) return 0;
+    for (unsigned i=0;i<sizeof transfer_cache/sizeof *transfer_cache;i++) {
+        if (transfer_cache[i].image) continue;
+        transfer_cache[i].image=image; transfer_cache[i].memory=memory;
+        transfer_cache[i].format=fmt; transfer_cache[i].width=w; transfer_cache[i].height=h;
+        transfer_cache[i].bytes=bytes; transfer_cache[i].fence=fence;
+        transfer_cache_bytes+=bytes;
+        return 1;
+    }
+    return 0;
+}
+static void transfer_image_trim(void) {
+    if (!transfer_cache_bytes) return;
+    dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
+    uint64_t cap=transfer_cache_limit(pressure.fresh?pressure.down_cap:0);
+    uint64_t done=vk_fence_done(),fence=mtl_last_fence()+1;
+    for (unsigned i=0;i<sizeof transfer_cache/sizeof *transfer_cache;i++) {
+        if (!transfer_cache[i].image || transfer_cache[i].fence>done) continue;
+        if (transfer_cache_bytes<=cap && (fence<=transfer_cache[i].fence || fence-transfer_cache[i].fence<=120)) continue;
+        vkDestroyImage(V.dev,transfer_cache[i].image,NULL);
+        vkFreeMemory(V.dev,transfer_cache[i].memory,NULL);
+        transfer_cache_bytes-=transfer_cache[i].bytes;
+        memset(&transfer_cache[i],0,sizeof transfer_cache[i]);
+    }
+}
+
 static VkImage transfer_image(VkCommandBuffer cb, VkFormat fmt, uint32_t w, uint32_t h) {
-    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, fmt, {w, h, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT,
-        VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
-    VkImage im; VkResult r = vkCreateImage(V.dev, &ci, NULL, &im);
-    if (r == VK_ERROR_DEVICE_LOST) VKCHK(r);
-    if (r) { VKRED_ONCE(108, "transfer image creation failed (%d): %ux%u format %d, copy skipped", r, w, h, fmt); return VK_NULL_HANDLE; }
-    VkMemoryRequirements rq; vkGetImageMemoryRequirements(V.dev, im, &rq);
-    VkDeviceSize off; void *sub;
-    VkDeviceMemory mem = vk_image_memory(&rq, vk_mem_type(rq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT), &off, &sub);
-    if (!mem) { VKRED_ONCE(109, "transfer image allocation failed (%llu bytes): copy skipped", (unsigned long long)rq.size); vkDestroyImage(V.dev, im, NULL); return VK_NULL_HANDLE; }
-    r = vkBindImageMemory(V.dev, im, mem, off);
-    if (sub) vk_defer_free_image_sub(im, sub); else vk_defer_free_image(im, mem);
-    if (r == VK_ERROR_DEVICE_LOST) VKCHK(r);
-    if (r) { VKRED_ONCE(110, "transfer image memory binding failed (%d): copy skipped", r); return VK_NULL_HANDLE; }
+    dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
+    uint64_t cap=pressure.fresh?pressure.down_cap:0;
+    uint64_t fence=mtl_last_fence()+1;
+    VkImage im=transfer_cache_take(fmt,w,h,fence,vk_fence_done(),cap);
+    if (!im) {
+        VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, fmt, {w, h, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+            VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
+        VkResult r = vkCreateImage(V.dev, &ci, NULL, &im);
+        if (r == VK_ERROR_DEVICE_LOST) VKCHK(r);
+        if (r) { VKRED_ONCE(108, "transfer image creation failed (%d): %ux%u format %d, copy skipped", r, w, h, fmt); return VK_NULL_HANDLE; }
+        VkMemoryRequirements rq; vkGetImageMemoryRequirements(V.dev, im, &rq);
+        VkDeviceSize off; void *sub;
+        VkDeviceMemory mem = vk_image_memory(&rq, vk_mem_type(rq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT), &off, &sub);
+        if (!mem) { VKRED_ONCE(109, "transfer image allocation failed (%llu bytes): copy skipped", (unsigned long long)rq.size); vkDestroyImage(V.dev, im, NULL); return VK_NULL_HANDLE; }
+        r = vkBindImageMemory(V.dev, im, mem, off);
+        // Suballocated images stay on the normal retirement path. Only an
+        // individually allocated, successfully bound image may be cached.
+        if (sub) vk_defer_free_image_sub(im, sub);
+        else if (r || !transfer_cache_keep(im,mem,fmt,w,h,rq.size,fence,cap)) vk_defer_free_image(im, mem);
+        if (r == VK_ERROR_DEVICE_LOST) VKCHK(r);
+        if (r) { VKRED_ONCE(110, "transfer image memory binding failed (%d): copy skipped", r); return VK_NULL_HANDLE; }
+    }
+    // Every acquisition discards previous contents, even when a dropped
+    // submission never executed its initial layout transition.
     VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, im, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
