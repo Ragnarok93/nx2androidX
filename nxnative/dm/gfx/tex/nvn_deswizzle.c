@@ -41,9 +41,38 @@ int nvn_deswizzle_geom(const nvn_texdesc *d, unsigned level, unsigned layer,
     return 0;
 }
 
+// The pair path only runs for disjoint storage. Fixed-size copies allow
+// AArch64 compilers to generate paired NEON loads and stores.
+static inline void gob_decode_pair(uint8_t *restrict l,size_t pitch,const uint8_t *restrict q) {
+    uint8_t *m=l+pitch;
+    memcpy(l,q,16); memcpy(l+16,q+32,16); memcpy(l+32,q+256,16); memcpy(l+48,q+288,16);
+    memcpy(m,q+16,16); memcpy(m+16,q+48,16); memcpy(m+32,q+272,16); memcpy(m+48,q+304,16);
+}
+static inline void gob_encode_pair(uint8_t *restrict q,const uint8_t *restrict l,size_t pitch) {
+    const uint8_t *m=l+pitch;
+    memcpy(q,l,16); memcpy(q+16,m,16); memcpy(q+32,l+16,16); memcpy(q+48,m+16,16);
+    memcpy(q+256,l+32,16); memcpy(q+272,m+32,16); memcpy(q+288,l+48,16); memcpy(q+304,m+48,16);
+}
+static int gob_storage_disjoint(const uint8_t *bl,const uint8_t *lin,size_t pitch,
+        uint32_t rows,uint32_t slices,uint32_t lb,unsigned th,unsigned td) {
+    // Conservative padded block footprint; overflow disables the fast path.
+    uint64_t bh=8ull<<th,bd=1ull<<td;
+    uint64_t blocks_x=((uint64_t)lb+63)/64,blocks_y=((uint64_t)rows+bh-1)/bh;
+    uint64_t blocks_z=((uint64_t)slices+bd-1)/bd,block=512ull<<(th+td);
+    if (!blocks_x || !blocks_y || !blocks_z || blocks_x>UINT64_MAX/blocks_y) return 0;
+    uint64_t bytes=blocks_x*blocks_y;
+    if (bytes>UINT64_MAX/blocks_z) return 0;
+    bytes*=blocks_z;
+    if (bytes>UINT64_MAX/block || (uint64_t)rows*slices>SIZE_MAX/pitch) return 0;
+    bytes*=block;
+    uintptr_t a=(uintptr_t)bl,b=(uintptr_t)lin;
+    size_t linear=(size_t)rows*slices*pitch;
+    return a<b ? bytes<=b-a : a>b && linear<=a-b;
+}
 static void move_rows(uint8_t *bl,uint8_t *lin,size_t pitch,uint32_t row_bytes,uint32_t rows,uint32_t slices,uint32_t lb,unsigned th,unsigned td,int to_linear) {
     const uint64_t block = 512ull << (th + td);
     const uint32_t full = row_bytes & ~63u;
+    const int paired = full && rows>=2 && pitch && gob_storage_disjoint(bl,lin,pitch,rows,slices,lb,th,td);
     for (uint32_t z = 0; z < slices; z++)
         for (uint32_t y = 0; y < rows;) {
             uint32_t nr = rows-y < 8 ? rows-y : 8;
@@ -52,7 +81,15 @@ static void move_rows(uint8_t *bl,uint8_t *lin,size_t pitch,uint32_t row_bytes,u
             // Visit all live rows of a GOB before advancing to the next GOB.
             for (uint32_t x = 0; x < full; x += 64) {
                 uint8_t *p = bl + origin + (x / 64) * block;
-                for (uint32_t r=0; r<nr; r++) {
+                uint32_t r=0;
+                if (paired) {
+                    if (to_linear) {
+                        for (; r+1<nr; r+=2) gob_decode_pair(row+(size_t)r*pitch+x,pitch,p+(r/2)*64);
+                    } else {
+                        for (; r+1<nr; r+=2) gob_encode_pair(p+(r/2)*64,row+(size_t)r*pitch+x,pitch);
+                    }
+                }
+                for (; r<nr; r++) {
                     uint8_t *q = p + (r/2)*64 + (r%2)*16;
                     uint8_t *l = row + (size_t)r*pitch + x;
                     if (to_linear) {
