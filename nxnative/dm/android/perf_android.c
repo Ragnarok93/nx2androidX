@@ -494,9 +494,12 @@ static void hint_source_drain(uint64_t ticket,uint64_t epoch) {
         int structured=H.report2&&dm_adpf_report_structured(&r);
         if(structured){
             AWorkDuration *d=g_wd;
-            H.wd_start(d,r.start);H.wd_total(d,r.wall);H.wd_cpu(d,r.cpu);H.wd_gpu(d,r.gpu);
-            if(H.report2(g_hint,d)&&r.cpu>0)H.report(g_hint,r.cpu);
-        }else if(r.cpu>0)H.report(g_hint,r.cpu);
+            H.wd_start(d,r.start);H.wd_total(d,r.wall);H.wd_cpu(d,dm_adpf_report_cpu_ns(&r));H.wd_gpu(d,r.gpu);
+            structured = H.report2(g_hint,d) == 0;
+        }
+        // Older OS versions or rejected structured reports keep the
+        // existing measured CPU fallback, without double-reporting cycles.
+        if(!structured&&r.cpu>0)H.report(g_hint,r.cpu);
         if(previous_epoch!=r.epoch||previous_target!=r.target||
            previous_threads!=r.thread_revision||r.ticket-previous!=1)
             cpu_run=gpu_run=0;

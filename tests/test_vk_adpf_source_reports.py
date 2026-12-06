@@ -50,7 +50,17 @@ int main(void){
     dm_adpf_gpu_publish(&h,33,4,8000000);
     assert(dm_adpf_report_next(&q,&h,40,4,33333333,&out)&&dm_adpf_report_structured(&out));
     out.cpu_complete=0;
-    assert(!dm_adpf_report_structured(&out));
+    assert(dm_adpf_report_structured(&out)&&dm_adpf_report_cpu_ns(&out)==0);
+    // Missing CPU measurements are not invented or replaced with a
+    // partial thread maximum. Require a positive measured GPU component.
+    dm_adpf_report partial={.start=1000000000,.wall=73000000,.cpu=13450000,.gpu=22610000,.gpu_known=1};
+    assert(dm_adpf_report_structured(&partial)&&dm_adpf_report_cpu_ns(&partial)==0);
+    partial.gpu=0;assert(!dm_adpf_report_structured(&partial));
+    partial.gpu=80000000;assert(!dm_adpf_report_structured(&partial));
+    partial.gpu=22610000;partial.gpu_known=0;assert(!dm_adpf_report_structured(&partial));
+    partial.gpu_known=1;partial.cpu_complete=1;
+    assert(dm_adpf_report_structured(&partial)&&dm_adpf_report_cpu_ns(&partial)==13450000);
+    partial.cpu=-1;assert(!dm_adpf_report_structured(&partial));
     int32_t tids[]={111,222};int complete;
     assert(dm_adpf_participant_cpu(tids,1,111,3,111,2,120,&complete)==3&&complete);
     assert(dm_adpf_participant_cpu(tids,2,111,3,222,5,120,&complete)==5&&!complete);

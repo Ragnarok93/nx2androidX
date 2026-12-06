@@ -65,6 +65,13 @@ static inline int dm_adpf_report_next(dm_adpf_report_queue *q,dm_adpf_gpu_histor
     }
     return 0;
 }
+// AWorkDuration uses zero for an unmeasured component. Keep partial CPU
+// evidence for the legacy path and load hints, not the structured report.
+static inline int64_t dm_adpf_report_cpu_ns(const dm_adpf_report *r) {
+    return r->cpu_complete ? r->cpu : 0;
+}
 static inline int dm_adpf_report_structured(const dm_adpf_report *r) {
-    return r->cpu_complete&&r->gpu_known&&r->start>0&&r->cpu>=0&&r->cpu<=r->wall&&r->gpu>=0&&r->gpu<=r->wall&&(r->cpu||r->gpu);
+    int64_t cpu = dm_adpf_report_cpu_ns(r);
+    return r->gpu_known && r->start > 0 && cpu >= 0 && cpu <= r->wall &&
+        r->gpu >= 0 && r->gpu <= r->wall && (cpu || r->gpu);
 }
