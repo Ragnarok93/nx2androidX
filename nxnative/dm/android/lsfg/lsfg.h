@@ -35,6 +35,8 @@ typedef struct {
     int fixed_base;
     int base_blocked;
     double base_deficit_since, base_healthy_since;
+    unsigned fixed_rewarm;
+    float fixed_rewarm_interval;
     int mode_target;      // the target rate the plan was made for (-1 = none yet): a change starts the plan afresh
 } lsfg_pacer;
 typedef struct { size_t generations; int warm; } lsfg_plan;

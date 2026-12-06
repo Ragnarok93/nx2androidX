@@ -30,6 +30,7 @@
 #define CREDIT_EPSILON 1.0e-4f
 #define MAX_PROBE_FAILURES 4u
 #define STABILIZATION_DURATION 1.0
+#define FIXED_REWARM_INTERVALS 3u
 #define PROBE_DURATION 1.0
 #define DEFICIT_DURATION 1.0
 #define PROBE_STEP_DELAY 0.25
@@ -57,6 +58,7 @@ void lsfg_pacer_resume(lsfg_pacer *p, double now) {
         if (p->next_probe < now + PROBE_STEP_DELAY) p->next_probe = now + PROBE_STEP_DELAY;
     }
     p->last_frame = 0;
+    if (p->fixed_rewarm) p->fixed_rewarm = FIXED_REWARM_INTERVALS;
     p->smoothed_interval = p->output_credit = 0;
     p->issued = 0;
     p->deficit_since = p->below_since = 0;
@@ -71,6 +73,7 @@ static void stabilize(lsfg_pacer *p, double now) {
         p->limit = p->probe_previous_limit;
         if (p->next_probe < now + PROBE_STEP_DELAY) p->next_probe = now + PROBE_STEP_DELAY;
     }
+    p->fixed_rewarm = 0; p->fixed_rewarm_interval = 0;
     p->stable_until = now + STABILIZATION_DURATION; p->probe_until = 0; p->deficit_since = 0;
     p->smoothed_interval = 0; p->output_credit = 0;
     p->base_deficit_since = p->base_healthy_since = 0;
@@ -140,14 +143,38 @@ lsfg_plan lsfg_pacer_plan(lsfg_pacer *p, size_t capacity, int multiplier, int ta
     if (!p->last_frame) { p->last_frame = now; return none; }
     float interval = (float)(now - p->last_frame);
     p->last_frame = now;
-    if (interval <= 0) { stabilize(p, now); return none; }
+    if (!(interval > 0) || !isfinite(interval)) { stabilize(p, now); return none; }
+    // Fixed rewarm evidence is not an adaptive throughput-probe window.
+    if (target_rate && p->fixed_rewarm) stabilize(p, now);
     float target = (float)target_rate;
+    if (p->fixed_rewarm && p->fixed_rewarm_interval > 0 &&
+            interval < p->fixed_rewarm_interval / BURST_CADENCE_RATIO) {
+        p->fixed_rewarm = FIXED_REWARM_INTERVALS;
+        p->output_credit = 0;
+        return none;
+    }
     if (p->smoothed_interval > 0) {
         float burst = BURST_CADENCE_RATIO / p->smoothed_interval;
         if (target > 0 && target * BURST_TARGET_RATIO > burst) burst = target * BURST_TARGET_RATIO;
-        if (1.0f / interval > burst) { defer_evaluations(p, interval); p->output_credit = 0; return none; }
+        if (1.0f / interval > burst) {
+            defer_evaluations(p, interval); p->output_credit = 0;
+            if (p->fixed_rewarm) p->fixed_rewarm = FIXED_REWARM_INTERVALS;
+            return none;
+        }
     }
-    if (interval > 1.0f / MINIMUM_BASE_RATE) { stabilize(p, now); return none; }
+    if (interval > 1.0f / MINIMUM_BASE_RATE) {
+        float reference = p->fixed_rewarm_interval > 0 ? p->fixed_rewarm_interval : p->smoothed_interval;
+        if (!(reference > 0) && p->fixed_base > 0) reference = 1.0f / p->fixed_base;
+        stabilize(p, now);
+        // A fixed count needs valid chronological alpha history, not an
+        // additional one-second adaptive evaluation window after a hitch.
+        if (!target_rate && !p->mode_target && reference > 0) {
+            p->stable_until = 0;
+            p->fixed_rewarm = FIXED_REWARM_INTERVALS;
+            p->fixed_rewarm_interval = reference;
+        }
+        return none;
+    }
     p->smoothed_interval = p->smoothed_interval > 0 ? p->smoothed_interval + (interval - p->smoothed_interval) * INTERVAL_SMOOTHING : interval;
     if (!previous_generations) {
         float measured = 1.0f / p->smoothed_interval;
@@ -175,6 +202,12 @@ lsfg_plan lsfg_pacer_plan(lsfg_pacer *p, size_t capacity, int multiplier, int ta
         p->probe_failures = 0;
         p->limit = ceiling;
         p->output_credit = 0;
+        // Warm permits alpha seeding only; no generated image until the
+        // third consecutive admissible interval. The graph independently
+        // checks its actual submitted history before reading beta.
+        if (p->fixed_rewarm && --p->fixed_rewarm)
+            return (lsfg_plan){0, 1};
+        p->fixed_rewarm_interval = 0;
         p->issued = ceiling;
         return (lsfg_plan){ceiling, 1};
     }
