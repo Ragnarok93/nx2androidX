@@ -1201,16 +1201,47 @@ static void alias_slots_prepare(void) {
     g_alias_slots.valid=1;
 }
 
+// Conservative per-pool envelopes. Deletions cannot enlarge the covered
+// interval; collisions or untracked insertions force a full rebuild.
+typedef struct { uint64_t pool; int64_t lo,hi; int valid,nonempty,unsafe; } alias_envelope;
+static alias_envelope g_alias_envelopes[64];
+static alias_envelope *alias_envelope_for(uint64_t pool) {
+    return &g_alias_envelopes[(pool^(pool>>12)^(pool>>24)^(pool>>36))&63];
+}
+static int alias_envelope_range(int64_t off,int64_t size) {
+    return off>=0 && size>0 && off<=INT64_MAX-size;
+}
+static int alias_envelope_disjoint(const alias_envelope *e,uint64_t pool,int64_t off,int64_t size) {
+    return e->valid && e->pool==pool && !e->unsafe && alias_envelope_range(off,size) &&
+        (!e->nonempty || off>=e->hi || off+size<=e->lo);
+}
+static void alias_envelope_add(alias_envelope *e,int64_t off,int64_t size) {
+    if (!alias_envelope_range(off,size)) { e->unsafe=1; return; }
+    if (!e->nonempty || off<e->lo) e->lo=off;
+    if (!e->nonempty || off+size>e->hi) e->hi=off+size;
+    e->nonempty=1;
+}
+
 static void alias_link(vkimg_t *im) {
     // Called before keyed insertion, including inserts that rehash the table.
     g_alias_slots.valid=0;
+    alias_envelope *e=alias_envelope_for(im->pool);
+    if (alias_envelope_disjoint(e,im->pool,im->off,im->size)) {
+        alias_envelope_add(e,im->off,im->size);
+        return;
+    }
+    *e=(alias_envelope){.pool=im->pool,.valid=1};
     for (uint32_t i = 0; i < g_by_key.cap; i++) {
-        vkimg_t *o = g_by_key.vals[i]; if (!o || o == im || o->pool != im->pool || o->off >= im->off + im->size || im->off >= o->off + o->size) continue;
+        vkimg_t *o = g_by_key.vals[i];
+        if (!o || o == im || o->pool != im->pool) continue;
+        alias_envelope_add(e,o->off,o->size);
+        if (o->off >= im->off + im->size || im->off >= o->off + o->size) continue;
         // Observe ALL overlaps, even when the legacy eight-neighbor list is full.
         if (vk_rs_tracking()) { vk_rs_note(im,NX_RO_ALIAS); vk_rs_note(o,NX_RO_ALIAS); }
         if (im->novl < 8 && o->novl < 8) { im->ovl[im->novl++] = o; o->ovl[o->novl++] = im; }
         else im->plain_alias_incomplete = o->plain_alias_incomplete = 1;
     }
+    alias_envelope_add(e,im->off,im->size);
 }
 static void alias_unlink(vkimg_t *im) {
     // Key deletion may backward-shift slots even for an unaliased image.
@@ -1644,6 +1675,7 @@ static vkimg_t *plain_alias_registration_source(uint64_t pool, int64_t off, int6
 static void evict_overlaps(uint64_t pool, int64_t off, int64_t size) {
     akey ks[64]; int n = 0;
     if (off < 0 || size <= 0) return;
+    if (alias_envelope_disjoint(alias_envelope_for(pool),pool,off,size)) return;
     vkimg_t *keep = plain_alias_registration_source(pool, off, size);
     for (uint32_t i = 0; i < g_by_key.cap && n < 64; i++) {
         vkimg_t *o = g_by_key.vals[i];
@@ -1973,6 +2005,8 @@ int vk_rs_allocate_fresh_group(const tex_t *const *targets,unsigned count,uint32
         !rs_stage_cache_capacity(&g_by_key,added,&next_map)) goto done;
     if (!g_rs_live && !(allocated=malloc(sizeof *allocated))) goto done;
     if (added || next_map.cap) g_alias_slots.valid=0;
+    // Fresh physical owners bypass alias_link; forget the envelope cache.
+    if (added) memset(g_alias_envelopes,0,sizeof g_alias_envelopes);
     if (next_map.cap) {
         free(g_by_key.keys); free(g_by_key.vals);
         g_by_key=next_map; next_map=(nvn_hmap){0};

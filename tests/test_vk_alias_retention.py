@@ -39,6 +39,7 @@ static void reset(void){
     images[2].off=4096;
 }
 '''
+        envelope = src[src.index('// Conservative per-pool envelopes.'):src.index('static void alias_link(')]
         cases = r'''
 int main(void){
     reset();evict_overlaps(1,0,4096);assert(vals[0]&&vals[1]&&vals[2]&&!g_img_evicted);
@@ -51,6 +52,6 @@ int main(void){
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:
-            p=Path(tmp)/'test.c';p.write_text(fixture+src[a:b]+cases);exe=p.with_suffix('')
+            p=Path(tmp)/'test.c';p.write_text(fixture+envelope+src[a:b]+cases);exe=p.with_suffix('')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=undefined',str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)
