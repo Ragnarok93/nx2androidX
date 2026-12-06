@@ -10,7 +10,7 @@ class PackagedDepthPlanes(unittest.TestCase):
     def test_production_depth_conversion(self):
         s=TEX.read_text()
         start=s.index('static void vk_d24s8_unpack_upload(')
-        end=s.index('static void pkg_upload_(',start)
+        end=s.index('\n}',s.index('static void vk_d32s8_unpack_upload(',start))+2
         code=r'''
 #include <stdint.h>
 #include <stddef.h>
