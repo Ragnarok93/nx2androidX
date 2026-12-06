@@ -26,7 +26,16 @@ jobs:
         with:
           gradle-version: '8.7'
       - run: bash tests/run.sh
-      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
+      - uses: android-actions/setup-android@v4
+      - name: Provision probe Android toolchain
+        shell: bash
+        run: |
+          command -v sdkmanager
+          sdkmanager --licenses < <(yes) > /dev/null
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
+          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          test -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
       - run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
