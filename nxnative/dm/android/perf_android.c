@@ -24,6 +24,7 @@
 #include "gfx_vk_source_continuity.h"
 #include "gfx_vk_perf_work.h"
 #include "gfx_vk_adpf_source.h"
+#include "gfx_vk_adpf_threads.h"
 #include "gfx_vk_turbo_need.h"
 #include "gfx_vk_replay_need.h"
 
@@ -210,40 +211,45 @@ static void hint_init(int64_t target) {
 // the pace as much. Every 300 frames the threads that used at least 15% of a core since the last look join the session (up to 5 besides the
 // presenting one), the ones that went idle leave it. Without them NEO's main thread ran on mid cores at 1.9 of 3.5 GHz and its bursts made
 // 45 to 80 ms frames. Needs APerformanceHint_setThreads (Android 14)
-static uint64_t task_ticks(int tid) {
+static int task_ticks(int tid, uint64_t *ticks) {
     char p[64], b[512]; snprintf(p, sizeof p, "/proc/self/task/%d/stat", tid);
     FILE *f = fopen(p, "r"); if (!f) return 0;
-    size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0;
-    char *c = strrchr(b, ')'); if (!c) return 0;
-    unsigned long long ut = 0, st = 0; int field = 2;
-    for (char *t = c + 1; *t && field < 15; t++) if (*t == ' ') { field++; if (field == 14) ut = strtoull(t + 1, NULL, 10); else if (field == 15) st = strtoull(t + 1, NULL, 10); }
-    return ut + st;
+    size_t n = fread(b, 1, sizeof b - 1, f); int ok = !ferror(f); fclose(f); b[n] = 0;
+    char *c = strrchr(b, ')'); if (!ok || !c) return 0;
+    uint64_t ut = 0, st = 0; int field = 2;
+    for (char *t = c + 1; *t && field < 15; t++) if (*t == ' ') {
+        ++field;
+        if (field == 14 || field == 15) {
+            char *end;
+            if (t[1] < '0' || t[1] > '9') return 0;
+            errno = 0;
+            uint64_t value = strtoull(t + 1, &end, 10);
+            if (errno || (*end != ' ' && *end != '\n')) return 0;
+            if (field == 14) ut = value; else st = value;
+        }
+    }
+    if (field != 15 || st > UINT64_MAX - ut) return 0;
+    *ticks = ut + st;
+    return 1;
 }
 static void hint_threads_scan(int32_t self) {
     if (!g_hint || !H.set_threads) return; // no /proc scan when hints cannot use it
-    static struct { int tid; uint64_t ticks; } prev[512]; static int np; static int64_t last;
-    int64_t now = perf_now(); double secs = last ? (now - last) / 1e9 : 0; last = now;
+    static dm_adpf_task prev[512]; static int np; static int64_t last;
+    int64_t now = perf_now(); double secs = last && now > last ? (now - last) / 1e9 : 0;
     DIR *d = opendir("/proc/self/task"); if (!d) return;
-    struct { int tid; uint64_t used; } cur[512]; int nc = 0; struct dirent *e;
-    while ((e = readdir(d)) && nc < 512) { int tid = atoi(e->d_name); if (tid <= 0) continue; cur[nc].tid = tid; cur[nc].used = task_ticks(tid); nc++; }
+    dm_adpf_task cur[512]; int nc = 0; struct dirent *e;
+    while ((e = readdir(d)) && nc < 512) {
+        int tid = atoi(e->d_name); uint64_t ticks;
+        if (tid > 0 && task_ticks(tid, &ticks)) cur[nc++] = (dm_adpf_task){tid, ticks};
+    }
     closedir(d);
-    int32_t pick[8]; int npick = 0; pick[npick++] = self;
+    if (!nc) return;
+    int32_t pick[8]; int npick = 1; pick[0] = self;
     if (secs > 0) {
         long hz = sysconf(_SC_CLK_TCK); double need = 0.15 * secs * (double)(hz > 0 ? hz : 100);
-        for (int k = 0; k < 5; k++) {   // the busiest first
-            int best = -1; uint64_t bu = 0;
-            for (int i = 0; i < nc; i++) {
-                if (cur[i].tid == self) continue;
-                int taken = 0; for (int j = 0; j < npick; j++) taken |= pick[j] == cur[i].tid; if (taken) continue;
-                uint64_t was = 0; for (int j = 0; j < np; j++) if (prev[j].tid == cur[i].tid) { was = prev[j].ticks; break; }
-                uint64_t u = cur[i].used > was ? cur[i].used - was : 0;
-                if (was && u >= need && u > bu) { bu = u; best = i; }
-            }
-            if (best < 0) break;
-            pick[npick++] = cur[best].tid;
-        }
+        npick = dm_adpf_pick_tasks(prev, np, cur, nc, self, need, pick);
     }
-    np = 0; for (int i = 0; i < nc; i++) { prev[np].tid = cur[i].tid; prev[np].ticks = cur[i].used; np++; }
+    memcpy(prev, cur, (size_t)nc * sizeof *prev); np = nc; last = now;
     if (!g_hint || !H.set_threads) return;
     int same = npick == g_hint_n; for (int i = 0; same && i < npick; i++) { int in = 0; for (int j = 0; j < g_hint_n; j++) in |= g_hint_tids[j] == pick[i]; same = in; }
     if (same) return;

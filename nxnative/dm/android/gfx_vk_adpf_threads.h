@@ -1,0 +1,34 @@
+#pragma once
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef struct { int32_t tid; uint64_t ticks; } dm_adpf_task;
+static inline int dm_adpf_task_compare(const void *a, const void *b) {
+    int32_t x = ((const dm_adpf_task *)a)->tid, y = ((const dm_adpf_task *)b)->tid;
+    return (x > y) - (x < y);
+}
+// Match each sampled TID once; unknown, reset and newly created counters
+// do not become fabricated work. Keep at most five workers plus the owner.
+static inline int dm_adpf_pick_tasks(dm_adpf_task *prev, int np,
+        dm_adpf_task *cur, int nc, int32_t self, double need, int32_t pick[6]) {
+    pick[0] = self;
+    if (np <= 0 || nc <= 0) return 1;
+    if (np > 1) qsort(prev, (size_t)np, sizeof *prev, dm_adpf_task_compare);
+    if (nc > 1) qsort(cur, (size_t)nc, sizeof *cur, dm_adpf_task_compare);
+    uint64_t top[5] = {0};
+    int n = 0, j = 0;
+    for (int i = 0; i < nc && j < np; ++i) {
+        while (j < np && prev[j].tid < cur[i].tid) ++j;
+        if (j == np) break;
+        if (prev[j].tid != cur[i].tid || cur[i].tid == self || cur[i].ticks <= prev[j].ticks) continue;
+        uint64_t used = cur[i].ticks - prev[j].ticks;
+        if (used < need) continue;
+        int k = 0;
+        while (k < n && top[k] >= used) ++k;
+        if (k == 5) continue;
+        if (n < 5) ++n;
+        for (int l = n - 1; l > k; --l) { top[l] = top[l - 1]; pick[l + 1] = pick[l]; }
+        top[k] = used; pick[k + 1] = cur[i].tid;
+    }
+    return n + 1;
+}
