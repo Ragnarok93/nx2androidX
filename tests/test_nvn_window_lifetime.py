@@ -37,11 +37,12 @@ typedef win_t NVNwindow;
 #define CTX(t) ((const tex_t *)(t))
 ''' + decl + r'''
 static nvn_job *g_jobs;
-static int g_njob,g_capjob;
+static size_t g_njob,g_capjob,g_job_head;
 static _Atomic uint64_t g_job_enq;
 static pthread_mutex_t g_job_mu=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_job_cv=PTHREAD_COND_INITIALIZER;
 static uint64_t now_ns(void) { return 2; }
+static void die(const char *message) { (void)message; abort(); }
 void replay_start(void) {}
 ''' + extract('static void job_present_complete(') + '\n' + extract('static uint64_t job_push(') + r'''
 static uint64_t done, replay_waited, present_waited;

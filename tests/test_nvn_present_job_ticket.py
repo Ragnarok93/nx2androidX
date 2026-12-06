@@ -28,15 +28,17 @@ static void job_present_complete(const nvn_job *job,uint64_t id,uint64_t ticket)
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #define ASYNC_FENCE (UINT64_C(1)<<63)
 enum {JOB_SUBMIT, JOB_PRESENT};
 typedef struct { int kind; uint64_t *ticket, t_enq; } nvn_job;
 static nvn_job *g_jobs;
-static int g_njob,g_capjob;
+static size_t g_njob,g_capjob,g_job_head;
 static _Atomic uint64_t g_job_enq;
 static pthread_mutex_t g_job_mu=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_job_cv=PTHREAD_COND_INITIALIZER;
 static uint64_t now_ns(void) { return 2; }
+static void die(const char *message) { (void)message; abort(); }
 void replay_start(void) {}
 ''' + source[start:end] + retire + r'''
 static void *submit(void *arg) {

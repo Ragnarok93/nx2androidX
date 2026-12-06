@@ -1555,7 +1555,8 @@ __attribute__((weak)) void dm_perf_frame_use(dm_perf_work_sample work) { (void)w
 // The frame's timeline under asynchronous replay, logged every 300 waits: from a sync wait's return to the next submission (the game), the job's wait in the queue,
 // its replay, and what the GPU still had to do after it (Xenoblade Chronicles 3 waits for each frame's GPU work before submitting the next, so its frame is all four)
 static uint64_t g_tl_enq, g_tl_start, g_tl_end, g_tl_wret, g_tl_sum[4], g_tl_n, g_tl_jobs, g_tl_lastjob;
-static nvn_job *g_jobs; static int g_njob, g_capjob;
+// Power-of-two queue capacity; a retirement advances only the head.
+static nvn_job *g_jobs; static size_t g_njob, g_capjob, g_job_head;
 static uint64_t g_replaying;   // the job being replayed (nvn_replaying_job)
 static _Atomic uint64_t g_job_enq;
 static uint64_t g_job_done, g_job_fence[JOB_RING];   // jobs queued and replayed so far; the commit fence each left (by job number)
@@ -1590,8 +1591,11 @@ static _Atomic uint64_t g_fs_replay_ns;   // replay time accrued between JOB_PRE
 // publish a distinct completion fence for each original guest submission.
 static void replay_complete_job(void) {
     pthread_mutex_lock(&g_job_mu);
-    memmove(g_jobs,g_jobs+1,sizeof *g_jobs*(size_t)--g_njob);
-    __atomic_add_fetch(&g_job_done,1,__ATOMIC_RELEASE);g_job_fence[g_job_done%JOB_RING]=mtl_last_fence();
+    g_job_head = (g_job_head + 1) & (g_capjob - 1);
+    --g_njob;
+    uint64_t done = g_job_done + 1;
+    g_job_fence[done % JOB_RING] = mtl_last_fence();
+    __atomic_store_n(&g_job_done, done, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&g_jobdone_cv);pthread_mutex_unlock(&g_job_mu);
 }
 static void job_present_complete(const nvn_job *job, uint64_t id, uint64_t ticket) {
@@ -1605,14 +1609,14 @@ static void *replay_main(void *arg) {
     static nvn_job prev;
     for (;;) {
         pthread_mutex_lock(&g_job_mu);while (!g_njob) pthread_cond_wait(&g_job_cv,&g_job_mu);
-        nvn_job j=g_jobs[0];
+        nvn_job j=g_jobs[g_job_head];
 #ifdef __ANDROID__
         nvn_job next={0};
         uint64_t window[NX_RS_WINDOW_HANDLES];
         unsigned window_n=0;
-        if (g_njob>=2 && j.kind==JOB_SUBMIT && g_jobs[1].kind==JOB_SUBMIT &&
+        if (g_njob>=2 && j.kind==JOB_SUBMIT && g_jobs[(g_job_head + 1) & (g_capjob - 1)].kind==JOB_SUBMIT &&
             vk_rs_scope_cross_submission_active && vk_rs_wants_sync_snapshot()) {
-            next=g_jobs[1];
+            next=g_jobs[(g_job_head + 1) & (g_capjob - 1)];
             window_n=nx_rs_window_handles(window,j.h,j.n,next.h,next.n,j.q==next.q);
         }
 #endif
@@ -1680,9 +1684,23 @@ uint64_t nvn_jobs_completed(void) { return __atomic_load_n(&g_job_done,__ATOMIC_
 static uint64_t job_push(nvn_job j) {   // → the job's number
     static pthread_once_t once = PTHREAD_ONCE_INIT; void replay_start(void); pthread_once(&once, replay_start);
     pthread_mutex_lock(&g_job_mu);
-    if (g_njob == g_capjob) { g_capjob = g_capjob ? 2 * g_capjob : 64; g_jobs = realloc(g_jobs, sizeof *g_jobs * (size_t)g_capjob); }
+    if (g_njob == g_capjob) {
+        // Grow only when full. Preserve FIFO order even if the old ring wraps.
+        if (g_capjob > SIZE_MAX / 2 / sizeof *g_jobs) die("nvn replay queue capacity overflow");
+        size_t cap = g_capjob ? 2 * g_capjob : 64;
+        nvn_job *jobs = malloc(cap * sizeof *jobs);
+        if (!jobs) die("nvn replay queue allocation failed");
+        if (g_njob) {
+            size_t first = g_capjob - g_job_head;
+            memcpy(jobs, g_jobs + g_job_head, first * sizeof *jobs);
+            memcpy(jobs + first, g_jobs, (g_njob - first) * sizeof *jobs);
+        }
+        free(g_jobs);
+        g_jobs = jobs; g_capjob = cap; g_job_head = 0;
+    }
     j.t_enq = now_ns();
-    g_jobs[g_njob++] = j;
+    g_jobs[(g_job_head + g_njob) & (g_capjob - 1)] = j;
+    ++g_njob;
     uint64_t id = atomic_load_explicit(&g_job_enq,memory_order_relaxed)+1;
     // Publish the sequence assigned under the queue lock before the
     // replay worker can replace it with the backend presentation ticket.
@@ -1700,6 +1718,9 @@ void replay_start(void) {
     if (pthread_create(&t, &a, replay_main, NULL)) die("nvn replay thread"); pthread_attr_destroy(&a); LOG("[nvn] asynchronous replay: submissions and presents run on a replay thread"); }
 // Wait until job `id` has been replayed (0 = already, 1 = within the timeout, -1 = timed out)
 static int job_wait(uint64_t id, uint64_t timeout_ns) {
+    // Observe the release publication before taking the queue mutex.
+    if (__atomic_load_n(&g_job_done, __ATOMIC_ACQUIRE) >= id) return 0;
+    if (!timeout_ns) return -1;
     pthread_mutex_lock(&g_job_mu);
     if (g_job_done >= id) { pthread_mutex_unlock(&g_job_mu); return 0; }
     if (!timeout_ns) { pthread_mutex_unlock(&g_job_mu); return -1; }
