@@ -1,0 +1,185 @@
+// Always run with --gsr2, without the optional exported guest modules.
+#include "guest_grid_vert.spv.h"
+#ifndef GUEST_ENLARGEMENT_PROBE
+#include "guest_spatial_frag.spv.h"
+#include "guest_temporal_frag.spv.h"
+#endif
+
+static VkPipeline easu_equivalence_pipeline(VkPipelineLayout layout, const uint32_t *code,
+        size_t bytes, int fused) {
+    VkShaderModule vertex, fragment;
+    VkShaderModuleCreateInfo vs = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0,
+        sizeof guest_grid_vert_spv, guest_grid_vert_spv};
+    VkShaderModuleCreateInfo fs = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, bytes, code};
+    CHECK(vkCreateShaderModule(V.dev, &vs, NULL, &vertex));
+    CHECK(vkCreateShaderModule(V.dev, &fs, NULL, &fragment));
+    int mode = SP_FSR1;
+    VkSpecializationMapEntry entry = {0, 0, sizeof mode};
+    VkSpecializationInfo specialization = {1, &entry, sizeof mode, &mode};
+    VkPipeline pipeline;
+    CHECK(recon_fragment_pipeline(layout, vertex, fragment, VK_FORMAT_R8G8B8A8_UNORM,
+        fused ? &specialization : NULL, &pipeline));
+    vkDestroyShaderModule(V.dev, fragment, NULL);
+    vkDestroyShaderModule(V.dev, vertex, NULL);
+    return pipeline;
+}
+
+// Same fragment descriptor contract as the runtime, with an empty vertex set.
+static void easu_equivalence_draw(VkPipeline pipeline, VkPipelineLayout layout,
+        const VkDescriptorSet sets[2], const spatial_image *target, VkExtent2D extent,
+        unsigned coverage, float gain) {
+    const VkClearColorValue sentinel = {{1,0,1,1}};
+    vkCmdClearColorImage(test_cb, target->texture.img, VK_IMAGE_LAYOUT_GENERAL, &sentinel, 1, &temporal_color);
+    vk_img_barrier_all(test_cb);
+    VkRenderingAttachmentInfo color = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL,
+        target->view, VK_IMAGE_LAYOUT_GENERAL, 0, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo rendering = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0,
+        {{0,0},extent}, 1, 0, 1, &color};
+    vkCmdBeginRendering(test_cb, &rendering);
+    vkCmdBindPipeline(test_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdBindDescriptorSets(test_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 2, sets, 0, NULL);
+    float params[] = {(float)extent.width, (float)extent.height, gain};
+    vkCmdPushConstants(test_cb, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof params, params);
+    VkViewport vp = {0,0,(float)extent.width,(float)extent.height,0,1};
+    VkRect2D scissor = {{0,0},{coverage,extent.height}};
+    vkCmdSetViewport(test_cb,0,1,&vp);
+    vkCmdSetScissor(test_cb,0,1,&scissor);
+    vkCmdDraw(test_cb,3,1,0,0);
+    vkCmdEndRendering(test_cb);
+    vk_img_barrier_all(test_cb);
+    VkBufferImageCopy copy = {0,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0},
+        {extent.width,extent.height,1}};
+    vkCmdCopyImageToBuffer(test_cb,target->texture.img,VK_IMAGE_LAYOUT_GENERAL,pixels,1,&copy);
+    complete();
+}
+
+static void check_easu_equivalence(void) {
+    CHECK(vkQueueWaitIdle(V.q));
+    spatial_drop_images();
+    g_sfmt = VK_FORMAT_R8G8B8A8_UNORM;
+    VkDescriptorSetLayoutBinding bindings[] = {
+        {1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT},
+        {2,VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1,VK_SHADER_STAGE_FRAGMENT_BIT},
+    };
+    VkDescriptorSetLayoutBinding sample_binding = {0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT};
+    VkDescriptorSetLayoutCreateInfo info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    VkDescriptorSetLayout layouts[3];
+    CHECK(vkCreateDescriptorSetLayout(V.dev,&info,NULL,&layouts[0]));
+    info.bindingCount=2; info.pBindings=bindings;
+    CHECK(vkCreateDescriptorSetLayout(V.dev,&info,NULL,&layouts[1]));
+    info.bindingCount=1; info.pBindings=&sample_binding;
+    CHECK(vkCreateDescriptorSetLayout(V.dev,&info,NULL,&layouts[2]));
+    VkPushConstantRange pc = {VK_SHADER_STAGE_FRAGMENT_BIT,0,3*sizeof(float)};
+    VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,NULL,0,3,layouts,1,&pc};
+    VkPipelineLayout layout;
+    CHECK(vkCreatePipelineLayout(V.dev,&li,NULL,&layout));
+    VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,3},{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1}};
+    VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,NULL,0,3,2,sizes};
+    VkDescriptorPool pool;
+    CHECK(vkCreateDescriptorPool(V.dev,&pi,NULL,&pool));
+    VkDescriptorSetLayout alloc_layouts[] = {layouts[1],layouts[2],layouts[2]};
+    VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,NULL,pool,3,alloc_layouts};
+    VkDescriptorSet sets[3];
+    CHECK(vkAllocateDescriptorSets(V.dev,&ai,sets));
+    VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,NULL,0,VK_FILTER_LINEAR,VK_FILTER_LINEAR,
+        VK_SAMPLER_MIPMAP_MODE_NEAREST,VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+    VkSampler sampler;
+    CHECK(vkCreateSampler(V.dev,&si,NULL,&sampler));
+    VkPipeline fused = easu_equivalence_pipeline(layout,guest_spatial_frag_spv,sizeof guest_spatial_frag_spv,1);
+    VkPipeline staged = easu_equivalence_pipeline(layout,guest_temporal_frag_spv,sizeof guest_temporal_frag_spv,0);
+    vk_replay_easu_pass *pass=vk_replay_easu_pass_create();
+    assert(pass);
+    const VkDeviceSize ubo_offset=4096;
+    assert(ubo_offset % V.props.limits.minUniformBufferOffsetAlignment == 0);
+    VkDescriptorBufferInfo ubo={pixels,ubo_offset,8*sizeof(float)};
+    VkWriteDescriptorSet uniform={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,NULL,sets[0],2,0,1,
+        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,NULL,&ubo};
+    vkUpdateDescriptorSets(V.dev,1,&uniform,0,NULL);
+    uint64_t ticket=1, done=0;
+    unsigned global_max=0, comparisons=0;
+    // Odd source dimensions exercise fractional sample positions. The target
+    // grid is exactly representable in FP32, including all neighbor offsets.
+    const unsigned inputs[]={16,17,20,23};
+    const VkExtent2D extent={32,32};
+    for(unsigned k=0;k<sizeof inputs/sizeof inputs[0];k++) {
+        unsigned n=inputs[k];
+        spatial_image src=source_image(n);
+        assert(spatial_image_ready(SP_OUTPUT,extent.width,extent.height,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,g_sfmt));
+        spatial_image *dst=&g_spatial.image[SP_OUTPUT];
+        begin();
+        barrier(test_cb,dst->texture.img,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL);
+        complete();
+        VkDescriptorImageInfo source={sampler,src.view,VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet writes[]={
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,NULL,sets[0],1,0,1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,&source},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,NULL,sets[1],0,0,1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,&source},
+        };
+        vkUpdateDescriptorSets(V.dev,2,writes,0,NULL);
+        float constants[]={n,n,1.0f/n,1.0f/n,0.5f/n,0.5f/n,1.0f-0.5f/n,1.0f-0.5f/n};
+        memcpy(mapped+ubo_offset,constants,sizeof constants);
+        const float gains[]={0.25f,0.5f,1.0f};
+        VkDescriptorSet fused_sets[]={sets[0],sets[1]}, staged_sets[]={sets[0],sets[2]};
+        for(unsigned g=0;g<3;g++) {
+            uint8_t reference[32*32*4];
+            unsigned coverage=g==1?31:32;
+            begin();
+            easu_equivalence_draw(fused,layout,fused_sets,dst,extent,coverage,gains[g]);
+            memcpy(reference,mapped,sizeof reference);
+            begin();
+            unsigned slot;
+            vk_gsr2_output output;
+            assert(vk_replay_easu_pass_record(pass,test_cb,src.view,(VkExtent2D){n,n},extent,
+                2*1024*1024,ticket,done,0,&slot,&output));
+            VkDescriptorImageInfo result={sampler,output.view,output.layout};
+            VkWriteDescriptorSet write={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,NULL,sets[2],0,0,1,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,&result};
+            vkUpdateDescriptorSets(V.dev,1,&write,0,NULL);
+            easu_equivalence_draw(staged,layout,staged_sets,dst,extent,coverage,gains[g]);
+            assert(vk_replay_easu_pass_finish(pass,slot,1,ticket));
+            done=ticket++;
+            unsigned max_error=0;
+            const uint8_t sentinel[]={255,0,255,255};
+            for(unsigned y=0;y<32;y++) for(unsigned x=0;x<32;x++) {
+                unsigned i=4*(y*32+x);
+                if(x>=coverage) {
+                    assert(!memcmp(reference+i,sentinel,4)&&!memcmp(mapped+i,sentinel,4));
+                    continue;
+                }
+                assert(reference[i+3]==0&&mapped[i+3]==0);
+                for(unsigned c=0;c<3;c++) {
+                    unsigned error=(unsigned)abs((int)mapped[i+c]-reference[i+c]);
+                    if(error>max_error) max_error=error;
+                }
+            }
+            fprintf(stderr,"staged guest FSR %ux%u -> 32x32 gain %.2f max RGB error %u\n",n,n,gains[g],max_error);
+            assert(max_error<=2);
+            if(max_error>global_max) global_max=max_error;
+            ++comparisons;
+            // Both production shaders must preserve native smoothstep on a
+            // cropped source. The retired result stays alive until next acquire.
+            constants[4]=0.2f;
+            memcpy(mapped+ubo_offset,constants,sizeof constants);
+            begin();
+            easu_equivalence_draw(fused,layout,fused_sets,dst,extent,coverage,gains[g]);
+            memcpy(reference,mapped,sizeof reference);
+            begin();
+            easu_equivalence_draw(staged,layout,staged_sets,dst,extent,coverage,gains[g]);
+            assert(!memcmp(reference,mapped,sizeof reference));
+            constants[4]=0.5f/n;
+            memcpy(mapped+ubo_offset,constants,sizeof constants);
+        }
+        spatial_image_drop(&src);
+        spatial_drop_images();
+    }
+    assert(vk_replay_easu_pass_destroy(pass,done));
+    vkDestroyPipeline(V.dev,fused,NULL);
+    vkDestroyPipeline(V.dev,staged,NULL);
+    vkDestroyDescriptorPool(V.dev,pool,NULL);
+    vkDestroyPipelineLayout(V.dev,layout,NULL);
+    for(unsigned i=0;i<3;i++) vkDestroyDescriptorSetLayout(V.dev,layouts[i],NULL);
+    vkDestroySampler(V.dev,sampler,NULL);
+    printf("Guest fused/staged EASU RCAS canonical grid: %u comparisons, max RGB error %u; crop and coverage PASS\n",comparisons,global_max);
+}

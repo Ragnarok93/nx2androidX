@@ -135,7 +135,10 @@ static void setup_buffers(void) {
     VkBufferCreateInfo buf = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, OUT * OUT * 8,
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
 #ifdef GUEST_ENLARGEMENT_PROBE
-        | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
+        | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+#endif
+#if defined(GUEST_ENLARGEMENT_PROBE) || defined(SGSR2_HOST_PROBE)
+        | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
 #endif
     };
     CHECK(vkCreateBuffer(V.dev, &buf, NULL, &pixels));
@@ -753,6 +756,9 @@ static void check_large_outputs(void) {
 #ifdef GUEST_ENLARGEMENT_PROBE
 #include "vk_guest_enlargement_probe.inc"
 #endif
+#ifdef SGSR2_HOST_PROBE
+#include "vk_easu_equivalence.inc"
+#endif
 
 int main(void) {
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "nx2androidX spatial test",
@@ -804,6 +810,7 @@ int main(void) {
 
 #ifdef SGSR2_HOST_PROBE
     check_temporal();
+    check_easu_equivalence();
 #else
     run_spatial();
     check_spatial_slider();
