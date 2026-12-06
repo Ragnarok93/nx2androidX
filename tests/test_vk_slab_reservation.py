@@ -21,7 +21,7 @@ class SlabReservation(unittest.TestCase):
 #define SLAB_POOL_MAX (256ull<<10)
 static const uint32_t SLAB_PAGES[]={1,2,3,4,6,8,12,16,24,32,48,64};
 enum {SLAB_NCLS=12, SLAB_SLOTS=512};
-typedef struct slab_t {struct slab_t *next;uint64_t allocation_bytes,blocked_until;uint32_t nslot,nfree;uint64_t bits[8],fence[512];} slab_t;
+typedef struct slab_t {struct slab_t *next;uint64_t allocation_bytes,blocked_until;uint32_t nslot,nfree,idle_observations;uint64_t bits[8],fence[512];} slab_t;
 static slab_t storage[8],*g_slab[SLAB_NCLS];static uint64_t g_slab_bytes,g_slab_used,done;
 static int g_slab_mu,locked,enabled=1,fail_new,steal,allocs,advance_on_lock;
 static unsigned scanned;

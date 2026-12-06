@@ -87,6 +87,7 @@ static void vkDestroyPipeline(void *dev, VkPipeline pipeline, void *allocator) {
 #define vkDestroyBufferView(...) abort()
 #define vk_rs_variant_destroy(...) abort()
 #define zcf_destroy_retired(...) abort()
+#define slab_destroy_retired(...) abort()
 void img_sub_free_(void *storage) { (void)storage; abort(); }
 
 ENQUEUE

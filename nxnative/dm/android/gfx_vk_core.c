@@ -955,6 +955,7 @@ static void fg_pressure_publish(uint64_t available_kb, int thermal) {
         .heap_available=available,.thermal=heaps.thermal};
     pthread_mutex_lock(&fg_pressure_mu);fg_pressure=s;fg_heaps=heaps;pthread_mutex_unlock(&fg_pressure_mu);
 }
+static void slab_pressure_trim(int critical);
 static void *zcf_pressure_main(void *unused) {
     int trim=(int)(uintptr_t)unused; crash_thread_init();
     vk_pool_recovery recovery={0};
@@ -1002,13 +1003,14 @@ static void *zcf_pressure_main(void *unused) {
         }
         // Invalid observations break the consecutive recovery window; a
         // valid zero-available sample must immediately tighten the idle budget.
-        if (!trim || !valid) { recovery=(vk_pool_recovery){0}; continue; }
+        if (!trim || !valid) { recovery=(vk_pool_recovery){0}; if (trim) slab_pressure_trim(0); continue; }
         uint64_t budget = vk_pool_reuse_budget_update(&recovery,
             atomic_load_explicit(&g_zcf_budget,memory_order_relaxed),available,total);
         pthread_mutex_lock(&g_zcf_mu);
         uint64_t prior = atomic_exchange_explicit(&g_zcf_budget, budget, memory_order_relaxed);
         pthread_mutex_unlock(&g_zcf_mu);
         if (budget < ZCF_BYTES) zcf_trim_to(budget);
+        slab_pressure_trim(budget == 0);
         if (budget != prior)
             VKLOG("[mem] Vulkan pool reuse budget: %.0f -> %.0f MB (available %.0f / physical %.0f MB)",
                   prior / 1048576.0, budget / 1048576.0, available / 1024.0, total / 1024.0);
@@ -1029,12 +1031,12 @@ static void zcf_pressure_start(void) {
 // call to the allocator service) and ~180 us to import on an AYN Thor, Turnip and Qualcomm's driver alike, ~0.9 ms a pool with the mappings, and Pokémon Scarlet makes
 // ~1,000 pools of 4-256 KB a second while a thrown ball's capture assets load (1,500 a second while a save loads): its loading threads spent ~0.5 s a throw on them while
 // the game waited, in frames of 100-190 ms. Neither driver offers VK_EXT_external_memory_host, which would take the game's own pages. Slots are 1, 2, 3, 4, 6, 8 ... 64 pages
-// (at most 50% larger than the pool), 64 a slab, between 2 and 8 MB; slabs are kept for good, as the image blocks are, and a freed slot is taken again once the GPU has
+// (at most 50% larger than the pool), 64 a slab, between 2 and 8 MB; slabs are retained for reuse unless sustained critical pressure permits retirement, and a freed slot is taken again once the GPU has
 // passed the submission open or next when it was freed
 #define SLAB_POOL_MAX (256ull << 10)
 static const uint32_t SLAB_PAGES[] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
 enum { SLAB_NCLS = sizeof SLAB_PAGES / sizeof *SLAB_PAGES, SLAB_SLOTS = 512 };
-typedef struct slab_t { struct slab_t *next; AHardwareBuffer *ahb; int fd; uint8_t *map; VkBuffer buf; VkDeviceMemory mem; uint64_t slot_bytes, allocation_bytes, blocked_until; uint32_t nslot, nfree;
+typedef struct slab_t { struct slab_t *next; AHardwareBuffer *ahb; int fd; uint8_t *map; VkBuffer buf; VkDeviceMemory mem; uint64_t slot_bytes, allocation_bytes, blocked_until; uint32_t nslot, nfree, idle_observations;
                         uint64_t bits[SLAB_SLOTS / 64], fence[SLAB_SLOTS]; } slab_t;   // bits: 1 = slot free; fence: the submission the GPU must have passed before it is taken
 static slab_t *g_slab[SLAB_NCLS]; static pthread_mutex_t g_slab_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_slab_used, g_slab_bytes;   // slot placements and total Vulkan allocation size (under g_slab_mu)
@@ -1090,7 +1092,7 @@ static int slab_take(uint64_t size, slab_t **out, uint32_t *slot) {   // 1: a sl
                     if (s->fence[i] < earliest) earliest = s->fence[i];
                     continue;
                 }
-                s->bits[w] &= ~(1ull << (i & 63)); s->nfree--; g_slab_used++; pthread_mutex_unlock(&g_slab_mu); *out = s; *slot = i; return 1;
+                s->bits[w] &= ~(1ull << (i & 63)); s->nfree--; s->idle_observations = 0; g_slab_used++; pthread_mutex_unlock(&g_slab_mu); *out = s; *slot = i; return 1;
             }
             // All free slots were still busy. Skip the bitmap until one can retire.
             s->blocked_until = earliest;
@@ -1105,7 +1107,45 @@ static int slab_take(uint64_t size, slab_t **out, uint32_t *slot) {   // 1: a sl
     }
 }
 static void slab_give(slab_t *s, uint32_t i, uint64_t fence) {
-    pthread_mutex_lock(&g_slab_mu); s->fence[i] = fence; s->blocked_until = 0; s->bits[i >> 6] |= 1ull << (i & 63); s->nfree++; pthread_mutex_unlock(&g_slab_mu);
+    pthread_mutex_lock(&g_slab_mu); s->fence[i] = fence; s->blocked_until = 0; s->idle_observations = 0; s->bits[i >> 6] |= 1ull << (i & 63); s->nfree++; pthread_mutex_unlock(&g_slab_mu);
+}
+// Only the ordered retirement worker destroys detached slab backing.
+// All slots have already restored guest pages and queued their views.
+static void slab_defer_destroy(slab_t *s);
+static void slab_pressure_trim(int critical) {
+    enum { TRIM_BATCH = 4 };
+    slab_t *retired[TRIM_BATCH]; unsigned n = 0;
+    pthread_mutex_lock(&g_slab_mu);
+    uint64_t done = vk_fence_done();
+    for (unsigned c = 0; c < SLAB_NCLS; ++c) {
+        slab_t **link = &g_slab[c];
+        while (*link) {
+            slab_t *s = *link;
+            int ready = critical && s->nfree == s->nslot;
+            for (uint32_t i = 0; ready && i < s->nslot; ++i)
+                if (s->fence[i] > done) ready = 0;
+            if (!ready) s->idle_observations = 0;
+            else if (s->idle_observations < 2) ++s->idle_observations;
+            if (s->idle_observations == 2 && n < TRIM_BATCH) {
+                *link = s->next;
+                retired[n++] = s;
+            } else link = &s->next;
+        }
+    }
+    pthread_mutex_unlock(&g_slab_mu);
+    for (unsigned i = 0; i < n; ++i) slab_defer_destroy(retired[i]);
+}
+static void slab_destroy_retired(slab_t *s) {
+    vkDestroyBuffer(V.dev, s->buf, NULL);
+    vkFreeMemory(V.dev, s->mem, NULL);
+    munmap(s->map, s->slot_bytes * s->nslot);
+    close(s->fd);
+    AHardwareBuffer_release(s->ahb);
+    // Include pending destruction in the slab accounting until driver free.
+    pthread_mutex_lock(&g_slab_mu);
+    g_slab_bytes -= s->allocation_bytes;
+    pthread_mutex_unlock(&g_slab_mu);
+    free(s);
 }
 // The pools inside a lazy pool that pool_back gives its buffer (see "Pools inside pools" below): n ranges [r[2i], r[2i+1]), by address and apart, whose pages stay their own
 typedef struct { const uint64_t *r; int n; } zcin_t;
@@ -2280,6 +2320,7 @@ static void df_destroy(vk_retire_entry *d) {
     else if (d->kind == 5) vk_rs_variant_destroy((vk_rs_variant *)d->a);
     else if (d->kind == 6) zcf_destroy_retired((zcf_retired *)d->a);
     else if (d->kind == 7) vkDestroyPipeline(V.dev, (VkPipeline)d->a, NULL);
+    else if (d->kind == 8) slab_destroy_retired(d->a);
     if (d->pool_bytes) atomic_fetch_sub_explicit(&g_pool_retiring_bytes, d->pool_bytes, memory_order_relaxed);
 }
 static void *df_main(void *unused) {
@@ -2317,6 +2358,9 @@ static void df_add_charged(int kind, void *a, void *b, uint64_t pool_bytes) {
     pthread_mutex_unlock(&g_df_mu);
 }
 static void df_add(int kind, void *a, void *b) { df_add_charged(kind, a, b, 0); }
+// Preserve FIFO order with all prior buffer-view retirements. The slab
+// charge remains in g_slab_bytes, so do not double-charge pool retirement.
+static void slab_defer_destroy(slab_t *s) { df_add(8, s, NULL); }
 static void pool_defer_free_buffer(VkBuffer buf, VkDeviceMemory mem, uint64_t allocation_bytes) {
     df_add_charged(0, (void *)buf, (void *)mem, allocation_bytes);
 }
