@@ -2951,6 +2951,14 @@ void vk_cpu_ready(uint64_t a, uint64_t n) {
         else { mtl_wait(mtl_sub_commit(), UINT64_MAX); vk_sub_resume(); }
         done = vk_fence_done();
     }
+    if (!g_ngw || g_gw[g_ngw-1].fence <= done) return;
+    // Deferred updates are newer than every recorded GPU writer. A recent
+    // whole-read cover avoids scanning the live write history altogether.
+    // Do this only AFTER the mandatory failed-inline-metadata readiness wait.
+    for (int j = g_nubd; j > 0 && g_nubd-j < 8;) {
+        const ubd_t *k = &g_ubd[--j];
+        if (k->lo <= a && a+n <= k->hi) return;
+    }
     // Appends and compaction preserve fence order. Only the live suffix matters;
     // waiting for its newest uncovered overlap also completes every older one.
     for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence > done;) {
