@@ -4408,8 +4408,38 @@ static int guest_staged_headroom(const dm_fg_pressure_report *pressure,uint64_t 
     return DM_EASU_BUDGET_UNKNOWN;
 }
 
+// Automatic staged work and its paired timing probes share the recovery
+// window until the final replay fence retires. Forced A/B mode is unchanged.
+static struct {
+    uint64_t fence;
+    int reserved;
+} guest_staged_recovery;
+
+static void guest_staged_recovery_collect(void) {
+    if (guest_staged_recovery.reserved && guest_staged_recovery.fence &&
+        guest_staged_recovery.fence<=vk_fence_done()) {
+        guest_staged_recovery.fence=0;
+        guest_staged_recovery.reserved=0;
+        vk_quality_recovery_staged_finish();
+    }
+}
+
+static int guest_staged_recovery_begin(void) {
+    if (guest_staged_recovery.reserved || !vk_quality_recovery_staged_begin()) return 0;
+    guest_staged_recovery.reserved=1;
+    return 1;
+}
+
+static void guest_staged_recovery_submit(uint64_t fence) {
+    // Earlier replay parts can have been submitted even on rejection.
+    // Keep the reservation until the final fence, not consumer acceptance.
+    if (guest_staged_recovery.reserved && !guest_staged_recovery.fence)
+        guest_staged_recovery.fence=fence;
+}
+
 static int guest_staged_choose(VkCommandBuffer cb,const pkey *key) {
     if (guest_staged_enabled()!=2) return 1;
+    guest_staged_recovery_collect();
     const uint64_t now=g_tex_frame+1;
     const unsigned sharpness=(unsigned)dm_fsr_sharpness();
     const uint64_t epoch=dm_front_lifecycle_epoch();
@@ -4437,10 +4467,10 @@ static int guest_staged_choose(VkCommandBuffer cb,const pkey *key) {
     dm_easu_policy_workload(&easu_timing.policy,workload);
     guest_staged_timing_collect(now);
     if (!V.timestamp_bits || easu_timing.failed) return 0;
-    if (easu_timing.recording || easu_timing.fence || easu_timing.ticket==now)
-        return easu_timing.policy.preferred;
+    if (guest_staged_recovery.reserved) return 0;
+    if (easu_timing.recording || easu_timing.fence || easu_timing.ticket==now) return 0;
     const int probe=dm_easu_policy_probe(&easu_timing.policy,now);
-    if (!probe) return easu_timing.policy.preferred;
+    if (!probe) return easu_timing.policy.preferred && guest_staged_recovery_begin();
     if (!easu_timing.queries) {
         VkQueryPoolCreateInfo info={VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,NULL,0,VK_QUERY_TYPE_TIMESTAMP,2};
         if (vkCreateQueryPool(V.dev,&info,NULL,&easu_timing.queries)) {
@@ -4448,6 +4478,8 @@ static int guest_staged_choose(VkCommandBuffer cb,const pkey *key) {
             return 0;
         }
     }
+    // A denied peer reservation is not a failed timing sample. Record no query.
+    if (!guest_staged_recovery_begin()) return 0;
     vkCmdResetQueryPool(cb,easu_timing.queries,0,2);
     vkCmdWriteTimestamp(cb,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,easu_timing.queries,0);
     easu_timing.recording=1;
@@ -4462,6 +4494,7 @@ static int guest_staged_choose(VkCommandBuffer cb,const pkey *key) {
 }
 
 static void guest_staged_submitted(int accepted, uint64_t fence) {
+    guest_staged_recovery_submit(fence);
     guest_staged_timing_submit(accepted,fence);
     if (!guest_easu.pending) return;
     // The producer may have been recorded even when the consumer was skipped.
@@ -4565,6 +4598,7 @@ static VkDescriptorSet guest_staged_record(VkCommandBuffer cb) {
 // Replay-owned source boundary: even a frame without a certified temporal
 // draw can retire a previously allocated graph. No wait or allocation.
 void vk_guest_flow_source_trim(uint64_t source_ticket) {
+    if (source_ticket) guest_staged_recovery_collect();
     if (source_ticket) guest_staged_source_trim();
     if (!source_ticket || !guest_flow.ctx || guest_flow.pending) return;
     dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();

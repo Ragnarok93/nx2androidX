@@ -12,7 +12,7 @@ enum { DM_RECOVERY_FG, DM_RECOVERY_TEMPORAL };
 typedef struct {
     pthread_mutex_t mu;
     uint64_t until_ns, pending_until[2];
-    unsigned fg_busy, temporal_busy, first_waiter;
+    unsigned fg_busy, temporal_busy, staged_busy, first_waiter;
 } dm_quality_recovery;
 #define DM_QUALITY_RECOVERY_INIT { .mu = PTHREAD_MUTEX_INITIALIZER }
 // Cancel only an unadmitted request. Live graph/reservation ownership and
@@ -42,7 +42,7 @@ static inline int dm_quality_recovery_begin_locked(dm_quality_recovery *p,
     int other_live=p->pending_until[other]>now;
     if (!own_live) p->first_waiter=other_live?other:owner;
     p->pending_until[owner]=dm_quality_recovery_end(now,500);
-    if (p->fg_busy || p->temporal_busy || p->until_ns>now ||
+    if (p->fg_busy || p->temporal_busy || p->staged_busy || p->until_ns>now ||
         (other_live && p->first_waiter==other)) return 0;
     p->pending_until[owner]=0;
     p->first_waiter=other;
@@ -61,7 +61,7 @@ static inline int dm_quality_recovery_fg_begin(dm_quality_recovery *p, uint64_t 
 static inline int dm_quality_recovery_claim(dm_quality_recovery *p,uint64_t now,unsigned hold_ms) {
     if(!hold_ms||pthread_mutex_trylock(&p->mu))return 0;
     uint64_t end=dm_quality_recovery_end(now,hold_ms);
-    int allowed=!p->fg_busy && !p->temporal_busy && p->until_ns<=now && end>now;
+    int allowed=!p->fg_busy && !p->temporal_busy && !p->staged_busy && p->until_ns<=now && end>now;
     if(allowed)p->until_ns=end;
     pthread_mutex_unlock(&p->mu);
     return allowed;
@@ -91,5 +91,22 @@ static inline void dm_quality_recovery_temporal_finish(dm_quality_recovery *p,ui
         }
         p->temporal_busy=0;
     }
+    pthread_mutex_unlock(&p->mu);
+}
+
+// Staged FSR is experimental and does not renew a waiter. Existing live
+// recovery requests get first refusal. No timed hold is consumed here.
+static inline int dm_quality_recovery_staged_begin(dm_quality_recovery *p,uint64_t now) {
+    if(now==UINT64_MAX||pthread_mutex_trylock(&p->mu))return 0;
+    int allowed=!p->fg_busy && !p->temporal_busy && !p->staged_busy &&
+        p->until_ns<=now && p->pending_until[DM_RECOVERY_FG]<=now &&
+        p->pending_until[DM_RECOVERY_TEMPORAL]<=now;
+    if(allowed)p->staged_busy=1;
+    pthread_mutex_unlock(&p->mu);
+    return allowed;
+}
+static inline void dm_quality_recovery_staged_finish(dm_quality_recovery *p) {
+    pthread_mutex_lock(&p->mu);
+    p->staged_busy=0;
     pthread_mutex_unlock(&p->mu);
 }

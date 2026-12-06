@@ -80,6 +80,8 @@ uint32_t vk_mem_type(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryProperty
 int vk_quality_recovery_try(unsigned hold_ms);
 int vk_quality_recovery_temporal_begin(void);
 void vk_quality_recovery_temporal_finish(int submitted);
+int vk_quality_recovery_staged_begin(void);
+void vk_quality_recovery_staged_finish(void);
 int vk_quality_recovery_fg_begin(void);
 void vk_quality_recovery_fg_cancel(void);
 void vk_quality_recovery_temporal_cancel(void);

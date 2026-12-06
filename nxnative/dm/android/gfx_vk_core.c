@@ -840,6 +840,12 @@ int vk_quality_recovery_temporal_begin(void) {
 void vk_quality_recovery_temporal_finish(int submitted) {
     dm_quality_recovery_temporal_finish(&quality_recovery,mem_diag_ns(),submitted?4000:0);
 }
+int vk_quality_recovery_staged_begin(void) {
+    return dm_quality_recovery_staged_begin(&quality_recovery,mem_diag_ns());
+}
+void vk_quality_recovery_staged_finish(void) {
+    dm_quality_recovery_staged_finish(&quality_recovery);
+}
 int vk_quality_recovery_fg_begin(void) {
     return dm_quality_recovery_fg_begin(&quality_recovery,mem_diag_ns());
 }
