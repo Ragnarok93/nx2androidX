@@ -12,7 +12,7 @@ class SourcePassSpike(unittest.TestCase):
         a = src.index('// DM_VK_PASS_SPIKE=')
         report = src[a:src.index('static int budget_read_retired', a)]
         a = src.index('        if (g_pq && pass_times_on()', src.index('vk_replay_work_complete(&g_replay_work,c->source_ticket'))
-        completion = src[a:src.index('        uint64_t now = gpu_ticks()', a)]
+        completion = src[a:src.index('        pthread_mutex_lock(&g_cmu); g_ch = c->next;', a)]
         code = r'''
 #include <assert.h>
 #include <stdint.h>

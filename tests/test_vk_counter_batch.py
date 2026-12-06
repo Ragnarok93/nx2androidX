@@ -10,7 +10,7 @@ class CounterBatch(unittest.TestCase):
     def test_retired_query_prefix_and_individual_availability(self):
         source=CORE.read_text()
         start=source.index('typedef struct { uint64_t ticks, ready; } counter_query_result;')
-        body=source[start:source.index('static void *completion_main(void *a)',start)]
+        body=source[start:source.index('static void guest_completion_publish(',start)]
         code=r'''
 #include <assert.h>
 #include <stdint.h>
