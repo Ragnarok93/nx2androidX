@@ -4,7 +4,8 @@
 
 // Present-owner mapping. Real ticket is zero for generated images and redraws;
 // source is zero only for redraws. Keep the ID's own validity across wrap.
-enum { DM_DISPLAY_FEEDBACK_SLOTS=64 };
+// Keep over two seconds of 144 Hz output plus query and scheduling slack.
+enum { DM_DISPLAY_FEEDBACK_SLOTS=512, DM_DISPLAY_FEEDBACK_BATCH=320 };
 typedef struct {
     uint32_t id;
     int valid;

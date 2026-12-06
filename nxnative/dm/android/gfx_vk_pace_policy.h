@@ -53,7 +53,10 @@ static inline int vk_pace_anchor_fresh(uint64_t anchor,uint64_t now,
     uint32_t age=next_id-anchor_id;
     uint64_t limit=period_ns*4;
     if (limit<UINT64_C(500000000)) limit=UINT64_C(500000000);
-    return age && age<=32 && now-anchor<=limit;
+    uint64_t age_limit=limit/period_ns+2;
+    if (age_limit<32) age_limit=32;
+    if (age_limit>512) age_limit=512;
+    return age && age<=age_limit && now-anchor<=limit;
 }
 static inline uint64_t vk_pace_snap(uint64_t t, uint64_t r, uint64_t a) {
     if (t <= a) return a - (a-t)/r*r;

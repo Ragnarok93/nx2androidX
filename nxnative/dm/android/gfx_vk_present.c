@@ -1565,7 +1565,7 @@ static void pace_poll(uint64_t source) {
     }
     uint64_t start = mono_ns();
     if (start < g_feedback_query_at) return;
-    VkPastPresentationTimingGOOGLE pt[16]; uint32_t np = 16;
+    VkPastPresentationTimingGOOGLE pt[DM_DISPLAY_FEEDBACK_BATCH]; uint32_t np = DM_DISPLAY_FEEDBACK_BATCH;
     VkResult result = vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &np, pt);
     uint64_t feedback_now = mono_ns();
     g_feedback_query_at = pace_query_next("history", source, start, feedback_now, result);
