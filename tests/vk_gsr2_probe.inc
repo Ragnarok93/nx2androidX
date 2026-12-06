@@ -635,8 +635,51 @@ static void check_easu_intermediate_pool(void) {
     puts("Replay EASU intermediate allocation, budget, layout and retirement passed");
 }
 
+static void check_easu_pass(void) {
+    CHECK(vkQueueWaitIdle(V.q));
+    spatial_drop_images();
+    g_sfmt = VK_FORMAT_R8G8B8A8_UNORM;
+    spatial_image src = source_image(16);
+    vk_replay_easu_pass *pass = vk_replay_easu_pass_create();
+    assert(pass && spatial_pipeline_ready(SP_RCAS));
+    assert(spatial_image_ready(SP_OUTPUT, 32, 32,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, g_sfmt));
+    spatial_image *dst = &g_spatial.image[SP_OUTPUT];
+    VkExtent2D input = {16,16}, extent = {32,32};
+    unsigned slot;
+    vk_gsr2_output result;
+    begin();
+    assert(!vk_replay_easu_pass_record(pass, test_cb, src.view, input, extent, 1, 1, 0, 0, &slot, &result));
+    assert(!result.image);
+    assert(vk_replay_easu_pass_record(pass, test_cb, src.view, input, extent, 2*1024*1024, 121, 0, 0, &slot, &result));
+    assert(result.image && result.view && result.layout == VK_IMAGE_LAYOUT_GENERAL);
+    // Read the actual EASU output through RCAS, not by granting the production
+    // intermediate an unnecessary transfer-source usage.
+    VkDescriptorImageInfo sampled = {g_spatial.sampler, result.view, result.layout};
+    VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,NULL,g_spatial.set[0],0,0,1,
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,&sampled};
+    vkUpdateDescriptorSets(V.dev,1,&write,0,NULL);
+    barrier(test_cb,dst->texture.img,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    spatial_constants constants = {{32,32,32,32},{0,0},0.5f,0};
+    spatial_draw(test_cb,SP_RCAS,g_spatial.set[0],dst->view,0,0,32,32,constants);
+    barrier(test_cb,dst->texture.img,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL);
+    VkBufferImageCopy copy = {0,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0},{32,32,1}};
+    vkCmdCopyImageToBuffer(test_cb,dst->texture.img,VK_IMAGE_LAYOUT_GENERAL,pixels,1,&copy);
+    complete();
+    for (unsigned i=0;i<32*32;i++) assert(mapped[i*4+3]==0);
+    assert(mapped[(7*32+12)*4] < 90);
+    assert(mapped[(24*32+12)*4] > 180);
+    assert(vk_replay_easu_pass_finish(pass,slot,1,10));
+    assert(!vk_replay_easu_pass_destroy(pass,9));
+    assert(vk_replay_easu_pass_destroy(pass,10));
+    spatial_image_drop(&src);
+    spatial_drop_images();
+    puts("Standalone guest-grid EASU -> RCAS Vulkan rendering and retirement PASS");
+}
+
 static void check_temporal(void) {
     check_easu_intermediate_pool();
+    check_easu_pass();
     uint32_t supported = vk_gsr2_variants();
     assert(supported);
     for (uint32_t variant = 1; variant <= DM_TEMPORAL_3CS; variant <<= 1)

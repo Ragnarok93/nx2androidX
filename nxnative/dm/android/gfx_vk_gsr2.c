@@ -12,6 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef SGSR2_HOST_PROBE
+#include "fsr_vert.spv.h"
+#include "fsr_easu_frag.spv.h"
+#endif
 #include "sgsr2_2fs_convert_frag.spv.h"
 #include "sgsr2_flow_convert_frag.spv.h"
 #include "sgsr2_flow_upscale_frag.spv.h"
@@ -366,11 +370,11 @@ static int gsr2_uniform(vk_gsr2 *ctx) {
     return vkMapMemory(V.dev, ctx->ubo_memory, 0, VK_WHOLE_SIZE, 0, &ctx->ubo_mapped) == VK_SUCCESS;
 }
 
-static VkResult gsr2_fragment_pipeline(VkPipelineLayout layout, VkShaderModule vertex,
-                                       VkShaderModule pixel, VkPipeline *output) {
+static VkResult recon_fragment_pipeline(VkPipelineLayout layout, VkShaderModule vertex,
+        VkShaderModule pixel, VkFormat rgba, const VkSpecializationInfo *specialization, VkPipeline *output) {
     VkPipelineShaderStageCreateInfo stages[] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main"},
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, pixel, "main"},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, pixel, "main", specialization},
     };
     VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
@@ -385,11 +389,156 @@ static VkResult gsr2_fragment_pipeline(VkPipelineLayout layout, VkShaderModule v
         NULL, 0, VK_FALSE, VK_LOGIC_OP_COPY, 1, &write};
     VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo dynamic = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, states};
-    VkFormat rgba = VK_FORMAT_R16G16B16A16_SFLOAT;
     VkPipelineRenderingCreateInfo rendering = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, 1, &rgba};
     VkGraphicsPipelineCreateInfo create = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering,
         0, 2, stages, &vi, &ia, NULL, &vp, &raster, &ms, NULL, &blend, &dynamic, layout};
     return vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &create, NULL, output);
+}
+
+static VkResult gsr2_fragment_pipeline(VkPipelineLayout layout, VkShaderModule vertex,
+        VkShaderModule pixel, VkPipeline *output) {
+    return recon_fragment_pipeline(layout, vertex, pixel, VK_FORMAT_R16G16B16A16_SFLOAT, NULL, output);
+}
+
+// Own pipeline and source sets independently of the presenter. A slot's
+// descriptor may be rewritten only after the image owner admits its reuse.
+struct vk_replay_easu_pass {
+    vk_replay_easu_pool *pool;
+    VkDescriptorSetLayout dsl;
+    VkPipelineLayout layout;
+    VkDescriptorPool descriptors;
+    VkDescriptorSet sets[2];
+    VkSampler sampler;
+    VkPipeline pipeline;
+    int failed;
+};
+
+vk_replay_easu_pass *vk_replay_easu_pass_create(void) {
+    vk_replay_easu_pass *pass = calloc(1, sizeof *pass);
+    if (pass && !(pass->pool = vk_replay_easu_pool_create())) { free(pass); return NULL; }
+    return pass;
+}
+
+int vk_replay_easu_pass_destroy(vk_replay_easu_pass *pass, uint64_t done) {
+    if (!pass) return 1;
+    if (!vk_replay_easu_pool_destroy(pass->pool, done)) return 0;
+    if (pass->descriptors) vkDestroyDescriptorPool(V.dev, pass->descriptors, NULL);
+    if (pass->pipeline) vkDestroyPipeline(V.dev, pass->pipeline, NULL);
+    if (pass->layout) vkDestroyPipelineLayout(V.dev, pass->layout, NULL);
+    if (pass->dsl) vkDestroyDescriptorSetLayout(V.dev, pass->dsl, NULL);
+    if (pass->sampler) vkDestroySampler(V.dev, pass->sampler, NULL);
+    free(pass);
+    return 1;
+}
+
+static int easu_pass_setup(vk_replay_easu_pass *pass) {
+    if (pass->pipeline) return 1;
+    if (pass->failed || !V.has_dynrender) return 0;
+    pass->failed = 1;
+    VkDescriptorSetLayoutBinding binding = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT};
+    VkDescriptorSetLayoutCreateInfo dsl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 1, &binding};
+    if (vkCreateDescriptorSetLayout(V.dev, &dsl, NULL, &pass->dsl)) return 0;
+    VkPushConstantRange pc = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
+    VkPipelineLayoutCreateInfo layout = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &pass->dsl, 1, &pc};
+    if (vkCreatePipelineLayout(V.dev, &layout, NULL, &pass->layout)) return 0;
+    VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
+    VkDescriptorPoolCreateInfo pool = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 2, 1, &size};
+    if (vkCreateDescriptorPool(V.dev, &pool, NULL, &pass->descriptors)) return 0;
+    VkDescriptorSetLayout layouts[2] = {pass->dsl, pass->dsl};
+    VkDescriptorSetAllocateInfo alloc = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, pass->descriptors, 2, layouts};
+    if (vkAllocateDescriptorSets(V.dev, &alloc, pass->sets)) return 0;
+    VkSamplerCreateInfo sampler = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, NULL, 0,
+        VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST,
+        VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+    if (vkCreateSampler(V.dev, &sampler, NULL, &pass->sampler)) return 0;
+    VkShaderModule vertex = VK_NULL_HANDLE, fragment = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo vs = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof fsr_vert_spv, fsr_vert_spv};
+    VkShaderModuleCreateInfo fs = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof fsr_easu_frag_spv, fsr_easu_frag_spv};
+    VkResult r = vkCreateShaderModule(V.dev, &vs, NULL, &vertex);
+    if (!r) r = vkCreateShaderModule(V.dev, &fs, NULL, &fragment);
+    VkBool32 guest = VK_TRUE;
+    VkSpecializationMapEntry entry = {0, 0, sizeof guest};
+    VkSpecializationInfo spec = {1, &entry, sizeof guest, &guest};
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (!r) r = recon_fragment_pipeline(pass->layout, vertex, fragment,
+        VK_FORMAT_R8G8B8A8_UNORM, &spec, &pipeline);
+    if (fragment) vkDestroyShaderModule(V.dev, fragment, NULL);
+    if (vertex) vkDestroyShaderModule(V.dev, vertex, NULL);
+    if (r) {
+        if (pipeline) vkDestroyPipeline(V.dev, pipeline, NULL);
+        return 0;
+    }
+    pass->pipeline = pipeline;
+    pass->failed = 0;
+    vk_pipeline_cache_changed();
+    return 1;
+}
+
+int vk_replay_easu_pass_record(vk_replay_easu_pass *pass, VkCommandBuffer cb,
+        VkImageView source, VkExtent2D input, VkExtent2D extent,
+        VkDeviceSize budget, uint64_t ticket, uint64_t done, int critical,
+        unsigned *slot, vk_gsr2_output *output) {
+    if (output) *output = (vk_gsr2_output){0};
+    if (!pass) return 0;
+    if (critical) { vk_replay_easu_pool_trim(pass->pool, done); return 0; }
+    if (!cb || !source || !slot || !output || !input.width || !input.height ||
+        input.width > extent.width || input.height > extent.height ||
+        (input.width == extent.width && input.height == extent.height) ||
+        extent.width > V.props.limits.maxFramebufferWidth || extent.height > V.props.limits.maxFramebufferHeight ||
+        pass->failed || !V.has_dynrender) return 0;
+    vk_gsr2_output target;
+    unsigned index;
+    if (!vk_replay_easu_pool_acquire(pass->pool, extent, budget, ticket, done, 0, &index, &target)) return 0;
+    if (!easu_pass_setup(pass)) {
+        vk_replay_easu_pool_finish(pass->pool, index, 0, 0);
+        vk_replay_easu_pool_trim(pass->pool, done);
+        return 0;
+    }
+    VkDescriptorImageInfo image = {pass->sampler, source, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL,
+        pass->sets[index], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &image};
+    vkUpdateDescriptorSets(V.dev, 1, &write, 0, NULL);
+    // Prior guest writes must be visible; the target's previous readers
+    // have retired. The new image is completely overwritten.
+    vk_img_barrier_all(cb);
+    VkImageMemoryBarrier to_render = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0,
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, target.layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, target.image, temporal_color};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        0, 0, NULL, 0, NULL, 1, &to_render);
+    VkRenderingAttachmentInfo color = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, target.view,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo rendering = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0,0}, extent}, 1, 0, 1, &color};
+    vkCmdBeginRendering(cb, &rendering);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pass->pipeline);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pass->layout, 0, 1, &pass->sets[index], 0, NULL);
+    float constants[8] = {(float)input.width, (float)input.height, (float)extent.width, (float)extent.height};
+    vkCmdPushConstants(cb, pass->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof constants, constants);
+    VkViewport vp = {0, 0, (float)extent.width, (float)extent.height, 0, 1};
+    VkRect2D scissor = {{0,0}, extent};
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    vkCmdSetScissor(cb, 0, 1, &scissor);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    vkCmdEndRendering(cb);
+    VkImageMemoryBarrier to_sample = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, target.image, temporal_color};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0, 0, NULL, 0, NULL, 1, &to_sample);
+    target.layout = VK_IMAGE_LAYOUT_GENERAL;
+    *output = target;
+    *slot = index;
+    return 1;
+}
+
+int vk_replay_easu_pass_finish(vk_replay_easu_pass *pass, unsigned slot, int accepted, uint64_t fence) {
+    return pass && vk_replay_easu_pool_finish(pass->pool, slot, accepted, fence);
+}
+
+unsigned vk_replay_easu_pass_trim(vk_replay_easu_pass *pass, uint64_t done) {
+    return pass ? vk_replay_easu_pool_trim(pass->pool, done) : 0;
 }
 
 static int gsr2_pass(vk_gsr2 *ctx, unsigned index, VkShaderModule vertex) {
