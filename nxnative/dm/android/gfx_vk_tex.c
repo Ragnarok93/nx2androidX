@@ -2259,6 +2259,26 @@ static int linear_tex(const tex_t *t) { return t->pool && (t->d.flags & (NVN_TEX
 // cleared or copied linear texture, until the CPU writes its storage again. The packaged path (linear_tex) still leaves them out: a re-upload there would replace a drawing
 static int linear_storage(const tex_t *t) { return t->pool && (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)); }
 extern uint64_t g_up_gen;
+static void linear_upload_prepare(VkCommandBuffer cb, vkimg_t *im, const vkfmt_t *f, uint64_t row_texels) {
+    if (im->layout == VK_IMAGE_LAYOUT_GENERAL) return;
+    // Only the already validated, complete native color copy may replace
+    // the initial zero clear. Preserve all alias and backing certificates.
+    if (im->layout != VK_IMAGE_LAYOUT_UNDEFINED || im->rs_backing || im->bc_of || im->bc_draw ||
+        im->novl || im->plain_alias_layout.bpb || im->samples != 1 || im->levels != 1 ||
+        im->layers != 1 || im->d != 1 || !im->w || !im->h ||
+        im->aspect != VK_IMAGE_ASPECT_COLOR_BIT || !(im->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+        f->dec || f->compressed || f->vk != im->fmt || f->bw > 1 || f->bh > 1 || !f->bpb ||
+        row_texels < im->w || row_texels > UINT32_MAX) {
+        vk_tex_prepare(cb,im);
+        return;
+    }
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+        im->img, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,0,NULL,0,NULL,1,&b);
+    im->layout=VK_IMAGE_LAYOUT_GENERAL;
+}
 static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {   // 1 = the image holds its storage as of this upload buffer
     if (!linear_storage(t) || im->levels != 1 || im->d != 1 || im->layers != 1 || f->bw > 1 || f->bh > 1 || !f->bpb || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return 0;
     size_t stride = t->d.stride ? t->d.stride : (size_t)im->w * f->bpb; VkBuffer b; VkDeviceSize o;
@@ -2272,7 +2292,7 @@ static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {   // 1 = th
     im->lin_gen = g_up_gen;
     im->guest_clear_write = 0;
     vk_img_barrier_all(cb);   // after the reads of earlier submissions
-    if (im->layout != VK_IMAGE_LAYOUT_GENERAL) vk_tex_prepare(cb, im);
+    linear_upload_prepare(cb,im,f,stride / f->bpb);
     VkBufferImageCopy r = {o, (uint32_t)(stride / f->bpb), 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {im->w, im->h, 1}};
     vkCmdCopyBufferToImage(cb, b, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
     vk_tex_note_content_write(im, VK_CONTENT_CPU);
