@@ -31,7 +31,7 @@ class ReadbackRanges(unittest.TestCase):
 #include <string.h>
 ENUMS
 enum { GW_SUB=64 };
-typedef struct { struct { uint64_t lo,hi; } gw[64]; int ngw,readback_ranges; } vksub_t;
+typedef struct { struct { uint64_t lo,hi; } gw[64]; int ngw,readback_ranges,copied_pools; } vksub_t;
 static vksub_t g_slot[2]; static int g_cur=-1;
 typedef struct { int nbind; dmsv_bind b[2]; unsigned desc_traits; } vkshader_t;
 CONTROLS
@@ -58,6 +58,9 @@ int main(void) {
     }
     memset(g_slot,0,sizeof g_slot); g_slot[0].readback_ranges=1;
     sub_gpu_wrote(0,0); assert(!g_slot[0].ngw);
+    for (uint64_t i=0;i<100;i++) sub_gpu_wrote(1000+i*1000000,37);
+    assert(!g_slot[0].ngw);
+    g_slot[0].copied_pools=1;
     for (uint64_t i=0;i<100;i++) sub_gpu_wrote(1000+i*1000000,37);
     assert(g_slot[0].ngw<=GW_SUB);
     for (uint64_t i=0;i<100;i++) {

@@ -107,7 +107,9 @@ static vkpool_t g_pool[5]; static int g_npool = 5;
 static unsigned g_nshadow_pool = 5;
 static uint16_t g_pool_shadow[5] = {0,1,2,3,4};
 static pthread_rwlock_t g_pool_mu = PTHREAD_RWLOCK_INITIALIZER;
-struct vksub { struct { uint64_t lo, hi; } gw[2]; int ngw, readback_ranges; };
+enum { GW_SUB = 64 };
+typedef struct { uint64_t lo, hi; } pool_write_span;
+struct vksub { pool_write_span gw[GW_SUB]; int ngw, readback_ranges; };
 static int diag_enabled; static uint64_t scanned;
 static int mem_diag_on(void) { return diag_enabled; }
 static uint64_t reasons[4], reason_sizes[4];
@@ -364,6 +366,18 @@ int main(int argc, char **argv) {
                 sync_before=g_sync_bytes; snapshot_bytes=0; vk_pools_sync_(NULL);
                 assert(snapshot_bytes==g_sync_bytes-sync_before && !memcmp(baseline,shadow,size));
             } else assert(scanned==size && mem[20]==55 && g_pool[0].baseline_complete);
+            vk_pools_sync_(NULL);
+            // Overlapping ranges from one certified submission must only
+            // scan their union. Bytes untouched by the GPU keep CPU writes.
+            s.readback_ranges=1; s.ngw=2;
+            s.gw[0].lo=(uintptr_t)(mem+128); s.gw[0].hi=(uintptr_t)(mem+140);
+            s.gw[1].lo=(uintptr_t)(mem+124); s.gw[1].hi=(uintptr_t)(mem+136);
+            gpu[125]=60; gpu[131]=61; gpu[139]=62;
+            dm_guest_write_prepare(mem+127,1); mem[127]=71;
+            scanned=0; pools_copy_back(&s);
+            assert(mem[125]==60 && mem[127]==71 && mem[131]==61 && mem[139]==62);
+            assert(scanned==16);
+            if (cached_memory) assert(last_invalidate_count==1 && diag_invalidate_bytes==128);
             if (cached_memory) free(device_data);
             free(baseline); free(shadow); assert(!munmap(mem,size*5)); return 0;
         }

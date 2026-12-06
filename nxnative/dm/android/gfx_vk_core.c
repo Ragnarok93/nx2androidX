@@ -1980,6 +1980,8 @@ static VkQueryPool g_cq;
 #define SCRATCH_BLOCK (8u << 20)
 typedef struct { VkBuffer b; VkDeviceMemory m; uint8_t *p; VkDeviceSize size, used, allocation; } scratch_blk;
 typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; int q; } post_op;   // q: a timestamp counter's query in g_cq, or -1
+enum { GW_SUB = 64 };
+typedef struct { uint64_t lo, hi; } pool_write_span;
 struct vksub {
     VkCommandPool pool; VkCommandBuffer up, main; int up_used;
     VkCommandBuffer mains[MAIN_CBS]; int nmain_alloc, nmain_used, cb_err;
@@ -1994,9 +1996,8 @@ struct vksub {
     uint32_t dp_used[9], dp_sets; int dp_counted; int no_ts;   // what pool dp_cur has given out (vk_alloc_set)
     post_op *post; int npost, cappost;
     int copied_pools;
-    struct { uint64_t lo, hi; } gw[64]; int ngw, readback_ranges;   // GPU writes into pool memory in this submission (sub_gpu_wrote), for pools_copy_back: nearby ones merged, and once full each joins the nearest
+    pool_write_span gw[GW_SUB]; int ngw, readback_ranges;   // GPU writes into pool memory in this submission (sub_gpu_wrote), for pools_copy_back: nearby ones merged, and once full each joins the nearest
 };
-enum { GW_SUB = 64 };
 static vksub_t g_slot[NSLOT]; static int g_cur = -1; uint64_t g_cmd_gen;   // g_cmd_gen: main command buffers begun (gfx_vk_exec.c bind cache)
 static pthread_mutex_t g_df_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_df_cv = PTHREAD_COND_INITIALIZER;
@@ -2040,41 +2041,56 @@ static uint64_t pool_merge_back(vkpool_t *p, uint64_t lo, uint64_t hi) {
     if (diag) mem_diag_note(5, t, hi - lo);
     return bytes;
 }
-// Eligible range readbacks only: invalidate the union of cache atoms, not
-// the hull between unrelated writes. Batch all ranges in one driver call.
-static uint64_t pool_invalidate_sparse(vkpool_t *p,const struct vksub *s) {
-    if (!p->noncoherent || !s->ngw) return 0;
+// Sort and merge once per certified submission. Each copied pool uses the
+// same byte coverage for host merging and expands it separately to its atoms.
+static unsigned pool_readback_union(pool_write_span *out, const pool_write_span *writes,
+                                    unsigned count) {
+    for (unsigned i = 0; i < count; i++) {
+        unsigned at = i;
+        while (at && out[at-1].lo > writes[i].lo) {
+            out[at] = out[at-1];
+            at--;
+        }
+        out[at] = writes[i];
+    }
+    unsigned merged = 0;
+    for (unsigned i = 0; i < count; i++) {
+        if (merged && out[i].lo <= out[merged-1].hi) {
+            if (out[i].hi > out[merged-1].hi) out[merged-1].hi = out[i].hi;
+        } else out[merged++] = out[i];
+    }
+    return merged;
+}
+
+static uint64_t pool_invalidate_sparse(vkpool_t *p, const pool_write_span *writes,
+                                       unsigned count) {
+    if (!p->noncoherent || !count) return 0;
     uint64_t size=p->hi-p->lo, atom=V.props.limits.nonCoherentAtomSize;
-    struct { uint64_t lo,hi; } spans[sizeof s->gw/sizeof *s->gw];
+    pool_write_span spans[GW_SUB];
     unsigned n=0;
-    for (int k=0;k<s->ngw;k++) {
-        uint64_t lo=s->gw[k].lo>p->lo?s->gw[k].lo:p->lo;
-        uint64_t hi=s->gw[k].hi<p->hi?s->gw[k].hi:p->hi;
+    for (unsigned k=0;k<count;k++) {
+        if (writes[k].lo>=p->hi) break;
+        uint64_t lo=writes[k].lo>p->lo?writes[k].lo:p->lo;
+        uint64_t hi=writes[k].hi<p->hi?writes[k].hi:p->hi;
         if (lo>=hi) continue;
         lo-=p->lo; hi-=p->lo;
         lo-=lo%atom;
         uint64_t pad=(atom-hi%atom)%atom;
         hi=pad>=size-hi?size:hi+pad;
-        unsigned j=n++;
-        while (j && spans[j-1].lo>lo) { spans[j]=spans[j-1]; --j; }
-        spans[j].lo=lo; spans[j].hi=hi;
+        if (n && lo<=spans[n-1].hi) {
+            if (hi>spans[n-1].hi) spans[n-1].hi=hi;
+        } else spans[n++] = (pool_write_span){lo,hi};
     }
     if (!n) return 0;
-    unsigned out=0;
-    for (unsigned i=0;i<n;i++) {
-        if (out && spans[i].lo<=spans[out-1].hi) {
-            if (spans[i].hi>spans[out-1].hi) spans[out-1].hi=spans[i].hi;
-        } else spans[out++]=spans[i];
-    }
-    VkMappedMemoryRange ranges[sizeof spans/sizeof *spans];
+    VkMappedMemoryRange ranges[GW_SUB];
     uint64_t bytes=0;
-    for (unsigned i=0;i<out;i++) {
+    for (unsigned i=0;i<n;i++) {
         ranges[i]=(VkMappedMemoryRange){VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,NULL,p->mem,
             spans[i].lo,spans[i].hi==size?VK_WHOLE_SIZE:spans[i].hi-spans[i].lo};
         bytes+=spans[i].hi-spans[i].lo;
     }
     int diag=mem_diag_on(); uint64_t t=diag?mem_diag_ns():0;
-    VKCHK(vkInvalidateMappedMemoryRanges(V.dev,out,ranges));
+    VKCHK(vkInvalidateMappedMemoryRanges(V.dev,n,ranges));
     if (diag) mem_diag_note(4,t,bytes);
     return bytes;
 }
@@ -2082,6 +2098,13 @@ static uint64_t pool_invalidate_sparse(vkpool_t *p,const struct vksub *s) {
 static void pools_copy_back(const struct vksub *s) {
     int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0, bytes = 0;
     uint64_t invalidate_ns = 0, invalidate_calls = 0, invalidate_bytes = 0;
+    pool_write_span merged[GW_SUB];
+    const pool_write_span *writes = s->gw;
+    unsigned write_count = s->ngw;
+    if (s->readback_ranges && write_count > 1) {
+        write_count = pool_readback_union(merged, writes, write_count);
+        writes = merged;
+    }
     const char *scan = getenv("DM_VK_POOL_DIRTY_SCAN");
     int indexed = !scan || atoi(scan) != 0;
     pthread_rwlock_rdlock(&g_pool_mu);
@@ -2094,7 +2117,7 @@ static void pools_copy_back(const struct vksub *s) {
         // retain the full allocation invalidate and original merge policy.
         if (p->noncoherent) {
             uint64_t start = diag ? mem_diag_ns() : 0, invalidated;
-            if (s->readback_ranges) invalidated=pool_invalidate_sparse(p,s);
+            if (s->readback_ranges) invalidated=pool_invalidate_sparse(p,writes,write_count);
             else {
                 invalidated=p->hi-p->lo;
                 if (invalidated) pool_cache_sync(p,1,0,invalidated);
@@ -2106,8 +2129,13 @@ static void pools_copy_back(const struct vksub *s) {
         // trust the tracked ranges, as before the baseline (an untracked GPU write stays in the GPU copy only and is merged with a later tracked range over it).
         // Taking a full snapshot at the next sync instead copied the whole pool before every submission: Unicorn Overlord's 860 MB CPU_UNCACHED pool, as before
         p->baseline_complete = 1;
-        for (int k = 0; k < s->ngw; k++) { uint64_t lo = s->gw[k].lo > p->lo ? s->gw[k].lo : p->lo, hi = s->gw[k].hi < p->hi ? s->gw[k].hi : p->hi;
-            if (lo < hi) bytes += pool_merge_back(p, lo, hi); } }
+        for (unsigned k = 0; k < write_count; k++) {
+            if (s->readback_ranges && writes[k].lo >= p->hi) break;
+            uint64_t lo = writes[k].lo > p->lo ? writes[k].lo : p->lo;
+            uint64_t hi = writes[k].hi < p->hi ? writes[k].hi : p->hi;
+            if (lo < hi) bytes += pool_merge_back(p, lo, hi);
+        }
+    }
     pthread_rwlock_unlock(&g_pool_mu);
     if (diag) {
         uint64_t total = mem_diag_ns() - t;
@@ -2960,7 +2988,11 @@ static gpuw_t *g_gw; static size_t g_ngw, g_cgw; uint64_t g_ubd_racy;
 int g_vk_cpu_ready = 1;   // refreshed by replay at each submission (DM_VK_CPU_READY)
 static void sub_gpu_wrote(uint64_t a, uint64_t n) {   // into the open submission's list (pools_copy_back)
     if (g_cur < 0 || !n) return;
-    vksub_t *s = &g_slot[g_cur]; uint64_t lo = a, hi = a + n, bd = ~0ull; int best = -1;
+    vksub_t *s = &g_slot[g_cur];
+    // Completion never walks these ranges for a submission without copied
+    // pools. The separate GPU write history still tracks CPU dependencies.
+    if (!s->copied_pools) return;
+    uint64_t lo = a, hi = a + n, bd = ~0ull; int best = -1;
     for (int k = 0; k < s->ngw; k++) { uint64_t d = lo > s->gw[k].hi ? lo - s->gw[k].hi : s->gw[k].lo > hi ? s->gw[k].lo - hi : 0; if (d < bd) { bd = d; best = k; } }
     if (best >= 0 && (bd <= 65536 || s->ngw == GW_SUB)) { if (lo < s->gw[best].lo) s->gw[best].lo = lo; if (hi > s->gw[best].hi) s->gw[best].hi = hi; }
     else { s->gw[s->ngw].lo = lo; s->gw[s->ngw].hi = hi; s->ngw++; }
