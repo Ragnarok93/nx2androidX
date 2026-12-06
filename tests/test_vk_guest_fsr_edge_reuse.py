@@ -57,4 +57,4 @@ int main(){vec2 step(1.0f/128,1.0f/128);check(step*0.5,step,3);check(vec2(step.x
         self.assertLess(fsr.index("FsrEasuCon("),fsr.index("if (strength == 0.0) return easu"))
         self.assertLess(fsr.index("rcas_prepare_center();"),fsr.index("FsrRcasF("))
         self.assertIn("c0.zw = floatBitsToUint(fma(uv, size, vec2(-0.5)));",source)
-        self.assertIn("FsrRcasCon(c, -log2(max(strength, 1e-6)));",fsr)
+        self.assertIn("AU4 c = uvec4(floatBitsToUint(max(strength, 1e-6)), 0u, 0u, 0u);",fsr)

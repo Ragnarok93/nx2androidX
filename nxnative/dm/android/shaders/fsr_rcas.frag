@@ -15,8 +15,9 @@ layout(push_constant) uniform FsrParams {
     float padding;
 } params;
 layout(location = 0) out vec4 color;
+ivec2 rcasExtent;
 AF4 FsrRcasLoadF(ASU2 pos) {
-    vec4 sampleColor = texelFetch(tex, clamp(pos, ivec2(0), textureSize(tex, 0) - ivec2(1)), 0);
+    vec4 sampleColor = texelFetch(tex, clamp(pos, ivec2(0), rcasExtent - ivec2(1)), 0);
     // GSR2 history is FP16. Reproduce the removed 8-bit UNORM intermediate
     // conversion before RCAS, not after the nonlinear sharpening filter.
     // Ordinary FSR1 and bilinear RCAS already read the quantized image.
@@ -26,6 +27,7 @@ AF4 FsrRcasLoadF(ASU2 pos) {
 }
 void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}
 void main() {
+    rcasExtent = textureSize(tex, 0);
     ivec2 px = ivec2(gl_FragCoord.xy - params.origin);
     // FsrRcasF reads only con.x, the linear gain. The slider already
     // supplies that gain: avoid log2/exp2 and unused half packing per pixel.

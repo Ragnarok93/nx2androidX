@@ -64,8 +64,8 @@ vec3 fsr(vec2 uv, vec2 size) {
     rcasStep = 1.0 / draw.targetSize;
     rcasSize = size;
     rcas_prepare_center();
-    AU4 c;
-    FsrRcasCon(c, -log2(max(strength, 1e-6)));
+    // Match the presentation RCAS linear-gain contract (FP32 reads con.x only).
+    AU4 c = uvec4(floatBitsToUint(max(strength, 1e-6)), 0u, 0u, 0u);
     AF1 r, g, b;
     FsrRcasF(r, g, b, AU2(0), c);
     return clamp(vec3(r, g, b), 0.0, 1.0);
