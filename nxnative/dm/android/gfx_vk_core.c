@@ -3309,7 +3309,7 @@ void mtl_sub_index(const uint64_t *h, int n) { (void)h; (void)n; }
 // completion: a queue of committed submissions, each with its CPU-visible effects
 enum { CPEND_INLINE_POST = 64 };
 typedef struct cpend { uint64_t fence, frame, source_ticket; int source_timing_valid;
-    unsigned budget_mains,budget_uploads,budget_group_count; vk_replay_span budget_groups[MAIN_CBS]; post_op *ops; int n; int slot, rslot; int copied_pools; int npass; pass_meta pmeta[PASSQ]; struct cpend *next;
+    unsigned budget_mains,budget_uploads,budget_group_count; vk_replay_span budget_groups[MAIN_CBS]; post_op *ops; int n; int slot, rslot; int copied_pools; int ncq; int npass; pass_meta pmeta[PASSQ]; struct cpend *next;
     post_op inline_ops[CPEND_INLINE_POST];
 } cpend;
 // Normal slot reuse waits for the completion worker, not just GPU retirement.
@@ -3419,6 +3419,32 @@ static int budget_read_retired(const cpend *c,uint64_t *ns) {
     return vk_replay_spans_ns(stamp,BUDGET_QUERIES,c->budget_groups,c->budget_group_count,
         V.timestamp_bits,V.props.limits.timestampPeriod,ns);
 }
+typedef struct { uint64_t ticks, ready; } counter_query_result;
+// The slot has retired on the GPU but is still CPU-owned until g_done.
+// Read the exact recorded query prefix once; unavailable timestamp values
+// are undefined, even when another query in the same batch is available.
+static int counter_read_retired(const cpend *c, uint64_t tend, counter_query_result rows[CQ]) {
+    if (!tend || !g_cq || c->slot < 0 || c->ncq <= 0 || c->ncq > CQ) return 0;
+    uint32_t count = (uint32_t)c->ncq;
+    memset(rows, 0, count * sizeof rows[0]);
+    VkResult result = vkGetQueryPoolResults(V.dev, g_cq, (uint32_t)c->slot * CQ,
+        count, count * sizeof rows[0], rows, sizeof rows[0],
+        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+    return result == VK_SUCCESS || result == VK_NOT_READY;
+}
+static uint64_t counter_retired_ticks(const cpend *c, int q, uint64_t tend,
+        const counter_query_result rows[CQ], int have_batch) {
+    if (q < 0 || !tend || !g_cq || c->slot < 0 || c->ncq <= 0 || c->ncq > CQ) return 0;
+    uint32_t base = (uint32_t)c->slot * CQ;
+    if ((uint32_t)q < base || (uint32_t)q - base >= (uint32_t)c->ncq) return 0;
+    unsigned i = (uint32_t)q - base;
+    uint64_t tq = 0;
+    if (have_batch) {
+        if (rows[i].ready) tq = rows[i].ticks;
+    } else if (vkGetQueryPoolResults(V.dev, g_cq, (uint32_t)q, 1, sizeof tq,
+            &tq, sizeof tq, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return 0;
+    return tq && tq <= tend ? tq : 0;
+}
 static void *completion_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "dm-vk-complete"); crash_thread_init();
     for (;;) {
@@ -3491,14 +3517,16 @@ static void *completion_main(void *a) {
             if (!g_ts_set || g_ts_o + qe > now || now - (g_ts_o + qe) > 1920000ull) { g_ts_o = now - qe; g_ts_set = 1; }   // 100 ms in NVN ticks
             ts_end = g_ts_o + qe;
         }
+        counter_query_result counter_rows[CQ];
+        int counter_batch = counter_read_retired(c, tend, counter_rows);
         for (int i = 0; i < c->n; i++) {
             post_op *o = &c->ops[i];
             if (o->kind == 1) { if (o->mode == 1) *o->val += o->v; else *o->val = o->v; continue; }
             // The guest measures frame time as the difference of two reports; back-dating each to its own submission's completion compressed
             // that difference (the completion thread drains several submissions in one burst), so Unreal's automatic resolution read 17 ms of a
             // frame that took 33 ms and raised the resolution. A report without a usable query takes the submission's end on the same map.
-            uint64_t ts = ts_end, tq = 0;
-            if (o->q >= 0 && tend && vkGetQueryPoolResults(V.dev, g_cq, (uint32_t)o->q, 1, 8, &tq, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && tq && tq <= tend)
+            uint64_t ts = ts_end, tq = counter_retired_ticks(c, o->q, tend, counter_rows, counter_batch);
+            if (tq)
                 ts = g_ts_o + (uint64_t)((double)tq * V.props.limits.timestampPeriod * 12 / 625);
             // render_cond: a timestamp report's counter field is 0, as on the GPU (gfx_vk_exec.c render_cond evaluates conditions on it)
             uint64_t rec[2] = {o->type == 0 || o->type == 0x10 ? (DM_GAME_RENDER_COND ? 0 : ts) : o->type == NVN_COUNTER_TYPE_SAMPLES_PASSED ? (1u << 20) : 0, ts}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
@@ -3643,6 +3671,7 @@ uint64_t mtl_sub_commit(void) {
     s->fence = f;
     c->fence = f; c->frame = __atomic_load_n(&g_cur_frame, __ATOMIC_RELAXED); c->slot = s->no_ts ? -1 : g_cur; s->no_ts = 0;
     c->copied_pools = s->copied_pools;
+    c->ncq = c->slot >= 0 ? s->ncq : 0;
     // The actual present boundary, not the guest's diagnostics counter,
     // closes this batch. All accepted early and final groups share the
     // final retirement fence; dropped or untimed work remains unknown.
