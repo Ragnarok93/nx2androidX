@@ -14,6 +14,9 @@ class PresentAdmission(unittest.TestCase):
         start = source.index('static int present_one(')
         end = source.index('    int turned =', start)
         body = source[start:end]
+        reset = source.index('g_present_fence_ready &= ~fence_bit;', end)
+        reset_call = source.index('vkResetFences(V.dev,1,&g_pfence[k])', end)
+        self.assertLess(reset, reset_call)
         modern = 'optional_deadline_ns' in body
         code = r'''
 #include <assert.h>
@@ -43,7 +46,7 @@ static int radv_opt_in;
 static const char *fake_getenv(const char *name){return radv_opt_in && !strcmp(name,"DM_VK_NATIVE_FIFO_RECOVERY") ? "1" : NULL;}
 #define getenv fake_getenv
 static int g_present_failed,g_swap=1,g_pfence[8],g_acq[8];
-static unsigned g_pi;
+static unsigned g_pi, g_present_fence_ready;
 static VkExtent2D g_sext={1920,1080};
 static uint64_t now=1000000000, fence_timeout, fence_delay, acquire_timeout, acquire_delay;
 static unsigned acquire_calls, fence_calls, recreates, retired;
@@ -68,11 +71,12 @@ static void present_fence_failure(const char *source,VkResult result){
 }
 static void spatial_forget_fence(int f){(void)f;}
 static void vk_native_present_retire(int *registry, VkFence fence){
-    assert(registry==&g_native_consumers && wait_result==VK_SUCCESS && fence==g_pfence[(g_pi-1)%8]);
-    assert(fence_calls>retired);++retired;
+    unsigned slot=(g_pi-1)%8;
+    assert(registry==&g_native_consumers && fence==g_pfence[slot]);
+    assert(g_present_fence_ready&(1u<<slot));++retired;
 }
 static void present_cost_retire(unsigned slot){assert(slot<8);}
-static void overlay_upload_retire(unsigned slot){assert(slot<8&&wait_result==VK_SUCCESS);}
+static void overlay_upload_retire(unsigned slot){assert(slot<8&&(g_present_fence_ready&(1u<<slot)));}
 static void present_fence_rejected(uint64_t source, int real, uint64_t start, VkResult result) {
     assert(source == 42 && !real && start <= now);
     ++fence_rejects; last_fence_rejection = result;
@@ -102,6 +106,10 @@ static int attempt(int generated,uint64_t deadline,const char **why){
     (void)deadline;(void)why;
     return present_one(NULL,1,crop,g_sext,0,1./120.,generated?0:42,!generated);
 #endif
+}
+static void reset_reused_slot(unsigned k){
+    unsigned fence_bit=1u<<k;
+    ''' + source[reset:source.index('\n', reset)] + r'''
 }
 int main(void){
     const char *why=NULL;
@@ -182,6 +190,14 @@ int main(void){
     assert(attempt(1,now+5000000,&why) && acquire_timeout>0);
     V.driver_id=VK_DRIVER_ID_MESA_RADV; radv_opt_in=0;
     assert(attempt(1,now+5000000,&why) && acquire_timeout>0);
+    // A prior successful poll covers this slot only up to the next reset.
+    g_pi=0; g_present_fence_ready=1u; wait_result=VK_TIMEOUT;
+    fences=fence_calls;
+    assert(attempt(1,now+5000000,&why) && fence_calls==fences);
+    reset_reused_slot(0);
+    g_pi=0; called=acquire_calls;
+    assert(!attempt(1,now+5000000,&why));
+    assert(fence_calls==fences+1 && acquire_calls==called);
     puts("finite WSI timeout, predictive admission, and chronological real interval: PASS");
 }
 '''

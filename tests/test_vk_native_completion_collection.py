@@ -42,6 +42,7 @@ static int vkWaitForFences(unsigned dev,unsigned n,const VkFence *f,unsigned all
 static struct { int (*vkWaitForFences)(unsigned,unsigned,const VkFence*,unsigned,uint64_t); } vk={vkWaitForFences};
 static int g_pres_cost_queries=1;
 static VkFence g_pfence[]={1,2,3};
+static unsigned g_present_fence_ready;
 static struct { uint64_t slot_ticket[3]; } g_pres_cost={{100,101,0}};
 static void present_cost_retire(unsigned slot) { ++reads;g_pres_cost.slot_ticket[slot]=0; }
 typedef struct { uint64_t serial; int valid; } Timing;
@@ -62,8 +63,10 @@ int main(void) {
     ready=1u<<1;present_cost_collect();assert(!pthread_join(worker,NULL));
     assert(polls==2&&reads==1&&atomic_load(&destroyed)==1);
     assert(atomic_load(&b.refs)==2);
+    assert(g_present_fence_ready==1u);
     vk_rs_variant_destroy(&b);ready|=1u<<2;present_cost_collect();
     assert(polls==3&&reads==2&&atomic_load(&destroyed)==2);
+    assert(g_present_fence_ready==3u);
     present_cost_collect();assert(polls==3&&reads==2);
     // FG idle timing collection must not reset or consume the command slot.
     F.fr[0].fence=4;F.fr[0].pending=1;F.timing_pending[0]=(Timing){1,1};

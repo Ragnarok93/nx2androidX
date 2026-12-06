@@ -119,6 +119,9 @@ static void present_native_collect(void) {
     }
 }
 static VkSemaphore g_acq[8], g_done_sem[8]; static VkFence g_pfence[8]; static VkCommandPool g_ppool; static VkCommandBuffer g_pcb[8]; static uint32_t g_pi;
+// The present owner records exact fence completion until the same slot is
+// reset. Timing collection usually learns this before the slot cycles back.
+static unsigned g_present_fence_ready;
 // The CPU atlas staging buffer is read only by its most recent upload.
 // Presentation is serialized under g_present_mu. Clear before fence reuse.
 static int g_overlay_upload_slot=-1;
@@ -244,6 +247,7 @@ static void present_cost_collect(void) {
     if(!g_pres_cost_queries)return;
     for(unsigned slot=0;slot<DM_PRESENT_GPU_SLOTS;slot++)
         if(g_pres_cost.slot_ticket[slot]&&vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,0)==VK_SUCCESS) {
+            g_present_fence_ready |= 1u << slot;
             vk_native_present_retire(&g_native_consumers,g_pfence[slot]);
             present_cost_retire(slot);
         }
@@ -1788,8 +1792,10 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // Count only after the swapchain accepted a present, not when a frame was
     // queued. The framegen images and paused redraws must not inflate source FPS.
     uint32_t k = g_pi++ % 8;
+    unsigned fence_bit = 1u << k;
     uint64_t stall_start = mono_ns();
-    VkResult fence_result = vk_wait_one_fence(vkWaitForFences, V.dev, g_pfence[k], !optional);
+    VkResult fence_result = (g_present_fence_ready & fence_bit) ? VK_SUCCESS :
+        vk_wait_one_fence(vkWaitForFences, V.dev, g_pfence[k], !optional);
     if (fence_result != VK_SUCCESS) {
         if (!optional || fence_result != VK_TIMEOUT)
             present_fence_failure("presentation slot", fence_result);
@@ -1797,6 +1803,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         if (optional) *optional_reason = "generated slot busy";
         return 0;
     }
+    g_present_fence_ready |= fence_bit;
     uint64_t stall_fence = mono_ns();
     overlay_upload_retire(k);
     present_cost_retire(k); // the existing slot wait already completed
@@ -1983,6 +1990,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     uint64_t stall_poll=mono_ns();
     pthread_mutex_lock(&g_vk_queue_mu);
     uint64_t stall_lock = mono_ns();
+    g_present_fence_ready &= ~fence_bit;
     if (vkResetFences(V.dev,1,&g_pfence[k]) != VK_SUCCESS) {
         pthread_mutex_unlock(&g_vk_queue_mu);
         g_present_failed=1; VKLOG("[RED] presentation fence reset failed"); return 0;
