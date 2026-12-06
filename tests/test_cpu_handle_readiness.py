@@ -61,8 +61,9 @@ static unsigned P_color_cleared;
 static void vk_end_pass(void){ended++;S.pass_open=0;}
 WRAPPER
 typedef struct {int nbind;const dmsv_bind *b;unsigned desc_traits;} vkshader_t;
-static uint64_t address,length;static int reads;
+static uint64_t address,length;static int reads,word_reads;
 static void cpu_ready(uint64_t a,uint64_t n){address=a;length=n;reads++;}
+static void vk_cpu_ready_words(uint64_t a,uint32_t count){word_reads++;cpu_ready(a,8ull*(count-1)+4);}
 STAGE
 static void reset(void){g_ngw=g_nubd=g_fence=done=waits=cuts=resumes=ended=0;g_vk_cpu_ready=1;}
 int main(void){
@@ -89,9 +90,13 @@ int main(void){
  ready_env="1";cpu_ready_config();replay_ready(100,8);assert(ended==1&&waits==1&&cuts==1);
  reset();g_vk_cpu_ready=0;ready_env=NULL;cpu_ready_config();vk_gpu_wrote(100,8);vk_cpu_ready(100,8);assert(waits==1&&cuts==1);
  dmsv_bind b={.kind=RK_TEX_UBO,.reg=7,.count=32,.off=352};vkshader_t s={.nbind=1,.b=&b};
- S.ubo[1][7]=(p_bind_buf){0x10000,65536};shader_cpu_ready(&s,1);assert(reads==1&&address==0x10160&&length==252);
+ S.ubo[1][7]=(p_bind_buf){0x10000,65536};shader_cpu_ready(&s,1);assert(reads==1&&word_reads==1&&address==0x10160&&length==252);
  S.ubo[1][7].size=356;shader_cpu_ready(&s,1);assert(length==4);int before=reads;
  S.ubo[1][7].size=352;shader_cpu_ready(&s,1);assert(reads==before);
+ S.ubo[1][7].size=355;shader_cpu_ready(&s,1);assert(reads==before);
+ S.ubo[1][7].size=360;shader_cpu_ready(&s,1);assert(reads==before+1&&length==4&&word_reads==1);
+ S.ubo[1][7].size=364;shader_cpu_ready(&s,1);assert(reads==before+2&&length==12&&word_reads==2);
+ S.pass_open=1;shader_cpu_ready(&s,1);assert(reads==before+3&&length==12&&word_reads==2);S.pass_open=0;before=reads;
  s.desc_traits=0;b.off=0;b.count=1;S.ubo[1][7].size=0;shader_cpu_ready(&s,1);assert(reads==before+1&&address==0x10000&&length==4);
  s.desc_traits=0;b=(dmsv_bind){.kind=RK_SBUF_UBO,.reg=2,.off=16};S.ubo[5][2]=(p_bind_buf){0x20000,32};shader_cpu_ready(&s,5);assert(address==0x20010&&length==8);
  s.desc_traits=0;b=(dmsv_bind){.kind=RK_TEX_UBO,.reg=-1,.samp=RS_UBO,.samp_arg=3|(64<<8)};S.ubo[0][3]=(p_bind_buf){0x30000,80};shader_cpu_ready(&s,0);assert(address==0x30040&&length==4);

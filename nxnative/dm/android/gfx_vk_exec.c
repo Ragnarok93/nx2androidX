@@ -2991,9 +2991,20 @@ static void uniform_ready(int stage, int reg, int64_t off, uint32_t count) {
     const p_bind_buf *u = &S.ubo[stage][reg];
     uint64_t extent = u->size ? u->size : 4;   // target ubo_word treats size zero as one word
     if (!u->addr || (uint64_t)off >= extent || u->addr > UINT64_MAX - (uint64_t)off) return;
+    // ubo_word reads only complete 32-bit handles; padding and truncated
+    // final words are not CPU dependencies.
+    uint64_t remaining = extent - (uint64_t)off;
+    if (remaining < 4 || vk_replay_failure() || !g_vk_cpu_ready) return;
+    uint64_t available = (remaining - 4) / 8 + 1;
+    if (count > available) count = (uint32_t)available;
     uint64_t size = 8ull * (count - 1) + 4;
-    if (size > extent - (uint64_t)off) size = extent - (uint64_t)off;
-    cpu_ready(u->addr + off, size);
+    uint64_t addr = u->addr + (uint64_t)off;
+    if (addr > UINT64_MAX - size) return;
+    // Pending linear attachment stores retain the original conservative
+    // pass-ending check; only ordinary buffer writers use the sparse scan.
+    if (count == 1 || (S.pass_open && g_lin_back && (g_pass_draws || P_cleared || P_color_cleared)))
+        cpu_ready(addr, size);
+    else vk_cpu_ready_words(addr, count);
 }
 static void shader_cpu_ready(vkshader_t *s, int stage) {
     if (!s || !g_vk_cpu_ready || !(vk_descriptor_traits_get(&s->desc_traits,s->b,s->nbind)&VK_DESC_CPU_READY)) return;

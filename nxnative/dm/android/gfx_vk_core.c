@@ -2981,6 +2981,53 @@ void vk_cpu_ready(uint64_t a, uint64_t n) {
         return;
     }
 }
+
+// CPU-decoded texture handles occupy the low four bytes of each eight-byte
+// slot. Scan the live writer history once, ignoring padding-only overlaps.
+void vk_cpu_ready_words(uint64_t a, uint32_t count) {
+    if (!g_vk_cpu_ready || !count) return;
+    uint64_t n = 8ull * (count - 1) + 4;
+    if (a > UINT64_MAX - n) return;
+    if (count == 1 || count > 384 || pool_cpu_view_racy(a,n)) {
+        vk_cpu_ready(a,n);
+        return;
+    }
+    uint64_t done = vk_fence_done();
+    if (infl_racy_overlaps(a,n,done)) {
+        vk_cpu_ready(a,n);
+        return;
+    }
+    if (!g_ngw || g_gw[g_ngw-1].fence <= done) return;
+    for (int j = g_nubd; j > 0 && g_nubd-j < 8;) {
+        const ubd_t *k = &g_ubd[--j];
+        if (k->lo <= a && a+n <= k->hi) return;
+    }
+    for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence > done;) {
+        const gpuw_t *w = &g_gw[i];
+        if (w->lo >= a+n || a >= w->hi) continue;
+        uint64_t lo = w->lo > a ? w->lo-a : 0;
+        uint64_t hi = w->hi < a+n ? w->hi-a : n;
+        uint64_t slot = lo / 8;
+        if (lo % 8 >= 4) ++slot;
+        for (; slot < count && slot*8 < hi; ++slot) {
+            uint64_t at = a + (lo > slot*8 ? lo : slot*8);
+            uint64_t end = a + (hi < slot*8+4 ? hi : slot*8+4);
+            while (at < end) {
+                uint64_t covered = at;
+                for (int j = 0; j < g_nubd; j++) {
+                    const ubd_t *k = &g_ubd[j];
+                    if (at >= k->lo && at < k->hi && k->hi > covered) covered = k->hi;
+                }
+                if (covered == at) break;
+                at = covered < end ? covered : end;
+            }
+            if (at == end) continue;
+            if (w->fence <= g_fence) mtl_wait(w->fence, UINT64_MAX);
+            else { mtl_wait(mtl_sub_commit(), UINT64_MAX); vk_sub_resume(); }
+            return;
+        }
+    }
+}
 // what a GPU read of [a, a + n) sees at this point of the command stream, into dst (memory, then the deferred updates in order)
 static void ubd_read_pending(uint64_t a, uint64_t n, uint8_t *dst, int pending) {
     if (vk_gpu_pending(a, n)) { static int k; g_ubd_racy++; if (k < 20) { k++; int cov = 0; for (int i = 0; i < pending; i++) if (g_ubd[i].lo <= a && a + n <= g_ubd[i].hi) cov = 1;
