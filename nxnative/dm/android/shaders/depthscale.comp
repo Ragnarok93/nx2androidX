@@ -22,6 +22,13 @@ void main() {
     if (p.dw - x >= 4u && n - first >= 4u) {
         uint y = first / p.dw;
         uint row = min((2u * y + 1u) * p.sh / (2u * p.dh), p.sh - 1u) * p.sw;
+        // Equal word-aligned widths preserve the four source byte lanes.
+        // Bound the width so the original unsigned coordinate product
+        // cannot overflow; retain the general path for all other cases.
+        if (p.sw == p.dw && p.dw <= 32768u && (p.dw & 3u) == 0u) {
+            d[i] = s[(row + x) >> 2];
+            return;
+        }
         for (uint k = 0u; k < 4u; k++) {
             uint st = row + min((2u * (x + k) + 1u) * p.sw / (2u * p.dw), p.sw - 1u);
             w |= ((s[st >> 2] >> (8u * (st & 3u))) & 0xffu) << (8u * k);
