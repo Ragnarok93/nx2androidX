@@ -2809,7 +2809,19 @@ static void sub_gpu_wrote(uint64_t a, uint64_t n) {   // into the open submissio
 void vk_gpu_wrote(uint64_t a, uint64_t n) {
     if (!n || a > UINT64_MAX - n) return;
     uint64_t f = g_fence + 1;
-    for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence == f;) if (g_gw[i].lo <= a && a + n <= g_gw[i].hi) return;
+    // Same-fence intervals have identical retirement and visibility rules.
+    // Merge only touching or intersecting ranges, never across a gap.
+    uint64_t hi = a + n;
+    for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence == f;) {
+        gpuw_t *w = &g_gw[i];
+        if (w->lo <= a && hi <= w->hi) return;
+        if (w->lo <= hi && a <= w->hi) {
+            if (a < w->lo) w->lo = a;
+            if (hi > w->hi) w->hi = hi;
+            sub_gpu_wrote(a, n);
+            return;
+        }
+    }
     if (g_ngw == g_cgw) {
         uint64_t done = vk_fence_done(); size_t o = 0;
         for (size_t i = 0; i < g_ngw; i++) if (g_gw[i].fence > done) g_gw[o++] = g_gw[i];
