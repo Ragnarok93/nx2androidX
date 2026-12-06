@@ -345,7 +345,13 @@ int main(int argc, char **argv) {
         p_dispatch zero={0}, direct={.x=2,.y=4,.z=6};
         g_x_tracepass=-2; dispatch(&zero); g_x_tracepass=-1; Event zero_before=events[nevent-2];
         dispatch(&direct); Event before=events[nevent-2];
+        assert(events[nevent-1].op==BARRIER && events[nevent-1].from==VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT &&
+            events[nevent-1].to==VK_PIPELINE_STAGE_ALL_COMMANDS_BIT &&
+            events[nevent-1].barrier.srcAccessMask==VK_ACCESS_SHADER_WRITE_BIT &&
+            events[nevent-1].barrier.dstAccessMask==(VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT));
         produce(addr,a); invoke(addr); int first_i=nevent-2; Event first=events[first_i];
+        assert(events[nevent-1].op==BARRIER && events[nevent-1].from==VK_PIPELINE_STAGE_ALL_COMMANDS_BIT &&
+            events[nevent-1].to==VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
         produce(addr,b); invoke(addr); int second_i=nevent-2; Event second=events[second_i];
         dispatch(&direct); Event after=events[nevent-2];
         g_x_tracepass=-2; dispatch(&zero); g_x_tracepass=-1; Event zero_after=events[nevent-2];
@@ -401,6 +407,8 @@ int main(int argc, char **argv) {
         S.sh[5] = &storage;
         p_dispatch direct = {.x = 1, .y = 1, .z = 1};
         dispatch(&direct);
+        assert(events[nevent-1].op==BARRIER && events[nevent-1].from==VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT &&
+            events[nevent-1].barrier.srcAccessMask==VK_ACCESS_SHADER_WRITE_BIT);
         assert(builds == 1 && last_format_mask == 1);
         assert(writes == 1 && write_addr == addr && write_bytes == 64);
         storage_texel.d.format = 2;

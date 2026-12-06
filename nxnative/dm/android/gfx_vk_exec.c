@@ -5784,7 +5784,20 @@ static void dispatch(const p_dispatch *d) {
         if (g_sc.metadata_only) surface_alias_flush();
         else pass_dump_aliases();
     }
-    if (!g_x_nodispbar) vk_img_barrier_all(cb);   // DM_VK_X_NODISPBAR=1 (live, a cost measurement that may draw wrong): no barrier after the dispatch
+    if (!g_x_nodispbar) {
+        // The full pre-dispatch barrier already orders descriptor preparation
+        // and prior guest work. For direct dispatches without later image
+        // copybacks or captures, the only new memory writes are shader writes.
+        // Keep all destination stages and the execution dependency for WAR.
+        if (!d->ind && !g_compute_image_count && !g_compute_image_overflow &&
+            !g_pd_state && !g_sc.usage && !g_rs_audit && !g_rs_replay &&
+            g_x_tracepass == -1 && !g_x_nobc) {
+            VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                0, 1, &mb, 0, NULL, 0, NULL);
+        } else vk_img_barrier_all(cb);
+    }   // DM_VK_X_NODISPBAR=1: diagnostic override retains its previous behavior
     if (crumbs_on()) { crumb_t *c = crumb_cur(); if (c->n < 8) { c->k[c->n][0] = 0; c->k[c->n][1] = 0; c->k[c->n][2] = cs->key; c->n++; } crumb_mark(1); }
     if (g_x_tracepass == -2 || mdi_log_now()) {   // (DM_VK_TRACE_PASS=-2 lists the dispatches too, with their storage buffers: the addresses for a DM_CTL memdump)
         char sb[512]; int o = 0; for (int r = 0; r < 16 && o < (int)sizeof sb - 40; r++) if (S.ssbo[5][r].addr) o += snprintf(sb + o, sizeof sb - (size_t)o, " s%d %#llx+%#llx", r, (unsigned long long)S.ssbo[5][r].addr, (unsigned long long)S.ssbo[5][r].size);
