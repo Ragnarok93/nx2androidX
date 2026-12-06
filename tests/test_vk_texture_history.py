@@ -53,5 +53,8 @@ int main(void) {
         hle = (ROOT / 'nxnative/dm/gfx/nvn/hle_nvn.c').read_text()
         self.assertIn('treg_replace(r,t,v,seq,nvn_jobs_completed(),&g_treg_history_bytes)', tex)
         self.assertIn('treg_resolve(entry,job)', tex)
-        self.assertIn('__atomic_add_fetch(&g_job_done,1,__ATOMIC_RELEASE)', hle)
+        completion = hle.split('static void replay_complete_job(void) {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('uint64_t done = g_job_done + 1;', completion)
+        self.assertLess(completion.index('g_job_fence[done % JOB_RING] = mtl_last_fence();'),
+                        completion.index('__atomic_store_n(&g_job_done, done, __ATOMIC_RELEASE);'))
         self.assertIn('__atomic_load_n(&g_job_done,__ATOMIC_ACQUIRE)', hle)
