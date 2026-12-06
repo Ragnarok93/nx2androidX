@@ -97,6 +97,32 @@ int main(void) {
     b.blend_en&=~4u;assert(!vk_pkey_secondary_blend(&b,2));
     assert(!vk_pkey_secondary_blend(&b,8));
     b=a; b.key[0]=42; b.fdz=1; b.guest_filter=1; b.bias_en=1; b.depth_clamp=2; c=b; vk_pkey_normalize(&b, 1); assert(!memcmp(&b,&c,sizeof b));
+    // The fragment stage is omitted from both live and prewarm layouts
+    // under static rasterizer discard. Its inactive identity cannot split keys.
+    pkey discard={0}; discard.key[0]=11; discard.key[2]=33;
+    discard.ncol=1; discard.cfmt[0]=37; discard.samples=1;
+    discard.raster_discard=1; discard.um[0]=3; discard.im[2]=4;
+    discard.r32[0]=9; discard.dt=1; discard.dw=1; discard.df=5;
+    discard.st=1; discard.sf[0]=discard.sf[1]=4;
+    vk_pkey_normalize(&discard,1);
+    for(unsigned i=1;i<=10000;i++) {
+        b=discard; b.key[1]=i; b.um[1]=i*2; b.im[1]=i*3;
+        b.r32[1]=i*4; b.fdz=i&1;
+        vk_pkey_normalize(&b,1); assert(!memcmp(&discard,&b,sizeof b));
+    }
+    b=discard; b.raster_discard=0; b.key[1]=42; b.um[1]=9; b.fdz=1;
+    c=b; vk_pkey_normalize(&b,1); assert(!memcmp(&b,&c,sizeof b));
+    for(int i=0;i<3;i++) {
+        b=discard; b.key[1]=42; b.um[1]=9; b.fdz=1;
+        if(i==0)b.debug_mode=1;
+        if(i==1)b.dual=1;
+        if(i==2)b.guest_filter=1;
+        c=b; vk_pkey_normalize(&b,1); assert(!memcmp(&b,&c,sizeof b));
+    }
+    b=discard;b.key[0]=42;vk_pkey_normalize(&b,1);assert(memcmp(&b,&discard,sizeof b));
+    b=discard;b.key[2]=42;vk_pkey_normalize(&b,1);assert(memcmp(&b,&discard,sizeof b));
+    b=discard;b.im[2]=42;vk_pkey_normalize(&b,1);assert(memcmp(&b,&discard,sizeof b));
+    b=discard;b.cfmt[0]=44;vk_pkey_normalize(&b,1);assert(memcmp(&b,&discard,sizeof b));
     return 0;
 }
 '''

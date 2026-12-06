@@ -3,6 +3,14 @@
 // Do not change the PPE2 layout or any enabled raster, attachment or shader state.
 static inline void vk_pkey_normalize(pkey *k, int independent_blend) {
     if (k->debug_mode || k->dual || k->ncol > 8) return;
+    // Both demand and prewarm omit the fragment stage and its layout
+    // when rasterization is discarded. Its identity and variants cannot
+    // distinguish these pipelines; leave all other stages and state intact.
+    if (k->raster_discard && !k->guest_filter) {
+        k->key[1] = 0;
+        k->um[1] = k->im[1] = k->r32[1] = 0;
+        k->fdz = 0;
+    }
     if (!k->dt) { k->dw = 0; k->df = 8; } // NVN ALWAYS; depth bounds remain independent
     if (!k->st) {
         memset(k->sf, 0, sizeof k->sf);
