@@ -31,8 +31,8 @@ static struct {int dev;} V;
 static pthread_mutex_t g_sh_mu=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_variant_mu=PTHREAD_MUTEX_INITIALIZER;
 static unsigned creates,registry_available;
-static int shader_variant_find(vkshader_t *s,uint64_t u,uint64_t i,uint64_t r,uint32_t x,int f,VkShaderModule *m){(void)u;(void)i;(void)r;(void)x;(void)f;assert(pthread_mutex_trylock(&g_variant_mu)==EBUSY);*m=s->variant;return s->published;}
-static VkShaderModule shader_variant_publish(vkshader_t *s,uint64_t u,uint64_t i,uint64_t r,uint32_t x,int f,VkShaderModule m){(void)u;(void)i;(void)r;(void)x;(void)f;assert(pthread_mutex_trylock(&g_variant_mu)==EBUSY);assert(!s->published);s->published=1;return s->variant=m;}
+static int shader_variant_find(vkshader_t *s,uint64_t u,uint64_t i,uint64_t r,uint32_t x,int f,VkShaderModule *m){(void)u;(void)i;(void)r;(void)x;(void)f;if(!__atomic_load_n(&s->published,__ATOMIC_ACQUIRE))return 0;*m=s->variant;return 1;}
+static VkShaderModule shader_variant_publish(vkshader_t *s,uint64_t u,uint64_t i,uint64_t r,uint32_t x,int f,VkShaderModule m){(void)u;(void)i;(void)r;(void)x;(void)f;assert(pthread_mutex_trylock(&g_variant_mu)==EBUSY);assert(!__atomic_load_n(&s->published,__ATOMIC_RELAXED));s->variant=m;__atomic_store_n(&s->published,1,__ATOMIC_RELEASE);return m;}
 static uint32_t *words(uint32_t *n,uint32_t tag){*n=1;uint32_t *p=malloc(4);assert(p);*p=tag;return p;}
 static int nx_spv_float_outputs_cached(uint64_t *cache,const uint32_t *w,uint32_t n,uint32_t *out){assert(cache&&w&&n);*out=255;return 1;}
 static VkShaderModule alt_module(vkshader_t *s){return s->mod;}

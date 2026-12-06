@@ -717,22 +717,27 @@ reject:
 }
 // Shader objects live for the device lifetime. Keep the common variants
 // inline; overflow entries own their module and remain reachable by exact key.
-// All accesses are under g_variant_mu (including negative cache entries).
+// Entries are immutable after release publication under g_variant_mu.
+// Acquire readers may return exact positive or negative hits without that lock.
+// Misses recheck under the mutex before building; entries are never removed.
 struct vk_shader_variant_extra {
     uint64_t um,im,r32;uint32_t xo;int fd;VkShaderModule mod;
     struct vk_shader_variant_extra *next;
 };
 static int shader_variant_find(vkshader_t *s,uint64_t um,uint64_t im,uint64_t r32,uint32_t xo,int fd,VkShaderModule *out) {
-    for(int i=0;i<s->nvar;i++) if(s->var[i].um==um&&s->var[i].im==im&&s->var[i].r32==r32&&s->var[i].xo==xo&&s->var[i].fd==fd) {
+    const int count=__atomic_load_n(&s->nvar,__ATOMIC_ACQUIRE);
+    for(int i=0;i<count;i++) if(s->var[i].um==um&&s->var[i].im==im&&s->var[i].r32==r32&&s->var[i].xo==xo&&s->var[i].fd==fd) {
         *out=s->var[i].mod;return 1;
     }
-    for(struct vk_shader_variant_extra *v=s->extra_variants;v;v=v->next)
+    for(struct vk_shader_variant_extra *v=__atomic_load_n(&s->extra_variants,__ATOMIC_ACQUIRE);v;v=v->next)
         if(v->um==um&&v->im==im&&v->r32==r32&&v->xo==xo&&v->fd==fd) {*out=v->mod;return 1;}
     return 0;
 }
 static VkShaderModule shader_variant_publish(vkshader_t *s,uint64_t um,uint64_t im,uint64_t r32,uint32_t xo,int fd,VkShaderModule m) {
-    if(s->nvar<(int)(sizeof s->var/sizeof s->var[0])) {
-        s->var[s->nvar++]=(typeof(s->var[0])){um,im,r32,xo,fd,m};return m;
+    const int count=__atomic_load_n(&s->nvar,__ATOMIC_RELAXED);
+    if(count<(int)(sizeof s->var/sizeof s->var[0])) {
+        s->var[count]=(typeof(s->var[0])){um,im,r32,xo,fd,m};
+        __atomic_store_n(&s->nvar,count+1,__ATOMIC_RELEASE);return m;
     }
     struct vk_shader_variant_extra *v=malloc(sizeof *v);
     if(!v) {
@@ -742,8 +747,8 @@ static VkShaderModule shader_variant_publish(vkshader_t *s,uint64_t um,uint64_t 
         VKLOG("[RED] shader variant cache metadata allocation failed");
         return VK_NULL_HANDLE;
     }
-    *v=(struct vk_shader_variant_extra){um,im,r32,xo,fd,m,s->extra_variants};
-    s->extra_variants=v;return m;
+    *v=(struct vk_shader_variant_extra){um,im,r32,xo,fd,m,__atomic_load_n(&s->extra_variants,__ATOMIC_RELAXED)};
+    __atomic_store_n(&s->extra_variants,v,__ATOMIC_RELEASE);return m;
 }
 static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im, uint64_t r32, uint32_t xo, int fd);
 VkShaderModule vk_shader_module(vkshader_t *s, uint64_t um, uint64_t im, uint64_t r32, uint32_t xo, int fd) { extern int g_prof_on; extern uint64_t g_prof_ns[8]; struct timespec a, b; if (g_prof_on) clock_gettime(CLOCK_MONOTONIC, &a);
@@ -776,8 +781,9 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
         pthread_mutex_unlock(&g_variant_mu);return m;
     }
     xo &= ~(1u << 31);
-    pthread_mutex_lock(&g_variant_mu);
     VkShaderModule cached;
+    if (shader_variant_find(s,um,im,r32,xo,variant,&cached)) return cached;
+    pthread_mutex_lock(&g_variant_mu);
     if (shader_variant_find(s,um,im,r32,xo,variant,&cached)) {pthread_mutex_unlock(&g_variant_mu);return cached;}
     uint16_t bind[64]; uint8_t kind[64]; int nb = 0;
     for (int i = 0; i < s->nbind && i < 64; i++) if ((um | im | r32) >> i & 1) {
