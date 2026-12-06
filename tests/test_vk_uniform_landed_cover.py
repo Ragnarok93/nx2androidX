@@ -66,8 +66,19 @@ int main(void){
     // Completed covering write cannot override current guest bytes.
     done=3;compare(0,65536);
     assert(copied==65536+64);
-    // Later partial in-flight update forces normal ordered fallback.
+    // Later partial in-flight update must still be applied, but a recent
+    // earlier covering update makes the initial guest read redundant.
     done=1;g_infl[1].lo=a+32;g_infl[1].hi=a+96;compare(0,65536);
+    assert(copied==65536+128);
+    // A covering write already completed at the snapshot is not reusable.
+    done=2;compare(0,65536);assert(copied==65536+128);
+    // A cover outside the bounded eight-entry probe must use exact fallback.
+    done=1;g_ninfl=10;
+    for(int i=1;i<10;i++){
+        g_infl[i].lo=a+128*i;g_infl[i].hi=a+128*i+64;g_infl[i].fence=i+2;g_infl[i].data=data[i];
+    }
+    compare(0,65536);assert(copied==2*65536+10*64);
+    g_ninfl=2;g_infl[1].fence=3;g_infl[1].data=data[1];
     // Latest covering landed update plus deferred partial overlap, offset read.
     g_infl[1].lo=a;g_infl[1].hi=a+65536;compare(16,256);assert(copied==320);
     for(int t=0;t<10000;t++){

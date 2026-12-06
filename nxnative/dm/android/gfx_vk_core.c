@@ -2922,14 +2922,19 @@ static void ubd_read_pending(uint64_t a, uint64_t n, uint8_t *dst, int pending) 
     uint64_t done = !first && g_ninfl ? vk_fence_done() : 0;
     int infl_first = 0;
     if (!first) {
-        // A still-pending last landed write covering the whole read makes
-        // guest memory and every earlier landed overlay redundant. Check
-        // only the tail: partial coverage keeps the original one-pass path.
-        int last = g_ninfl - 1;
-        if (last >= 0 && g_infl[last].fence > done && g_infl[last].lo <= a &&
-            a <= g_infl[last].hi && n <= g_infl[last].hi - a) {
-            memcpy(dst, g_infl[last].data + (a - g_infl[last].lo), n);
-            infl_first = g_ninfl;
+        // A pending covering landed write supersedes guest bytes and all
+        // earlier overlays. Probe only the newest eight live entries: the
+        // fallback still reads guest memory and applies the ordered suffix.
+        int last = g_ninfl - 1, cover = -1;
+        for (int i = last; i >= 0 && last - i < 8 && g_infl[i].fence > done; --i) {
+            if (g_infl[i].lo <= a && a <= g_infl[i].hi && n <= g_infl[i].hi - a) {
+                cover = i;
+                break;
+            }
+        }
+        if (cover >= 0) {
+            memcpy(dst, g_infl[cover].data + (a - g_infl[cover].lo), n);
+            infl_first = cover + 1;
         } else {
             memcpy(dst, (const void *)(uintptr_t)a, n);
             // Landed entries are appended in nondecreasing fence order;
