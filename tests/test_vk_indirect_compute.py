@@ -114,6 +114,9 @@ class IndirectCompute(unittest.TestCase):
     def test_slot_queries_and_copyback_require_cpu_retirement(self):
         self.run_case('queries')
 
+    def test_slot_resets_only_attempted_descriptor_pools(self):
+        self.run_case('descriptor-retire')
+
     def test_scratch_remains_live_until_submission_completion(self):
         self.run_case('lifetime')
 

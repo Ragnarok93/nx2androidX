@@ -168,7 +168,12 @@ void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
     alias_flush_calls++;
 }
 static int wait_fence(uint64_t fence);
-int vk_replay_failure(void) { return 0; }
+static VkResult replay_error;
+int vk_replay_failure(void) { return replay_error; }
+static void replay_fail(const char *source, VkResult result) {
+    assert(source && result != VK_SUCCESS);
+    replay_error = result;
+}
 void img_sub_free_(void *p) { abort(); }
 
 // Vulkan allocation and command sink: host and device argument bytes are separate.
@@ -309,6 +314,14 @@ static void run_gpu(void) {
     }
 }
 static int waited, retired;
+static unsigned resets;
+static VkDescriptorPool reject_reset;
+static VkResult reset_descriptors(VkDevice dev, VkDescriptorPool pool, VkDescriptorPoolResetFlags flags) {
+    (void)dev;
+    assert(!flags && (uintptr_t)pool == resets + 1);
+    ++resets;
+    return pool == reject_reset ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+}
 static int wait_fence(uint64_t fence) { assert(g_slot[0].blk[0].used != 0); run_gpu(); waited++; return 1; }
 int mtl_wait(uint64_t fence, uint64_t timeout) { retired++; return wait_fence(fence); }
 static void make_pool(uint64_t lo, uint64_t hi, uint64_t base, uint64_t end, uint64_t boff) {
@@ -338,7 +351,34 @@ static void setup(int dynamic) {
 }
 int main(int argc, char **argv) {
     assert(argc==3); setup(atoi(argv[2])); uint64_t addr=(uintptr_t)cpu_args;
-    if (!strcmp(argv[1], "queries")) {
+    if (!strcmp(argv[1], "descriptor-retire")) {
+        vkResetDescriptorPool = reset_descriptors;
+        vksub_t *slot = &g_slot[0];
+        VkBuffer buffer;
+        VkDeviceSize offset;
+        vk_scratch(64, 16, &buffer, &offset);
+        VkDescriptorPool allocated[] = {
+            (VkDescriptorPool)1, (VkDescriptorPool)2, (VkDescriptorPool)3, (VkDescriptorPool)4
+        };
+        slot->dp = allocated;
+        slot->ndp = 4;
+        slot->fence = 1;
+        slot->dp_counted = slot->dp_cur = 1;
+        assert(slot_recycle(slot, NULL));
+        assert(resets == 2 && slot->dp_counted == -1 && slot->dp_cur == 0);
+        slot->blk[0].used = 64;
+        resets = 0;
+        assert(slot_recycle(slot, NULL));
+        assert(!resets);
+        // The second pool was attempted even though it rejected allocation.
+        slot->blk[0].used = 64;
+        slot->dp_counted = 1;
+        slot->dp_cur = 2;
+        reject_reset = allocated[1];
+        assert(!slot_recycle(slot, NULL));
+        assert(resets == 2 && replay_error == VK_ERROR_DEVICE_LOST);
+        assert(slot->dp_counted == 1 && slot->dp_cur == 2);
+    } else if (!strcmp(argv[1], "queries")) {
         g_prereset = 0;
         V.has_timeline = 1;
         vksub_t *slot = &g_slot[0];

@@ -2326,7 +2326,15 @@ static int slot_recycle(vksub_t *s, uint64_t *wait_end) {   // the GPU has passe
                   (unsigned long long)freed, (unsigned long long)kept,
                   pressure, (unsigned long long)(available * 1024));
     } else for (int i = 0; i < s->nblk; i++) s->blk[i].used = 0;
-    for (int i = 0; i < s->ndp; i++) vkResetDescriptorPool(V.dev, s->dp[i], 0);
+    // Allocation walks the pools in order and records its last attempted
+    // pool in dp_counted. A smaller replay needs no resets past that point.
+    for (int i = 0; i < s->ndp && i <= s->dp_counted; i++) {
+        VkResult result = vkResetDescriptorPool(V.dev, s->dp[i], 0);
+        if (result != VK_SUCCESS) {
+            replay_fail("Vulkan descriptor pool reset", result);
+            return 0;
+        }
+    }
     s->dp_cur = 0; s->dp_counted = -1;
     // The pool is not reset: each command buffer is reset as it is begun again (the pool allows it). A reset of the transient pool made Adreno's driver free the
     // command memory and map it again as the next submission grew (ioctl, mmap and munmap): in Xenoblade Chronicles 3's battles the submission's start took 21%
