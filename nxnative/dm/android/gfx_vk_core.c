@@ -967,7 +967,7 @@ static void *zcf_pressure_main(void *unused) {
         int thermal = fg_thermal_status();
         dm_perf_thermal_sample(thermal, (int64_t)mem_diag_ns());
         FILE *f = fopen("/proc/meminfo", "r");
-        if (!f) { recovery=(vk_pool_recovery){0}; continue; }
+        if (!f) { recovery=(vk_pool_recovery){0}; if (trim) slab_pressure_trim(0); continue; }
         char line[192]; vk_pool_meminfo mem={0};
         while (fgets(line, sizeof line, f)) {
             vk_pool_meminfo_line(&mem,line);

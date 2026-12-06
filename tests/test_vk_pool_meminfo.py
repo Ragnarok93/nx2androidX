@@ -47,6 +47,6 @@ int main(void) {
     def test_monitor_uses_validity_not_nonzero_available(self):
         source=(ROOT/'nxnative/dm/android/gfx_vk_core.c').read_text()
         monitor=source.split('static void *zcf_pressure_main(void *unused)',1)[1].split('static void zcf_pressure_start',1)[0]
-        self.assertIn('if (!trim || !valid) { recovery=(vk_pool_recovery){0}; continue; }',monitor)
-        self.assertIn('if (!f) { recovery=(vk_pool_recovery){0}; continue; }',monitor)
+        self.assertIn('if (!trim || !valid) { recovery=(vk_pool_recovery){0}; if (trim) slab_pressure_trim(0); continue; }',monitor)
+        self.assertIn('if (!f) { recovery=(vk_pool_recovery){0}; if (trim) slab_pressure_trim(0); continue; }',monitor)
         self.assertNotIn('!total || !available',monitor)
