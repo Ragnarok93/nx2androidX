@@ -1994,6 +1994,45 @@ static uint64_t pool_merge_back(vkpool_t *p, uint64_t lo, uint64_t hi) {
     if (diag) mem_diag_note(5, t, hi - lo);
     return bytes;
 }
+// Eligible range readbacks only: invalidate the union of cache atoms, not
+// the hull between unrelated writes. Batch all ranges in one driver call.
+static uint64_t pool_invalidate_sparse(vkpool_t *p,const struct vksub *s) {
+    if (!p->noncoherent || !s->ngw) return 0;
+    uint64_t size=p->hi-p->lo, atom=V.props.limits.nonCoherentAtomSize;
+    struct { uint64_t lo,hi; } spans[sizeof s->gw/sizeof *s->gw];
+    unsigned n=0;
+    for (int k=0;k<s->ngw;k++) {
+        uint64_t lo=s->gw[k].lo>p->lo?s->gw[k].lo:p->lo;
+        uint64_t hi=s->gw[k].hi<p->hi?s->gw[k].hi:p->hi;
+        if (lo>=hi) continue;
+        lo-=p->lo; hi-=p->lo;
+        lo-=lo%atom;
+        uint64_t pad=(atom-hi%atom)%atom;
+        hi=pad>=size-hi?size:hi+pad;
+        unsigned j=n++;
+        while (j && spans[j-1].lo>lo) { spans[j]=spans[j-1]; --j; }
+        spans[j].lo=lo; spans[j].hi=hi;
+    }
+    if (!n) return 0;
+    unsigned out=0;
+    for (unsigned i=0;i<n;i++) {
+        if (out && spans[i].lo<=spans[out-1].hi) {
+            if (spans[i].hi>spans[out-1].hi) spans[out-1].hi=spans[i].hi;
+        } else spans[out++]=spans[i];
+    }
+    VkMappedMemoryRange ranges[sizeof spans/sizeof *spans];
+    uint64_t bytes=0;
+    for (unsigned i=0;i<out;i++) {
+        ranges[i]=(VkMappedMemoryRange){VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,NULL,p->mem,
+            spans[i].lo,spans[i].hi==size?VK_WHOLE_SIZE:spans[i].hi-spans[i].lo};
+        bytes+=spans[i].hi-spans[i].lo;
+    }
+    int diag=mem_diag_on(); uint64_t t=diag?mem_diag_ns():0;
+    VKCHK(vkInvalidateMappedMemoryRanges(V.dev,out,ranges));
+    if (diag) mem_diag_note(4,t,bytes);
+    return bytes;
+}
+
 static void pools_copy_back(const struct vksub *s) {
     int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0, bytes = 0;
     uint64_t invalidate_ns = 0, invalidate_calls = 0, invalidate_bytes = 0;
@@ -2004,18 +2043,17 @@ static void pools_copy_back(const struct vksub *s) {
     for (unsigned i = 0; i < count; ++i) {
         vkpool_t *p = &g_pool[indexed ? g_pool_shadow[i] : i];
         if (!p->shadow || !p->synced || !p->baseline) continue;
-        uint64_t first = 0, last = p->hi - p->lo;
-        // Mali: full invalidation took 13 ms per submission; eligible ranges cover every GPU write.
-        // Other shadow bytes stay unchanged; the next sync overwrites whole dirty blocks before snapshotting them.
-        if (s->readback_ranges) {
-            first = last; last = 0;
-            for (int k = 0; k < s->ngw; k++) { uint64_t lo = s->gw[k].lo > p->lo ? s->gw[k].lo : p->lo, hi = s->gw[k].hi < p->hi ? s->gw[k].hi : p->hi;
-                if (lo < hi) { if (lo - p->lo < first) first = lo - p->lo; if (hi - p->lo > last) last = hi - p->lo; } }
-        }
-        if (first < last) {
-            uint64_t start = diag && p->noncoherent ? mem_diag_ns() : 0;
-            pool_cache_sync(p, 1, first, last);
-            if (diag && p->noncoherent) { invalidate_ns += mem_diag_ns() - start; invalidate_calls++; invalidate_bytes += last - first; }
+        // Mali: full invalidation took 13 ms per submission. Only certified
+        // range submissions may skip untouched cache atoms; unknown writers
+        // retain the full allocation invalidate and original merge policy.
+        if (p->noncoherent) {
+            uint64_t start = diag ? mem_diag_ns() : 0, invalidated;
+            if (s->readback_ranges) invalidated=pool_invalidate_sparse(p,s);
+            else {
+                invalidated=p->hi-p->lo;
+                if (invalidated) pool_cache_sync(p,1,0,invalidated);
+            }
+            if (diag && invalidated) { invalidate_ns += mem_diag_ns()-start; invalidate_calls++; invalidate_bytes += invalidated; }
         }
         if (!(p->flags & 0x2) && !s->readback_ranges) { bytes += pool_merge_back(p, p->lo, p->hi); p->baseline_complete = 1; continue; }
         // The baseline stays complete after a merge of the tracked ranges, for NVN CPU_UNCACHED pools too after a submission with an unknown writer: those pools
