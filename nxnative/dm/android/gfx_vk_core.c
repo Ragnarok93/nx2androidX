@@ -2230,6 +2230,7 @@ static void slots_init(void) {
 }
 uint64_t vk_fence_done(void) { return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE); }   // written under g_done_mu (for the waiters) with a release store
 int mtl_wait(uint64_t fence, uint64_t timeout_ns);
+int mtl_wait_guest(uint64_t fence, uint64_t timeout_ns);
 // Without timeline semaphores only the completion thread waits on the ring's fences, in submission order (a fence tells nothing of the submissions before
 // it); everyone else waits for the completion thread to pass the fence (g_done), so a fence is never waited on while the commit resets it for reuse
 static _Atomic int g_replay_failure;
@@ -2767,7 +2768,11 @@ static void begin_segment(int continuing) {
     s->copied_pools = shadow;
     if (shadow) {
         int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0;
-        if (!mtl_wait(g_fence, ~0ull)) {
+        // The previous submission's GPU work, copied pools and guest
+        // writes must be visible. Its timing reads and command resets
+        // do not access these pool bytes; the selected slot has already
+        // passed its separate full retirement wait above.
+        if (!mtl_wait_guest(g_fence, ~0ull)) {
             g_cur = -1;
             pthread_mutex_unlock(&g_sub_lock);
             return;
