@@ -1629,7 +1629,7 @@ static void *replay_main(void *arg) {
                 __atomic_store_n(&g_replaying,g_job_done+1,__ATOMIC_RELAXED);
                 submit_now_window(j.q,j.n,(const NVNcommandHandle *)window,(int)window_n,1);
                 __atomic_store_n(&g_replaying,0,__ATOMIC_RELAXED);
-                if (prev.h) {for (int k=0;k<prev.n;k++) free((void *)(uintptr_t)prev.h[k]);free(prev.h);}
+                free(prev.h); // one owner for the handle vector and all flattened streams
                 prev=j;uint64_t te=now_ns();fs_racc+=te-ts;g_tl_enq=j.t_enq;g_tl_start=ts;g_tl_end=te;
                 int live=vk_rs_scope_cross_submission_active();
                 // A proof can close before the boundary while still
@@ -1642,7 +1642,6 @@ static void *replay_main(void *arg) {
                     __atomic_store_n(&g_replaying,g_job_done+1,__ATOMIC_RELAXED);
                     submit_now_window(next.q,next.n,(const NVNcommandHandle *)(window+j.n),next.n,1);
                     __atomic_store_n(&g_replaying,0,__ATOMIC_RELAXED);
-                    for (int k=0;k<prev.n;k++) free((void *)(uintptr_t)prev.h[k]);
                     free(prev.h);
                     prev=next;te=now_ns();fs_racc+=te-ts;g_tl_enq=next.t_enq;g_tl_start=ts;g_tl_end=te;
                     replay_complete_job();
@@ -1654,7 +1653,7 @@ static void *replay_main(void *arg) {
 #endif
             uint64_t ts=now_ns();__atomic_store_n(&g_replaying,g_job_done+1,__ATOMIC_RELAXED);
             submit_now(j.q,j.n,(const NVNcommandHandle *)j.h);__atomic_store_n(&g_replaying,0,__ATOMIC_RELAXED);
-            if (prev.h) {for (int k=0;k<prev.n;k++) free((void *)(uintptr_t)prev.h[k]);free(prev.h);}
+            free(prev.h); // one owner for the handle vector and all flattened streams
             prev=j;uint64_t te=now_ns();fs_racc+=te-ts;g_tl_enq=j.t_enq;g_tl_start=ts;g_tl_end=te;
         } else {
             dm_perf_replay_thread();
@@ -1768,16 +1767,47 @@ static size_t rec_flat(const uint8_t *p, uint8_t *out, size_t at, size_t cap, in
             for (uint32_t k = 8; k + 8 <= hd.size; k += 8) { uint64_t v; memcpy(&v, d + k, 8);
                 if (v >= (uintptr_t)p && v < (uintptr_t)p + hd.size) { v += (uintptr_t)d - (uintptr_t)p; memcpy(d + k, &v, 8); } }
         }
+        if (hd.size > SIZE_MAX - at) return SIZE_MAX;
         at += hd.size; p += hd.size;
     }
 }
-static uint64_t g_flat_bytes;
-static uint64_t rec_copy(uint64_t h) {
-    const uint8_t *p = (const uint8_t *)(uintptr_t)h; size_t n = rec_flat(p, NULL, 0, 0, 0, 0) + 8;
-    uint8_t *c = malloc(n); if (!c) die("submission copy: out of memory (%zu bytes)", n);
-    size_t at = rec_flat(p, c, 0, n - 8, 0, 0); op_hdr e = {OP_END, 8}; memcpy(c + at, &e, 8);
-    g_flat_bytes += n; return (uint64_t)(uintptr_t)c;
+// Handle vector and immutable flattened streams share one owner. Small
+// submissions need only one heap allocation; large handle lists use a
+// temporary size vector, never an unbounded stack allocation.
+static uint64_t *rec_copy_batch(int n, const uint64_t *handles, size_t *copied_bytes) {
+    enum { INLINE_LENGTHS = 64 };
+    size_t local[INLINE_LENGTHS], *lengths = local;
+    size_t count = n > 0 ? (size_t)n : 1;
+    *copied_bytes = 0;
+    if (count > SIZE_MAX / sizeof(uint64_t) || count > SIZE_MAX / sizeof(size_t)) return NULL;
+    if (count > INLINE_LENGTHS) {
+        lengths = malloc(count * sizeof *lengths);
+        if (!lengths) return NULL;
+    }
+    size_t vector_bytes = count * sizeof(uint64_t), total = vector_bytes;
+    uint64_t *batch = NULL;
+    for (int i = 0; i < n; ++i) {
+        size_t len = rec_flat((const uint8_t *)(uintptr_t)handles[i], NULL, 0, 0, 0, 0);
+        if (len > SIZE_MAX - 8 || len + 8 > SIZE_MAX - total) goto done;
+        lengths[i] = len + 8;
+        total += lengths[i];
+    }
+    batch = malloc(total);
+    if (!batch) goto done;
+    uint8_t *dest = (uint8_t *)batch + vector_bytes;
+    for (int i = 0; i < n; ++i) {
+        size_t at = rec_flat((const uint8_t *)(uintptr_t)handles[i], dest, 0, lengths[i] - 8, 0, 0);
+        if (at > lengths[i] - 8) { free(batch); batch = NULL; goto done; }
+        op_hdr end = {OP_END, 8}; memcpy(dest + at, &end, 8);
+        batch[i] = (uint64_t)(uintptr_t)dest;
+        dest += lengths[i];
+    }
+    *copied_bytes = total - vector_bytes;
+done:
+    if (lengths != local) free(lengths);
+    return batch;
 }
+
 #ifdef __ANDROID__
 static void resolution_snapshot_free(uint64_t *snapshot, int count) {
     for (int i = 0; i < count; i++) free((void *)(uintptr_t)snapshot[i]);
@@ -1811,9 +1841,21 @@ static uint64_t *resolution_snapshot(const uint64_t *handles, int count) {
 }
 #endif
 NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h) {
-    if (nvn_async()) { uint64_t *c = malloc(sizeof *c * (size_t)(n > 0 ? n : 1)); for (int i = 0; i < n; i++) c[i] = rec_copy(h[i]); ((queue_t *)q)->submits++;
-        static uint64_t ns, last; if (++ns % 600 == 0) { LOG("[nvn] submissions copied for the replay thread: %.2f MB each (last 600)", (g_flat_bytes - last) / 600.0 / 1048576); last = g_flat_bytes; }
-        job_push((nvn_job){.kind=JOB_SUBMIT,.n=n,.h=c,.q=q}); return; }
+    if (nvn_async()) {
+        size_t bytes;
+        uint64_t *c = rec_copy_batch(n, (const uint64_t *)h, &bytes);
+        if (!c) die("submission copy: cannot allocate flattened batch (%d handles)", n);
+        ((queue_t *)q)->submits++;
+        // Multiple guest queues can submit concurrently. These approximate
+        // window statistics must not race or underflow.
+        static _Atomic uint64_t ns, window_bytes;
+        atomic_fetch_add_explicit(&window_bytes, bytes, memory_order_relaxed);
+        if ((atomic_fetch_add_explicit(&ns, 1, memory_order_relaxed) + 1) % 600 == 0) {
+            uint64_t total = atomic_exchange_explicit(&window_bytes, 0, memory_order_relaxed);
+            LOG("[nvn] submissions copied for the replay thread: %.2f MB each (last 600)", total / 600.0 / 1048576);
+        }
+        job_push((nvn_job){.kind=JOB_SUBMIT,.n=n,.h=c,.q=q}); return;
+    }
     submit_now(q, n, h);
 }
 static void submit_now_window(NVNqueue *q,int n,const NVNcommandHandle *h,int window_n,int held) {
