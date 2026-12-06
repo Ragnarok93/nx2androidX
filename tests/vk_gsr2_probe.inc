@@ -609,7 +609,34 @@ static void check_replay_snapshots(void) {
     puts("GSR 2 replay snapshots passed rotation, overwrite, budget, duplicate and submit rollback");
 }
 
+static void check_easu_intermediate_pool(void) {
+    vk_replay_easu_pool *pool = vk_replay_easu_pool_create();
+    assert(pool);
+    VkExtent2D extent = {32, 32};
+    vk_gsr2_output first, second;
+    unsigned a, b;
+    assert(!vk_replay_easu_pool_acquire(pool, extent, 1, 1, 0, 0, &a, &first));
+    assert(!pool->bytes && !pool->image[0].image);
+    assert(vk_replay_easu_pool_acquire(pool, extent, 2 * 1024 * 1024, 121, 0, 0, &a, &first));
+    assert(first.image && first.view && first.layout == VK_IMAGE_LAYOUT_UNDEFINED);
+    begin();
+    barrier(test_cb, first.image, first.layout, VK_IMAGE_LAYOUT_GENERAL);
+    complete();
+    assert(vk_replay_easu_pool_finish(pool, a, 1, 10));
+    assert(vk_replay_easu_pool_acquire(pool, extent, 2 * 1024 * 1024, 122, 0, 0, &b, &second));
+    assert(a != b && first.image != second.image);
+    assert(!vk_replay_easu_pool_destroy(pool, 9));
+    assert(vk_replay_easu_pool_finish(pool, b, 0, 0));
+    assert(vk_replay_easu_pool_trim(pool, 9) == 1);
+    assert(vk_replay_easu_pool_acquire(pool, extent, 2 * 1024 * 1024, 123, 10, 0, &b, &second));
+    assert(a == b && first.image == second.image && second.layout == VK_IMAGE_LAYOUT_GENERAL);
+    assert(vk_replay_easu_pool_finish(pool, b, 0, 0));
+    assert(vk_replay_easu_pool_destroy(pool, 10));
+    puts("Replay EASU intermediate allocation, budget, layout and retirement passed");
+}
+
 static void check_temporal(void) {
+    check_easu_intermediate_pool();
     uint32_t supported = vk_gsr2_variants();
     assert(supported);
     for (uint32_t variant = 1; variant <= DM_TEMPORAL_3CS; variant <<= 1)

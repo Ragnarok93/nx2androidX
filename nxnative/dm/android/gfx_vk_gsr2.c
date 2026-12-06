@@ -4,6 +4,7 @@
 #include "gfx_vk_format_properties.h"
 #endif
 #include "gfx_vk_gsr2.h"
+#include "gfx_vk_reconstruction_limits.h"
 
 #include <float.h>
 #include <math.h>
@@ -110,6 +111,7 @@ typedef struct {
     VkDeviceMemory memory;
     VkImageView view;
     VkExtent2D extent;
+    VkDeviceSize bytes;
 } temporal_image;
 
 typedef struct {
@@ -166,29 +168,154 @@ uint32_t vk_gsr2_variants(void) {
     return variants;
 }
 
-static int gsr2_make_image(vk_gsr2 *ctx, temporal_image *image, VkExtent2D extent,
-                           VkFormat format, VkImageUsageFlags usage) {
+static void gsr2_drop_image(temporal_image *image) {
+    if (image->view) vkDestroyImageView(V.dev, image->view, NULL);
+    if (image->image) vkDestroyImage(V.dev, image->image, NULL);
+    if (image->memory) vkFreeMemory(V.dev, image->memory, NULL);
+    *image = (temporal_image){0};
+}
+
+// Transactional allocation shared by temporal images and replay EASU.
+// Neither the caller's image nor its accounting changes on failure.
+static int replay_image_make(temporal_image *image, VkExtent2D extent,
+        VkFormat format, VkImageUsageFlags usage, VkDeviceSize budget, VkDeviceSize *used) {
+    if (image->image || !extent.width || !extent.height || *used > budget) return 0;
+    temporal_image tmp = {0};
     VkImageFormatProperties properties;
     if (vkGetPhysicalDeviceImageFormatProperties(V.pd, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
           usage, 0, &properties) ||
         extent.width > properties.maxExtent.width || extent.height > properties.maxExtent.height) return 0;
     VkImageCreateInfo create = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, format,
         {extent.width, extent.height, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, usage};
-    if (vkCreateImage(V.dev, &create, NULL, &image->image)) return 0;
+    if (vkCreateImage(V.dev, &create, NULL, &tmp.image)) return 0;
     VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(V.dev, image->image, &req);
-    if (req.size > properties.maxResourceSize || ctx->bytes > ctx->budget ||
-        req.size > ctx->budget - ctx->bytes) return 0;
+    vkGetImageMemoryRequirements(V.dev, tmp.image, &req);
+    if (!req.size || req.size > properties.maxResourceSize || !dm_recon_fits(budget, *used, req.size)) goto fail;
     uint32_t type = vk_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
-    if (type == UINT32_MAX) return 0;
+    if (type == UINT32_MAX) goto fail;
     VkMemoryAllocateInfo alloc = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, type};
-    if (vkAllocateMemory(V.dev, &alloc, NULL, &image->memory) ||
-        vkBindImageMemory(V.dev, image->image, image->memory, 0)) return 0;
-    ctx->bytes += req.size;
-    VkImageViewCreateInfo view = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, image->image,
+    if (vkAllocateMemory(V.dev, &alloc, NULL, &tmp.memory)) {
+        tmp.memory = VK_NULL_HANDLE;
+        goto fail;
+    }
+    if (vkBindImageMemory(V.dev, tmp.image, tmp.memory, 0)) goto fail;
+    VkImageViewCreateInfo view = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, tmp.image,
         VK_IMAGE_VIEW_TYPE_2D, format, {0}, temporal_color};
-    image->extent = extent;
-    return vkCreateImageView(V.dev, &view, NULL, &image->view) == VK_SUCCESS;
+    if (vkCreateImageView(V.dev, &view, NULL, &tmp.view)) {
+        tmp.view = VK_NULL_HANDLE;
+        goto fail;
+    }
+    tmp.extent = extent;
+    tmp.bytes = req.size;
+    *image = tmp;
+    *used += req.size;
+    return 1;
+fail:
+    gsr2_drop_image(&tmp);
+    return 0;
+}
+
+static int gsr2_make_image(vk_gsr2 *ctx, temporal_image *image, VkExtent2D extent,
+                           VkFormat format, VkImageUsageFlags usage) {
+    return replay_image_make(image, extent, format, usage, ctx->budget, &ctx->bytes);
+}
+
+struct vk_replay_easu_pool {
+    temporal_image image[2];
+    uint64_t retire[2];
+    unsigned reserved, initialized;
+    VkDeviceSize bytes;
+    dm_recon_shared_retry retry;
+};
+
+vk_replay_easu_pool *vk_replay_easu_pool_create(void) {
+    return calloc(1, sizeof(vk_replay_easu_pool));
+}
+
+static int easu_slot_ready(const vk_replay_easu_pool *pool, unsigned slot, uint64_t done) {
+    return !(pool->reserved & (1u << slot)) && pool->retire[slot] <= done;
+}
+
+static void easu_slot_drop(vk_replay_easu_pool *pool, unsigned slot) {
+    pool->bytes -= pool->image[slot].bytes;
+    gsr2_drop_image(&pool->image[slot]);
+    pool->retire[slot] = 0;
+    pool->initialized &= ~(1u << slot);
+}
+
+unsigned vk_replay_easu_pool_trim(vk_replay_easu_pool *pool, uint64_t done) {
+    unsigned dropped = 0;
+    if (pool) for (unsigned i = 0; i < 2; i++) {
+        if (pool->image[i].image && easu_slot_ready(pool, i, done)) {
+            easu_slot_drop(pool, i);
+            dropped++;
+        }
+    }
+    return dropped;
+}
+
+int vk_replay_easu_pool_destroy(vk_replay_easu_pool *pool, uint64_t done) {
+    if (!pool) return 1;
+    vk_replay_easu_pool_trim(pool, done);
+    if (pool->reserved || pool->bytes) return 0;
+    free(pool);
+    return 1;
+}
+
+int vk_replay_easu_pool_acquire(vk_replay_easu_pool *pool, VkExtent2D extent,
+        VkDeviceSize budget, uint64_t ticket, uint64_t done, int critical,
+        unsigned *slot, vk_gsr2_output *output) {
+    if (!pool) return 0;
+    if (critical || pool->bytes > budget || !budget)
+        vk_replay_easu_pool_trim(pool, done);
+    if (critical || !budget || pool->bytes > budget || !ticket || !slot || !output ||
+        !extent.width || !extent.height) return 0;
+    unsigned chosen = 2;
+    for (unsigned i = 0; i < 2; i++) {
+        if (!easu_slot_ready(pool, i, done)) continue;
+        const temporal_image *im = &pool->image[i];
+        if (im->image && im->extent.width == extent.width && im->extent.height == extent.height) {
+            chosen = i;
+            break;
+        }
+    }
+    if (chosen == 2) {
+        if (!dm_recon_shared_allowed(&pool->retry, VK_FORMAT_R8G8B8A8_UNORM,
+                extent.width, extent.height, ticket)) return 0;
+        // No matching retired image: release other retired extents before
+        // asking the driver for a new allocation. Busy slots are untouched.
+        vk_replay_easu_pool_trim(pool, done);
+        for (unsigned i = 0; i < 2; i++) if (easu_slot_ready(pool, i, done)) {
+            chosen = i;
+            break;
+        }
+        if (chosen == 2) return 0;
+        if (!replay_image_make(&pool->image[chosen], extent, VK_FORMAT_R8G8B8A8_UNORM,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                budget, &pool->bytes)) {
+            dm_recon_shared_failed(&pool->retry, VK_FORMAT_R8G8B8A8_UNORM,
+                extent.width, extent.height, ticket);
+            return 0;
+        }
+        dm_recon_shared_succeeded(&pool->retry);
+    }
+    const temporal_image *im = &pool->image[chosen];
+    pool->reserved |= 1u << chosen;
+    *slot = chosen;
+    *output = (vk_gsr2_output){im->image, im->view,
+        pool->initialized & (1u << chosen) ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
+        im->extent};
+    return 1;
+}
+
+int vk_replay_easu_pool_finish(vk_replay_easu_pool *pool, unsigned slot, int accepted, uint64_t fence) {
+    if (!pool || slot >= 2 || !(pool->reserved & (1u << slot)) || (accepted && !fence) ||
+        (fence && fence < pool->retire[slot])) return 0;
+    // Only an accepted recording may publish the final GENERAL layout.
+    if (accepted) pool->initialized |= 1u << slot;
+    if (fence) pool->retire[slot] = fence;
+    pool->reserved &= ~(1u << slot);
+    return 1;
 }
 
 static int gsr2_image(vk_gsr2 *ctx, unsigned index, VkExtent2D extent, VkFormat format) {
@@ -399,11 +526,7 @@ vk_gsr2 *vk_gsr2_create_replay(VkExtent2D render, VkExtent2D output, VkDeviceSiz
     return ctx;
 }
 
-static void gsr2_drop_image(temporal_image *image) {
-    if (image->view) vkDestroyImageView(V.dev, image->view, NULL);
-    if (image->image) vkDestroyImage(V.dev, image->image, NULL);
-    if (image->memory) vkFreeMemory(V.dev, image->memory, NULL);
-}
+
 
 void vk_gsr2_destroy(vk_gsr2 *ctx) {
     if (!ctx) return;

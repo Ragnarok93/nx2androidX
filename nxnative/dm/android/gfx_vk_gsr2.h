@@ -118,3 +118,20 @@ int vk_gsr2_record(vk_gsr2 *ctx, VkCommandBuffer cb, unsigned slot,
                    const dm_temporal_frame *frame, const vk_gsr2_inputs *inputs,
                    const vk_gsr2_timing *timing, vk_gsr2_output *output);
 void vk_gsr2_commit(vk_gsr2 *ctx, int submitted);
+
+// Replay-owned, optional EASU intermediate. No allocation until acquire.
+// Caller supplies the actual memory budget and monotonically completed fence.
+// On success output.layout is the OLD layout; caller transitions and records
+// all EASU writes and RCAS reads, ending in GENERAL in the same submission.
+// Call finish for each reservation. accepted=0 requires that recorded commands
+// are discarded; a zero fence is only legal for such cancelled reservations.
+// No waits: busy or pressure-blocked requests fail and use the fused fallback.
+typedef struct vk_replay_easu_pool vk_replay_easu_pool;
+vk_replay_easu_pool *vk_replay_easu_pool_create(void);
+int vk_replay_easu_pool_acquire(vk_replay_easu_pool *pool, VkExtent2D extent,
+        VkDeviceSize budget, uint64_t ticket, uint64_t done, int critical,
+        unsigned *slot, vk_gsr2_output *output);
+int vk_replay_easu_pool_finish(vk_replay_easu_pool *pool, unsigned slot, int accepted, uint64_t fence);
+unsigned vk_replay_easu_pool_trim(vk_replay_easu_pool *pool, uint64_t done);
+// Returns zero and keeps the owner alive while any reserved/in-flight slot remains.
+int vk_replay_easu_pool_destroy(vk_replay_easu_pool *pool, uint64_t done);
