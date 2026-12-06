@@ -189,6 +189,54 @@ public final class DiagnosticArchiveFixture {
                                      new ByteArrayOutputStream(), ""); }
         catch (IOException expected) { badFolder = true; }
         check(badFolder, "invalid folder rejected");
+
+        // Performance and Detailed captures never inherit old GPU attachments.
+        Path perf = Files.createTempDirectory("nx2a-perf");
+        Path cache = Files.createTempDirectory("nx2a-cache");
+        put(perf, "capture_meta.txt", bytes("capture=player-armed\nmode=scaling-metadata\n"));
+        put(perf, "scaling_frames.tsv", bytes("ticket\tlatched_pct\n1500\t75\n"));
+        put(perf, "log.txt", bytes("current gameplay"));
+        Path oldSlot = Files.createDirectory(perf.resolve("diagnostic-capture-0"));
+        put(oldSlot, "complete", new byte[0]);
+        put(oldSlot, "pass_dump_manifest.tsv", bytes("dump\tpresent\n0\t1399\n"));
+        put(oldSlot, "pass_00.raw", bytes("old GPU snapshot"));
+        put(perf, "pass_dump_manifest.tsv", bytes("dump\tpresent\n0\t1500\n"));
+        put(perf, "pass_00.raw", bytes("stale GPU bytes"));
+        ByteArrayOutputStream performance = new ByteArrayOutputStream();
+        DiagnosticArchive.write(perf.toFile(), performance, "driver=RADV");
+        Map<String, byte[]> metadata = unpack(performance.toByteArray());
+        check(metadata.containsKey("metadata/scaling_frames.tsv"), "performance trace required");
+        check(metadata.containsKey("logs/log.txt"), "performance log required");
+        for (String name : metadata.keySet())
+            check(!name.startsWith("history/") && !name.startsWith("captures/"), "performance ZIP has GPU attachments");
+        File staged = DiagnosticArchive.prepareMetadataArchive(perf.toFile(), cache.toFile(), "driver=RADV");
+        try (ZipFile verified = new ZipFile(staged)) {
+            check(verified.getEntry("metadata/scaling_frames.tsv").getSize() > 0, "nonempty trace");
+            check(verified.getEntry("archive-status.txt") != null, "finalized archive");
+        }
+        Files.delete(staged.toPath());
+        put(perf, "capture_meta.txt", bytes("capture=player-armed\nmode=detailed-metadata\n"));
+        put(perf, "capture_timeline.tsv", bytes("present\n1500\n"));
+        staged = DiagnosticArchive.prepareMetadataArchive(perf.toFile(), cache.toFile(), "driver=RADV");
+        try (ZipFile verified = new ZipFile(staged)) {
+            check(verified.getEntry("metadata/capture_timeline.tsv") != null, "detailed timeline");
+            check(verified.stream().noneMatch(e -> e.getName().startsWith("history/")), "detailed history excluded");
+        }
+        Files.delete(staged.toPath());
+        Files.delete(perf.resolve("scaling_frames.tsv"));
+        boolean rejected = false;
+        try { DiagnosticArchive.prepareMetadataArchive(perf.toFile(), cache.toFile(), "driver=RADV"); }
+        catch (IOException expected) { rejected = true; }
+        check(rejected, "missing finalized trace rejected");
+        try (java.util.stream.Stream<Path> files = Files.list(cache)) {
+            check(files.count() == 0, "failed staging cleaned up");
+        }
+        put(perf, "capture_meta.txt", bytes("capture=player-armed\nmode=continuous-rolling\n"));
+        ByteArrayOutputStream full = new ByteArrayOutputStream();
+        DiagnosticArchive.write(perf.toFile(), full, "driver=RADV");
+        check(unpack(full.toByteArray()).containsKey("history/slot-0/captures/pass_00.raw"),
+              "full snapshot history preserved");
+
         System.out.println("DiagnosticArchive fixture PASS");
     }
 }

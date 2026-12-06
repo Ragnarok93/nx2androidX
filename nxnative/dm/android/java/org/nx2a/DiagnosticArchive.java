@@ -2,6 +2,7 @@ package org.nx2a;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.FileNotFoundException;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 /** Standalone game diagnostic export. No Android dependency: exercised by a host Java fixture.
@@ -46,6 +48,44 @@ final class DiagnosticArchive {
     }
     private static boolean logName(String name) {
         return name.startsWith("log") && name.endsWith(".txt");
+    }
+    // The native capture metadata is published before the picker is opened.
+    // Never pull old rolling GPU slots into a metadata-only capture.
+    static boolean isMetadataOnly(File root) throws IOException {
+        File info = new File(root, "capture_meta.txt");
+        if (!info.isFile() || Files.isSymbolicLink(info.toPath())) return false;
+        try (BufferedReader reader = Files.newBufferedReader(info.toPath(), StandardCharsets.UTF_8)) {
+            for (int i = 0; i < 32; ++i) {
+                String line = reader.readLine();
+                if (line == null) break;
+                if (line.equals("mode=scaling-metadata") || line.equals("mode=detailed-metadata")) return true;
+                if (line.startsWith("mode=")) return false;
+            }
+        }
+        return false;
+    }
+    private static boolean performanceName(String name) {
+        return logName(name) || crashTraceName(name) || name.equals("capture_meta.txt") ||
+               name.equals("scaling_frames.tsv") || name.equals("capture_timeline.tsv");
+    }
+    // Stage only the small metadata report; full GPU captures still stream.
+    // The caller owns the successfully staged file and removes it after copy.
+    static File prepareMetadataArchive(File root, File cache, String systemInfo) throws IOException {
+        File staged = File.createTempFile("nx2a-performance-", ".zip", cache);
+        boolean ready = false;
+        try {
+            try (OutputStream out = new FileOutputStream(staged)) { write(root, out, systemInfo); }
+            try (ZipFile zip = new ZipFile(staged)) {
+                ZipEntry trace = zip.getEntry("metadata/scaling_frames.tsv");
+                if (zip.getEntry("README.txt") == null || zip.getEntry("archive-status.txt") == null ||
+                        trace == null || trace.getSize() <= 0)
+                    throw new IOException("Performance capture has no finalized scaling trace");
+            }
+            ready = true;
+            return staged;
+        } finally {
+            if (!ready) staged.delete();
+        }
     }
     private static int exportPriority(File file) {
         String name = file.getName();
@@ -88,9 +128,20 @@ final class DiagnosticArchive {
         final String prefix;
         ArchiveInput(File file, String prefix) { this.file = file; this.prefix = prefix; }
     }
-    private static void collect(File root, String archivePrefix, List<ArchiveInput> inputs) throws IOException {
+    private static void collect(File root, String archivePrefix, List<ArchiveInput> inputs,
+                                boolean metadataOnly) throws IOException {
         File[] children = root.listFiles();
         if (children == null) throw new IOException("Cannot list diagnostic folder");
+        if (metadataOnly) {
+            String prefix = root.getPath() + File.separator;
+            for (File f : children) {
+                String name = f.getName();
+                if (!performanceName(name) || !allowedName(name) || !f.isFile() || Files.isSymbolicLink(f.toPath())) continue;
+                if (crashTraceName(name) && f.length() != 32 + 512L * 56) continue;
+                if (f.getCanonicalPath().startsWith(prefix)) inputs.add(new ArchiveInput(f, ""));
+            }
+            return;
+        }
         // The manifest, not a stale pass_%02d file left by an earlier
         // capture, identifies which attachments belong to this capture.
         Set<String> currentPasses = new HashSet<>();
@@ -145,13 +196,14 @@ final class DiagnosticArchive {
         File root = directory.getCanonicalFile();
         if (!root.isDirectory()) throw new IOException("Game diagnostic folder is unavailable");
         List<ArchiveInput> inputs = new ArrayList<>();
-        collect(root, "", inputs);
-        for (int slot = 0; slot < 3; slot++) {
+        boolean metadataOnly = isMetadataOnly(root);
+        collect(root, "", inputs, metadataOnly);
+        for (int slot = 0; !metadataOnly && slot < 3; slot++) {
             File path = new File(root, "diagnostic-capture-" + slot);
             if (!path.isDirectory() || Files.isSymbolicLink(path.toPath())) continue;
             File complete = new File(path, "complete");
             if (!complete.isFile() || Files.isSymbolicLink(complete.toPath())) continue;
-            collect(path, "history/slot-" + slot + "/", inputs);
+            collect(path, "history/slot-" + slot + "/", inputs, false);
         }
         // Keep the manifest, logs and exact readbacks ahead of redundant
         // previews so a cut-off transfer can still be matched to the capture.
@@ -161,7 +213,7 @@ final class DiagnosticArchive {
         long total = 0;
         int collected = 0;
         StringBuilder skipped = new StringBuilder();
-        // The only archive created is one the player selected with ACTION_CREATE_DOCUMENT.
+        // Stream directly for full snapshots, or to a bounded metadata staging file.
         try (ZipOutputStream zip = new ZipOutputStream(out)) {
             entry(zip, "README.txt", ("nx2androidX standalone rendering diagnostics\n" +
                     "gpu_draw_inputs.tsv contains completed GPU buffer copies taken after read-only passes.\n" +
