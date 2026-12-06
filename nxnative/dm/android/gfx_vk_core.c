@@ -1857,6 +1857,44 @@ void vk_pool_sync_stats(uint64_t *synced, uint64_t *baseline) {
 // Copied pools: the guest's bytes into the GPU copy. The first sync copies the whole pool; later ones copy only the 64 KB blocks with pages the CPU wrote since the last
 // sync (nvn_dirty's write-protect tracking: a block is protected again before it is copied, so a write during the copy is caught by the next sync). An 860 MB
 // pool copied whole at every submission (Unicorn Overlord on a Legion Y700 2023) ran at a few frames a second
+// Dirty blocks arrive in ascending order. Keep a bounded union of cache
+// atoms; if it fragments beyond capacity, use the original rounded hull.
+typedef struct {
+    struct { uint64_t lo,hi; } spans[64];
+    unsigned n;
+    int hull;
+} pool_flush_batch;
+static void pool_flush_add(pool_flush_batch *b,const vkpool_t *p,uint64_t lo,uint64_t hi) {
+    if (!p->noncoherent || lo>=hi) return;
+    uint64_t size=p->hi-p->lo, atom=V.props.limits.nonCoherentAtomSize;
+    lo-=lo%atom;
+    uint64_t pad=(atom-hi%atom)%atom;
+    hi=pad>=size-hi?size:hi+pad;
+    if (b->n && (b->hull || lo<=b->spans[b->n-1].hi)) {
+        if (hi>b->spans[b->n-1].hi) b->spans[b->n-1].hi=hi;
+        return;
+    }
+    if (b->n==sizeof b->spans/sizeof *b->spans) {
+        b->n=1; b->hull=1; b->spans[0].hi=hi;
+        return;
+    }
+    b->spans[b->n].lo=lo; b->spans[b->n++].hi=hi;
+}
+static void pool_flush_finish(const pool_flush_batch *b,const vkpool_t *p) {
+    if (!b->n) return;
+    uint64_t size=p->hi-p->lo,bytes=0;
+    VkMappedMemoryRange ranges[sizeof b->spans/sizeof *b->spans];
+    for (unsigned i=0;i<b->n;i++) {
+        uint64_t lo=b->spans[i].lo,hi=b->spans[i].hi;
+        ranges[i]=(VkMappedMemoryRange){VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,NULL,p->mem,
+            lo,hi==size?VK_WHOLE_SIZE:hi-lo};
+        bytes+=hi-lo;
+    }
+    int diag=mem_diag_on(); uint64_t t=diag?mem_diag_ns():0;
+    VKCHK(vkFlushMappedMemoryRanges(V.dev,b->n,ranges));
+    if (diag) mem_diag_note(3,t,bytes);
+}
+
 static void vk_pools_sync_(VkCommandBuffer cb);
 void vk_pools_sync(VkCommandBuffer cb) { extern int g_prof_on; extern uint64_t g_prof_ns[8]; struct timespec a, b; if (g_prof_on) clock_gettime(CLOCK_MONOTONIC, &a);
     int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0, bytes = diag ? g_sync_bytes : 0;
@@ -1885,7 +1923,7 @@ static void vk_pools_sync_(VkCommandBuffer cb) {
             SYNC_MEASURE(2, size, memcpy(p->shadow, lo, size)); if (p->baseline) SYNC_MEASURE(3, size, { memcpy(p->baseline, p->shadow, size); baseline_bytes += size; }); pool_cache_sync(p, 0, 0, size); sync_bytes += size; g_sync_full++; p->synced = 1; p->baseline_complete = 0; p->stamp0 = p->stamp = st; continue; }
         // judged against the sync before the last: a write whose fault took its generation before the last sync's stamp but stored it after that sync looked
         // at its block would otherwise never count (its page is writable from then on, and clean by every later stamp). A dirty block is copied twice
-        uint64_t first = size, last = 0;
+        pool_flush_batch flush = {0};
         uint64_t scan_start = diag ? mem_diag_ns() : 0, work_start = ns[1] + ns[2] + ns[3];
         for (uint64_t off = 0; off < size; off += BLK) {
             if (indexed) {
@@ -1896,7 +1934,7 @@ static void vk_pools_sync_(VkCommandBuffer cb) {
             if (!indexed && !nvn_dirty_since_span(p->span, lo + off, n, p->stamp0)) continue;
             SYNC_MEASURE(1, n, nvn_dirty_protect(lo + off, n));
             SYNC_MEASURE(2, n, memcpy(p->shadow + off, lo + off, n)); sync_bytes += n;
-            if (off < first) first = off; last = off + n;
+            pool_flush_add(&flush,p,off,off+n);
             if (p->baseline && p->baseline_complete)
                 SYNC_MEASURE(3, n, { memcpy(p->baseline + off, p->shadow + off, n); baseline_bytes += n; });
         }
@@ -1906,7 +1944,7 @@ static void vk_pools_sync_(VkCommandBuffer cb) {
             if (diag) { int reason = p->flags & 0x2 ? 2 : 3; reason_count[reason]++; reason_bytes[reason] += size; }
             SYNC_MEASURE(3, size, { memcpy(p->baseline, p->shadow, size); baseline_bytes += size; });
         }
-        if (last) pool_cache_sync(p, 0, first, last);
+        pool_flush_finish(&flush,p);
         p->baseline_complete = 0;
         p->stamp0 = p->stamp; p->stamp = st;
     }
