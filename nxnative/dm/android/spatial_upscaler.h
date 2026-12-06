@@ -56,7 +56,7 @@ static inline int spatial_guest_sampler_caps(unsigned refusal) {
     return SP_GUEST_COLOR_SAMPLE | (refusal ? 0 : SP_GUEST_LINEAR_CLAMP);
 }
 // Internal pipeline key only; never persist this value as a user setting.
-enum { SP_GUEST_GRID_BILINEAR=9 };
+enum { SP_GUEST_GRID_BILINEAR=9, SP_GUEST_STAGED_FSR=10 };
 static inline int spatial_guest_replay_mode(int requested,int caps,int temporal_ready) {
     if (!(caps&SP_GUEST_COLOR_SAMPLE)) return SP_NATIVE;
     if (requested==SP_SGSR2) return temporal_ready?SP_SGSR2:SP_SGSR1;
@@ -65,7 +65,7 @@ static inline int spatial_guest_replay_mode(int requested,int caps,int temporal_
     return requested;
 }
 static inline int spatial_guest_report_mode(int mode) {
-    return mode==SP_GUEST_GRID_BILINEAR?SP_BILINEAR:mode;
+    return mode==SP_GUEST_GRID_BILINEAR?SP_BILINEAR:mode==SP_GUEST_STAGED_FSR?SP_FSR1:mode;
 }
 
 // Conservative indications of replay work submitted on this real frame.

@@ -136,11 +136,11 @@ unsigned vk_replay_easu_pool_trim(vk_replay_easu_pool *pool, uint64_t done);
 // Returns zero and keeps the owner alive while any reserved/in-flight slot remains.
 int vk_replay_easu_pool_destroy(vk_replay_easu_pool *pool, uint64_t done);
 
-// Optional standalone canonical-grid EASU recorder, not enabled in guest draws.
+// Optional replay canonical-grid EASU recorder; guest use is opt-in.
 // The source must be a certified single-sample, single-mip RGBA8 UNORM view in
 // GENERAL, alive through fence retirement. Record outside rendering, on the
 // replay queue; invalidate guest graphics binding/dynamic-state caches before
-// resuming guest draws. The caller must prove the canonical UV phase separately.
+// resuming guest draws. The staged consumer proves each tap's phase separately.
 // Every successful record reserves a slot until finish (accepted or discarded).
 // The result stays alive through the fence covering ALL recorded RCAS reads.
 typedef struct vk_replay_easu_pass vk_replay_easu_pass;

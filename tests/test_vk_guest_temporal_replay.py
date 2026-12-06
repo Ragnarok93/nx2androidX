@@ -78,6 +78,8 @@ static void cbuf_desc(int st, vkshader_t *s, const dmsv_bind *b, VkDescriptorBuf
 
 static struct { VkDevice dev; } V;
 static int mode = SP_SGSR2, commits, last_commit, drops, query_drops;
+static void guest_staged_source_trim(void) {}
+static void guest_staged_submitted(int accepted,uint64_t fence) {(void)accepted;(void)fence;}
 static uint64_t completed;
 typedef struct {int critical;} dm_fg_pressure_report;
 static int critical, pressure_checks;

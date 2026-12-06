@@ -2096,6 +2096,7 @@ static VkRect2D scissor_rect(void) {
 #include "flatdbg_frag.spv.h"
 #include "guest_spatial_frag.spv.h"
 #include "guest_temporal_frag.spv.h"
+#include "guest_staged_frag.spv.h"
 static int fragment_attachment_class(VkFormat fmt);
 typedef struct { uint32_t ncol, cfmt[8], dfmt, samples, mask, slot, layer_mode; } mckey;
 static struct { VkPipelineLayout pl; VkShaderModule vs[3], gs, fs[3][8]; uint8_t layer_bad[3], fs_bad[3][8]; int bad; mckey k[32]; VkPipeline p[32]; int n; } g_mc;
@@ -2747,9 +2748,23 @@ static VkDescriptorSet guest_grid_set(VkImageView view) {
     return set;
 }
 
+static VkDescriptorSetLayout guest_staged_layout(void) {
+    static VkDescriptorSetLayout layout;
+    if (!layout) {
+        VkDescriptorSetLayoutBinding bindings[] = {
+            {0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT},
+            {1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT},
+        };
+        VkDescriptorSetLayoutCreateInfo info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            NULL,0,2,bindings};
+        if (vkCreateDescriptorSetLayout(V.dev,&info,NULL,&layout)) return VK_NULL_HANDLE;
+    }
+    return layout;
+}
+
 static VkPipelineLayout guest_spatial_layout(const VkDescriptorSetLayout guest[2], int temporal) {
     VkDescriptorSetLayout sets[3] = {guest[0], guest[1]};
-    if (temporal && !(sets[2] = guest_flow_layout())) return VK_NULL_HANDLE;
+    if (temporal && !(sets[2] = temporal == 2 ? guest_staged_layout() : guest_flow_layout())) return VK_NULL_HANDLE;
     static nvn_hmap layouts = {.klen = sizeof sets};
     VkPipelineLayout layout = nvn_hm_get(&layouts, sets);
     if (!layout) {
@@ -2766,14 +2781,14 @@ static VkPipelineLayout guest_spatial_layout(const VkDescriptorSetLayout guest[2
 static VkShaderModule guest_spatial_module(int temporal) {
     // Spatial variants are built on replay. Their specialized pipeline
     // layouts are excluded from background requests and persistent prewarm.
-    static VkShaderModule module[2];
-    static int attempted[2];
+    static VkShaderModule module[3];
+    static int attempted[3];
     if (!attempted[temporal]) {
         attempted[temporal] = 1;
         VkShaderModuleCreateInfo info = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
             NULL, 0,
-            temporal ? sizeof guest_temporal_frag_spv : sizeof guest_spatial_frag_spv,
-            temporal ? guest_temporal_frag_spv : guest_spatial_frag_spv};
+            temporal == 2 ? sizeof guest_staged_frag_spv : temporal ? sizeof guest_temporal_frag_spv : sizeof guest_spatial_frag_spv,
+            temporal == 2 ? guest_staged_frag_spv : temporal ? guest_temporal_frag_spv : guest_spatial_frag_spv};
         VkShaderModule created = VK_NULL_HANDLE;
         if (vkCreateShaderModule(V.dev, &info, NULL, &created) == VK_SUCCESS) module[temporal] = created;
     }
@@ -2827,8 +2842,8 @@ static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshade
     if (k->guest_filter == SP_BILINEAR)
         guest_fragment = vk_shader_guest_bilinear(stg_in[1]);
     else if (k->guest_filter == SP_FSR1 || k->guest_filter == SP_SGSR1 || k->guest_filter == SP_SGSR2 ||
-             k->guest_filter == SP_GUEST_GRID_BILINEAR)
-        guest_fragment = guest_spatial_module(k->guest_filter == SP_SGSR2);
+             k->guest_filter == SP_GUEST_GRID_BILINEAR || k->guest_filter == SP_GUEST_STAGED_FSR)
+        guest_fragment = guest_spatial_module(k->guest_filter == SP_GUEST_STAGED_FSR ? 2 : k->guest_filter == SP_SGSR2);
     if (k->guest_filter && !guest_fragment) return (VkPipeline)1;
     // The translator's dual-source lowering is defined for target zero.
     // A missing second output is undefined, not a usable base-module fallback.
@@ -4293,9 +4308,119 @@ static int guest_flow_trim_critical(uint64_t done) {
     return 1;
 }
 
+// Opt-in until physical GPU timing demonstrates a sustained benefit.
+// One full-grid reconstruction per guest frame, at most two retired images.
+static struct {
+    vk_replay_easu_pass *pass;
+    uint64_t ticket;
+    unsigned slot;
+    int pending;
+} guest_easu;
+
+static int guest_staged_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *value = getenv("DM_VK_GUEST_STAGED_FSR");
+        enabled = value && !strcmp(value,"1");
+    }
+    return enabled;
+}
+
+static void guest_staged_submitted(int accepted, uint64_t fence) {
+    if (!guest_easu.pending) return;
+    // The producer may have been recorded even when the consumer was skipped.
+    // Retire by the whole submission, not by whether the guest draw executed.
+    if (vk_replay_easu_pass_finish(guest_easu.pass,guest_easu.slot,accepted,fence))
+        guest_easu.pending = 0;
+}
+
+static void guest_staged_source_trim(void) {
+    if (!guest_easu.pass || guest_easu.pending) return;
+    uint64_t done = vk_fence_done();
+    if (dm_spatial_mode()!=SP_FSR1 || dm_fsr_sharpness()<=0) {
+        if (vk_replay_easu_pass_destroy(guest_easu.pass,done)) guest_easu.pass=NULL;
+        return;
+    }
+    dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
+    if (dm_recon_pressure_critical(&pressure)) vk_replay_easu_pass_trim(guest_easu.pass,done);
+}
+
+static int guest_staged_admit(void) {
+    if (!guest_staged_enabled() || dm_fsr_sharpness()<=0 || guest_easu.pending ||
+        guest_easu.ticket==g_tex_frame+1 || !g_guest_scene.image || !g_guest_sample_view ||
+        S.pass_open!=2 || P_ri.layerCount!=1 || P_ca[0].storeOp!=VK_ATTACHMENT_STORE_OP_STORE ||
+        g_pd_state || g_sc.usage || g_rs_audit || g_x_tracepass!=-1 || !V.has_dynrender)
+        return 0;
+    VkExtent2D ow={P_att[0].w,P_att[0].h};
+    VkRect2D sc=scissor_rect();
+    if (sc.offset.x || sc.offset.y || sc.extent.width!=ow.width || sc.extent.height!=ow.height ||
+        P_ri.renderArea.offset.x || P_ri.renderArea.offset.y ||
+        P_ri.renderArea.extent.width!=ow.width || P_ri.renderArea.extent.height!=ow.height ||
+        S.vp[0][0]!=0 || S.vp[0][1]!=0 ||
+        !((S.vp[0][2]==0 && S.vp[0][3]==0) ||
+          (S.vp[0][2]==(float)ow.width && S.vp[0][3]==(float)ow.height))) return 0;
+    return vk_replay_current_source()!=0 && !(dm_front_lifecycle_epoch()&1u);
+}
+
+static VkDescriptorSet guest_staged_record(VkCommandBuffer cb) {
+    dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
+    uint64_t done=vk_fence_done();
+    if (dm_recon_pressure_critical(&pressure)) {
+        if (guest_easu.pass) vk_replay_easu_pass_trim(guest_easu.pass,done);
+        return VK_NULL_HANDLE;
+    }
+    VkDeviceSize heap=0;
+    for (uint32_t i=0;i<V.mem.memoryHeapCount;i++)
+        if ((V.mem.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+            V.mem.memoryHeaps[i].size>heap) heap=V.mem.memoryHeaps[i].size;
+    VkDeviceSize budget=dm_recon_budget(heap);
+    if (budget>32*DM_RECON_MIB) budget=32*DM_RECON_MIB;
+    VkExtent2D ow={P_att[0].w,P_att[0].h};
+    if (!budget || (uint64_t)ow.width*ow.height>budget/4) return VK_NULL_HANDLE;
+    VkDescriptorSetLayout layout=guest_staged_layout();
+    if (!layout) return VK_NULL_HANDLE;
+    static VkSampler sampler;
+    if (!sampler) {
+        VkSamplerCreateInfo si={.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+            .magFilter=VK_FILTER_LINEAR,.minFilter=VK_FILTER_LINEAR,
+            .mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST,
+            .addressModeU=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+        if (vkCreateSampler(V.dev,&si,NULL,&sampler)) return VK_NULL_HANDLE;
+    }
+    // Reserve the consuming descriptor BEFORE recording anything. The
+    // submission pool owns it through retirement, just like the guest sets.
+    VkDescriptorSet set=vk_alloc_set(layout);
+    if (!set) return VK_NULL_HANDLE;
+    if (!guest_easu.pass) guest_easu.pass=vk_replay_easu_pass_create();
+    if (!guest_easu.pass) return VK_NULL_HANDLE;
+    vk_gsr2_output output;
+    unsigned slot;
+    if (!vk_replay_easu_pass_record(guest_easu.pass,cb,g_guest_sample_view,g_guest_scene.extent,ow,
+            budget,g_tex_frame+1,done,0,&slot,&output)) return VK_NULL_HANDLE;
+    guest_easu.slot=slot;
+    guest_easu.ticket=g_tex_frame+1;
+    guest_easu.pending=1;
+    // The helper binds private graphics state before the deferred guest pass.
+    S.bound_pipe=VK_NULL_HANDLE;
+    g_bc_stale=1;
+    VkDescriptorImageInfo images[]={
+        {sampler,g_guest_sample_view,VK_IMAGE_LAYOUT_GENERAL},
+        {sampler,output.view,output.layout},
+    };
+    VkWriteDescriptorSet writes[]={
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,NULL,set,0,0,1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,&images[0]},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,NULL,set,1,0,1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,&images[1]},
+    };
+    vkUpdateDescriptorSets(V.dev,2,writes,0,NULL);
+    return set;
+}
+
 // Replay-owned source boundary: even a frame without a certified temporal
 // draw can retire a previously allocated graph. No wait or allocation.
 void vk_guest_flow_source_trim(uint64_t source_ticket) {
+    if (source_ticket) guest_staged_source_trim();
     if (!source_ticket || !guest_flow.ctx || guest_flow.pending) return;
     dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
     if (dm_flow_budget_block_critical(&guest_flow.policy,source_ticket,
@@ -4313,6 +4438,7 @@ unsigned vk_guest_reconstruction_flags(void) {
 }
 
 void vk_guest_flow_submitted(int accepted, uint64_t fence) {
+    guest_staged_submitted(accepted,fence);
     // A dropped command buffer may never have stored its certified clear.
     if (!accepted) g_guest_rejected_submit = fence;
     if (accepted && g_guest_sharpen_pending) {
@@ -4714,6 +4840,16 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
             if (!k.guest_filter) guest_rejection = "temporal unavailable; native fallback";
         }
     }
+    if (!p && k.guest_filter==SP_FSR1 && defer_pass && guest_staged_admit()) {
+        k.guest_filter=SP_GUEST_STAGED_FSR;
+        guest_layout=guest_spatial_layout(dsl,2);
+        p=guest_layout?graphics_pipeline(&k,guest_layout):VK_NULL_HANDLE;
+        if (p) temporal_set=guest_staged_record(cb);
+        if (!temporal_set) {
+            p=VK_NULL_HANDLE;
+            k.guest_filter=SP_FSR1;
+        }
+    }
     if (!p) {
         if (k.guest_filter > SP_BILINEAR) {
             guest_layout=guest_spatial_layout(dsl,1);
@@ -4832,7 +4968,7 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
     }
     if (k.guest_filter > SP_BILINEAR) {
         float sharpness = dm_recon_sharpness(dm_fsr_sharpness());
-        int guest_rcas = k.guest_filter == SP_FSR1 || k.guest_filter == SP_SGSR2;
+        int guest_rcas = k.guest_filter == SP_FSR1 || k.guest_filter == SP_SGSR2 || k.guest_filter == SP_GUEST_STAGED_FSR;
         g_guest_sharpness_bound = guest_rcas ? (int)(sharpness * 100.0f + 0.5f) : 0;
         // Keep GSR1's intrinsic edge filter at its historical default.
         float constants[] = {(float)P_att[0].w, (float)P_att[0].h,
@@ -5247,7 +5383,7 @@ static void draw_idx(const p_draw_idx *d) {
     g_draw_binst = d->ind ? 0 : (uint32_t)d->base_instance;   // before prepare_draw (see draw)
     int temporal_draw = 0;
     if (!d->ind && d->count > 0 && prim != 7 && S.sh[1] && S.sh[1]->guest_filter_certified &&
-        dm_spatial_mode() == SP_SGSR2) {
+        (dm_spatial_mode() == SP_SGSR2 || (dm_spatial_mode()==SP_FSR1 && guest_staged_enabled() && dm_fsr_sharpness()>0))) {
         VkBuffer indices;
         VkDeviceSize offset;
         unsigned stride = d->itype == 0 ? 1 : d->itype == 1 ? 2 : 4;

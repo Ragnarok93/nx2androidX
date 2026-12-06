@@ -19,7 +19,7 @@ class ReplayEasuPass(unittest.TestCase):
         self.assertIn("VK_ACCESS_SHADER_READ_BIT",body)
         self.assertIn("target.layout = VK_IMAGE_LAYOUT_GENERAL;",body)
         self.assertNotIn("vkWait",body)
-        self.assertNotIn("vk_replay_easu_pass_record(",(A/"gfx_vk_exec.c").read_text())
+        self.assertIn("guest_staged_record(cb)",(A/"gfx_vk_exec.c").read_text())
     def test_canonical_shader_and_probe(self):
         shader=(A/"shaders/fsr_easu.frag").read_text()
         self.assertIn("const bool guestGrid = false",shader)
