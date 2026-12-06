@@ -2816,10 +2816,32 @@ void vk_ubd_land(VkCommandBuffer cb) {   // outside a render pass
         g_infl[g_ninfl++] = (ubd_infl_t){g_ubd[i].lo, g_ubd[i].hi, fence, g_ubd[i].p, g_ubd[i].own};
     }
     vk_img_barrier_all(cb);
-    for (int i = 0; i < g_nubd; i++) if (dst[i]) {
-        VkBufferCopy r = {g_ubd[i].so, offset[i], g_ubd[i].hi - g_ubd[i].lo};
-        vkCmdCopyBuffer(cb, g_ubd[i].sb, dst[i], 1, &r);
-        sub_gpu_wrote(g_ubd[i].lo, g_ubd[i].hi - g_ubd[i].lo);
+    // Batch consecutive copies from the same scratch buffer into the same
+    // destination. An interval hull conservatively excludes any overlapping
+    // destination regions without a quadratic search or reordering.
+    for (int i = 0; i < g_nubd;) {
+        if (!dst[i]) { ++i; continue; }
+        enum { COPY_BATCH = 16 };
+        VkBufferCopy r[COPY_BATCH] = {{g_ubd[i].so, offset[i], g_ubd[i].hi - g_ubd[i].lo}};
+        VkDeviceSize low = r[0].dstOffset, high = low;
+        unsigned count = 1;
+        if (g_ubd[i].sb != dst[i] && r[0].size && r[0].size <= UINT64_MAX - low) {
+            high += r[0].size;
+            while (count < COPY_BATCH && i + (int)count < g_nubd) {
+                int j = i + (int)count;
+                if (g_ubd[j].sb != g_ubd[i].sb || dst[j] != dst[i]) break;
+                VkDeviceSize n = g_ubd[j].hi - g_ubd[j].lo, at = offset[j];
+                if (!n || n > UINT64_MAX - at) break;
+                VkDeviceSize end = at + n;
+                if (at < high && end > low) break;
+                r[count++] = (VkBufferCopy){g_ubd[j].so, at, n};
+                if (at < low) low = at;
+                if (end > high) high = end;
+            }
+        }
+        vkCmdCopyBuffer(cb, g_ubd[i].sb, dst[i], count, r);
+        for (unsigned k = 0; k < count; ++k, ++i)
+            sub_gpu_wrote(g_ubd[i].lo, g_ubd[i].hi - g_ubd[i].lo);
     }
     vk_img_barrier_all(cb);
     g_ubd_landed += (uint64_t)g_nubd; g_nubd = 0; g_ubd_gen++;

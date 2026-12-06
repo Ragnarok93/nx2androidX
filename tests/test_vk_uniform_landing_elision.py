@@ -51,6 +51,6 @@ int main(void){
         source=(ROOT/"nxnative/dm/android/gfx_vk_core.c").read_text()
         body=source.split("void vk_ubd_land(VkCommandBuffer cb) {",1)[1].split("\n}",1)[0]
         self.assertEqual(body.count("vk_buf_at("),1)
-        self.assertIn("vkCmdCopyBuffer(cb, g_ubd[i].sb, dst[i], 1, &r)",body)
+        self.assertIn("vkCmdCopyBuffer(cb, g_ubd[i].sb, dst[i], count, r)",body)
         self.assertIn("sub_gpu_wrote(g_ubd[i].lo, g_ubd[i].hi - g_ubd[i].lo)",body)
         self.assertEqual(body.count("vk_img_barrier_all(cb)"),2)
