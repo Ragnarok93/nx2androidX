@@ -3020,6 +3020,13 @@ int vk_rc_operand(uint64_t a, uint64_t *v) {
     // newest deferred byte, without reading pending guest memory at all.
     for (int i = g_nubd - 1; i >= 0 && known != 255; --i) {
         if (g_ubd[i].lo >= a + 8 || g_ubd[i].hi <= a) continue;
+        // A complete newest update needs no byte-wise reconstruction.
+        // If a newer partial update supplied bytes, preserve their priority.
+        if (!known && g_ubd[i].lo <= a && g_ubd[i].hi >= a + 8) {
+            memcpy(bytes, g_ubd[i].p + (a - g_ubd[i].lo), 8);
+            known = 255;
+            break;
+        }
         for (unsigned j = 0; j < 8; ++j)
             if (!(known & (1u << j)) && a + j >= g_ubd[i].lo && a + j < g_ubd[i].hi) {
                 bytes[j] = g_ubd[i].p[a + j - g_ubd[i].lo]; known |= 1u << j;

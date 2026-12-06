@@ -96,3 +96,73 @@ int main(void){
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
                             '-fno-sanitize-recover=all',str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)
+
+
+    def test_complete_deferred_operand_fast_path(self):
+        core=(ROOT/'nxnative/dm/android/gfx_vk_core.c').read_text()
+        a=core.index('int vk_rc_operand(uint64_t a, uint64_t *v) {')
+        fn=core[a:core.index('\n}',a)+2]
+        fn=fn.replace('if (!(known & (1u << j)) && a + j', 'if ((++visits,1) && !(known & (1u << j)) && a + j')
+        fixture=r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+static unsigned visits,pending_checks,readable_checks,fence_checks;
+static int g_nubd,g_ninfl,pending,readable;
+static uint64_t done;
+static struct {uint64_t lo,hi; const uint8_t *p;} g_ubd[32];
+static struct {uint64_t lo,hi,fence;} g_infl[32];
+static uint8_t guest[128],data[32][128];
+static int vk_gpu_pending(uint64_t a,uint64_t n){(void)a;(void)n;pending_checks++;return pending;}
+static int nvn_host_readable(uint64_t a,uint64_t n){(void)a;(void)n;readable_checks++;return readable;}
+static uint64_t vk_fence_done(void){fence_checks++;return done;}
+'''
+        reference=r'''
+static int baseline(uint64_t a, uint64_t *v) {
+    if (!a || a > UINT64_MAX - 8) return 0;
+    uint8_t bytes[8]; unsigned known = 0;
+    // Deferred updates are newer than landed GPU buffer writes. Take the
+    // newest deferred byte, without reading pending guest memory at all.
+    for (int i = g_nubd - 1; i >= 0 && known != 255; --i) {
+        if (g_ubd[i].lo >= a + 8 || g_ubd[i].hi <= a) continue;
+        for (unsigned j = 0; j < 8; ++j)
+            if (!(known & (1u << j)) && a + j >= g_ubd[i].lo && a + j < g_ubd[i].hi) {
+                bytes[j] = g_ubd[i].p[a + j - g_ubd[i].lo]; known |= 1u << j;
+            }
+    }
+    if (known != 255) {
+        // In-flight inline copies do not carry ordering relative to every
+        // other GPU producer. Leave such operands unknown rather than wait.
+        if (vk_gpu_pending(a, 8)) return 0;
+        if (g_ninfl) {
+            uint64_t done = vk_fence_done();
+            // Landed writes are in nondecreasing fence order. Retired
+            // entries cannot veto a read, so stop at the live suffix boundary.
+            for (int i = g_ninfl - 1; i >= 0 && g_infl[i].fence > done; --i)
+                if (g_infl[i].lo < a + 8 && a < g_infl[i].hi) return 0;
+        }
+        if (!nvn_host_readable(a, 8)) return 0;
+        uint8_t base[8]; memcpy(base, (const void *)(uintptr_t)a, 8);
+        for (unsigned j = 0; j < 8; ++j) if (!(known & (1u << j))) bytes[j] = base[j];
+    }
+    memcpy(v, bytes, 8);
+    return 1;
+}
+'''
+        cases=r'''
+static uint32_t rng=41431;static uint32_t rnd(void){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return rng;}
+int main(void){uint64_t a=(uintptr_t)guest+8,v=0,w=0;memset(data,37,sizeof data);g_nubd=1;g_ubd[0].lo=a-4;g_ubd[0].hi=a+12;g_ubd[0].p=data[0];pending=1;readable=0;assert(vk_rc_operand(a,&v)&&v==UINT64_C(0x2525252525252525));printf("complete deferred operand: byte-loop visits=%u\n",visits);fflush(stdout);assert(!visits&&!pending_checks&&!readable_checks&&!fence_checks);
+ for(unsigned t=0;t<100000;t++){
+  a=(uintptr_t)guest+rnd()%121;g_nubd=rnd()%33;g_ninfl=rnd()%33;pending=rnd()%2;readable=rnd()%2;done=rnd()%10;for(unsigned i=0;i<128;i++)guest[i]=rnd();
+  for(int i=0;i<g_nubd;i++){unsigned lo=rnd()%128,n=1+rnd()%(128-lo);g_ubd[i].lo=(uintptr_t)guest+lo;g_ubd[i].hi=g_ubd[i].lo+n;g_ubd[i].p=data[i];for(unsigned j=0;j<n;j++)data[i][j]=rnd();}
+  for(int i=0;i<g_ninfl;i++){unsigned lo=rnd()%128;g_infl[i].lo=(uintptr_t)guest+lo;g_infl[i].hi=g_infl[i].lo+1+rnd()%(128-lo);g_infl[i].fence=1+i/4;}
+  v=w=UINT64_C(0xabcdef1234567890);pending_checks=readable_checks=fence_checks=0;int old=baseline(a,&v);unsigned p=pending_checks,r=readable_checks,f=fence_checks;pending_checks=readable_checks=fence_checks=0;int got=vk_rc_operand(a,&w);assert(old==got&&v==w&&p==pending_checks&&r==readable_checks&&f==fence_checks);
+ }
+ puts("100000 operand comparisons: value, admission and dependency checks PASS");}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'test.c';p.write_text(fixture+reference+fn+cases);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-O2','-fsanitize=undefined',
+                            '-fno-sanitize-recover=all',str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=10)
