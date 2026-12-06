@@ -37,6 +37,12 @@ class PlainAliasWidth(unittest.TestCase):
 #define VKCHK(x) assert((x)==0)
 typedef int VkCommandBuffer,VkBuffer,VkDeviceMemory,VkResult;
 typedef uint64_t VkDeviceSize;
+#define VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER 44
+#define VK_ACCESS_TRANSFER_WRITE_BIT 4096
+#define VK_ACCESS_TRANSFER_READ_BIT 2048
+#define VK_QUEUE_FAMILY_IGNORED UINT32_MAX
+#define VK_PIPELINE_STAGE_TRANSFER_BIT 4096
+typedef struct {unsigned sType;const void *pNext;unsigned srcAccessMask,dstAccessMask,srcQueueFamilyIndex,dstQueueFamilyIndex;VkBuffer buffer;VkDeviceSize offset,size;} VkBufferMemoryBarrier;
 typedef struct {unsigned aspectMask,mipLevel,baseArrayLayer,layerCount;} VkImageSubresourceLayers;
 typedef struct {int x,y,z;} VkOffset3D;
 typedef struct {unsigned width,height,depth;} VkExtent3D;
@@ -52,10 +58,16 @@ typedef struct vkimg {uint64_t pool;int64_t off,size;unsigned img,aspect,levels,
     nvn_texlayout plain_alias_layout;
     uint64_t wseq,content_seq,plain_alias_copy_seq,guest_clear_write,plain_alias_write,last_use;unsigned content_kind;} vkimg_t;
 static struct {int dev;} V;
-static unsigned copies,barriers,stage_reads,stage_writes,retired,destroyed,freed,fail;
+static unsigned copies,barriers,scoped,stage_reads,stage_writes,retired,destroyed,freed,fail;
 static unsigned char data[2][2048],stage[2048];
 static uint64_t bytes;
 static void vk_img_barrier_all(int cb){(void)cb;barriers++;}
+static void vkCmdPipelineBarrier(int cb,unsigned st,unsigned dt,unsigned flags,unsigned mn,const void *m,unsigned bn,const VkBufferMemoryBarrier *b,unsigned in,const void *im){
+    assert(cb==1&&st==VK_PIPELINE_STAGE_TRANSFER_BIT&&dt==VK_PIPELINE_STAGE_TRANSFER_BIT&&!flags&&!mn&&!m&&bn==1&&!in&&!im);
+    assert(b->sType==VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER&&!b->pNext&&b->srcAccessMask==VK_ACCESS_TRANSFER_WRITE_BIT&&b->dstAccessMask==VK_ACCESS_TRANSFER_READ_BIT);
+    assert(b->srcQueueFamilyIndex==VK_QUEUE_FAMILY_IGNORED&&b->dstQueueFamilyIndex==VK_QUEUE_FAMILY_IGNORED&&b->buffer==3&&!b->offset&&b->size==2048);
+    assert(stage_reads==stage_writes+1);scoped++;
+}
 static void vkCmdCopyImage(int cb,unsigned a,int al,unsigned b,int bl,unsigned n,const VkImageCopy *r){(void)cb;assert(a==1&&b==2&&al==1&&bl==1&&n==1&&r->extent.width==32);memcpy(data[1],data[0],2048);copies++;}
 static uint64_t mtl_last_fence(void){return 99;}
 static int vkCreateBuffer(int dev,const VkBufferCreateInfo *i,void *alloc,VkBuffer *b){(void)dev;(void)alloc;bytes=i->size;assert(bytes==2048);if(fail==1)return -2;*b=3;return 0;}
@@ -79,7 +91,7 @@ int main(void){
     for(fail=1;fail<=4;fail++){plain_alias_copy_locked(1,&a,&b);assert(!b.content_seq&&!stage_reads&&!stage_writes&&!retired);}
     assert(destroyed==3&&freed==1);
     fail=0;plain_alias_copy_locked(1,&a,&b);
-    assert(!copies&&stage_reads==1&&stage_writes==1&&retired==1&&barriers==3&&!memcmp(data[0],data[1],2048));
+    assert(!copies&&stage_reads==1&&stage_writes==1&&retired==1&&barriers==2&&scoped==1&&!memcmp(data[0],data[1],2048));
     assert(b.content_seq==3&&b.plain_alias_copy_seq==3&&a.last_use==100&&b.last_use==100);
     plain_alias_copy_locked(1,&a,&b);assert(stage_reads==1);
     a.wseq=a.plain_alias_write=6;a.content_seq=4;

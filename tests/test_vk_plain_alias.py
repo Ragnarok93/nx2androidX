@@ -48,8 +48,85 @@ static int plain_alias_stage_copy(VkCommandBuffer cb,const vkimg_t *a,const vkim
     (void)cb;(void)a;(void)b;assert(0);return 0;
 }
 '''
+        reference = r'''
+static unsigned old_geometry,new_geometry;
+static int reference_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
+    if (!src || !dst || src == dst || !src->img || !dst->img || src->img == dst->img ||
+        !src->pool || src->pool != dst->pool || src->off != dst->off || src->size <= 0 || src->size != dst->size ||
+        src->novl < 1 || src->novl > 8 || dst->novl < 1 || dst->novl > 8 ||
+        src->plain_alias_incomplete || dst->plain_alias_incomplete ||
+        src->packaged || dst->packaged || src->lin_mem || dst->lin_mem ||
+        src->rs_backing || dst->rs_backing || src->bc_of || dst->bc_of || src->bc_draw || dst->bc_draw ||
+        src->aspect != VK_IMAGE_ASPECT_COLOR_BIT || dst->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
+        src->levels != 1 || dst->levels != 1 || src->layers != 1 || dst->layers != 1 ||
+        src->d != 1 || dst->d != 1 || src->samples != 1 || dst->samples != 1 ||
+        src->vtype != VK_IMAGE_VIEW_TYPE_2D || dst->vtype != VK_IMAGE_VIEW_TYPE_2D ||
+        src->h != dst->h || !src->w || !dst->w || !src->h ||
+        !(src->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(dst->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+        src->layout != VK_IMAGE_LAYOUT_GENERAL || dst->layout != VK_IMAGE_LAYOUT_GENERAL) return 0;
+    ++old_geometry;
+    const nvn_texlayout *a = &src->plain_alias_layout, *b = &dst->plain_alias_layout;
+    if (!plain_alias_bpb(a->bpb) || !plain_alias_bpb(b->bpb) || a->layers != 1 || b->layers != 1 ||
+        a->size != (uint64_t)src->size || b->size != a->size ||
+        a->layer_size != b->layer_size || a->align != b->align || a->tileH != b->tileH || a->tileD != b->tileD) return 0;
+    uint64_t row = (uint64_t)src->w * a->bpb;
+    if (row != (uint64_t)dst->w * b->bpb || row > a->size / src->h) return 0;
+    // A complete writer must be newer than every potentially overlapping
+    // writer, even a peer which cannot itself supply a compatible copy.
+    int forward = 0, reverse = 0;
+    for (int i = 0; i < src->novl; ++i) {
+        const vkimg_t *p = src->ovl[i];
+        if (!p || p->plain_alias_incomplete || p->wseq > src->wseq || p->content_seq > src->content_seq) return 0;
+        forward |= p == dst;
+    }
+    for (int i = 0; i < dst->novl; ++i) {
+        const vkimg_t *p = dst->ovl[i];
+        if (!p || p->plain_alias_incomplete || p->wseq > src->wseq || p->content_seq > src->content_seq) return 0;
+        reverse |= p == src;
+    }
+    if (!forward || !reverse) return 0;
+    // A newer complete writer can supersede previously certified contents,
+    // but not an independent, uncertified destination write.
+    return src->gpu_w && src->plain_alias_write && src->plain_alias_write == src->wseq &&
+        src->content_kind == VK_CONTENT_GPU && src->content_seq > dst->content_seq && src->wseq >= dst->wseq &&
+        ((!dst->gpu_w && !dst->content_seq) ||
+         (dst->content_kind == VK_CONTENT_GPU &&
+          ((dst->plain_alias_copy_seq && dst->plain_alias_copy_seq == dst->content_seq) ||
+           (dst->plain_alias_write && dst->plain_alias_write == dst->wseq))));
+}
+'''
+        production = src[start:end].replace('    const nvn_texlayout *a', '    ++new_geometry;\n    const nvn_texlayout *a')
         cases = r'''
+
+static void compare_rejections(void){
+    unsigned accepted=0;
+    for(unsigned mask=0;mask<65536;mask++){
+        vkimg_t a={.pool=1,.size=4096,.img=1,.aspect=1,.levels=1,.layers=1,.d=1,.samples=1,.w=32,.h=16,.vtype=1,.usage=3,.layout=1,.gpu_w=1,.novl=1,.plain_alias_layout={4096,4096,512,1,4,1,0},.wseq=5,.content_seq=3,.plain_alias_write=5,.content_kind=1};
+        vkimg_t b=a;b.img=2;b.wseq=b.content_seq=b.plain_alias_write=0;b.gpu_w=b.content_kind=0;
+        a.ovl[0]=&b;b.ovl[0]=&a;vkimg_t peer=a;
+        if(mask&1)a.gpu_w=0;
+        if(mask&2)a.plain_alias_write=4;
+        if(mask&4)a.content_kind=2;
+        if(mask&8)b.content_seq=3;
+        if(mask&16)b.wseq=6;
+        if(mask&32)b.gpu_w=1;
+        if(mask&64)b.layout=0;
+        if(mask&128)b.plain_alias_layout.tileH=2;
+        if(mask&256)b.plain_alias_incomplete=1;
+        if(mask&512)b.off=4;
+        if(mask&1024)b.novl=2;
+        if(mask&2048){a.novl=2;a.ovl[1]=&peer;peer.content_seq=4;}
+        if(mask&4096)b.plain_alias_copy_seq=b.content_seq=2;
+        if(mask&8192)b.content_kind=1;
+        if(mask&16384)b.plain_alias_write=b.wseq=4;
+        if(mask&32768)b.w=16;
+        int want=reference_alias_stale(&a,&b),got=plain_alias_stale(&a,&b);assert(want==got);accepted+=got;
+    }
+    assert(accepted==20 && old_geometry==8192 && new_geometry==320);
+}
+
 int main(void){
+    compare_rejections();
     vkimg_t a={.pool=1,.size=4096,.img=1,.aspect=1,.levels=1,.layers=1,.d=1,.samples=1,.w=32,.h=16,.vtype=1,.usage=3,.layout=1,.gpu_w=1,.novl=1,.plain_alias_layout={4096,4096,512,1,4,1,0},.wseq=5,.content_seq=3,.plain_alias_write=5,.content_kind=1};
     vkimg_t b=a;b.img=2;b.wseq=b.content_seq=b.plain_alias_write=0;b.gpu_w=b.content_kind=0;
     a.ovl[0]=&b;b.ovl[0]=&a;
@@ -70,6 +147,6 @@ int main(void){
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:
-            p=Path(tmp)/'test.c';p.write_text(fixture+src[start:end]+cases);exe=p.with_suffix('')
+            p=Path(tmp)/'test.c';p.write_text(fixture+reference+production+cases);exe=p.with_suffix('')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)

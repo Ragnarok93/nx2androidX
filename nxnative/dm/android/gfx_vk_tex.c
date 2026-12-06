@@ -1251,6 +1251,13 @@ static int plain_alias_bpb(unsigned bpb) {
 }
 // Different texel sizes cannot use VkImageCopy. Preserve tightly packed row
 // bytes through a transfer-only buffer; do not publish a failed allocation.
+static void plain_alias_stage_read_barrier(VkCommandBuffer cb,VkBuffer buffer,VkDeviceSize bytes) {
+    VkBufferMemoryBarrier b = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, NULL,
+        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, buffer, 0, bytes};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, NULL, 1, &b, 0, NULL);
+}
 static int plain_alias_stage_copy(VkCommandBuffer cb, const vkimg_t *src, const vkimg_t *dst) {
     VkDeviceSize bytes = (uint64_t)src->w * src->plain_alias_layout.bpb * src->h;
     VkBuffer b = VK_NULL_HANDLE;
@@ -1274,7 +1281,7 @@ static int plain_alias_stage_copy(VkCommandBuffer cb, const vkimg_t *src, const 
     VkBufferImageCopy r = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}, {0,0,0}, {src->w,src->h,1}};
     vk_img_barrier_all(cb);
     vkCmdCopyImageToBuffer(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, b, 1, &r);
-    vk_img_barrier_all(cb);
+    plain_alias_stage_read_barrier(cb,b,bytes);
     r.imageExtent.width = dst->w;
     vkCmdCopyBufferToImage(cb, b, dst->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
     vk_img_barrier_all(cb);
@@ -1286,7 +1293,16 @@ fail:
     return 0;
 }
 static int plain_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
-    if (!src || !dst || src == dst || !src->img || !dst->img || src->img == dst->img ||
+    if (!src || !dst || src == dst) return 0;
+    // A newer complete writer can supersede previously certified contents,
+    // but not an independent, uncertified destination write.
+    if (!(src->gpu_w && src->plain_alias_write && src->plain_alias_write == src->wseq &&
+        src->content_kind == VK_CONTENT_GPU && src->content_seq > dst->content_seq && src->wseq >= dst->wseq &&
+        ((!dst->gpu_w && !dst->content_seq) ||
+         (dst->content_kind == VK_CONTENT_GPU &&
+          ((dst->plain_alias_copy_seq && dst->plain_alias_copy_seq == dst->content_seq) ||
+           (dst->plain_alias_write && dst->plain_alias_write == dst->wseq)))))) return 0;
+    if (!src->img || !dst->img || src->img == dst->img ||
         !src->pool || src->pool != dst->pool || src->off != dst->off || src->size <= 0 || src->size != dst->size ||
         src->novl < 1 || src->novl > 8 || dst->novl < 1 || dst->novl > 8 ||
         src->plain_alias_incomplete || dst->plain_alias_incomplete ||
@@ -1319,14 +1335,7 @@ static int plain_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
         reverse |= p == src;
     }
     if (!forward || !reverse) return 0;
-    // A newer complete writer can supersede previously certified contents,
-    // but not an independent, uncertified destination write.
-    return src->gpu_w && src->plain_alias_write && src->plain_alias_write == src->wseq &&
-        src->content_kind == VK_CONTENT_GPU && src->content_seq > dst->content_seq && src->wseq >= dst->wseq &&
-        ((!dst->gpu_w && !dst->content_seq) ||
-         (dst->content_kind == VK_CONTENT_GPU &&
-          ((dst->plain_alias_copy_seq && dst->plain_alias_copy_seq == dst->content_seq) ||
-           (dst->plain_alias_write && dst->plain_alias_write == dst->wseq))));
+    return 1;
 }
 static void plain_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst) {
     if (!plain_alias_stale(src, dst)) return;
