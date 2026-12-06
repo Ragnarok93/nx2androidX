@@ -11,14 +11,24 @@ static inline int vk_pace_refresh_update(uint64_t *refresh, uint64_t sample) {
     return 1;
 }
 // A timing query that already consumed a display interval should not be
-// repeated on the next output. Give FIFO a comparable span without polling,
-// bounded to eight refreshes so delayed feedback can still anchor the grid.
+// repeated on the next output. Amortize an expensive driver call with four
+// times its cost in native FIFO recovery, capped at two seconds. Fast
+// queries and ordinary driver errors retain the previous retry policy.
 static inline uint64_t vk_pace_timing_query_delay(uint64_t elapsed, uint64_t refresh,
                                                   int succeeded) {
     if (refresh < 1000000 || refresh > 50000000) refresh = 16666667;
     if (elapsed < refresh) return succeeded ? 0 : refresh;
-    uint64_t maximum = refresh * 8;
-    return elapsed < maximum ? elapsed : maximum;
+    const uint64_t maximum = UINT64_C(2000000000);
+    return elapsed >= maximum / 4 ? maximum : elapsed * 4;
+}
+// Both timing entry points share WSI state. Do not issue the second query
+// immediately after the first consumed a display interval, or shorten an
+// outstanding cooldown. A fast query error only delays its own retry.
+static inline void vk_pace_timing_query_couple(uint64_t elapsed, uint64_t refresh,
+        uint64_t deadline, uint64_t *refresh_at, uint64_t *feedback_at) {
+    if (!vk_pace_timing_query_delay(elapsed, refresh, 1)) return;
+    if (*refresh_at < deadline) *refresh_at = deadline;
+    if (*feedback_at < deadline) *feedback_at = deadline;
 }
 // GOOGLE_display_timing reports past presentation times on the monotonic
 // clock. Future/zero values cannot establish display progress.

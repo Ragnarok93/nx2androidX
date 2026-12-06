@@ -1511,7 +1511,10 @@ static uint64_t pace_query_next(const char *query, uint64_t source, uint64_t sta
         VKLOG("[perf] DISPLAY_TIMING_QUERY source=%llu query=%s elapsed_ns=%llu retry_ns=%llu result=%d",
               (unsigned long long)source, query, (unsigned long long)elapsed,
               (unsigned long long)delay, result);
-    return end + delay;
+    uint64_t deadline = end + delay;
+    vk_pace_timing_query_couple(elapsed, g_refresh_ns, deadline,
+                               &g_refresh_query_at, &g_feedback_query_at);
+    return deadline;
 }
 static uint64_t pace_snap(uint64_t t) {   // the first vsync at or after t on the grid through the anchor
     return vk_pace_snap(t,g_refresh_ns,g_pace_anchor);
