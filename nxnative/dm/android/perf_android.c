@@ -404,6 +404,24 @@ static int64_t g_last_change, g_last_up, g_up_hold = 2000000000; static int g_ok
 static int g_nshown;
 static _Atomic int g_android_game_mode, g_game_mode_performance;
 static _Atomic int g_fps_pin = -1;
+// Adapted from shirai91/nx2android 5ead35012b755 (MIT, see NOTICE.md).
+// Count only genuine guest 60/30 interval transitions, while a host
+// automatic downshift is active. Explicit settings never trigger this.
+__attribute__((weak)) uint64_t dm_nvn_interval_changes(void) { return 0; }
+typedef struct { uint64_t count; int64_t start; int step, guest_controls; } dm_rate_conflict;
+static dm_rate_conflict g_rate_conflict;
+static int dm_rate_conflict_update(dm_rate_conflict *s, int step, int ceiling,
+        uint64_t changes, int64_t now) {
+    if (s->guest_controls) return 1;
+    if (step <= ceiling || s->step != step || !s->start ||
+            now < s->start || changes < s->count || now-s->start > 1000000000ll) {
+        s->step=step; s->start=now; s->count=changes;
+        return 0;
+    }
+    if (changes-s->count < 6) return 0;
+    s->guest_controls=1;
+    return 1;
+}
 void dm_perf_game_mode(int mode) { atomic_store(&g_android_game_mode, mode); }   // main-thread onResume; policy changes stay on the presenting thread
 static int adaptive_enabled(void) {
     return atomic_load(&g_adapt) && !atomic_load(&g_game_mode_performance);
@@ -422,6 +440,7 @@ static void game_mode_sync(void) {   // presenting thread only: publish cached p
     if (want != atomic_load(&g_game_mode_performance)) {
         g_step = 0; g_nwork = g_nshown = g_ok_frames = 0;
         g_last_change = g_last_up = 0; g_up_hold = 2000000000;
+        g_rate_conflict=(dm_rate_conflict){0};
         atomic_store(&g_game_mode_performance, want);
         LOG("[perf] Android Game Mode: %s", want ? "performance (game's own period)" : "default pacing policy");
     }
@@ -470,7 +489,14 @@ uint64_t dm_present_period_adapt(uint64_t period) {
         g_game_period = (uint64_t)STEPS[g_step];
         return g_game_period;
     }
-    prev_fixed = 0;
+    if (prev_fixed) {
+        // Returning to automatic must not inherit the last manually
+        // selected 30/40 step, nor the previous mode's work history.
+        g_step = fps_cap_step();
+        g_nwork = g_nshown = g_ok_frames = 0;
+        g_last_change = g_last_up = 0; g_up_hold = 2000000000;
+        prev_fixed = 0;
+    }
     g_game_period = period;
     if (!period) return period;
     if (!adaptive_enabled()) {
@@ -607,7 +633,10 @@ static int shown_late(void) {   // of the last 64 frames on screen, how many mis
 }
 static void adapt_frame(int64_t work, int64_t now) {
     int fixed = dm_graphics_target_fps();
-    if (fixed == -1 || fixed == 30 || fixed == 40 || fixed == 60 || !adaptive_enabled()) return;
+    if (fixed == -1 || fixed == 30 || fixed == 40 || fixed == 60 || !adaptive_enabled()) {
+        g_rate_conflict=(dm_rate_conflict){0};
+        return;
+    }
     // A long frame in which the replay and the GPU did next to nothing is a load (a loading screen, the game reading files on its main thread), not a frame the
     // rate could fit: it is not judged. Hades II's room changes gave ~10 frames of 28-680 ms with 0.3-0.4 ms of GPU work, the rate stepped down to 40 fps,
     // and each fight began at 40 until it climbed back 4 s later
@@ -615,7 +644,23 @@ static void adapt_frame(int64_t work, int64_t now) {
     if (g_frame_cost > work) work = g_frame_cost;
     g_work_hist[g_nwork++ % 64] = work;
     { static unsigned k; if (++k % 600 == 0) LOG("[perf] adaptive frame rate: %.0f fps, frame work p50 %.1f / p90 %.1f / p95 %.1f ms (last %.1f ms); late on screen %d of 64, step-downs held back %u", 1e9 / STEPS[g_step], work_pct(50) / 1e6, work_pct(90) / 1e6, work_p95() / 1e6, work / 1e6, shown_late(), g_held_back); }
-    int pin = fps_pin(); if (pin >= 0) { if (g_step != pin) { g_step = pin; g_last_change = now; g_nshown = 0; } return; }
+    int pin = fps_pin(); if (pin >= 0) {
+        g_rate_conflict=(dm_rate_conflict){0};
+        if (g_step != pin) { g_step = pin; g_last_change = now; g_nshown = 0; }
+        return;
+    }
+    // Start the existing four-second settle at launch or when returning
+    // to automatic; never judge boot frames against stale mode history.
+    if (!g_last_change) { g_last_change=now; return; }
+    int ceiling=fps_cap_step();
+    if (dm_rate_conflict_update(&g_rate_conflict,g_step,ceiling,dm_nvn_interval_changes(),now)) {
+        if (g_step!=ceiling) {
+            LOG("[perf] guest interval controller owns automatic pacing; release host downshift to %.0f fps",1e9/STEPS[ceiling]);
+            g_step=ceiling; g_last_change=now; g_last_up=0;
+            g_nwork=g_nshown=g_ok_frames=0;
+        }
+        return;
+    }
     // Judged on the 90th percentile of the last 64 frames' work, from 4 s after a change: the GPU and CPU clocks take a few seconds to rise for a shorter
     // period, and with the 95th percentile against 95% of the period NEO's crowd fell back from 40 to 30 fps within 2 s every time, though pinned at
     // 40 it held 24.4 ms frames (p90 work 24.9 ms, p95 frame time 34-36 ms: no worse than its 30 fps p95 of 35-37 ms)

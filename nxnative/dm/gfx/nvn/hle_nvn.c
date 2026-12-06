@@ -2089,8 +2089,13 @@ NVN(nvnWindowFinalize, void, NVNwindow *w) {
     o->magic = 0;
 }
 NVN(nvnWindowGetPresentInterval, int, const NVNwindow *w) { return ((const win_t *)w)->interval; }   // Link's Awakening reads it back every frame
+static _Atomic uint64_t g_itv_changes;
+uint64_t dm_nvn_interval_changes(void) { return atomic_load_explicit(&g_itv_changes,memory_order_relaxed); }
 NVN(nvnWindowSetPresentInterval, void, NVNwindow *w, int v) {   // the caller in the log: where a 60 fps cut starts looking (Pokémon Legends: Z-A)
-    if (((win_t *)w)->interval != v) { char at[96]; crash_addr_str(at, sizeof at, (uint64_t)__builtin_return_address(0)); LOG("[nvn] the game sets present interval %d → %d (from %s)", ((win_t *)w)->interval, v, at); }
+    int old=((win_t *)w)->interval;
+    if ((old==1 || old==2) && (v==1 || v==2) && old!=v)
+        atomic_fetch_add_explicit(&g_itv_changes,1,memory_order_relaxed);
+    if (old != v) { char at[96]; crash_addr_str(at, sizeof at, (uint64_t)__builtin_return_address(0)); LOG("[nvn] the game sets present interval %d → %d (from %s)", ((win_t *)w)->interval, v, at); }
     ((win_t *)w)->interval = v;
 }
 NVN(nvnWindowSetCrop, void, NVNwindow *w, int x, int y, int ww, int hh) {

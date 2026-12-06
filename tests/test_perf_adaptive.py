@@ -20,6 +20,8 @@ class AdaptiveFrameRate(unittest.TestCase):
         controller = controller[:hint] + controller[shown:]   # without hint_report: the Android hint API (H, g_hint), called only from dm_perf_frame
         controller = controller.replace('__attribute__((weak)) int dm_graphics_target_fps(void) { return 0; }',
             'static int graphics_target; int dm_graphics_target_fps(void) { return graphics_target; }')
+        controller = controller.replace('__attribute__((weak)) uint64_t dm_nvn_interval_changes(void) { return 0; }',
+            'static uint64_t interval_changes; uint64_t dm_nvn_interval_changes(void) { return interval_changes; }')
         harness = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -59,7 +61,44 @@ int main(int argc, char **argv) {
         graphics_target=0;dm_present_period_adapt(16666667);
         g_step=0;g_nwork=g_nshown=64;g_last_change=0;
         for(int j=0;j<64;j++){g_work_hist[j]=40000000;g_late[j]=1;}
-        adapt_frame(40000000,20000000000ll);assert(g_step==1);
+        adapt_frame(40000000,20000000000ll);assert(g_step==0);
+        adapt_frame(40000000,24000000000ll);assert(g_step==1);
+        return 0;
+    }
+    if (strcmp(mode, "conflict") == 0) {
+        g_nwork=g_nshown=64;
+        for(int i=0;i<64;i++){g_work_hist[i]=40000000;g_late[i]=1;}
+        adapt_frame(40000000,1000000000ll);
+        assert(g_step==0&&g_last_change==1000000000ll);
+        adapt_frame(40000000,4000000000ll);
+        assert(g_step==0);
+        adapt_frame(40000000,5000000000ll);
+        assert(g_step==1);
+        // Only count changes observed while the automatic step is active.
+        interval_changes=100;
+        adapt_frame(19000000,5100000000ll);
+        interval_changes+=5;adapt_frame(19000000,5500000000ll);
+        assert(g_step==1&&!g_rate_conflict.guest_controls);
+        interval_changes++;adapt_frame(19000000,5600000000ll);
+        assert(g_step==0&&g_rate_conflict.guest_controls);
+        g_nwork=g_nshown=64;
+        for(int i=0;i<64;i++){g_work_hist[i]=40000000;g_late[i]=1;}
+        adapt_frame(40000000,15000000000ll);
+        assert(g_step==0);
+        graphics_target=30;
+        assert(dm_present_period_adapt(16666667)==33333333);
+        adapt_frame(40000000,16000000000ll);
+        assert(g_step==2&&!g_rate_conflict.guest_controls);
+        graphics_target=0;
+        assert(dm_present_period_adapt(16666667)==16666667);
+        assert(!g_last_change&&!g_nwork);
+        dm_rate_conflict c={0};
+        assert(!dm_rate_conflict_update(&c,1,0,40,1000000000ll));
+        assert(!dm_rate_conflict_update(&c,1,0,45,2000000001ll)); // old window
+        assert(!dm_rate_conflict_update(&c,1,0,1,2100000000ll)); // counter reset
+        assert(!dm_rate_conflict_update(&c,2,0,7,2200000000ll)); // new step
+        assert(!dm_rate_conflict_update(&c,2,2,99,2300000000ll)); // profile ceiling
+        assert(!c.guest_controls);
         return 0;
     }
     if (strcmp(mode, "fixed60") == 0) {
@@ -88,7 +127,9 @@ int main(int argc, char **argv) {
         policy_refresh();
         g_step = 1; g_last_change = 0; g_nwork = 64; g_nshown = 64;
         for (int i = 0; i < 64; i++) { g_work_hist[i] = 27000000; g_late[i] = i < 7; }
-        for (int i = 0; i < 31; i++) adapt_frame(27000000, 6000000000ll);
+        adapt_frame(27000000, 6000000000ll);
+        assert(g_step==1); // newly released pin must settle
+        for (int i = 0; i < 31; i++) adapt_frame(27000000, 10000000000ll);
         assert(g_step == 2);   // 30 fps: the work decides again
         // 0 releases the pin, and 60 holds the short step against the same work
         setenv("DM_FPS_PIN", "0", 1);
@@ -136,7 +177,7 @@ int main(int argc, char **argv) {
             c.write_text(harness, encoding='utf-8')
             result = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for args in ([], ['median'], ['pin'], ['fixed60'], ['explicit']):
+            for args in ([], ['median'], ['pin'], ['fixed60'], ['explicit'], ['conflict']):
                 with self.subTest(policy=args or 'default'):
                     result = subprocess.run([str(exe), *args], capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
