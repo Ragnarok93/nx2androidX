@@ -1694,15 +1694,27 @@ static int present_exact_copy(const vkimg_t *im, VkImage src, int cw, int ch,
 // chain and the prior output. An unrelated replay submission does not
 // change a completed source dependency. This estimate cannot authorize
 // resource reuse or substitute for any Vulkan synchronization.
+static int present_dependency_ready(VkFence fence) {
+    for (unsigned slot = 0; slot < sizeof g_pfence / sizeof g_pfence[0]; slot++) {
+        if (g_pfence[slot] != fence) continue;
+        unsigned bit = 1u << slot;
+        if (g_present_fence_ready & bit) return 1;
+        if (vkWaitForFences(V.dev, 1, &fence, VK_TRUE, 0) != VK_SUCCESS) return 0;
+        g_present_fence_ready |= bit;
+        return 1;
+    }
+    // A reconstruction or frame-generation fence is independently owned.
+    return vkWaitForFences(V.dev, 1, &fence, VK_TRUE, 0) == VK_SUCCESS;
+}
 static uint64_t pace_dependencies_remaining(vk_replay_dependency dependency,
         VkFence source_chain, VkFence reused) {
     // The slot wait proved the old fence complete before its reset. After
     // submit this handle identifies new output work, not the old dependency.
     int chain_ready = source_chain && (source_chain == reused ||
-        vkWaitForFences(V.dev, 1, &source_chain, VK_TRUE, 0) == VK_SUCCESS);
+        present_dependency_ready(source_chain));
     int previous_pending = g_pace_last_fence && g_pace_last_fence != source_chain &&
         g_pace_last_fence != reused &&
-        vkWaitForFences(V.dev, 1, &g_pace_last_fence, VK_TRUE, 0) != VK_SUCCESS;
+        !present_dependency_ready(g_pace_last_fence);
     return vk_pace_dependency_ns(g_refresh_ns, vk_fence_done(), dependency.last_serial,
         dependency.pending, dependency.submits, dependency.recent_ns,
         chain_ready, source_chain && !chain_ready, previous_pending);
@@ -1995,14 +2007,15 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     int compose_measured = 0;
     uint64_t compose_ns = period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery ?
         vk_pace_compose_ns(&g_compose_cost, &compose_key, g_pace_id + 1, g_refresh_ns, &compose_measured) : 0;
+    // The presentation owner already waited for this slot and serializes
+    // access to its fence. Keep the device call off the shared queue lock.
+    g_present_fence_ready &= ~fence_bit;
+    if (vkResetFences(V.dev,1,&g_pfence[k]) != VK_SUCCESS) {
+        g_present_failed=1; VKLOG("[RED] presentation fence reset failed"); return 0;
+    }
     uint64_t stall_poll=mono_ns();
     pthread_mutex_lock(&g_vk_queue_mu);
     uint64_t stall_lock = mono_ns();
-    g_present_fence_ready &= ~fence_bit;
-    if (vkResetFences(V.dev,1,&g_pfence[k]) != VK_SUCCESS) {
-        pthread_mutex_unlock(&g_vk_queue_mu);
-        g_present_failed=1; VKLOG("[RED] presentation fence reset failed"); return 0;
-    }
     if (vkQueueSubmit(V.q, 1, &si, g_pfence[k])) {
         pthread_mutex_unlock(&g_vk_queue_mu);
         g_present_failed = 1;
@@ -2054,13 +2067,13 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
 #endif
     r = vkQueuePresentKHR(V.q, &pi);
     uint64_t stall_present = mono_ns();
+    pthread_mutex_unlock(&g_vk_queue_mu);
     if (r >= 0) {
         if (V.has_dtiming)
             present_time_map(ptm.presentID,ticket,source_ticket,stall_pace,stall_present,ptm.desiredPresentTime);
         else
             dm_display_accept_untimed(&g_pres_ids,ticket,source_ticket);
     }
-    pthread_mutex_unlock(&g_vk_queue_mu);
     if (fifo_recovery && r >= 0 && (++g_native_fifo_outputs % 600 == 1) && vk_pass_dump_user_active())
         VKLOG("[perf] NATIVE_FIFO_OUTPUTS source=%llu count=%llu",
               (unsigned long long)source_ticket, (unsigned long long)g_native_fifo_outputs);

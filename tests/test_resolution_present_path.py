@@ -82,11 +82,13 @@ int main(void){
         self.assertLess(retirement,desired)
         self.assertLess(desired,present)
         self.assertLess(present,body.index('pthread_mutex_unlock(&g_vk_queue_mu)',present))
-        helper_start=src.index('static uint64_t pace_dependencies_remaining(')
-        helper=src[helper_start:src.index('\n}',helper_start)+2]
+        probe_start=src.index('static int present_dependency_ready(')
+        estimate_start=src.index('static uint64_t pace_dependencies_remaining(',probe_start)
+        helper=src[probe_start:src.index('\n}',estimate_start)+2]
         self.assertNotIn('vk_replay_source_dependency(',helper)
         self.assertNotIn('pthread_mutex_lock(',helper)
         self.assertIn('vk_fence_done()',helper)
+        self.assertIn('present_dependency_ready(source_chain)',helper)
         self.assertIn('VK_TRUE, 0)',helper)
         self.assertIn('if (vkBeginCommandBuffer(cb,&bi) != VK_SUCCESS)',body)
         self.assertIn('if (vkEndCommandBuffer(cb) != VK_SUCCESS)',body)

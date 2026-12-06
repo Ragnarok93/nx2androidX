@@ -11,7 +11,8 @@ class DependencyRetirement(unittest.TestCase):
         start = present.index('static uint64_t pace_dependencies_remaining(')
         end = present.index('static void present_acquire_rejected', start)
         # Extract only the function under test; diagnostics may follow it.
-        helper = present[start:present.index('\n}', start)+2]
+        helper_start = present.rfind('static int present_dependency_ready(', 0, start)
+        helper = present[(helper_start if helper_start != -1 else start):present.index('\n}', start)+2]
         start = present.index('    uint64_t remaining_ns =', end)
         end = present.index('    const unsigned path', start)
         before = present[start:end]
@@ -26,7 +27,8 @@ typedef struct { uint64_t last_serial,recent_ns; unsigned pending,submits; } vk_
 static struct { int dev,has_dtiming; } V={0,1};
 static int g_pace_on=1, fifo_recovery;
 static uint64_t g_refresh_ns=10000000,done;
-static VkFence g_pace_last_fence,g_pfence[]={3};
+static VkFence g_pace_last_fence,g_pfence[]={3,1,2};
+static unsigned g_present_fence_ready;
 static unsigned ready,locked,reads,polls;
 static vk_replay_dependency row;
 #define VK_TRUE 1
@@ -65,8 +67,15 @@ static uint64_t output(VkFence source_dependency,VkFence previous,
 int main(void) {
     row=(vk_replay_dependency){.last_serial=10,.recent_ns=8000000,.pending=2,.submits=2};
     assert(output(0,2,1u<<2,10,.025)==0); // retired replay + prior output
-    assert(reads==1);
+    assert(reads==1 && polls==1);
+    // A previously observed presentation-fence completion survives until reset.
+    g_present_fence_ready=1u<<2;
+    assert(output(0,2,0,10,.025)==0 && !polls);
+    g_present_fence_ready=0;
     assert(output(1,2,(1u<<1)|(1u<<2),0,.025)==0); // retired source chain proves readiness
+    assert(g_present_fence_ready==((1u<<1)|(1u<<2)));
+    g_present_fence_ready=0;
+    assert(output(4,0,1u<<4,0,.025)==0 && polls==1 && !g_present_fence_ready);
     assert(output(3,3,0,0,.025)==0); // do not query the newly reset output fence
     assert(!polls);
     assert(output(1,3,0,10,.025)==2500000); // actual chain still pending

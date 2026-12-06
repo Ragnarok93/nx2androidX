@@ -8,6 +8,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class PresentAdmission(unittest.TestCase):
+    def test_presentation_fence_reset_and_feedback_do_not_hold_queue_lock(self):
+        source = (ROOT / 'nxnative/dm/android/gfx_vk_present.c').read_text()
+        start = source.index('    const unsigned path', source.index('static int present_one('))
+        end = source.index('    if (fifo_recovery && r >= 0', start)
+        submission = source[start:end]
+        lock = submission.index('pthread_mutex_lock(&g_vk_queue_mu)')
+        reset = submission.index('vkResetFences(')
+        submit = submission.index('vkQueueSubmit(')
+        present = submission.index('vkQueuePresentKHR(')
+        unlock = submission.index('pthread_mutex_unlock(&g_vk_queue_mu)', present)
+        feedback = submission.index('present_time_map(')
+        self.assertLess(reset, lock)
+        self.assertLess(lock, submit)
+        self.assertLess(submit, present)
+        self.assertLess(present, unlock)
+        self.assertLess(unlock, feedback)
+
     def test_generated_wait_is_bounded_and_timeout_never_records(self):
         android = ROOT / 'nxnative/dm/android'
         source = (android / 'gfx_vk_present.c').read_text()
