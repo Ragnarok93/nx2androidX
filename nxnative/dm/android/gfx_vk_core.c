@@ -2242,11 +2242,15 @@ static void budget_group(vksub_t *s,int early) {
         .last=2u*(s->nmain_used-1)+1};
 }
 
+static int slot_requires_retirement(const vksub_t *s) {
+    // A GPU wait alone does not protect host reads from the next submission
+    // resetting the slot's frame, guest-counter, pass, or budget queries.
+    return !V.has_timeline || g_prereset || s->copied_pools || g_tsq || g_pq || g_budget_q;
+}
+
 static int slot_recycle(vksub_t *s, uint64_t *wait_end) {   // the GPU has passed this slot's last submission: free what it held, rewind its allocators
     if (g_prereset < 0) { const char *e = getenv("DM_VK_X_NOPRERESET"); g_prereset = !(e && atoi(e)); }
-    // The worker consumes completion queries and copied-pool write ranges
-    // before their slot can be reset.
-    if (!(g_prereset || g_budget_q || s->copied_pools ? mtl_wait(s->fence, ~0ull) : wait_fence(s->fence)))
+    if (!(slot_requires_retirement(s) ? mtl_wait(s->fence, ~0ull) : wait_fence(s->fence)))
         return 0;
     if (wait_end) *wait_end = mem_diag_ns();
     // CPU-decoded images can leave large upload slabs in every ring slot.
@@ -2686,7 +2690,7 @@ static void begin_segment(int continuing) {
                 (unsigned long long)vk_replay_current_source(),
                 (unsigned long long)(wait_end - recycle_start),
                 (unsigned long long)(recycle_end - wait_end),
-                (g_prereset || g_budget_q || s->copied_pools || !V.has_timeline) ? "retirement" : "timeline");
+                slot_requires_retirement(s) ? "retirement" : "timeline");
     }
     // Do not publish a recycled slot (or its future fence) until the old
     // submission and command-buffer/descriptor reset have completed.

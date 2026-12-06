@@ -32,8 +32,8 @@ static uint64_t mem_diag_ns(void) { return ++clock_reads * 100; }
 VK_FNS(DEFINE) VK_DEV_FNS(DEFINE)
 /* STATE */
 /* SLOTS */
-// This fixture has no timestamp queries; the real slot recycler still runs.
-static VkQueryPool g_budget_q;
+// Query handles let the fixture test which completion boundary protects reuse.
+static VkQueryPool g_budget_q, g_tsq, g_pq;
 static vkpool_t g_pool[MAXPOOL]; static int g_npool, g_pool_ord[MAXPOOL]; static uint32_t g_pool_gen;
 static pthread_rwlock_t g_pool_mu = PTHREAD_RWLOCK_INITIALIZER;
 static int g_x_nobc;
@@ -308,9 +308,9 @@ static void run_gpu(void) {
         }
     }
 }
-static int waited;
+static int waited, retired;
 static int wait_fence(uint64_t fence) { assert(g_slot[0].blk[0].used != 0); run_gpu(); waited++; return 1; }
-int mtl_wait(uint64_t fence, uint64_t timeout) { wait_fence(fence); return 1; }
+int mtl_wait(uint64_t fence, uint64_t timeout) { retired++; return wait_fence(fence); }
 static void make_pool(uint64_t lo, uint64_t hi, uint64_t base, uint64_t end, uint64_t boff) {
     int i = g_npool++; assert(i < MAXPOOL); VkBuffer b = make_buffer(boff + hi - lo, POOL_USAGE); buffers[nbuffer++] = buffer(b);
     g_pool[i] = (vkpool_t){.lo=lo,.hi=hi,.base=base,.end=end,.boff=boff,.buf=b}; g_pool_ord[i]=i; pool_span_append(i); g_pool_gen++;
@@ -338,7 +338,26 @@ static void setup(int dynamic) {
 }
 int main(int argc, char **argv) {
     assert(argc==3); setup(atoi(argv[2])); uint64_t addr=(uintptr_t)cpu_args;
-    if (!strcmp(argv[1],"counts") || !strcmp(argv[1],"lifetime")) {
+    if (!strcmp(argv[1], "queries")) {
+        g_prereset = 0;
+        V.has_timeline = 1;
+        vksub_t *slot = &g_slot[0];
+        VkBuffer buffer;
+        VkDeviceSize offset;
+        vk_scratch(64, 16, &buffer, &offset);
+        slot->fence = 1;
+        for (unsigned mode = 0; mode < 5; mode++) {
+            g_tsq = (VkQueryPool)(uintptr_t)(mode == 1);
+            g_pq = (VkQueryPool)(uintptr_t)(mode == 2);
+            g_budget_q = (VkQueryPool)(uintptr_t)(mode == 3);
+            slot->copied_pools = mode == 4;
+            slot->blk[0].used = 64;
+            retired = waited = 0;
+            assert(slot_recycle(slot, NULL));
+            assert(waited == 1 && retired == (mode != 0));
+            assert(slot->blk[0].used == 0);
+        }
+    } else if (!strcmp(argv[1],"counts") || !strcmp(argv[1],"lifetime")) {
         make_pool(addr,addr+sizeof cpu_args,addr,addr+sizeof cpu_args,64);
         uint32_t offsets[96]; VkDescriptorSet graphics=cached_stage(0,&shader,offsets);
         VkDescriptorBufferInfo gd=descriptor((unsigned)(uintptr_t)graphics,7,offsets);

@@ -53,7 +53,8 @@ def production():
     # Dynamic sampler arrays now use the production generation-validated memo.
     driver = (function(replay, 'static uint64_t c2_handle(') + drvs
               + function(replay, 'static VkSampler samp_cached(') + cache + memo + indirect)
-    lifecycle = function(core, 'static int slot_recycle(')
+    lifecycle = (function(core, 'static int slot_requires_retirement(')
+                 + function(core, 'static int slot_recycle('))
     end_pass = next(x for x in replay.splitlines() if x.startswith('void vk_end_pass_land(')) + '\n'
     wrapper = ('stage_set(st, s, offsets, NULL)' if 'uint32_t *dofs, VkDescriptorBufferInfo *' in replay
                else 'stage_set(st, s, offsets)')
@@ -109,6 +110,9 @@ class IndirectCompute(unittest.TestCase):
 
     def test_storage_texel_format_key_and_write_tracking(self):
         self.run_case('storage-texel')
+
+    def test_slot_queries_and_copyback_require_cpu_retirement(self):
+        self.run_case('queries')
 
     def test_scratch_remains_live_until_submission_completion(self):
         self.run_case('lifetime')
