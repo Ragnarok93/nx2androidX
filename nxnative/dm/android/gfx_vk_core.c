@@ -2868,17 +2868,19 @@ static void sub_gpu_wrote(uint64_t a, uint64_t n) {   // into the open submissio
 void vk_gpu_wrote(uint64_t a, uint64_t n) {
     if (!n || a > UINT64_MAX - n) return;
     uint64_t f = g_fence + 1;
-    // Same-fence intervals have identical retirement and visibility rules.
-    // Merge only touching or intersecting ranges, never across a gap.
-    uint64_t hi = a + n;
+    // Same-fence ranges are pairwise disjoint and non-touching on entry.
+    // Every member connected by this write intersects or touches its
+    // original span. Remove all such members, not just the first match.
+    // Swapping with the tail is safe: both records have the same fence,
+    // and the tail has already been inspected in this reverse scan.
+    uint64_t lo = a, hi = a + n, end = hi;
     for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence == f;) {
-        gpuw_t *w = &g_gw[i];
-        if (w->lo <= a && hi <= w->hi) return;
-        if (w->lo <= hi && a <= w->hi) {
-            if (a < w->lo) w->lo = a;
-            if (hi > w->hi) w->hi = hi;
-            sub_gpu_wrote(a, n);
-            return;
+        gpuw_t w = g_gw[i];
+        if (w.lo <= a && hi <= w.hi) return; // already fully tracked
+        if (w.lo <= hi && a <= w.hi) {
+            if (w.lo < lo) lo = w.lo;
+            if (w.hi > end) end = w.hi;
+            g_gw[i] = g_gw[--g_ngw];
         }
     }
     if (g_ngw == g_cgw) {
@@ -2895,7 +2897,7 @@ void vk_gpu_wrote(uint64_t a, uint64_t n) {
         if (!next) die("[vk] cannot track live GPU buffer writes");
         g_gw = next; g_cgw = capacity;
     }
-    g_gw[g_ngw++] = (gpuw_t){a, a + n, f};
+    g_gw[g_ngw++] = (gpuw_t){lo, end, f};
     sub_gpu_wrote(a, n);
 }
 int vk_gpu_pending(uint64_t a, uint64_t n) {
