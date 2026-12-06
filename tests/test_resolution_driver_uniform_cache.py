@@ -79,8 +79,20 @@ int main(void) {
     assert(check(0,2,1)!=a && hashes==h+2);g_x_nodrvc=0;
     h=hashes;g_x_setverify=1;check(0,2,1);check(0,2,1);
     assert(hashes==h+2);g_x_setverify=0;
-    g_dispatch[0]=10;a=check(5,0,0);g_dispatch[0]=20;
-    assert(check(5,0,0)!=a); // mutable dispatch C0 never memoized
+    g_dispatch[0]=10;a=check(5,0,0);h=hashes;
+    for(int i=0;i<10000;i++)assert(check(5,0,0)==a);
+    assert(hashes==h);
+    g_dispatch[0]=20;assert(check(5,0,0)!=a);
+    g_dispatch[0]=10;assert(check(5,0,0)==a);
+    S.ubo[5][0].addr=4096; a=check(5,0,0);
+    S.ubo[5][0].size=128; assert(check(5,0,0)!=a);
+    a=check(5,0,0);S.ssbo[5][0].addr=8192;assert(check(5,0,0)!=a);
+    a=check(5,0,0);S.ssbo[5][0].size=256;assert(check(5,0,0)!=a);
+    a=check(5,0,0);++g_set_epoch;assert(check(5,0,0)!=a);
+    h=hashes;g_x_setverify=1;check(5,0,0);check(5,0,0);
+    assert(hashes==h+2);g_x_setverify=0;
+    g_x_nodrvc=1;a=check(5,0,0);assert(check(5,0,0)!=a);
+    g_x_nodrvc=0;check(5,0,0);
     return 0;
 }
 '''

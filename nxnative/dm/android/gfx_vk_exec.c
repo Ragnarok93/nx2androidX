@@ -3376,8 +3376,8 @@ static struct { uint64_t h, epoch; VkBuffer b; VkDeviceSize o; size_t n; uint8_t
 static uint64_t g_bind_gen[6];
 // C2 contains only replay-owned handle bindings, not pointed-to guest data.
 // Graphics C0 contains immutable SSBO addresses/ranges and base instance.
-// Both are scoped to submission scratch. Compute C0 stays on the content
-// path; indirect compute must retain its separate GPU-written segment.
+// Both are scoped to submission scratch. Direct compute C0 uses an exact
+// state snapshot; indirect compute retains its separate GPU-written segment.
 static struct { uint64_t epoch, bind; VkBuffer b; VkDeviceSize o; uint32_t binst; } g_drv_memo[6][3];
 uint64_t g_set_key_bypass;   // cacheable misses left uncached because their bucket or the per-submission key arena is full
 uint64_t g_set_hits, g_set_new, g_ns_set_build, g_ns_set_hash, g_ns_set_new;   // descriptor sets: reused, new; time collecting their descriptors, hashing them, allocating and writing new ones
@@ -3443,6 +3443,19 @@ static void drv_shared(int st, int bank, VkBuffer *buf, VkDeviceSize *off, int d
     if (m && m->epoch == g_set_epoch && m->bind == g_bind_gen[st] && m->binst == binst && m->b) {
         *buf = m->b; *off = m->o; return;
     }
+    // Direct compute C0 depends on the actual group counts and buffer
+    // bindings, not the guest bytes stored in those buffers. Compare exact
+    // replay-owned snapshots; indirect C0 bypasses drv_shared in stage_set.
+    static struct { uint64_t epoch; uint32_t groups[3];
+        typeof(S.ubo[5]) ubo; typeof(S.ssbo[5]) ssbo;
+        VkBuffer b; VkDeviceSize o; } cm;
+    int compute = st == 5 && bank == 0 && !g_x_nodrvc && !g_x_setverify;
+    if (compute && cm.b && cm.epoch == g_set_epoch &&
+        !memcmp(cm.groups, g_dispatch, sizeof cm.groups) &&
+        !memcmp(cm.ubo, S.ubo[5], sizeof cm.ubo) &&
+        !memcmp(cm.ssbo, S.ssbo[5], sizeof cm.ssbo)) {
+        *buf = cm.b; *off = cm.o; return;
+    }
     uint8_t d[0x1000]; drv_segment(st, bank, d, dyn);
     // only the bytes drv_segment can write are hashed (bank 0 ends at 0x648, the c2 table at 0x968; the rest is always zero): 4 KB was 512 hash steps a segment
     size_t n = bank ? 0x968 : 0x648;
@@ -3457,6 +3470,12 @@ static void drv_shared(int st, int bank, VkBuffer *buf, VkDeviceSize *off, int d
         memcpy(g_drvc[k].data, d, n); memset(g_drvc[k].data + n, 0, sizeof g_drvc[k].data - n);
     }
     if (m) *m = (typeof(*m)){g_set_epoch, g_bind_gen[st], *buf, *off, binst};
+    if (compute) {
+        cm.epoch = g_set_epoch; cm.b = *buf; cm.o = *off;
+        memcpy(cm.groups, g_dispatch, sizeof cm.groups);
+        memcpy(cm.ubo, S.ubo[5], sizeof cm.ubo);
+        memcpy(cm.ssbo, S.ssbo[5], sizeof cm.ssbo);
+    }
 }
 // A binding that runs past its chunk's end into the pool's next chunk (pools over ZC_CHUNK come in chunks, each its own buffer, and the replay looks a binding up by its first byte):
 // the GPU would read past the buffer, and with robustBufferAccess off it saw zeros. Found with smaller chunks in a fork: Pokemon Pokopia's per-frame constants, a 64 MB ring, crossed
