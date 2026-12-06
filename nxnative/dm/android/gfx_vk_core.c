@@ -2747,6 +2747,34 @@ static void sub_gpu_wrote(uint64_t a, uint64_t n);
 extern int g_x_inflkeep;
 void vk_ubd_land(VkCommandBuffer cb) {   // outside a render pass
     if (!g_nubd) return;
+    // Resolve each copy once. Guest containment alone is insufficient:
+    // nested pools can select different physical backing for subranges.
+    VkBuffer dst[sizeof g_ubd / sizeof *g_ubd];
+    VkDeviceSize offset[sizeof g_ubd / sizeof *g_ubd];
+    for (int i = 0; i < g_nubd; ++i) {
+        dst[i] = 0; offset[i] = 0;
+        if (!vk_buf_at(g_ubd[i].lo, g_ubd[i].hi - g_ubd[i].lo, &dst[i], &offset[i])) dst[i] = 0;
+    }
+    // Only deferred writes are eligible: earlier draws retain immutable
+    // scratch. Bound look-ahead and keep the order of every surviving copy.
+    int kept = 0;
+    for (int i = 0; i < g_nubd; ++i) {
+        int covered = 0;
+        for (int j = i + 1; dst[i] && j < g_nubd && j - i <= 8; ++j) {
+            if (dst[i] == dst[j] && g_ubd[j].lo <= g_ubd[i].lo &&
+                g_ubd[i].hi <= g_ubd[j].hi && offset[i] >= offset[j] &&
+                offset[i] - offset[j] == g_ubd[i].lo - g_ubd[j].lo) {
+                covered = 1;
+                break;
+            }
+        }
+        if (covered) free(g_ubd[i].own);
+        else {
+            if (kept != i) { g_ubd[kept] = g_ubd[i]; dst[kept] = dst[i]; offset[kept] = offset[i]; }
+            ++kept;
+        }
+    }
+    g_nubd = kept;
     infl_prune();
     for (int i = 0; i < g_nubd; i++) {
         // (the bytes used to be copied into the heap here: a malloc, memcpy and free of up to 64 KB per update, for bytes the scratch memory keeps anyway)
@@ -2788,8 +2816,11 @@ void vk_ubd_land(VkCommandBuffer cb) {   // outside a render pass
         g_infl[g_ninfl++] = (ubd_infl_t){g_ubd[i].lo, g_ubd[i].hi, fence, g_ubd[i].p, g_ubd[i].own};
     }
     vk_img_barrier_all(cb);
-    for (int i = 0; i < g_nubd; i++) { VkBuffer db; VkDeviceSize dof; if (vk_buf_at(g_ubd[i].lo, g_ubd[i].hi - g_ubd[i].lo, &db, &dof)) {
-        VkBufferCopy r = {g_ubd[i].so, dof, g_ubd[i].hi - g_ubd[i].lo}; vkCmdCopyBuffer(cb, g_ubd[i].sb, db, 1, &r); sub_gpu_wrote(g_ubd[i].lo, g_ubd[i].hi - g_ubd[i].lo); } }
+    for (int i = 0; i < g_nubd; i++) if (dst[i]) {
+        VkBufferCopy r = {g_ubd[i].so, offset[i], g_ubd[i].hi - g_ubd[i].lo};
+        vkCmdCopyBuffer(cb, g_ubd[i].sb, dst[i], 1, &r);
+        sub_gpu_wrote(g_ubd[i].lo, g_ubd[i].hi - g_ubd[i].lo);
+    }
     vk_img_barrier_all(cb);
     g_ubd_landed += (uint64_t)g_nubd; g_nubd = 0; g_ubd_gen++;
 }
