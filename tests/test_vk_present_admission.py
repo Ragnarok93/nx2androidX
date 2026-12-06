@@ -65,7 +65,7 @@ static const char *fake_getenv(const char *name){return radv_opt_in && !strcmp(n
 static int g_present_failed,g_swap=1,g_pfence[8],g_acq[8];
 static unsigned g_pi, g_present_fence_ready;
 static VkExtent2D g_sext={1920,1080};
-static uint64_t now=1000000000, fence_timeout, fence_delay, acquire_timeout, acquire_delay;
+static uint64_t now=1000000000, fence_timeout, fence_delay, acquire_timeout, acquire_delay, retire_delay;
 static unsigned acquire_calls, fence_calls, recreates, retired;
 static int g_native_consumers;
 static int wait_result, acquire_result, last_rejection;
@@ -92,7 +92,7 @@ static void vk_native_present_retire(int *registry, VkFence fence){
     assert(registry==&g_native_consumers && fence==g_pfence[slot]);
     assert(g_present_fence_ready&(1u<<slot));++retired;
 }
-static void present_cost_retire(unsigned slot){assert(slot<8);}
+static void present_cost_retire(unsigned slot){assert(slot<8);now+=retire_delay;}
 static void overlay_upload_retire(unsigned slot){assert(slot<8&&(g_present_fence_ready&(1u<<slot)));}
 static void present_fence_rejected(uint64_t source, int real, uint64_t start, VkResult result) {
     assert(source == 42 && !real && start <= now);
@@ -133,7 +133,7 @@ int main(void){
     uint64_t deadline=now+5000000;
     acquire_result=VK_TIMEOUT;
     if(attempt(1,deadline,&why)){fprintf(stderr,"acquire timeout reached recording\n");return 1;}
-    assert(fence_timeout==0 && acquire_timeout<=5000000 && acquire_timeout>0);
+    assert(fence_timeout==0 && acquire_timeout==0);
     assert(last_rejection==VK_TIMEOUT && rejected_attempts==1 && retired==1);
     unsigned called=acquire_calls, fences=fence_calls;
     assert(!attempt(1,now,&why)&&acquire_calls==called&&fence_calls==fences&&retired==1);
@@ -188,7 +188,8 @@ int main(void){
         }
     }
     assert(dm_present_recovery_period(1./60.,0,0,0,now,now)==1./60.);
-    // The RADV opt-in must not affect Adreno or required acquisitions.
+    // All drivers acquire optional images nonblocking. The RADV opt-in
+    // still owns its contention cooldown, not the common acquisition policy.
     V.driver_id=VK_DRIVER_ID_MESA_RADV; radv_opt_in=1;
     acquire_result=VK_NOT_READY; deadline=now+5000000;
     assert(!attempt(1,deadline,&why) && acquire_timeout==0);
@@ -204,9 +205,9 @@ int main(void){
     assert(attempt(0,0,NULL)); acquire_delay=0; called=acquire_calls;
     assert(!attempt(1,now+5000000,&why) && acquire_calls==called);
     V.driver_id=0;
-    assert(attempt(1,now+5000000,&why) && acquire_timeout>0);
+    assert(attempt(1,now+5000000,&why) && acquire_timeout==0);
     V.driver_id=VK_DRIVER_ID_MESA_RADV; radv_opt_in=0;
-    assert(attempt(1,now+5000000,&why) && acquire_timeout>0);
+    assert(attempt(1,now+5000000,&why) && acquire_timeout==0);
     // A prior successful poll covers this slot only up to the next reset.
     g_pi=0; g_present_fence_ready=1u; wait_result=VK_TIMEOUT;
     fences=fence_calls;
@@ -215,6 +216,14 @@ int main(void){
     g_pi=0; called=acquire_calls;
     assert(!attempt(1,now+5000000,&why));
     assert(fence_calls==fences+1 && acquire_calls==called);
+    // Fence retirement was quick but CPU-side query/consumer retirement
+    // consumed the remaining deadline. Never reach WSI with stale slack.
+    g_present_fence_ready=0;wait_result=VK_SUCCESS;acquire_result=VK_SUCCESS;
+    retire_delay=6000000; called=acquire_calls;
+    assert(!attempt(1,now+5000000,&why) && acquire_calls==called);
+    assert(!strcmp(why,"generated deadline after fence"));
+    retire_delay=0;
+    assert(attempt(0,0,NULL) && acquire_timeout>=50000000);
     puts("finite WSI timeout, predictive admission, and chronological real interval: PASS");
 }
 '''
