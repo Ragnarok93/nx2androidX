@@ -2042,9 +2042,16 @@ static int prepare_draw_pass(int defer) {
         vk_end_pass();
         if (!begin_pass()) return 0;
     }
-    if (S.pass_open == 2 && read_only) {
-        if (P_da.imageView) P_da.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
-        if (P_sa.imageView) P_sa.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+    if (S.pass_open == 2) {
+        if (read_only) {
+            if (P_da.imageView) P_da.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+            if (P_sa.imageView) P_sa.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+        } else {
+            // A deferred draw may have been skipped before pass_commit.
+            // Its uncommitted read-only policy must not discard later writes.
+            if (P_da.storeOp == VK_ATTACHMENT_STORE_OP_NONE) P_da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            if (P_sa.storeOp == VK_ATTACHMENT_STORE_OP_NONE) P_sa.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        }
     }
     return defer || pass_commit();
 }
@@ -2269,6 +2276,12 @@ static void clear_ds(const p_clear_ds *c) {
         r = (VkClearRect){scissor_rect(), 0, P_ri.layerCount ? P_ri.layerCount : 1};
     }
     if (!r.rect.extent.width || !r.rect.extent.height) return;
+    // A pending read-only draw may never have been recorded. The clear
+    // can make this pass writable in place, without another pass setup.
+    if (S.pass_open == 2) {
+        if (P_da.storeOp == VK_ATTACHMENT_STORE_OP_NONE) P_da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        if (P_sa.storeOp == VK_ATTACHMENT_STORE_OP_NONE) P_sa.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    }
     if (g_x_tracepass == -2) VKLOG("--- depth-stencil clear: depth %g (mask %d), stencil %d (mask %#x), %ux%u at %d,%d, in pass %d%s", c->depth, (int)c->depth_mask, (int)c->stencil, (unsigned)c->stencil_mask,
         r.rect.extent.width, r.rect.extent.height, r.rect.offset.x, r.rect.offset.y, g_sub_pass - 1 + (S.pass_open == 2), S.pass_open == 2 ? " (before its first draw)" : "");
     // vkCmdClearAttachments replaces the entire stencil value. Only full

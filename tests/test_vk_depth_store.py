@@ -110,6 +110,39 @@ int main(void) {
     vk_end_pass();
     V.props.apiVersion = VK_API_VERSION_1_2;
     assert(begin_draw_pass() && begins == 8 && store[7] == VK_ATTACHMENT_STORE_OP_STORE);
+
+    // A draw can prepare a read-only pass and then fail descriptor/pipeline
+    // preparation without committing it. The next writable draw must store.
+    vk_end_pass();
+    V.props.apiVersion = VK_API_VERSION_1_3;
+    assert(prepare_draw_pass(1) && S.pass_open == 2);
+    assert(P_da.storeOp == VK_ATTACHMENT_STORE_OP_NONE);
+    unsigned prior_ends = ends;
+    S.ds.dw = 1;
+    assert(begin_draw_pass() && begins == 9 && ends == prior_ends);
+    assert(store[8] == VK_ATTACHMENT_STORE_OP_STORE);
+
+    // Full depth clear after a deferred read-only draw must store before a
+    // later read-only draw loads the cleared value.
+    vk_end_pass(); S.ds.dw = 0;
+    assert(prepare_draw_pass(1) && S.pass_open == 2);
+    prior_ends = ends;
+    c = (p_clear_ds){.depth_mask = 1};
+    clear_ds(&c);
+    assert(S.pass_open == 2 && P_cleared && ends == prior_ends);
+    assert(P_da.storeOp == VK_ATTACHMENT_STORE_OP_STORE &&
+           P_sa.storeOp == VK_ATTACHMENT_STORE_OP_STORE);
+    assert(begin_draw_pass() && begins == 11 && ends == prior_ends + 1);
+    assert(store[9] == VK_ATTACHMENT_STORE_OP_STORE && load[9] == VK_ATTACHMENT_LOAD_OP_CLEAR);
+    assert(store[10] == VK_ATTACHMENT_STORE_OP_NONE);
+
+    vk_end_pass();
+    assert(prepare_draw_pass(1) && S.pass_open == 2);
+    prior_ends = ends;
+    c = (p_clear_ds){.stencil_mask = 1};
+    clear_ds(&c);
+    assert(masked == 2 && begins == 12 && ends == prior_ends &&
+           store[11] == VK_ATTACHMENT_STORE_OP_STORE);
     return 0;
 }
 '''
