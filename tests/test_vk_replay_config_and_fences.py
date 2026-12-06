@@ -1,6 +1,7 @@
 """Exercise replay configuration epochs and non-retirement on a failed fence."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -9,12 +10,15 @@ ANDROID = ROOT / "nxnative/dm/android"
 
 
 class ReplayConfigAndFences(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires monotonic pthread conditions")
     def test_refresh_deadline_and_failed_fence(self):
         core = (ANDROID / "gfx_vk_core.c").read_text()
         latch = core[core.index("static _Atomic int g_replay_failure;"):
                      core.index("static int wait_fence(uint64_t f) {")]
         start = core.index("int mtl_wait(uint64_t fence, uint64_t timeout_ns) {")
         waiter = core[start:core.index("\nvoid mtl_finish", start)]
+        start = core.index("static int completion_wait_init(void) {")
+        init = core[start:core.index("\n}", start)+2]
         fixture = r"""
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
@@ -26,11 +30,11 @@ class ReplayConfigAndFences(unittest.TestCase):
 #include "gfx_vk_replay_config.h"
 #include "gfx_vk_fence_wait.h"
 static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_done_cv = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_done_cv;
 static uint64_t g_done;
 static unsigned logs;
 #define VKLOG(...) ((void)++logs)
-""" + latch + waiter + r"""
+""" + init + latch + waiter + r"""
 static uint64_t timeout;
 static VkResult VKAPI_CALL wait_stub(VkDevice device, uint32_t n, const VkFence *fences,
                                      VkBool32 all, uint64_t ns) {
@@ -56,7 +60,14 @@ int main(void) {
     assert(!vk_replay_failure());
     VkResult result=vk_wait_one_fence(wait_stub,dev,fence,1);
     assert(result==VK_TIMEOUT && timeout==UINT64_C(2000000000));
+    assert(!completion_wait_init());
     g_done=1;
+    struct timespec before, after;
+    assert(!clock_gettime(CLOCK_MONOTONIC,&before));
+    assert(!mtl_wait(2,20000000));
+    assert(!clock_gettime(CLOCK_MONOTONIC,&after));
+    int64_t elapsed=(after.tv_sec-before.tv_sec)*INT64_C(1000000000)+after.tv_nsec-before.tv_nsec;
+    assert(elapsed>=15000000);
     pthread_t worker;
     assert(!pthread_create(&worker,NULL,thread_wait,NULL));
     replay_fail("frame ring",result);

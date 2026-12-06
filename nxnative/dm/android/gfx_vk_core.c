@@ -2159,8 +2159,20 @@ static _Atomic uint64_t g_fence;   // fence of the last commit
 static VkSemaphore g_timeline;   // submission f signals the value f (V.has_timeline), else g_fring[f % NFRING]
 #define NFRING 16   // more than the submissions in flight (NSLOT: mtl_sub_begin's slot_recycle waits for the slot's last one)
 static VkFence g_fring[NFRING];
-static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_done_cv = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_done_cv;
 static uint64_t g_done;
+
+static int completion_wait_init(void) {
+    pthread_condattr_t attr;
+    int rc = pthread_condattr_init(&attr);
+    if (rc) return rc;
+    rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    if (!rc) rc = pthread_cond_init(&g_done_cv, &attr);
+    pthread_condattr_destroy(&attr);
+    return rc;
+}
+
 static void slots_init(void) {
     VkSemaphoreTypeCreateInfo ti = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, NULL, VK_SEMAPHORE_TYPE_TIMELINE, 0};
     VkSemaphoreCreateInfo si = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &ti};
@@ -3474,6 +3486,9 @@ static void *completion_main(void *a) {
     return NULL;
 }
 static void completion_start(void) {
+    // A wall-clock adjustment can otherwise expire a pending replay wait
+    // early or extend it. Both the condition and its deadline use uptime.
+    if (completion_wait_init()) die("[vk] completion condition initialization");
     pthread_t t;
     if (pthread_create(&t, NULL, completion_main, NULL)) die("[vk] completion thread");
     pthread_detach(t);
@@ -3615,7 +3630,7 @@ int mtl_wait(uint64_t fence, uint64_t timeout_ns) {
     if (__atomic_load_n(&g_done, __ATOMIC_ACQUIRE) >= fence) return 1;
     if (!timeout_ns) return 0;
     if (vk_replay_failure()) return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE) >= fence;
-    struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
+    struct timespec dl; clock_gettime(CLOCK_MONOTONIC, &dl);
     uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600ull * 1000000000ull ? 3600ull * 1000000000ull : timeout_ns);
     dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
     pthread_mutex_lock(&g_done_mu);

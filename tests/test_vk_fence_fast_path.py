@@ -21,7 +21,7 @@ static uint64_t g_done;static int g_done_mu,g_done_cv,locks,clocks,waits,fail,ad
 static int vk_replay_failure(void){return fail;}
 static int lock(int *m){(void)m;locks++;return 0;}
 static int unlock(int *m){(void)m;return 0;}
-static int clock_read(clockid_t id,struct timespec *t){(void)id;clocks++;*t=(struct timespec){0};return 0;}
+static int clock_read(clockid_t id,struct timespec *t){assert(id==CLOCK_MONOTONIC);clocks++;*t=(struct timespec){0};return 0;}
 static int timedwait(int *c,int *m,const struct timespec *t){(void)c;(void)m;(void)t;waits++;if(advance){g_done=3;return 0;}return 1;}
 #define pthread_mutex_lock lock
 #define pthread_mutex_unlock unlock
