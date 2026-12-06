@@ -26,7 +26,7 @@ class TextureTransfers(unittest.TestCase):
         types = between(header, 'typedef struct { VkFormat vk;', 'const vkfmt_t *vk_fmt')
         types += between(header, 'typedef struct vkimg vkimg_t;', '// Replay thread, outside any render pass.')
         tex = (ROOT / 'nxnative/dm/android/gfx_vk_tex.c').read_text(encoding='utf-8')
-        functions = between(tex, 'static uint64_t g_wseq, g_content_seq;', 'static void alias_link(')
+        functions = between(tex, 'static uint64_t g_wseq, g_content_seq;', '// Replay alias reconciliation must retain hash-slot order')
         functions += between(exe, 'static VkImageSubresourceLayers sub_of(', 'static void track_texture_readback(')  # readback has its own compiled fixture
         functions += between(exe, 'enum { CF_MIRROR_X', '// ---------------- the record walker')
         cls.tmp = tempfile.TemporaryDirectory(prefix='nx2a-transfers-')
@@ -63,6 +63,9 @@ class TextureTransfers(unittest.TestCase):
 
     def test_temporaries_use_pooled_and_dedicated_retirement(self):
         self.check_case('memory')
+
+    def test_dedicated_temporary_cache_reuses_retired_images(self):
+        self.check_case('memory_reuse')
 
     def test_temporary_allocation_failures_skip_transfers(self):
         self.check_case('memory_failure')

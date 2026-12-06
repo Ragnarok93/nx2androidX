@@ -18,6 +18,13 @@ static int slot_cookie, create_calls, fail_n;
 #define VKRED_ONCE(...) ((void)red_calls++)
 static struct { VkDevice dev; VkPhysicalDevice pd; } V;
 static uint64_t g_tex_frame, g_guest_clear_revision;
+typedef struct {int fresh;uint64_t down_cap;} dm_fg_pressure_report;
+static dm_fg_pressure_report pressure;
+static uint64_t done_fence, last_fence;
+static unsigned freed_memories;
+static dm_fg_pressure_report vk_fg_pressure_snapshot(void){return pressure;}
+static uint64_t vk_fence_done(void){return done_fence;}
+static uint64_t mtl_last_fence(void){return last_fence;}
 enum { VK_CONTENT_GPU = 1, VK_CONTENT_CPU = 2 };
 /* Alias-copy service is out of scope: these cases use non-alias images. */
 static void vk_tex_plain_alias_sync(VkCommandBuffer cb, vkimg_t *im) {(void)cb; assert(im && !im->plain_alias_layout.bpb);}
@@ -109,6 +116,7 @@ static VkDeviceMemory vk_image_memory(const VkMemoryRequirements *r,uint32_t typ
     if(!dedicated){*off=4096;*sub=&slot_cookie;}return (VkDeviceMemory)(uintptr_t)1;
 }
 static void vkDestroyImage(VkDevice dev,VkImage im,const VkAllocationCallbacks *a) {(void)dev;(void)a;assert((uintptr_t)im>2);destroyed++;}
+static void vkFreeMemory(VkDevice dev,VkDeviceMemory m,const VkAllocationCallbacks *a){(void)dev;(void)a;assert(m);freed_memories++;}
 static void vk_defer_free_image(VkImage im,VkDeviceMemory m) {assert((uintptr_t)im>2 && m);retired++;direct_retired++;}
 static void vk_defer_free_image_sub(VkImage im,void *sub) {assert((uintptr_t)im>2 && sub==&slot_cookie);retired++;pooled_retired++;}
 static int depth_scale(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,VkImageSubresourceLayers ss,VkImageSubresourceLayers ds,const p_copy_t2t *c) {(void)cb;(void)s;(void)d;(void)ss;(void)ds;(void)c;abort();}
@@ -184,6 +192,20 @@ int main(int argc,char **argv) {
         assert(transfer_image(vk_cmd(),VK_FORMAT_R8G8B8A8_SRGB,8,8));
         assert(pool_calls==1 && direct_allocs==0 && retired==1 && !destroyed);
         assert(bound_offset==(own?0:4096) && pooled_retired==!own && direct_retired==own);
+    }
+    if(!strcmp(argv[1],"memory_reuse")) {
+        setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_SRGB,VK_FORMAT_R8G8B8A8_UNORM);
+        dedicated=1; pressure=(dm_fg_pressure_report){1,16ull<<20};
+        VkImage a=transfer_image(vk_cmd(),VK_FORMAT_R8G8B8A8_SRGB,8,8);
+        VkImage b=transfer_image(vk_cmd(),VK_FORMAT_R8G8B8A8_SRGB,8,8);
+        assert(a && b && a!=b && create_calls==2 && pool_calls==2 && !retired);
+        last_fence=1;done_fence=1;
+        assert(transfer_image(vk_cmd(),VK_FORMAT_R8G8B8A8_SRGB,8,8)==a);
+        assert(create_calls==2 && pool_calls==2 && barriers==3);
+        pressure.fresh=0;transfer_image_trim();
+        assert(destroyed==1 && freed_memories==1 && transfer_cache_bytes==4096);
+        last_fence=2;done_fence=2;transfer_image_trim();
+        assert(destroyed==2 && freed_memories==2 && !transfer_cache_bytes);
     }
     if(!strcmp(argv[1],"memory_failure")) for(int failure=1;failure<=3;failure++) for(int path=0;path<3;path++) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8_SRGB,path==1?VK_FORMAT_R8G8B8A8_UNORM:VK_FORMAT_R8G8B8A8_SRGB,path==1?VK_FORMAT_R8G8B8A8_SRGB:VK_FORMAT_R8G8B8A8_UNORM);
