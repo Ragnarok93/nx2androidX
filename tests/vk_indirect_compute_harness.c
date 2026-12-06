@@ -36,6 +36,8 @@ VK_FNS(DEFINE) VK_DEV_FNS(DEFINE)
 static VkQueryPool g_budget_q;
 static vkpool_t g_pool[MAXPOOL]; static int g_npool, g_pool_ord[MAXPOOL]; static uint32_t g_pool_gen;
 static pthread_rwlock_t g_pool_mu = PTHREAD_RWLOCK_INITIALIZER;
+static int g_x_nobc;
+static uint64_t g_cmd_gen=1;
 static uint64_t g_set_epoch = 1, g_tex_gen, g_samp_gen, g_num_um, g_num_im, g_num_r32, g_ubolog_key, g_tex_sseq;
 static int g_x_nosetmemo, g_tracing, g_var_now, g_x_nosetc, g_x_nodrvc, g_x_setverify, g_x_nodispbar;
 int g_x_inflkeep;   // gfx_vk_exec.c's (vk_ubd_land reads it)

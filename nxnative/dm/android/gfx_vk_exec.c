@@ -5689,6 +5689,38 @@ static VkPipeline compute_pipeline_lookup(vkshader_t *cs) {
     return p;
 }
 
+// Bind state is command-buffer local. The graphics generation also changes
+// on pass begin (driver workaround); private compute helpers invalidate it.
+static struct {
+    uint64_t gen, epoch;
+    VkCommandBuffer cb;
+    VkPipeline pipe;
+    VkPipelineLayout layout;
+    VkDescriptorSet set;
+    uint32_t ndyn, dofs[96];
+    int valid;
+} g_compute_bind;
+static void compute_bind_invalidate(void) { g_compute_bind.valid = 0; }
+static void compute_bind(VkCommandBuffer cb, VkPipeline p, VkPipelineLayout layout, VkDescriptorSet set, uint32_t ndyn, const uint32_t *dofs) {
+    if (ndyn > 96) {
+        compute_bind_invalidate();
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, ndyn, dofs);
+        return;
+    }
+    const int fresh = !g_compute_bind.valid || g_compute_bind.cb != cb ||
+        g_compute_bind.gen != g_cmd_gen || g_compute_bind.epoch != g_set_epoch || g_x_nobc;
+    const int pipe_changed = fresh || g_compute_bind.pipe != p;
+    if (pipe_changed) vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+    if (pipe_changed || g_compute_bind.layout != layout || g_compute_bind.set != set ||
+        g_compute_bind.ndyn != ndyn || (ndyn && memcmp(g_compute_bind.dofs, dofs, ndyn * sizeof *dofs))) {
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, ndyn, dofs);
+        if (ndyn) memcpy(g_compute_bind.dofs, dofs, ndyn * sizeof *dofs);
+    }
+    g_compute_bind.gen = g_cmd_gen; g_compute_bind.epoch = g_set_epoch;
+    g_compute_bind.cb = cb; g_compute_bind.pipe = p; g_compute_bind.layout = layout;
+    g_compute_bind.set = set; g_compute_bind.ndyn = ndyn; g_compute_bind.valid = 1;
+}
 static void dispatch(const p_dispatch *d) {
     g_compute_attempts++;
     vkshader_t *cs = S.sh[5];
@@ -5730,8 +5762,7 @@ static void dispatch(const p_dispatch *d) {
     if (g_sc.usage) surface_compute_uniforms(cb);
     g_vkst.dispatches++;
     vk_img_barrier_all(cb);
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, (uint32_t)cs->ndyn, dofs);
+    compute_bind(cb, p, layout, set, (uint32_t)cs->ndyn, dofs);
     void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws); vk_pass_ts(0, 0, 0, 0, 0);   // DM_VK_PASS_TIMES: dispatches are timed as passes
     if (d->ind) {
         VkBuffer b = indirect_c0.buffer; VkDeviceSize o = indirect_c0.offset + 0x200;
@@ -5943,6 +5974,7 @@ static int depth_scale(VkCommandBuffer cb, vkimg_t *s, vkimg_t *d, VkImageSubres
         VkBufferImageCopy r = {0, 0, 0, sl, {k->sr.xoffset, k->sr.yoffset, 0}, {sw, sh, 1}};
         vkCmdCopyImageToBuffer(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, g_dsc.b[0], 1, &r); depth_scale_barrier(cb, g_dsc.b[0], 1);
         uint32_t pc[5] = {sw, sh, dw, dh, bytes}, n = bytes == 4 ? dw * dh : (dw * dh + 3) / 4, groups = (n + 63) / 64, gx = groups < 65535 ? groups : 65535, gy = (groups + gx - 1) / gx;
+        compute_bind_invalidate();
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dsc.p);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dsc.pl, 0, 1, &g_dsc.set, 0, NULL);
         vkCmdPushConstants(cb, g_dsc.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
