@@ -58,6 +58,9 @@ int main(void) {
             copy_back = core[core.index('static uint64_t pool_merge_back('):start] + copy_back
         start = core.index('static void vk_pools_sync_(VkCommandBuffer cb) {')
         sync = core[start:core.index('\n}\n', start) + 3]
+        flush_start = core.index('// Dirty blocks arrive in ascending order.')
+        flush_end = core.index('\n}\n', core.index('static void pool_flush_finish(', flush_start)) + 3
+        sync = core[flush_start:flush_end] + sync
         start = core.index('static void pool_cache_sync(')
         cache_sync = core[start:core.index('\n}\n', start) + 3]
         baseline = core[core.index('static _Atomic uint64_t g_pool_baseline_failures'):
@@ -128,22 +131,36 @@ static struct { int dev; struct { struct { uint64_t nonCoherentAtomSize; } limit
 static uint8_t *device_data;
 static int flushes, invalidates, cache_failure;
 static uint64_t last_flush_offset, last_flush_size, last_invalidate_offset, last_invalidate_size;
+static unsigned last_flush_count,last_invalidate_count;
 static int vkFlushMappedMemoryRanges(int dev, unsigned n, const VkMappedMemoryRange *r) {
-    (void)dev; assert(n==1 && r->memory==1 && r->offset%64==0);
+    (void)dev; assert(n && n<=64);
     if (cache_failure==13) return -1;
-    size_t bytes=r->size==VK_WHOLE_SIZE ? g_pool[0].hi-g_pool[0].lo-r->offset : r->size;
-    assert(r->offset+bytes<=g_pool[0].hi-g_pool[0].lo);
-    memcpy(device_data+r->offset,g_pool[0].shadow+r->offset,bytes);
-    last_flush_offset=r->offset; last_flush_size=r->size; flushes++; return 0;
+    uint64_t previous_end=0;
+    for (unsigned i=0;i<n;i++) {
+        assert(r[i].memory==1 && r[i].offset%64==0);
+        size_t bytes=r[i].size==VK_WHOLE_SIZE ? g_pool[0].hi-g_pool[0].lo-r[i].offset : r[i].size;
+        assert(bytes>0 && r[i].offset+bytes<=g_pool[0].hi-g_pool[0].lo);
+        assert(r[i].size==VK_WHOLE_SIZE || r[i].size%64==0);
+        assert(!i || r[i].offset>previous_end);
+        previous_end=r[i].offset+bytes;
+        memcpy(device_data+r[i].offset,g_pool[0].shadow+r[i].offset,bytes);
+    }
+    last_flush_offset=r[0].offset; last_flush_size=r[0].size; last_flush_count=n; flushes++; return 0;
 }
 static int vkInvalidateMappedMemoryRanges(int dev, unsigned n, const VkMappedMemoryRange *r) {
-    (void)dev; assert(n==1 && r->memory==1 && r->offset%64==0);
+    (void)dev; assert(n && n<=64);
     if (cache_failure==14) return -1;
-    size_t bytes=r->size==VK_WHOLE_SIZE ? g_pool[0].hi-g_pool[0].lo-r->offset : r->size;
-    assert(bytes>0 && r->offset+bytes<=g_pool[0].hi-g_pool[0].lo);
-    assert(r->size==VK_WHOLE_SIZE || r->size%64==0);
-    memcpy(g_pool[0].shadow+r->offset,device_data+r->offset,bytes);
-    last_invalidate_offset=r->offset; last_invalidate_size=r->size; invalidates++; return 0;
+    uint64_t previous_end=0;
+    for (unsigned i=0;i<n;i++) {
+        assert(r[i].memory==1 && r[i].offset%64==0);
+        size_t bytes=r[i].size==VK_WHOLE_SIZE ? g_pool[0].hi-g_pool[0].lo-r[i].offset : r[i].size;
+        assert(bytes>0 && r[i].offset+bytes<=g_pool[0].hi-g_pool[0].lo);
+        assert(r[i].size==VK_WHOLE_SIZE || r[i].size%64==0);
+        assert(!i || r[i].offset>previous_end);
+        previous_end=r[i].offset+bytes;
+        memcpy(g_pool[0].shadow+r[i].offset,device_data+r[i].offset,bytes);
+    }
+    last_invalidate_offset=r[0].offset; last_invalidate_size=r[0].size; last_invalidate_count=n; invalidates++; return 0;
 }
 CACHE_SYNC
 static int fail_baseline_alloc;
@@ -308,7 +325,7 @@ int main(int argc, char **argv) {
                 s.gw[1].lo=(uintptr_t)(mem+67); s.gw[1].hi=s.gw[1].lo+1;
                 pools_copy_back(&s);
                 assert(invalidates==1 && last_invalidate_offset==64 && last_invalidate_size==128);
-                assert(diag_invalidate_calls==1 && diag_invalidate_bytes==64);
+                assert(diag_invalidate_calls==1 && diag_invalidate_bytes==128 && last_invalidate_count==1);
                 assert(mem[67]==42 && mem[130]==43 && mem[66]==19 && !memcmp(baseline,shadow,size));
                 vk_pools_sync_(NULL); assert(device_data[66]==19 && !memcmp(baseline,shadow,size));
                 // A range beyond the pool tail is clipped, then rounded to the allocation end.
@@ -316,12 +333,12 @@ int main(int argc, char **argv) {
                 s.gw[0].lo=(uintptr_t)(mem+size-3); s.gw[0].hi=(uintptr_t)(mem+size+17);
                 pools_copy_back(&s);
                 assert(last_invalidate_offset==size-64 && last_invalidate_size==VK_WHOLE_SIZE);
-                assert(diag_invalidate_bytes==3 && mem[size-1]==28 && !memcmp(baseline,shadow,size));
+                assert(diag_invalidate_bytes==64 && mem[size-1]==28 && !memcmp(baseline,shadow,size));
                 vk_pools_sync_(NULL);
                 gpu[0]=29; s.gw[0].lo=(uintptr_t)mem-17; s.gw[0].hi=(uintptr_t)(mem+3);
                 pools_copy_back(&s);
                 assert(last_invalidate_offset==0 && last_invalidate_size==64);
-                assert(diag_invalidate_bytes==3 && mem[0]==29 && !memcmp(baseline,shadow,size));
+                assert(diag_invalidate_bytes==64 && mem[0]==29 && !memcmp(baseline,shadow,size));
                 vk_pools_sync_(NULL);
             }
             gpu[0]=31; gpu[size-1]=77; mem[16]=15;
@@ -329,6 +346,7 @@ int main(int argc, char **argv) {
             s.gw[1].lo=(uintptr_t)(mem+size-4); s.gw[1].hi=(uintptr_t)(mem+size);
             scanned=0; pools_copy_back(&s);
             assert(scanned==8 && mem[0]==31 && mem[size-1]==77 && mem[16]==15);
+            if (cached_memory) assert(last_invalidate_count==2 && diag_invalidate_calls==1 && diag_invalidate_bytes==128);
             assert(g_pool[0].baseline_complete && !memcmp(baseline,shadow,size));
             vk_pools_sync_(NULL); assert(shadow[16]==15);
             for (int i=0;i<3;i++) { pools_copy_back(&s); snapshot_bytes=0; vk_pools_sync_(NULL); }
@@ -381,7 +399,7 @@ int main(int argc, char **argv) {
                 for (int i=0;i<3;i++) { pools_copy_back(&s); vk_pools_sync_(NULL); }
                 int before=flushes; pools_copy_back(&s); vk_pools_sync_(NULL); assert(flushes==before);
                 dm_guest_write_prepare(mem+16,1); mem[16]=21; vk_pools_sync_(NULL);
-                assert(device_data[16]==21 && last_flush_offset==0 && last_flush_size==(64u<<10));
+                assert(device_data[16]==21 && last_flush_offset==0 && last_flush_size==(64u<<10) && last_flush_count==1);
                 free(device_data); free(baseline); free(shadow); assert(!munmap(mem,size*5)); return 0;
             }
             if (mode == 10 || mode == 11) {
