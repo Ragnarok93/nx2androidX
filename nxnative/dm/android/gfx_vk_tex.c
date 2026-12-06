@@ -1045,6 +1045,17 @@ static int pkg_defer_initialization(const vkimg_t *im,const vkfmt_t *f,int spars
         im->aspect==VK_IMAGE_ASPECT_COLOR_BIT && (im->usage&VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&
         !f->dec && !f->compressed && f->vk==im->fmt && f->bw<=1 && f->bh<=1 && f->bpb;
 }
+// Tight linear storage can use the platform's bulk-copy implementation.
+// Padded rows must still exclude guest stride padding from the upload.
+static void pkg_copy_linear(uint8_t *dst,const uint8_t *src,size_t pitch,size_t stride,uint32_t rows) {
+    if (!rows || !pitch) return;
+    if (stride == pitch && rows <= SIZE_MAX / pitch) {
+        memcpy(dst,src,pitch*rows);
+        return;
+    }
+    for (uint32_t y=0;y<rows;y++) memcpy(dst+(size_t)y*pitch,src+(size_t)y*stride,pitch);
+}
+
 static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
     { static int n; const char *e = getenv("DM_VK_LOG_UPLOADS"); if (e && atoi(e) && n < 60) { n++;   // which packaged textures are (re-)uploaded
         VKLOG("upload: serial %llu %ux%ux%u nvn format %#x (vk %d) target %d levels %u layers %u flags %#x stride %u size %llu mem %p, tileH*100+pkg_block_h %d%s",
@@ -1093,7 +1104,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
             if (f->dec && !blocks) { free(copy); return; }
             if (linear) {   // linear storage: rows of the texture's stride, one level, one layer
                 size_t stride = t->d.stride ? t->d.stride : pitch;
-                for (uint32_t y = 0; y < by * z; y++) memcpy(dst + y * pitch, mem + (size_t)y * stride, pitch);
+                pkg_copy_linear(dst,mem,pitch,stride,by*z);
             } else if (nvn_deswizzle(&t->d, lv, ly, mem, dst, pitch)) {
                 if (defer_init) vk_tex_prepare(cb,im);
                 free(blocks); free(copy); VKRED_ONCE(13, "deswizzle refused texture format %#x target %d", t->d.format, t->d.target); return;
