@@ -45,27 +45,37 @@ static void move_rows(uint8_t *bl,uint8_t *lin,size_t pitch,uint32_t row_bytes,u
     const uint64_t block = 512ull << (th + td);
     const uint32_t full = row_bytes & ~63u;
     for (uint32_t z = 0; z < slices; z++)
-        for (uint32_t y = 0; y < rows; y++) {
+        for (uint32_t y = 0; y < rows;) {
+            uint32_t nr = rows-y < 8 ? rows-y : 8;
             uint8_t *row = lin + ((size_t)z * rows + y) * pitch;
             uint64_t origin = nvn_bl_offset(0, y, z, lb, rows, th, td);
+            // Visit all live rows of a GOB before advancing to the next GOB.
             for (uint32_t x = 0; x < full; x += 64) {
                 uint8_t *p = bl + origin + (x / 64) * block;
-                if (to_linear) {
-                    memcpy(row+x, p, 16); memcpy(row+x+16, p+32, 16);
-                    memcpy(row+x+32, p+256, 16); memcpy(row+x+48, p+288, 16);
-                } else {
-                    memcpy(p, row+x, 16); memcpy(p+32, row+x+16, 16);
-                    memcpy(p+256, row+x+32, 16); memcpy(p+288, row+x+48, 16);
+                for (uint32_t r=0; r<nr; r++) {
+                    uint8_t *q = p + (r/2)*64 + (r%2)*16;
+                    uint8_t *l = row + (size_t)r*pitch + x;
+                    if (to_linear) {
+                        memcpy(l,q,16); memcpy(l+16,q+32,16);
+                        memcpy(l+32,q+256,16); memcpy(l+48,q+288,16);
+                    } else {
+                        memcpy(q,l,16); memcpy(q+32,l+16,16);
+                        memcpy(q+256,l+32,16); memcpy(q+288,l+48,16);
+                    }
                 }
             }
-            // The partial final GOB must not touch row or storage padding.
             static const unsigned segment[4] = {0,32,256,288};
-            for (uint32_t x = full; x < row_bytes;) {
-                uint32_t n = row_bytes - x < 16 ? row_bytes - x : 16;
-                uint8_t *p = bl + origin + (full / 64) * block + segment[(x-full)/16];
-                if (to_linear) memcpy(row+x,p,n); else memcpy(p,row+x,n);
-                x += n;
+            for (uint32_t r=0; full<row_bytes && r<nr; r++) {
+                uint8_t *p = bl + origin + (full/64)*block + (r/2)*64 + (r%2)*16;
+                uint8_t *l = row + (size_t)r*pitch;
+                for (uint32_t x=full; x<row_bytes;) {
+                    uint32_t n = row_bytes-x < 16 ? row_bytes-x : 16;
+                    uint8_t *q = p + segment[(x-full)/16];
+                    if (to_linear) memcpy(l+x,q,n); else memcpy(q,l+x,n);
+                    x += n;
+                }
             }
+            y += nr;
         }
 }
 
