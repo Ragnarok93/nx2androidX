@@ -101,6 +101,9 @@ class IndirectCompute(unittest.TestCase):
     def test_invalid_ranges_emit_no_partial_copy_or_dispatch(self):
         self.run_case('invalid')
 
+    def test_empty_direct_dispatch_preserves_pass_and_deferred_update(self):
+        self.run_case('empty')
+
     def test_deferred_uniform_update_precedes_argument_copy(self):
         self.run_case('deferred')
 

@@ -5693,6 +5693,12 @@ static void dispatch(const p_dispatch *d) {
     g_compute_attempts++;
     vkshader_t *cs = S.sh[5];
     if (!cs) { g_compute_failed++; VKRED_ONCE(60, "dispatch with no compute shader in the bundle: skipped"); return; }
+    // A direct dispatch with an empty grid executes no invocations. Avoid
+    // ending the current pass or preparing descriptors solely for that grid.
+    // Keep the existing path for diagnostic captures and scaled ownership.
+    if (!d->ind && (!d->x || !d->y || !d->z) &&
+        !g_rs_audit && !g_pd_state && !g_sc.usage && g_x_tracepass == -1 &&
+        !crumbs_on() && !mdi_log_now() && !(g_rs_replay && vk_rs_cache_has_scaled())) return;
     // Preflight before CPU-decoded descriptors or indirect argument access.
     if (g_rs_replay && vk_rs_cache_has_scaled() && !resolution_preflight_compute(cs,d))
         resolution_restore_before_recording();

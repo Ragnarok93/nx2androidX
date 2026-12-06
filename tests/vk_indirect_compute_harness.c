@@ -341,12 +341,12 @@ int main(int argc, char **argv) {
         uint32_t offsets[96]; VkDescriptorSet graphics=cached_stage(0,&shader,offsets);
         VkDescriptorBufferInfo gd=descriptor((unsigned)(uintptr_t)graphics,7,offsets);
         p_dispatch zero={0}, direct={.x=2,.y=4,.z=6};
-        dispatch(&zero); Event zero_before=events[nevent-2];
+        g_x_tracepass=-2; dispatch(&zero); g_x_tracepass=-1; Event zero_before=events[nevent-2];
         dispatch(&direct); Event before=events[nevent-2];
         produce(addr,a); invoke(addr); int first_i=nevent-2; Event first=events[first_i];
         produce(addr,b); invoke(addr); int second_i=nevent-2; Event second=events[second_i];
         dispatch(&direct); Event after=events[nevent-2];
-        dispatch(&zero); Event zero_after=events[nevent-2];
+        g_x_tracepass=-2; dispatch(&zero); g_x_tracepass=-1; Event zero_after=events[nevent-2];
         assert(zero_before.c0[0].buffer==zero_after.c0[0].buffer && zero_before.c0[0].offset==zero_after.c0[0].offset);
         assert(before.op==DISPATCH && first.op==DISPATCH && second.op==DISPATCH && after.op==DISPATCH);
         assert(first.c0[0].buffer!=second.c0[0].buffer || first.c0[0].offset!=second.c0[0].offset);
@@ -407,6 +407,17 @@ int main(int argc, char **argv) {
         storage_texel.d.format = 1;
         dispatch(&direct);
         assert(builds == 2 && writes == 3 && ndispatch == 3);
+    } else if (!strcmp(argv[1],"empty")) {
+        make_pool(addr,addr+sizeof cpu_args,addr,addr+sizeof cpu_args,64); S.pass_open=1;
+        vk_sub_update(addr,a,12); assert(!ncopies && g_nubd==1);
+        const p_dispatch empty[]={{.x=0,.y=2,.z=3},{.x=2,.y=0,.z=3},{.x=2,.y=3,.z=0}};
+        int before=nevent; unsigned sets_before=nset;
+        for(unsigned i=0;i<10000;i++) dispatch(&empty[i%3]);
+        assert(S.pass_open==1 && g_nubd==1 && nevent==before && nset==sets_before);
+        assert(!ncopies && !ndispatch && !alias_flush_calls && !g_vkst.dispatches);
+        assert(g_compute_attempts==10000 && !g_compute_failed);
+        invoke(addr); assert(!S.pass_open && ndispatch==1); run_gpu();
+        assert(!memcmp(events[nevent-2].values,a,12)); assert(cpu_args[0]==0);
     } else if (!strcmp(argv[1],"deferred")) {
         make_pool(addr,addr+sizeof cpu_args,addr,addr+sizeof cpu_args,64); S.pass_open=1;
         vk_sub_update(addr,a,12); assert(!ncopies); invoke(addr); assert(!S.pass_open && ndispatch==1); run_gpu();
