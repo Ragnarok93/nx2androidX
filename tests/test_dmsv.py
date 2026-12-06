@@ -201,6 +201,8 @@ class HostReader(unittest.TestCase):   # native bundle reader and vk_shader_q th
     def setUpClass(cls):
         cls.d = Path(tempfile.mkdtemp(prefix='nx2a_test_dmsv_c_')); src = (REPO / 'nxnative/dm/android/gfx_vk_shader.c').read_text(encoding='utf-8')
         body = src[src.index('// spv_size: 0 ='):src.index('// Run-time capture:')]
+        memo_start = src.index('static __thread struct { uint64_t key; int stage; vkshader_t *shader; } g_shader_memo')
+        memo = src[memo_start:src.index('static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet);', memo_start)]
         lookup_start = src.index('static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {')
         lookup = src[lookup_start:src.index("    // SPIR-V with the stage's set", lookup_start)]
         header = (REPO / 'nxnative/dm/android/gfx_vk.h').read_text(encoding='utf-8')
@@ -244,11 +246,11 @@ typedef uint64_t VkDeviceSize;
 static struct { int has_sample_rate; } V = {1};
 static nvn_hmap g_shaders = {.klen = 16};
 static pthread_mutex_t g_sh_mu = PTHREAD_MUTEX_INITIALIZER;
-''' + lookup + r'''
+''' + memo + lookup + r'''
     // The production path above validates and consumes reflection. Stop before
     // Vulkan rewriting/module creation, retaining its SPIR-V for the assertions.
     s->spv = w; s->nspv = nw;
-    nvn_hm_put(&g_shaders, &hk, s); pthread_mutex_unlock(&g_sh_mu); return s;
+    nvn_hm_put(&g_shaders, &hk, s); pthread_mutex_unlock(&g_sh_mu); return shader_memo_put(key,stage,s);
 }
 int main(int argc, char **argv) {   // each shader: key, stage, words, FNV-1a 64 of its SPIR-V; exit 2 when the bundle is refused
     (void)argc; V.has_sample_rate = !getenv("DMSV_NO_SAMPLE_RATE");

@@ -25,6 +25,7 @@ typedef struct {uint16_t binding;} Bind;
 typedef struct {int stage,depth_repl,nbind;uint64_t key,float_outputs_cache;VkShaderModule mod;uint32_t *spv,nspv;Bind b[64];} vkshader_t;
 static struct {int dev;} V;
 static pthread_mutex_t g_sh_mu=PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_variant_mu=PTHREAD_MUTEX_INITIALIZER;
 static int fail,depth_calls,create_calls,alt_calls,typed_calls;
 static VkShaderModule published;
 static int shader_variant_find(vkshader_t *s,uint64_t u,uint64_t i,uint64_t r,uint32_t x,int f,VkShaderModule *m){
@@ -51,7 +52,9 @@ static uint32_t *nx_spv_fout_retype(const uint32_t *w,uint32_t n,uint32_t u,uint
     assert(w&&n&&(u||i)&&why&&cap);uint32_t len;uint32_t *p=words(&len,6);*on=len;return p;
 }
 static int vkCreateShaderModule(int dev,const VkShaderModuleCreateInfo *ci,void *alloc,VkShaderModule *m){
-    (void)dev;assert(!alloc&&ci->size==4);++create_calls;if(fail==3)return -1;*m=100+*ci->words;return 0;
+    (void)dev;assert(!alloc&&ci->size==4);
+    assert(!pthread_mutex_trylock(&g_sh_mu));pthread_mutex_unlock(&g_sh_mu);
+    ++create_calls;if(fail==3)return -1;*m=100+*ci->words;return 0;
 }
 '''+body+r'''
 int main(void){

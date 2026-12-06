@@ -251,6 +251,9 @@ static uint32_t *spv_add_outputs(const uint32_t *w, uint32_t nw, uint32_t mask, 
 }
 static nvn_hmap g_shaders = {.klen = 16};   // {key, stage} → vkshader_t*
 static pthread_mutex_t g_sh_mu = PTHREAD_MUTEX_INITIALIZER;
+// Published variants own separate mutable metadata. Keep their expensive
+// rewrites and module creation serialized, but not under the base registry lock.
+static pthread_mutex_t g_variant_mu = PTHREAD_MUTEX_INITIALIZER;
 // Shared layouts keep pipeline layouts and descriptor bindings reusable across shaders; g_sh_mu protects this cache too.
 static VkDescriptorSetLayout shader_layout(const VkDescriptorSetLayoutBinding *b, uint32_t n) {
     struct { uint32_t n, b[96][4]; } k = {.n = n};
@@ -714,7 +717,7 @@ reject:
 }
 // Shader objects live for the device lifetime. Keep the common variants
 // inline; overflow entries own their module and remain reachable by exact key.
-// All accesses are under g_sh_mu (including negative cache entries).
+// All accesses are under g_variant_mu (including negative cache entries).
 struct vk_shader_variant_extra {
     uint64_t um,im,r32;uint32_t xo;int fd;VkShaderModule mod;
     struct vk_shader_variant_extra *next;
@@ -766,16 +769,16 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
     if (!(um | im | r32 | xo | (uint32_t)fd | (uint32_t)dual | fu | fi)) return s->mod;
     int variant = fd | (dual << 1) | (int)(fu << 8) | (int)(fi << 16);
     if (xo == 1u << 31) {   // DM_VK_SPV_ALT
-        pthread_mutex_lock(&g_sh_mu);
+        pthread_mutex_lock(&g_variant_mu);
         VkShaderModule m;
         if (!shader_variant_find(s,0,0,0,xo,0,&m))
             m=shader_variant_publish(s,0,0,0,xo,0,alt_module(s));
-        pthread_mutex_unlock(&g_sh_mu);return m;
+        pthread_mutex_unlock(&g_variant_mu);return m;
     }
     xo &= ~(1u << 31);
-    pthread_mutex_lock(&g_sh_mu);
+    pthread_mutex_lock(&g_variant_mu);
     VkShaderModule cached;
-    if (shader_variant_find(s,um,im,r32,xo,variant,&cached)) {pthread_mutex_unlock(&g_sh_mu);return cached;}
+    if (shader_variant_find(s,um,im,r32,xo,variant,&cached)) {pthread_mutex_unlock(&g_variant_mu);return cached;}
     uint16_t bind[64]; uint8_t kind[64]; int nb = 0;
     for (int i = 0; i < s->nbind && i < 64; i++) if ((um | im | r32) >> i & 1) {
         bind[nb] = s->b[i].binding;
@@ -785,7 +788,7 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
     const unsigned reflected=s->nbind>0?(unsigned)s->nbind:0;
     if ((reflected<64 && (typed>>reflected)) || (typed && !nb)) {
         shader_variant_publish(s,um,im,r32,xo,variant,VK_NULL_HANDLE);
-        pthread_mutex_unlock(&g_sh_mu);return VK_NULL_HANDLE;
+        pthread_mutex_unlock(&g_variant_mu);return VK_NULL_HANDLE;
     }
     uint32_t nw = s->nspv, *w = nb ? spv_int_images(s->spv, s->nspv, bind, kind, nb, &nw) : NULL;
     // Integer resource types must match the bound image view. Refusing a
@@ -807,7 +810,7 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
         if (!w) {
             VKLOG("[RED] shader %016llx: cannot retype integer outputs %#x/%#x: %s", (unsigned long long)s->key, fu, fi, why[0]?why:"prior variant failed");
             shader_variant_publish(s,um,im,r32,xo,variant,VK_NULL_HANDLE);
-            pthread_mutex_unlock(&g_sh_mu); return VK_NULL_HANDLE;
+            pthread_mutex_unlock(&g_variant_mu); return VK_NULL_HANDLE;
         }
         VKLOG("shader %016llx: retyped integer outputs %#x/%#x", (unsigned long long)s->key, fu, fi);
     }
@@ -817,7 +820,7 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
         free(w); }
     else VKLOG("[RED] shader %016llx: no variant could be made (bindings %#llx / %#llx, outputs %#x, fragment depth %d, dual source %d)", (unsigned long long)s->key, (unsigned long long)um, (unsigned long long)im, xo, fd, dual);
     m=shader_variant_publish(s,um,im,r32,xo,variant,m);
-    pthread_mutex_unlock(&g_sh_mu);
+    pthread_mutex_unlock(&g_variant_mu);
     return m;
 }
 // Static support, zero and disabled-attribute buffers. Maxwell supplies (0,0,0,1) for disabled generic attributes; its register words are float bit patterns even when a shader reads them as integers.
