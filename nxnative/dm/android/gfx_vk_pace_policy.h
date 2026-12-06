@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include "gfx_vk_pace_pull.h"
 static inline int vk_pace_refresh_update(uint64_t *refresh, uint64_t sample) {
     // Reject impossible game-display intervals before arithmetic or publication.
     if (sample <= UINT64_C(1000000) || sample > UINT64_C(1000000000)) return 0;

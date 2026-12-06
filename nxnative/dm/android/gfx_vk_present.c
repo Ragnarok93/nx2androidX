@@ -1612,6 +1612,7 @@ static void pace_poll(uint64_t source) {
 // Compute the deadline after queue submission, using the polled display grid.
 static uint64_t pace_desired(double period, uint64_t remaining_ns, uint64_t compose_ns,
                              vk_pace_decision *decision) {
+    static vk_pace_pull pull;
     *decision = (vk_pace_decision){0};
     if (!V.has_dtiming || !g_swap) return 0;
     g_pace_n++;
@@ -1657,6 +1658,9 @@ static uint64_t pace_desired(double period, uint64_t remaining_ns, uint64_t comp
         g_pace_target = g_pace_ideal = 0;
         return 0;
     }
+    t = vk_pace_pull_in(&pull, g_pace_target, t, decision->earliest_ns,
+        (uint64_t)(period*1e9), g_refresh_ns, g_pace_slip,
+        decision->action != VK_PACE_GRID, &g_pace_ideal);
     g_pace_target = t;
     return t - g_refresh_ns / 2;
 }
