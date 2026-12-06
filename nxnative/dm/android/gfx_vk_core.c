@@ -2022,6 +2022,14 @@ static uint64_t pool_merge_back(vkpool_t *p, uint64_t lo, uint64_t hi) {
         if (memcmp(base, src, n)) {
             dm_guest_write_prepare(dst, n);
             for (size_t i = 0; i < n; ) {
+                // Skip equal machine words using memcpy to permit unaligned
+                // tracked ranges and avoid strict-aliasing violations.
+                if (n-i >= sizeof(uint64_t)) {
+                    uint64_t before, current;
+                    memcpy(&before, base+i, sizeof before);
+                    memcpy(&current, src+i, sizeof current);
+                    if (before == current) { i += sizeof before; continue; }
+                }
                 if (base[i] == src[i]) { i++; continue; }
                 size_t a = i++; while (i < n && base[i] != src[i]) i++;
                 memcpy(dst + a, src + a, i - a); memcpy(base + a, src + a, i - a); bytes += i - a;
