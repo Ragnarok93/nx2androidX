@@ -49,7 +49,7 @@ public class GameActivity extends NativeActivity {
     /** Called by the native pause-menu Diagnostics tab, never from gameplay. */
     public void exportDiagnostics(String root) {
         diagnosticsRoot = root;
-        DiagnosticsExport.request(this);
+        DiagnosticsExport.request(this, root);
     }
 
     /** Completes the native export request for all picker and archive outcomes. */

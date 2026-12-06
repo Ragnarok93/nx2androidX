@@ -6,6 +6,9 @@ import java.io.FileOutputStream;
 import java.io.FileNotFoundException;
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.StandardCopyOption;
+import java.util.zip.CRC32;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -69,24 +72,86 @@ final class DiagnosticArchive {
                name.equals("scaling_frames.tsv") || name.equals("capture_timeline.tsv");
     }
     // Stage only the small metadata report; full GPU captures still stream.
-    // The caller owns the successfully staged file and removes it after copy.
+    // The caller owns the successfully staged file and removes it after verified copy.
     static File prepareMetadataArchive(File root, File cache, String systemInfo) throws IOException {
         File staged = File.createTempFile("nx2a-performance-", ".zip", cache);
         boolean ready = false;
         try {
             try (OutputStream out = new FileOutputStream(staged)) { write(root, out, systemInfo); }
-            try (ZipFile zip = new ZipFile(staged)) {
-                ZipEntry trace = zip.getEntry("metadata/scaling_frames.tsv");
-                if (zip.getEntry("README.txt") == null || zip.getEntry("archive-status.txt") == null ||
-                        trace == null || trace.getSize() <= 0)
-                    throw new IOException("Performance capture has no finalized scaling trace");
-            }
+            validateMetadataArchive(staged);
             ready = true;
             return staged;
         } finally {
             if (!ready) staged.delete();
         }
     }
+    // Same-filesystem publication: a picker can only see a fully validated ZIP.
+    // One pending report per game bounds disk usage and survives process death.
+    static synchronized File preparePendingMetadataArchive(File root, File pending, String systemInfo)
+            throws IOException {
+        if (pending.exists()) {
+            validateMetadataArchive(pending);
+            return pending;
+        }
+        if (!isMetadataOnly(root)) throw new IOException("Metadata capture mode is unavailable");
+        File staged = prepareMetadataArchive(root, pending.getParentFile(), systemInfo);
+        try {
+            Files.move(staged.toPath(), pending.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            return pending;
+        } finally {
+            Files.deleteIfExists(staged.toPath());
+        }
+    }
+
+    static void validateMetadataArchive(File staged) throws IOException {
+        if (!staged.isFile() || Files.isSymbolicLink(staged.toPath()) || staged.length() <= 0)
+            throw new IOException("Pending metadata ZIP is unavailable");
+        try (ZipFile zip = new ZipFile(staged)) {
+            ZipEntry trace = zip.getEntry("metadata/scaling_frames.tsv");
+            if (zip.getEntry("README.txt") == null || zip.getEntry("archive-status.txt") == null ||
+                    zip.getEntry("metadata/capture_meta.txt") == null || trace == null || trace.getSize() <= 0)
+                throw new IOException("Performance capture has no finalized scaling trace");
+            byte[] buffer = new byte[64 * 1024];
+            java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
+            long total = 0;
+            int count = 0;
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                if (++count > ENTRY_LIMIT + 8 || entry.getName().startsWith("captures/") ||
+                        entry.getName().startsWith("history/"))
+                    throw new IOException("Invalid metadata ZIP contents");
+                CRC32 crc = new CRC32();
+                long length = 0;
+                try (InputStream in = zip.getInputStream(entry)) {
+                    int n;
+                    while ((n = in.read(buffer)) != -1) {
+                        length += n;
+                        total += n;
+                        if (total > TOTAL_LIMIT + (1L << 20))
+                            throw new IOException("Metadata ZIP exceeds safe limit");
+                        crc.update(buffer, 0, n);
+                    }
+                }
+                if (length != entry.getSize() || crc.getValue() != entry.getCrc())
+                    throw new IOException("Metadata ZIP integrity check failed");
+            }
+        }
+    }
+
+    // Used when a document provider reports no stat size. Read only up to
+    // the expected transfer length plus one byte; never accept an unknown size.
+    static void verifyTransferLength(InputStream in, long expected) throws IOException {
+        if (in == null || expected <= 0) throw new IOException("Destination ZIP cannot be verified");
+        byte[] buffer = new byte[64 * 1024];
+        long remaining = expected;
+        while (remaining > 0) {
+            int n = in.read(buffer, 0, (int)Math.min(buffer.length, remaining));
+            if (n <= 0) throw new IOException("Destination ZIP is empty or incomplete");
+            remaining -= n;
+        }
+        if (in.read() != -1) throw new IOException("Destination ZIP has unexpected trailing data");
+    }
+
     private static int exportPriority(File file) {
         String name = file.getName();
         if (metadataName(name)) return 0;

@@ -223,6 +223,24 @@ public final class DiagnosticArchiveFixture {
             check(verified.stream().noneMatch(e -> e.getName().startsWith("history/")), "detailed history excluded");
         }
         Files.delete(staged.toPath());
+        Path durable = Files.createTempDirectory("nx2a-pending");
+        File pendingFile = new File(durable.toFile(), "pending.zip");
+        File ready = DiagnosticArchive.preparePendingMetadataArchive(perf.toFile(), pendingFile, "first");
+        byte[] original = Files.readAllBytes(ready.toPath());
+        put(perf, "scaling_frames.tsv", bytes("ticket\tlatched_pct\n1700\t90\n"));
+        check(DiagnosticArchive.preparePendingMetadataArchive(perf.toFile(), pendingFile, "second").equals(pendingFile),
+              "retry uses the existing archive");
+        check(Arrays.equals(original, Files.readAllBytes(pendingFile.toPath())), "retry does not replace capture");
+        DiagnosticArchive.verifyTransferLength(new ByteArrayInputStream(original), original.length);
+        for (byte[] invalid : new byte[][] {new byte[0], Arrays.copyOf(original, original.length - 1),
+                                           Arrays.copyOf(original, original.length + 1)}) {
+            boolean transferRejected = false;
+            try { DiagnosticArchive.verifyTransferLength(new ByteArrayInputStream(invalid), original.length); }
+            catch (IOException expected) { transferRejected = true; }
+            check(transferRejected, "unknown-size transfer with incorrect readback rejected");
+            check(Arrays.equals(original, Files.readAllBytes(pendingFile.toPath())), "failed transfer preserves ZIP");
+        }
+        Files.delete(pendingFile.toPath());
         Files.delete(perf.resolve("scaling_frames.tsv"));
         boolean rejected = false;
         try { DiagnosticArchive.prepareMetadataArchive(perf.toFile(), cache.toFile(), "driver=RADV"); }
