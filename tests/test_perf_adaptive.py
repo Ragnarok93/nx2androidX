@@ -46,6 +46,15 @@ int main(int argc, char **argv) {
     if (median) setenv("DM_ADAPT_UP_PCT", "50", 1); else unsetenv("DM_ADAPT_UP_PCT");
     game_mode_sync();   // presenting-frame policy initialization
     assert(dm_present_period_adapt(16666667) == 16666667);
+    if (strcmp(mode, "rate") == 0) {
+        const int rates[]={60,40,30};
+        for(int i=0;i<3;i++){g_step=i;assert(dm_perf_rate_fps()==rates[i]);}
+        graphics_target=60;assert(dm_perf_rate_fps()==60);
+        graphics_target=40;assert(dm_perf_rate_fps()==40);
+        graphics_target=30;assert(dm_perf_rate_fps()==30);
+        graphics_target=-1;assert(dm_perf_rate_fps()==0);
+        return 0;
+    }
     if (strcmp(mode, "explicit") == 0) {
         // Exercise actual explicit graphics targets, not DM_ADAPTIVE_FPS=0.
         const int targets[]={60,40,30,-1};
@@ -177,7 +186,7 @@ int main(int argc, char **argv) {
             c.write_text(harness, encoding='utf-8')
             result = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for args in ([], ['median'], ['pin'], ['fixed60'], ['explicit'], ['conflict']):
+            for args in ([], ['median'], ['pin'], ['fixed60'], ['explicit'], ['conflict'], ['rate']):
                 with self.subTest(policy=args or 'default'):
                     result = subprocess.run([str(exe), *args], capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

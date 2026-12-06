@@ -512,7 +512,10 @@ uint64_t dm_present_period_adapt(uint64_t period) {
 int dm_perf_rate_fps(void) {
     int fixed = dm_graphics_target_fps();
     if (fixed == -1) return 0;
-    return fixed == 30 || fixed == 40 || fixed == 60 ? fixed : (int)(1000000000ll / STEPS[g_step]);
+    // STEPS stores rounded nanoseconds (60 Hz is 16666667 ns). Floor
+    // division incorrectly advertises 59 FPS to LSFG/reconstruction.
+    return fixed == 30 || fixed == 40 || fixed == 60 ? fixed :
+        (int)((1000000000ll + STEPS[g_step]/2) / STEPS[g_step]);
 }
 static int fps_pin(void) { return g_fps_pin; }   // the presenting thread refreshes DM_FPS_PIN every 30 frames in game_mode_sync
 // The frame's replay and GPU time (gfx_vk_present.c, before dm_perf_frame): the rate is judged on the largest of them and the presenting thread's work. With the
