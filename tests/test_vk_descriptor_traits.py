@@ -15,16 +15,18 @@ class DescriptorTraits(unittest.TestCase):
 #ifdef HAVE_TRAITS
 #include "gfx_vk_descriptor_traits.h"
 static unsigned reference(const dmsv_bind *b,int n){
-    int dyn=0,unknown=0,memo=1,ncb=0;
+    int dyn=0,unknown=0,memo=1,ncb=0,cpu=0,texel=0;
     for(int i=0;i<n;i++){
         const int k=b[i].kind,d=b[i].desc;
         if(k==RK_TEXD||k==RK_SAMPD)dyn=1;
         if(k==RK_SBUF||k==RK_SBUF_UBO||k==RK_IMG||k==RK_IMG_UBO||k==RK_IMG_TBUF)unknown=1;
         if(d!=RD_UBO&&d!=RD_SAMPLED&&d!=RD_TBUF&&d!=RD_IMAGE&&d!=RD_SAMPLER)unknown=1;
         ncb+=k==RK_CBUF;
+        cpu|=k==RK_TEX_UBO||k==RK_TBUF_UBO||k==RK_IMG_UBO||k==RK_SBUF_UBO||b[i].samp==RS_UBO;
+        texel|=k==RK_TBUF||k==RK_TBUF_UBO;
         memo&=k!=RK_IMG_TBUF&&k!=RK_TEXD&&k!=RK_SAMPD&&k!=RK_SBUF_UBO&&k!=RK_UBO_PTR&&k!=RK_TEX_UBO&&k!=RK_IMG_UBO&&k!=RK_TBUF_UBO&&b[i].samp!=RS_UBO&&i<256;
     }
-    return VK_DESC_VALID|(dyn?VK_DESC_DYNAMIC:0)|(unknown?VK_DESC_WRITE_UNKNOWN:0)|(memo&&ncb<=16?VK_DESC_MEMO:0);
+    return VK_DESC_VALID|(dyn?VK_DESC_DYNAMIC:0)|(unknown?VK_DESC_WRITE_UNKNOWN:0)|(memo&&ncb<=16?VK_DESC_MEMO:0)|(cpu?32:0)|(texel?64:0);
 }
 #endif
 int main(void){
@@ -48,6 +50,9 @@ int main(void){
         for(int i=0;i<n;i++){rng=rng*1664525u+1013904223u;b[i]=(dmsv_bind){.kind=(rng>>8)%18,.desc=(rng>>16)%8,.samp=(rng>>24)%5};}
         unsigned cache=0;assert(vk_descriptor_traits_get(&cache,b,n)==reference(b,n));
     }
+    for(int i=0;i<96;i++)b[i]=(dmsv_bind){.kind=RK_CBUF,.desc=RD_UBO};
+    unsigned cache=0;assert(!(vk_descriptor_traits_get(&cache,b,96)&96));
+    for(int i=0;i<10000;i++)assert(!(vk_descriptor_traits_get(&cache,NULL,96)&96));
 #endif
     return 0;
 }'''
@@ -58,3 +63,13 @@ int main(void){
             subprocess.run(cmd,check=True)
             r=subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+
+    def test_preflight_wiring(self):
+        source=(ROOT/'nxnative/dm/android/gfx_vk_exec.c').read_text()
+        ready=source.split('static void shader_cpu_ready(',1)[1].split('\n}',1)[0]
+        snapshot=source.split('static void texel_snapshots(',1)[1].split('\n}',1)[0]
+        self.assertLess(ready.index('VK_DESC_CPU_READY'),ready.index('for (int i'))
+        self.assertLess(snapshot.index('have_snapshot = 0'),snapshot.index('VK_DESC_TEXEL_SNAPSHOT'))
+        self.assertLess(snapshot.index('VK_DESC_TEXEL_SNAPSHOT'),snapshot.index('for (int i'))
+        self.assertIn('vk_tbuf_snapshot(t, &direct)',snapshot)
+        self.assertIn('uniform_ready(stage, b->reg',ready)

@@ -2932,8 +2932,8 @@ static void uniform_ready(int stage, int reg, int64_t off, uint32_t count) {
     if (size > extent - (uint64_t)off) size = extent - (uint64_t)off;
     cpu_ready(u->addr + off, size);
 }
-static void shader_cpu_ready(const vkshader_t *s, int stage) {
-    if (!s) return;
+static void shader_cpu_ready(vkshader_t *s, int stage) {
+    if (!s || !g_vk_cpu_ready || !(vk_descriptor_traits_get(&s->desc_traits,s->b,s->nbind)&VK_DESC_CPU_READY)) return;
     for (int i = 0; i < s->nbind; i++) {
         const dmsv_bind *b = &s->b[i];
         if (b->kind == RK_TEX_UBO || b->kind == RK_TBUF_UBO || b->kind == RK_IMG_UBO)
@@ -2975,9 +2975,9 @@ static struct {
 } g_texel_snapshots[6];
 static struct { uint64_t epoch, tex; uint32_t pool; int tid; } g_texel_direct[6][96];
 
-static void texel_snapshots(int st, const vkshader_t *s) {
+static void texel_snapshots(int st, vkshader_t *s) {
     g_texel_snapshots[st].have_snapshot = 0;
-    if (!s) return;
+    if (!s || !(vk_descriptor_traits_get(&s->desc_traits,s->b,s->nbind)&VK_DESC_TEXEL_SNAPSHOT)) return;
     for (int i = 0; i < s->nbind && i < 96; i++) {
         const dmsv_bind *b = &s->b[i];
         if (b->kind != RK_TBUF && b->kind != RK_TBUF_UBO) continue;
