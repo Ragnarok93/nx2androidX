@@ -30,7 +30,7 @@ class ReplayConfigAndFences(unittest.TestCase):
 #include "gfx_vk_replay_config.h"
 #include "gfx_vk_fence_wait.h"
 static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_done_cv;
+static pthread_cond_t g_done_cv, g_guest_done_cv;
 static uint64_t g_done;
 static unsigned logs;
 #define VKLOG(...) ((void)++logs)

@@ -2188,15 +2188,21 @@ static VkSemaphore g_timeline;   // submission f signals the value f (V.has_time
 #define NFRING 16   // more than the submissions in flight (NSLOT: mtl_sub_begin's slot_recycle waits for the slot's last one)
 static VkFence g_fring[NFRING];
 static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_done_cv;
-static uint64_t g_done;
+static pthread_cond_t g_done_cv, g_guest_done_cv;
+static uint64_t g_done, g_guest_done;
 
 static int completion_wait_init(void) {
     pthread_condattr_t attr;
     int rc = pthread_condattr_init(&attr);
     if (rc) return rc;
     rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-    if (!rc) rc = pthread_cond_init(&g_done_cv, &attr);
+    if (!rc) {
+        rc = pthread_cond_init(&g_done_cv, &attr);
+        if (!rc) {
+            rc = pthread_cond_init(&g_guest_done_cv, &attr);
+            if (rc) pthread_cond_destroy(&g_done_cv);
+        }
+    }
     pthread_condattr_destroy(&attr);
     return rc;
 }
@@ -2238,6 +2244,7 @@ static void replay_fail(const char *source, VkResult result) {
     // decline reads, descriptor resets and subsequent queue submissions.
     pthread_mutex_lock(&g_done_mu);
     pthread_cond_broadcast(&g_done_cv);
+    pthread_cond_broadcast(&g_guest_done_cv);
     pthread_mutex_unlock(&g_done_mu);
 }
 
@@ -3445,6 +3452,14 @@ static uint64_t counter_retired_ticks(const cpend *c, int q, uint64_t tend,
             &tq, sizeof tq, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return 0;
     return tq && tq <= tend ? tq : 0;
 }
+static void guest_completion_publish(uint64_t fence) {
+    pthread_mutex_lock(&g_done_mu);
+    if (fence > g_guest_done) {
+        __atomic_store_n(&g_guest_done, fence, __ATOMIC_RELEASE);
+        pthread_cond_broadcast(&g_guest_done_cv);
+    }
+    pthread_mutex_unlock(&g_done_mu);
+}
 static void *completion_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "dm-vk-complete"); crash_thread_init();
     for (;;) {
@@ -3481,31 +3496,6 @@ static void *completion_main(void *a) {
                 }
             }
         }
-        uint64_t replay_ns=0;
-        int replay_timed=budget_read_retired(c,&replay_ns);
-        vk_replay_work_complete(&g_replay_work,c->source_ticket,replay_ns,replay_timed);
-        if (g_pq && pass_times_on()) {   // this submission's passes
-            int np = c->npass; uint64_t t[PASSQ * 2];
-            if (c->source_ticket != g_sf_source) {
-                pass_spike_flush(); g_sf_source = c->source_ticket; g_sf_guest_first = c->frame;
-            }
-            g_sf_guest_last=c->frame; g_sf_submits++;
-            if (np >= PASSQ) g_sf_limit++;
-            int untimed = c->slot < 0 || np < 0 || np > PASSQ;
-            if (!untimed && np) {
-                if (vkGetQueryPoolResults(V.dev, g_pq, (uint32_t)(c->slot * PASSQ * 2), (uint32_t)np * 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-                    pthread_mutex_lock(&g_pass_stats_mu);
-                    for (int i = 0; i < np; i++) {
-                        if (t[2*i+1] <= t[2*i]) { untimed=1; continue; }
-                        double ms=(double)(t[2*i+1]-t[2*i])*V.props.limits.timestampPeriod/1e6;
-                        pass_spike_add(ms,&c->pmeta[i]); int f=(int)c->pmeta[i].fidx;
-                        g_pacc[f]+=ms; g_pcnt[f]++; g_plast[f]=c->pmeta[i]; if(f+1>g_pmax)g_pmax=f+1;
-                    }
-                    pthread_mutex_unlock(&g_pass_stats_mu);
-                } else untimed=1;
-            }
-            g_sf_untimed += !!untimed;
-        }
         uint64_t now = gpu_ticks();
         // Counter timestamps: one affine map of the GPU clock onto the guest's unit, anchored at the submission's end and at its completion.
         // The guest clock freezes while the game is held (pause menu, background, the system keyboard: guest_clock_freeze_for) and the GPU
@@ -3530,6 +3520,35 @@ static void *completion_main(void *a) {
                 ts = g_ts_o + (uint64_t)((double)tq * V.props.limits.timestampPeriod * 12 / 625);
             // render_cond: a timestamp report's counter field is 0, as on the GPU (gfx_vk_exec.c render_cond evaluates conditions on it)
             uint64_t rec[2] = {o->type == 0 || o->type == 0x10 ? (DM_GAME_RENDER_COND ? 0 : ts) : o->type == NVN_COUNTER_TYPE_SAMPLES_PASSED ? (1u << 20) : 0, ts}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
+        }
+        // The GPU, copied pool writes and guest-visible post operations are
+        // complete. NVN SyncWait need not wait for unrelated timing aggregation
+        // or host command-buffer recycling. Slot reuse still requires g_done.
+        guest_completion_publish(c->fence);
+        uint64_t replay_ns=0;
+        int replay_timed=budget_read_retired(c,&replay_ns);
+        vk_replay_work_complete(&g_replay_work,c->source_ticket,replay_ns,replay_timed);
+        if (g_pq && pass_times_on()) {   // this submission's passes
+            int np = c->npass; uint64_t t[PASSQ * 2];
+            if (c->source_ticket != g_sf_source) {
+                pass_spike_flush(); g_sf_source = c->source_ticket; g_sf_guest_first = c->frame;
+            }
+            g_sf_guest_last=c->frame; g_sf_submits++;
+            if (np >= PASSQ) g_sf_limit++;
+            int untimed = c->slot < 0 || np < 0 || np > PASSQ;
+            if (!untimed && np) {
+                if (vkGetQueryPoolResults(V.dev, g_pq, (uint32_t)(c->slot * PASSQ * 2), (uint32_t)np * 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                    pthread_mutex_lock(&g_pass_stats_mu);
+                    for (int i = 0; i < np; i++) {
+                        if (t[2*i+1] <= t[2*i]) { untimed=1; continue; }
+                        double ms=(double)(t[2*i+1]-t[2*i])*V.props.limits.timestampPeriod/1e6;
+                        pass_spike_add(ms,&c->pmeta[i]); int f=(int)c->pmeta[i].fidx;
+                        g_pacc[f]+=ms; g_pcnt[f]++; g_plast[f]=c->pmeta[i]; if(f+1>g_pmax)g_pmax=f+1;
+                    }
+                    pthread_mutex_unlock(&g_pass_stats_mu);
+                } else untimed=1;
+            }
+            g_sf_untimed += !!untimed;
         }
         pthread_mutex_lock(&g_cmu); g_ch = c->next; if (!g_ch) g_ct = NULL; pthread_mutex_unlock(&g_cmu);
         if (g_prereset > 0 && c->rslot >= 0) {
@@ -3693,6 +3712,18 @@ uint64_t mtl_sub_commit(void) {
     return f;
 }
 uint64_t mtl_last_fence(void) { return g_fence; }
+int mtl_wait_guest(uint64_t fence, uint64_t timeout_ns) {
+    if (__atomic_load_n(&g_guest_done, __ATOMIC_ACQUIRE) >= fence) return 1;
+    if (!timeout_ns) return 0;
+    if (vk_replay_failure()) return __atomic_load_n(&g_guest_done, __ATOMIC_ACQUIRE) >= fence;
+    struct timespec dl; clock_gettime(CLOCK_MONOTONIC, &dl);
+    uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600ull * 1000000000ull ? 3600ull * 1000000000ull : timeout_ns);
+    dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
+    pthread_mutex_lock(&g_done_mu);
+    while (g_guest_done < fence && !vk_replay_failure()) if (pthread_cond_timedwait(&g_guest_done_cv, &g_done_mu, &dl)) break;
+    int ok = g_guest_done >= fence; pthread_mutex_unlock(&g_done_mu);
+    return ok;
+}
 int mtl_wait(uint64_t fence, uint64_t timeout_ns) {
     // Completion publishes CPU-visible copies before this release/acquire boundary.
     // Already retired fences and nonblocking polls need neither a clock nor a mutex.
