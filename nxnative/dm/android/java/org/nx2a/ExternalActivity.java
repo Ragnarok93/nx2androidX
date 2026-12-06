@@ -63,7 +63,7 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
 
     public void exportDiagnostics(String root) {
         diagnosticsRoot = root;
-        DiagnosticsExport.request(this);
+        DiagnosticsExport.request(this, root);
     }
     private ExternalDisplay external;
     private View pad;
