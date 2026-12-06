@@ -1034,7 +1034,7 @@ static void zcf_pressure_start(void) {
 #define SLAB_POOL_MAX (256ull << 10)
 static const uint32_t SLAB_PAGES[] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
 enum { SLAB_NCLS = sizeof SLAB_PAGES / sizeof *SLAB_PAGES, SLAB_SLOTS = 512 };
-typedef struct slab_t { struct slab_t *next; AHardwareBuffer *ahb; int fd; uint8_t *map; VkBuffer buf; VkDeviceMemory mem; uint64_t slot_bytes, allocation_bytes; uint32_t nslot, nfree;
+typedef struct slab_t { struct slab_t *next; AHardwareBuffer *ahb; int fd; uint8_t *map; VkBuffer buf; VkDeviceMemory mem; uint64_t slot_bytes, allocation_bytes, blocked_until; uint32_t nslot, nfree;
                         uint64_t bits[SLAB_SLOTS / 64], fence[SLAB_SLOTS]; } slab_t;   // bits: 1 = slot free; fence: the submission the GPU must have passed before it is taken
 static slab_t *g_slab[SLAB_NCLS]; static pthread_mutex_t g_slab_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_slab_used, g_slab_bytes;   // slot placements and total Vulkan allocation size (under g_slab_mu)
@@ -1077,15 +1077,23 @@ static int slab_take(uint64_t size, slab_t **out, uint32_t *slot) {   // 1: a sl
     if (!slab_on() || size > SLAB_POOL_MAX) return 0;
     uint64_t pages = (size + 4095) >> 12; int c = 0; while (c < SLAB_NCLS && SLAB_PAGES[c] < pages) c++;
     if (c == SLAB_NCLS) return 0;
-    uint64_t done = vk_fence_done();
     {
         pthread_mutex_lock(&g_slab_mu);
+        // Sample after acquiring the lock: retirement may have progressed while waiting.
+        uint64_t done = vk_fence_done();
         for (slab_t *s = g_slab[c]; s; s = s->next) {
-            if (!s->nfree) continue;
+            if (!s->nfree || s->blocked_until > done) continue;
+            uint64_t earliest = UINT64_MAX;
             for (uint32_t w = 0; w < (s->nslot + 63) / 64; w++) for (uint64_t b = s->bits[w]; b; b &= b - 1) {
-                uint32_t i = w * 64 + (uint32_t)__builtin_ctzll(b); if (s->fence[i] > done) continue;
+                uint32_t i = w * 64 + (uint32_t)__builtin_ctzll(b);
+                if (s->fence[i] > done) {
+                    if (s->fence[i] < earliest) earliest = s->fence[i];
+                    continue;
+                }
                 s->bits[w] &= ~(1ull << (i & 63)); s->nfree--; g_slab_used++; pthread_mutex_unlock(&g_slab_mu); *out = s; *slot = i; return 1;
             }
+            // All free slots were still busy. Skip the bitmap until one can retire.
+            s->blocked_until = earliest;
         }
         pthread_mutex_unlock(&g_slab_mu);
         slab_t *s = slab_new(c); if (!s) return 0;   // every slot taken or still the GPU's: a new slab, made outside the lock
@@ -1097,7 +1105,7 @@ static int slab_take(uint64_t size, slab_t **out, uint32_t *slot) {   // 1: a sl
     }
 }
 static void slab_give(slab_t *s, uint32_t i, uint64_t fence) {
-    pthread_mutex_lock(&g_slab_mu); s->fence[i] = fence; s->bits[i >> 6] |= 1ull << (i & 63); s->nfree++; pthread_mutex_unlock(&g_slab_mu);
+    pthread_mutex_lock(&g_slab_mu); s->fence[i] = fence; s->blocked_until = 0; s->bits[i >> 6] |= 1ull << (i & 63); s->nfree++; pthread_mutex_unlock(&g_slab_mu);
 }
 // The pools inside a lazy pool that pool_back gives its buffer (see "Pools inside pools" below): n ranges [r[2i], r[2i+1]), by address and apart, whose pages stay their own
 typedef struct { const uint64_t *r; int n; } zcin_t;
@@ -3293,6 +3301,11 @@ uint64_t mtl_sub_commit(void) {
 }
 uint64_t mtl_last_fence(void) { return g_fence; }
 int mtl_wait(uint64_t fence, uint64_t timeout_ns) {
+    // Completion publishes CPU-visible copies before this release/acquire boundary.
+    // Already retired fences and nonblocking polls need neither a clock nor a mutex.
+    if (__atomic_load_n(&g_done, __ATOMIC_ACQUIRE) >= fence) return 1;
+    if (!timeout_ns) return 0;
+    if (vk_replay_failure()) return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE) >= fence;
     struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
     uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600ull * 1000000000ull ? 3600ull * 1000000000ull : timeout_ns);
     dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
