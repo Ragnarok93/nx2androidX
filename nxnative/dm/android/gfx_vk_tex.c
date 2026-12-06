@@ -1016,6 +1016,35 @@ static void vk_d32s8_unpack_upload(uint8_t *depth,uint8_t *stencil,size_t n) {
         memcpy(depth+i*4,&bits,4);
     }
 }
+static void linear_upload_prepare(VkCommandBuffer cb, vkimg_t *im, const vkfmt_t *f, uint64_t row_texels) {
+    if (im->layout == VK_IMAGE_LAYOUT_GENERAL) return;
+    // Only the already validated, complete native color copy may replace
+    // the initial zero clear. Preserve all alias and backing certificates.
+    if (im->layout != VK_IMAGE_LAYOUT_UNDEFINED || im->rs_backing || im->bc_of || im->bc_draw ||
+        im->novl || im->plain_alias_layout.bpb || im->samples != 1 || im->levels != 1 ||
+        im->layers != 1 || im->d != 1 || !im->w || !im->h ||
+        im->aspect != VK_IMAGE_ASPECT_COLOR_BIT || !(im->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+        f->dec || f->compressed || f->vk != im->fmt || f->bw > 1 || f->bh > 1 || !f->bpb ||
+        row_texels < im->w || row_texels > UINT32_MAX) {
+        vk_tex_prepare(cb,im);
+        return;
+    }
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+        im->img, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,0,NULL,0,NULL,1,&b);
+    im->layout=VK_IMAGE_LAYOUT_GENERAL;
+}
+
+// A failed staging operation must still initialize a new texture to zero.
+static int pkg_defer_initialization(const vkimg_t *im,const vkfmt_t *f,int sparse) {
+    return !sparse && im->layout==VK_IMAGE_LAYOUT_UNDEFINED && !im->rs_backing &&
+        !im->bc_of && !im->bc_draw && !im->novl && !im->plain_alias_layout.bpb &&
+        im->samples==1 && im->levels==1 && im->layers==1 && im->d==1 && im->w && im->h &&
+        im->aspect==VK_IMAGE_ASPECT_COLOR_BIT && (im->usage&VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&
+        !f->dec && !f->compressed && f->vk==im->fmt && f->bw<=1 && f->bh<=1 && f->bpb;
+}
 static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
     { static int n; const char *e = getenv("DM_VK_LOG_UPLOADS"); if (e && atoi(e) && n < 60) { n++;   // which packaged textures are (re-)uploaded
         VKLOG("upload: serial %llu %ux%ux%u nvn format %#x (vk %d) target %d levels %u layers %u flags %#x stride %u size %llu mem %p, tileH*100+pkg_block_h %d%s",
@@ -1024,8 +1053,11 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
     im->guest_clear_write = 0;
     if (im->packaged < 100) im->packaged++;
     VkCommandBuffer cb = vk_upload_cmd();
-    if (im->layout != VK_IMAGE_LAYOUT_GENERAL) vk_tex_prepare(cb, im);
-    else {
+    int sparse = sparse_tex(t);
+    int defer_init = pkg_defer_initialization(im,f,sparse);
+    if (im->layout != VK_IMAGE_LAYOUT_GENERAL) {
+        if (!defer_init) vk_tex_prepare(cb, im);
+    } else {
         // A streamed replacement must follow any GPU use of the old contents.
         VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -1036,7 +1068,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
                              0, 0, NULL, 0, NULL, 1, &b);
     }
     const uint8_t *mem = t->mem; uint8_t *copy = NULL;
-    if ((im->pkg_sparse = sparse_tex(t))) {   // through the page table (see above); its physical pages stay protected, so no sweep releases them (pkg_mem NULL)
+    if ((im->pkg_sparse = sparse)) {   // through the page table (see above); its physical pages stay protected, so no sweep releases them (pkg_mem NULL)
         im->pkg_vgen = nvn_sparse_gen(); nvn_sparse_protect(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size); im->pkg_stamp = nvn_dirty_now(); im->pkg_seen = im->pkg_stamp;
         im->pkg_span = NULL; im->pkg_mem = NULL; im->pkg_len = 0; im->pkg_released = 0;
         if (!(copy = malloc(t->L.size))) return;
@@ -1062,7 +1094,10 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
             if (linear) {   // linear storage: rows of the texture's stride, one level, one layer
                 size_t stride = t->d.stride ? t->d.stride : pitch;
                 for (uint32_t y = 0; y < by * z; y++) memcpy(dst + y * pitch, mem + (size_t)y * stride, pitch);
-            } else if (nvn_deswizzle(&t->d, lv, ly, mem, dst, pitch)) { free(blocks); free(copy); VKRED_ONCE(13, "deswizzle refused texture format %#x target %d", t->d.format, t->d.target); return; }
+            } else if (nvn_deswizzle(&t->d, lv, ly, mem, dst, pitch)) {
+                if (defer_init) vk_tex_prepare(cb,im);
+                free(blocks); free(copy); VKRED_ONCE(13, "deswizzle refused texture format %#x target %d", t->d.format, t->d.target); return;
+            }
             if (blocks) { dst = vk_scratch((size_t)w * h * z * f->dbpp, 16, &sb, &so); bc_decode(f, blocks, pitch, w, h, z, dst); free(blocks); }   // (BC the device lacks)
             VkBufferImageCopy r = {so, 0, 0, {im->aspect & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : t->d.format==0x31 ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, lv, ly, 1}, {0, 0, 0}, {w, h, z}};
             if (t->d.format == 0x35 && im->fmt == VK_FORMAT_D32_SFLOAT_S8_UINT) {
@@ -1086,6 +1121,9 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
             } else if (t->d.format==0x33 && im->fmt==VK_FORMAT_D32_SFLOAT) {
                 vk_d24_unpack_depth(dst,slab/4);
             }
+            // All fallible staging work is complete. The deferred path has
+            // exactly one native color subresource and no sparse/decode allocation.
+            if (defer_init) linear_upload_prepare(cb,im,f,im->w);
             vkCmdCopyBufferToImage(cb, sb, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
             if (!recorded_upload) { vk_tex_note_content_write(im, VK_CONTENT_CPU); recorded_upload = 1; }
         }
@@ -2259,26 +2297,6 @@ static int linear_tex(const tex_t *t) { return t->pool && (t->d.flags & (NVN_TEX
 // cleared or copied linear texture, until the CPU writes its storage again. The packaged path (linear_tex) still leaves them out: a re-upload there would replace a drawing
 static int linear_storage(const tex_t *t) { return t->pool && (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)); }
 extern uint64_t g_up_gen;
-static void linear_upload_prepare(VkCommandBuffer cb, vkimg_t *im, const vkfmt_t *f, uint64_t row_texels) {
-    if (im->layout == VK_IMAGE_LAYOUT_GENERAL) return;
-    // Only the already validated, complete native color copy may replace
-    // the initial zero clear. Preserve all alias and backing certificates.
-    if (im->layout != VK_IMAGE_LAYOUT_UNDEFINED || im->rs_backing || im->bc_of || im->bc_draw ||
-        im->novl || im->plain_alias_layout.bpb || im->samples != 1 || im->levels != 1 ||
-        im->layers != 1 || im->d != 1 || !im->w || !im->h ||
-        im->aspect != VK_IMAGE_ASPECT_COLOR_BIT || !(im->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
-        f->dec || f->compressed || f->vk != im->fmt || f->bw > 1 || f->bh > 1 || !f->bpb ||
-        row_texels < im->w || row_texels > UINT32_MAX) {
-        vk_tex_prepare(cb,im);
-        return;
-    }
-    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
-        im->img, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
-        0,0,NULL,0,NULL,1,&b);
-    im->layout=VK_IMAGE_LAYOUT_GENERAL;
-}
 static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {   // 1 = the image holds its storage as of this upload buffer
     if (!linear_storage(t) || im->levels != 1 || im->d != 1 || im->layers != 1 || f->bw > 1 || f->bh > 1 || !f->bpb || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return 0;
     size_t stride = t->d.stride ? t->d.stride : (size_t)im->w * f->bpb; VkBuffer b; VkDeviceSize o;
