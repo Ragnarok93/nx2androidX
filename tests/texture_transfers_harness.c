@@ -88,7 +88,21 @@ static void vkGetImageMemoryRequirements(VkDevice d,VkImage im,VkMemoryRequireme
 static VkResult vkAllocateMemory(VkDevice d,const VkMemoryAllocateInfo *a,const VkAllocationCallbacks *p,VkDeviceMemory *out) {(void)d;(void)a;(void)p;direct_allocs++;if(fail_alloc==2 && create_calls==fail_n)return VK_ERROR_OUT_OF_DEVICE_MEMORY;*out=(VkDeviceMemory)(uintptr_t)1;return VK_SUCCESS;}
 static VkResult vkBindImageMemory(VkDevice d,VkImage i,VkDeviceMemory m,VkDeviceSize off) {(void)d;(void)i;(void)m;bound_offset=off;return fail_alloc==3 && create_calls==fail_n?VK_ERROR_OUT_OF_DEVICE_MEMORY:VK_SUCCESS;}
 static void vkCmdPipelineBarrier(VkCommandBuffer cb,VkPipelineStageFlags srcstage,VkPipelineStageFlags dststage,VkDependencyFlags flags,uint32_t nm,const VkMemoryBarrier *mb,uint32_t nb,const VkBufferMemoryBarrier *bb,uint32_t ni,const VkImageMemoryBarrier *ib) {
-    (void)cb;(void)srcstage;(void)dststage;(void)flags;(void)nm;(void)mb;(void)nb;(void)bb;assert(ni==1);assert(ib->oldLayout==VK_IMAGE_LAYOUT_UNDEFINED && ib->newLayout==VK_IMAGE_LAYOUT_GENERAL);barriers++;
+    (void)cb;assert(!flags && !nm && !mb && !nb && !bb && ni==1);
+    assert(ib->newLayout==VK_IMAGE_LAYOUT_GENERAL && (uintptr_t)ib->image>2);
+    assert(ib->srcQueueFamilyIndex==VK_QUEUE_FAMILY_IGNORED && ib->dstQueueFamilyIndex==VK_QUEUE_FAMILY_IGNORED);
+    VkImageSubresourceRange range=ib->subresourceRange;
+    assert(range.aspectMask==VK_IMAGE_ASPECT_COLOR_BIT && !range.baseMipLevel && range.levelCount==1 &&
+           !range.baseArrayLayer && range.layerCount==1);
+    if(ib->oldLayout==VK_IMAGE_LAYOUT_UNDEFINED) {
+        assert(srcstage==VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT && dststage==VK_PIPELINE_STAGE_TRANSFER_BIT);
+        assert(!ib->srcAccessMask && ib->dstAccessMask==(VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT));
+    } else {
+        assert(ib->oldLayout==VK_IMAGE_LAYOUT_GENERAL);
+        assert(srcstage==VK_PIPELINE_STAGE_TRANSFER_BIT && dststage==VK_PIPELINE_STAGE_TRANSFER_BIT);
+        assert(ib->srcAccessMask==VK_ACCESS_TRANSFER_WRITE_BIT && ib->dstAccessMask==VK_ACCESS_TRANSFER_READ_BIT);
+    }
+    barriers++;
 }
 static VkDeviceMemory vk_image_memory(const VkMemoryRequirements *r,uint32_t type,VkDeviceSize *off,void **sub) {
     (void)r;(void)type;pool_calls++;*off=0;*sub=NULL;if(fail_alloc==2 && create_calls==fail_n)return VK_NULL_HANDLE;

@@ -27,7 +27,7 @@ class TextureTransfers(unittest.TestCase):
         types += between(header, 'typedef struct vkimg vkimg_t;', '// Replay thread, outside any render pass.')
         tex = (ROOT / 'nxnative/dm/android/gfx_vk_tex.c').read_text(encoding='utf-8')
         functions = between(tex, 'static uint64_t g_wseq, g_content_seq;', 'static void alias_link(')
-        functions += between(exe, 'static VkImageSubresourceLayers sub_of(', 'static void copy_b2t(')
+        functions += between(exe, 'static VkImageSubresourceLayers sub_of(', 'static void track_texture_readback(')  # readback has its own compiled fixture
         functions += between(exe, 'enum { CF_MIRROR_X', '// ---------------- the record walker')
         cls.tmp = tempfile.TemporaryDirectory(prefix='nx2a-transfers-')
         cls.addClassCleanup(cls.tmp.cleanup)
