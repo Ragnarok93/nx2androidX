@@ -74,3 +74,63 @@ int main(void) {
                             '-fsanitize=undefined', '-I', str(ROOT/'nxnative/dm/android'),
                             str(p), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True, timeout=10)
+
+    def test_recovery_is_bounded_and_timed_feedback_requalifies(self):
+        code = r'''
+#include <assert.h>
+#include "gfx_vk_native_fifo.h"
+static const uint64_t r=8333333, d=100000000;
+static int late(vk_native_fifo_guard *g, uint32_t id) {
+    return vk_native_fifo_feedback(g,id,d,d+r,d+r,r,r);
+}
+static int good(vk_native_fifo_guard *g, uint32_t id) {
+    return vk_native_fifo_feedback(g,id,d,d+r/2,d+r/2,r,r);
+}
+int main(void) {
+    vk_native_fifo_guard g={0};
+    const uint64_t start=1000000000;
+    vk_native_fifo_mode(&g,1,100);
+    for(unsigned i=100;i<115;i++) assert(!late(&g,i));
+    assert(late(&g,115));
+    assert(vk_native_fifo_recover(&g,116,start));
+    assert(vk_native_fifo_recover(&g,120,start+249999999));
+    assert(!vk_native_fifo_recover(&g,130,start+250000000));
+    assert(!g.active && g.phase==VK_NATIVE_FIFO_REQUALIFY);
+    assert(!late(&g,129) && !g.count);
+    for(unsigned i=130;i<145;i++) assert(!late(&g,i));
+    assert(late(&g,145));
+    assert(vk_native_fifo_recover(&g,146,start+300000000));
+    assert(vk_native_fifo_recover(&g,160,start+799999999));
+    assert(!vk_native_fifo_recover(&g,161,start+800000000));
+    for(unsigned i=161;i<177;i++) assert(!good(&g,i));
+    assert(g.phase==VK_NATIVE_FIFO_NORMAL && !g.retry_round);
+    // Recovered state must not inherit the old backoff.
+    unsigned triggered=0;
+    for(unsigned i=177;i<193;i++) if(late(&g,i)) { triggered=1; break; }
+    assert(triggered && g.retry_round==1);
+    assert(vk_native_fifo_recover(&g,193,start+1000000000));
+    assert(!vk_native_fifo_recover(&g,194,start+1250000000));
+    // Source-late feedback must not falsely requalify timed presentation.
+    for(unsigned i=194;i<210;i++)
+        assert(!vk_native_fifo_feedback(&g,i,d,d+r,d+r,0,r));
+    assert(g.phase==VK_NATIVE_FIFO_REQUALIFY && g.retry_round==1);
+    vk_native_fifo_refresh_epoch(&g,UINT32_MAX-7);
+    assert(!g.active && g.phase==VK_NATIVE_FIFO_NORMAL && !g.retry_round);
+    for(unsigned i=0;i<15;i++) assert(!late(&g,UINT32_MAX-7+i));
+    assert(late(&g,7));
+    assert(vk_native_fifo_recover(&g,8,start+2000000000));
+    assert(!vk_native_fifo_recover(&g,20,start+2250000000));
+    assert(!late(&g,7) && !g.count);
+    vk_native_fifo_mode(&g,0,21);
+    assert(!vk_native_fifo_recover(&g,22,start+2300000000) && !g.retry_round);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'case.c'
+            p.write_text(code)
+            exe = p.with_suffix('')
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=undefined', '-I', str(ROOT/'nxnative/dm/android'),
+                            str(p), '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True, timeout=10)

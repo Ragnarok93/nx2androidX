@@ -1984,7 +1984,8 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     int fifo_candidate = vk_native_fifo_candidate(radv_acquire, source_ticket, period);
     if (source_ticket && period > 0)
         vk_native_fifo_mode(&g_native_fifo, fifo_candidate, g_pace_id + 1);
-    int fifo_recovery = fifo_candidate && g_native_fifo.active && g_pace_on;
+    int fifo_recovery = fifo_candidate && g_pace_on &&
+        vk_native_fifo_recover(&g_native_fifo, g_pace_id + 1, stall_record);
     uint64_t remaining_ns = 0;
     int dependency_timed = period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery;
     vk_replay_dependency dependency = {0};
