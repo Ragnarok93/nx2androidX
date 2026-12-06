@@ -17,6 +17,7 @@
 #include "gfx_vk_guest_flow_cost.h"
 #include "gfx_vk_easu_policy.h"
 #include "gfx_vk_easu_headroom.h"
+#include "gfx_vk_readback_span.h"
 #include "gfx_vk_graphics_history.h"
 #include "gfx_vk_pipeline_claim.h"
 #include "gfx_vk_prewarm_admission.h"
@@ -6167,6 +6168,28 @@ static int plain_alias_buffer_source(const vkimg_t *im, const VkBufferImageCopy 
 static void plain_alias_certify_transfer(vkimg_t *im, int complete) {
     if (complete) { im->plain_alias_write = im->wseq; ++g_guest_clear_revision; }
 }
+static void track_texture_readback(const vkimg_t *im,const vkfmt_t *f,
+        const VkBufferImageCopy *r,uint64_t addr,VkBuffer b,int valid_region) {
+    void vk_gpu_wrote(uint64_t a, uint64_t n);
+    // The guest format table supplies native color block geometry only.
+    // Keep converted and depth/stencil copies on the conservative path.
+    uint64_t span=0;
+    if (valid_region && !f->dec && !f->depth && !f->stencil && im->fmt==f->vk &&
+        im->samples==1 && im->aspect==VK_IMAGE_ASPECT_COLOR_BIT &&
+        r->imageSubresource.aspectMask==VK_IMAGE_ASPECT_COLOR_BIT &&
+        f->bpb && r->bufferOffset%f->bpb==0)
+        span=dm_readback_span(r->imageExtent.width,r->imageExtent.height,r->imageExtent.depth,
+            r->imageSubresource.layerCount,r->bufferRowLength,r->bufferImageHeight,f->bw,f->bh,f->bpb);
+    VkBuffer checked; VkDeviceSize off;
+    if (span && vk_buf_at(addr,span,&checked,&off) && checked==b && off==r->bufferOffset) {
+        vk_gpu_wrote(addr,span);
+        return;
+    }
+    vkpool_t *p=vk_pool_of(addr,1);
+    vk_gpu_wrote(addr,p ? p->hi-addr : 1);
+    vk_readback_unknown();
+}
+
 static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     vk_end_pass_land();
     const vkfmt_t *f = vk_fmt(c->tex->d.format);
@@ -6250,7 +6273,7 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
         plain_alias_certify_transfer(im, alias_complete);
     }
     else { vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, b, 1, &r);
-        void vk_gpu_wrote(uint64_t a, uint64_t n); vkpool_t *p = vk_pool_of(c->src, 1); vk_gpu_wrote(c->src, p ? p->hi - c->src : 1); vk_readback_unknown(); }   // (to the pool's end: the copy's extent in memory is not worked out here)
+        track_texture_readback(im,f,&r,c->src,b,c->r.width>0 && c->r.height>=0 && c->r.depth>=0); }
     vk_img_barrier_all(cb);
 }
 // Scaled copies of depth and stencil: Adreno blits no depth-stencil format (Pokémon Legends: Arceus copies its 1920x1080 D24S8 depth to a 480x270 one, which stayed unwritten), so each
