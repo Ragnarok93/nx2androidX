@@ -154,6 +154,7 @@ typedef struct {
     vk_rs_variant *rs_backing;
 } vkimg_t;
 static nvn_hmap g_by_key={.klen=sizeof(akey)};
+static struct {int valid;} g_alias_slots;
 static pthread_mutex_t g_img_mu=PTHREAD_MUTEX_INITIALIZER;
 static nx_rs_active *g_rs_live, g_rs_dormant;
 static uint64_t g_tex_frame=7,g_img_n,g_img_bytes;

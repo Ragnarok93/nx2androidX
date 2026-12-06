@@ -1179,7 +1179,31 @@ void vk_tex_mark_written(vkimg_t *im) {
     vk_tex_mark_bound(im);
     vk_tex_note_content_write(im, VK_CONTENT_GPU);
 }
+// Replay alias reconciliation must retain hash-slot order and visit even
+// unrequested BC aliases. Cache indices, never owning texture pointers.
+// All index access and invalidation are under g_img_mu.
+static struct {
+    uint32_t slots[256], n;
+    int valid, full;
+} g_alias_slots;
+static void alias_slots_prepare(void) {
+    if (g_alias_slots.valid) return;
+    g_alias_slots.n=0; g_alias_slots.full=0;
+    for (uint32_t i=0;i<g_by_key.cap;i++) {
+        const vkimg_t *im=g_by_key.vals[i];
+        if (!im || !im->novl) continue;
+        if (g_alias_slots.n==sizeof g_alias_slots.slots/sizeof *g_alias_slots.slots) {
+            g_alias_slots.full=1;
+            break;
+        }
+        g_alias_slots.slots[g_alias_slots.n++]=i;
+    }
+    g_alias_slots.valid=1;
+}
+
 static void alias_link(vkimg_t *im) {
+    // Called before keyed insertion, including inserts that rehash the table.
+    g_alias_slots.valid=0;
     for (uint32_t i = 0; i < g_by_key.cap; i++) {
         vkimg_t *o = g_by_key.vals[i]; if (!o || o == im || o->pool != im->pool || o->off >= im->off + im->size || im->off >= o->off + o->size) continue;
         // Observe ALL overlaps, even when the legacy eight-neighbor list is full.
@@ -1189,6 +1213,8 @@ static void alias_link(vkimg_t *im) {
     }
 }
 static void alias_unlink(vkimg_t *im) {
+    // Key deletion may backward-shift slots even for an unaliased image.
+    g_alias_slots.valid=0;
     for (int i = 0; i < im->novl; i++) { vkimg_t *o = im->ovl[i]; o->plain_alias_incomplete = 1; for (int j = 0; j < o->novl; j++) if (o->ovl[j] == im) { o->ovl[j] = o->ovl[--o->novl]; break; } }
     im->novl = 0;
 }
@@ -1449,7 +1475,10 @@ void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
     if (!g_bc_alias_pending) return;
     g_bc_alias_pending = 0;
     pthread_mutex_lock(&g_img_mu);
-    for (uint32_t i = 0; i < g_by_key.cap; ++i) {
+    alias_slots_prepare();
+    uint32_t count=g_alias_slots.full?g_by_key.cap:g_alias_slots.n;
+    for (uint32_t k=0;k<count;k++) {
+        uint32_t i=g_alias_slots.full?k:g_alias_slots.slots[k];
         vkimg_t *dst = g_by_key.vals[i]; if (!dst || !dst->novl) continue;
         vkimg_t *src = NULL;
         for (int j = 0; j < dst->novl; ++j) {
@@ -1943,6 +1972,7 @@ int vk_rs_allocate_fresh_group(const tex_t *const *targets,unsigned count,uint32
     if (dormant.n>NX_RS_ACTIVE_MAX || staged.n>NX_RS_ACTIVE_MAX-dormant.n ||
         !rs_stage_cache_capacity(&g_by_key,added,&next_map)) goto done;
     if (!g_rs_live && !(allocated=malloc(sizeof *allocated))) goto done;
+    if (added || next_map.cap) g_alias_slots.valid=0;
     if (next_map.cap) {
         free(g_by_key.keys); free(g_by_key.vals);
         g_by_key=next_map; next_map=(nvn_hmap){0};
