@@ -1674,6 +1674,15 @@ static int bc_region(const vkimg_t *d, uint32_t lv, uint32_t ly, uint32_t n, VkB
     *rp = *rd; rp->imageExtent.width = pw; rp->imageExtent.height = ph;
     *bytes = count * uf->bpb * n; return 1;
 }
+// Only the private scratch span connects the two transfers. The full
+// image dependencies before and after each round trip remain in place.
+static void bc_scratch_barrier(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off, VkDeviceSize bytes) {
+    VkBufferMemoryBarrier mb = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, NULL,
+        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, b, off, bytes};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, NULL, 1, &mb, 0, NULL);
+}
 // Before a pass that draws into a stand-in: the level and layers it draws, copied from the image (image → buffer → stand-in), so that what the pass does not cover
 // keeps the image's blocks when bc_draw_back copies them back. A new image (never used: its blocks undefined) leaves the stand-in as it is
 static void bc_fill(vkimg_t *d, uint32_t lv, uint32_t ly, uint32_t n) {
@@ -1681,7 +1690,7 @@ static void bc_fill(vkimg_t *d, uint32_t lv, uint32_t ly, uint32_t n) {
     if (!p || p->layout == VK_IMAGE_LAYOUT_UNDEFINED || !bc_region(d, lv, ly, n, &rd, &rp, &bytes) || !vk_scratch(bytes, 16, &sb, &so)) return;
     rd.bufferOffset = rp.bufferOffset = so;
     VkCommandBuffer cb = vk_cmd(); vk_img_barrier_all(cb);
-    vkCmdCopyImageToBuffer(cb, p->img, VK_IMAGE_LAYOUT_GENERAL, sb, 1, &rp); vk_img_barrier_all(cb);
+    vkCmdCopyImageToBuffer(cb, p->img, VK_IMAGE_LAYOUT_GENERAL, sb, 1, &rp); bc_scratch_barrier(cb, sb, so, bytes);
     vkCmdCopyBufferToImage(cb, sb, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rd); vk_img_barrier_all(cb);
 }
 // After a pass that drew into a stand-in: the level and layers it drew, copied into the image as blocks through scratch memory (stand-in → buffer → image, the
@@ -1692,7 +1701,7 @@ static void bc_draw_back(unsigned written) {
         if (!bc_region(d, P_att[i].bc_lv, P_att[i].bc_ly, P_att[i].bc_nly, &rd, &rp, &bytes) || !vk_scratch(bytes, 16, &sb, &so)) continue;
         rd.bufferOffset = rp.bufferOffset = so;
         VkCommandBuffer cb = vk_cmd(); vk_tex_prepare(cb, p); vk_img_barrier_all(cb);
-        vkCmdCopyImageToBuffer(cb, d->img, VK_IMAGE_LAYOUT_GENERAL, sb, 1, &rd); vk_img_barrier_all(cb);
+        vkCmdCopyImageToBuffer(cb, d->img, VK_IMAGE_LAYOUT_GENERAL, sb, 1, &rd); bc_scratch_barrier(cb, sb, so, bytes);
         vkCmdCopyBufferToImage(cb, sb, p->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rp); vk_img_barrier_all(cb);
         p->gpu_w = 1;
         if ((P_color_cleared | P_color_drawn) & (1u << i)) vk_tex_note_content_write(p, VK_CONTENT_GPU); }

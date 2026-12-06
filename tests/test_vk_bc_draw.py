@@ -40,9 +40,19 @@ static void *vk_scratch(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDev
 static VkCommandBuffer vk_cmd(void) { return (VkCommandBuffer)(uintptr_t)1; }
 static void vk_tex_prepare(VkCommandBuffer cb, vkimg_t *im) { (void)cb; (void)im; prepared++; }
 static void vk_img_barrier_all(VkCommandBuffer cb) { (void)cb; barriers++; }
-static VkBufferImageCopy out_r, in_r; static VkImage out_img, in_img; static int order;
-static void vkCmdCopyImageToBuffer(VkCommandBuffer cb, VkImage i, VkImageLayout l, VkBuffer b, uint32_t n, const VkBufferImageCopy *r) { (void)cb; (void)l; assert(n == 1 && b == (VkBuffer)(uintptr_t)7 && order++ == 0); out_r = *r; out_img = i; }
-static void vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer b, VkImage i, VkImageLayout l, uint32_t n, const VkBufferImageCopy *r) { (void)cb; (void)l; assert(n == 1 && b == (VkBuffer)(uintptr_t)7 && order++ == 1 && barriers >= 2); in_r = *r; in_img = i; }
+static VkBufferImageCopy out_r, in_r; static VkImage out_img, in_img; static int order, scoped;
+static void vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkPipelineStageFlags dst, VkDependencyFlags dep,
+    uint32_t nm, const VkMemoryBarrier *mb, uint32_t nb, const VkBufferMemoryBarrier *b, uint32_t ni, const VkImageMemoryBarrier *im) {
+    assert(cb == (VkCommandBuffer)(uintptr_t)1 && src == VK_PIPELINE_STAGE_TRANSFER_BIT && dst == VK_PIPELINE_STAGE_TRANSFER_BIT &&
+           !dep && !nm && !mb && nb == 1 && b && !ni && !im && order == 1 && !scoped);
+    assert(b->sType == VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER && !b->pNext &&
+           b->srcAccessMask == VK_ACCESS_TRANSFER_WRITE_BIT && b->dstAccessMask == VK_ACCESS_TRANSFER_READ_BIT &&
+           b->srcQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED && b->dstQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED &&
+           b->buffer == (VkBuffer)(uintptr_t)7 && b->offset == 4096 && b->size == scratch_n);
+    scoped++;
+}
+static void vkCmdCopyImageToBuffer(VkCommandBuffer cb, VkImage i, VkImageLayout l, VkBuffer b, uint32_t n, const VkBufferImageCopy *r) { (void)cb; (void)l; assert(n == 1 && b == (VkBuffer)(uintptr_t)7 && order++ == 0 && barriers >= 1); scoped = 0; out_r = *r; out_img = i; }
+static void vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer b, VkImage i, VkImageLayout l, uint32_t n, const VkBufferImageCopy *r) { (void)cb; (void)l; assert(n == 1 && b == (VkBuffer)(uintptr_t)7 && order++ == 1 && scoped == 1 && barriers >= 1); in_r = *r; in_img = i; }
 @FN@
 int main(void) {
     // Breath of the Wild's noise: 32x32x32 BC4 with 6 levels, level 1's depth slice 5 through an RGBA16UI view
@@ -51,13 +61,13 @@ int main(void) {
     P_att[0].im = &d; P_att[0].bc_lv = 1; P_att[0].bc_ly = 5; P_att[0].bc_nly = 1;
     bc_draw_back(0); assert(order==0 && !p.gpu_w);
     P_color_drawn=1; bc_draw_back(1);
-    assert(order == 2 && prepared == 1 && out_img == d.img && in_img == p.img && p.gpu_w == 1 && scratch_n == 4 * 4 * 8);
+    assert(order == 2 && barriers == 2 && scoped == 1 && prepared == 1 && out_img == d.img && in_img == p.img && p.gpu_w == 1 && scratch_n == 4 * 4 * 8);
     assert(out_r.bufferOffset == 4096 && out_r.imageSubresource.mipLevel == 1 && out_r.imageSubresource.baseArrayLayer == 0 && out_r.imageSubresource.layerCount == 1);
     assert(out_r.imageOffset.z == 5 && out_r.imageExtent.width == 4 && out_r.imageExtent.height == 4 && out_r.imageExtent.depth == 1);
     assert(in_r.bufferOffset == 4096 && in_r.imageSubresource.mipLevel == 1 && in_r.imageOffset.z == 5 && in_r.imageExtent.width == 16 && in_r.imageExtent.height == 16 && in_r.imageExtent.depth == 1);
     // the fill before the pass: the same region the other way, image → buffer → stand-in
     order = 0; barriers = 0; bc_fill(&d, 1, 5, 1);
-    assert(order == 2 && out_img == p.img && in_img == d.img && scratch_n == 4 * 4 * 8);
+    assert(order == 2 && barriers == 2 && scoped == 1 && out_img == p.img && in_img == d.img && scratch_n == 4 * 4 * 8);
     assert(out_r.imageSubresource.mipLevel == 1 && out_r.imageOffset.z == 5 && out_r.imageExtent.width == 16 && out_r.imageExtent.height == 16 && out_r.imageExtent.depth == 1);
     assert(in_r.imageSubresource.mipLevel == 1 && in_r.imageOffset.z == 5 && in_r.imageExtent.width == 4 && in_r.imageExtent.height == 4 && in_r.bufferOffset == 4096);
     // an image never used (its blocks undefined): no fill, the stand-in stays as it is
