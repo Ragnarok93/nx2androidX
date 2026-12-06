@@ -188,7 +188,14 @@ static void banks(void) {
     ref c2 = get(5, 2, 0); assert(!same(zero, c2));
     assert(!memcmp(bytes(c2), expected, sizeof expected));
     /* The short bank cannot ignore a cached long bank's nonzero tail. */
+    VkDeviceSize before = used();
+    ref direct = get(5, 0, 0);
+    assert(same(zero, direct) && used() == before);
+    // Exercise the shared content cache's collision path independently
+    // of the exact-state direct memo, which still owns its original copy.
+    g_x_setverify = 1;
     ref c0 = get(5, 0, 0); assert(!same(c2, c0));
+    g_x_setverify = 0;
     S.samp[5][127] = 0; ++g_bind_gen[5];
     assert(same(c0, get(5, 2, 0))); // identical zero contents can share across banks
     S.samp[5][127] = 3u << 20; ++g_bind_gen[5]; c2 = get(5, 2, 0);
@@ -237,9 +244,13 @@ static void growth(void) {
 static void live_range(void) {
     for (int bank=0;bank<=2;bank+=2) {
         clean(); ref first = get(5,bank,0); VkDeviceSize n=used();
+        // Direct C0 compares the three exact replay-state fields; C2
+        // relies on its generation. Neither reads mapped scratch.
+        assert(same(first,get(5,bank,0)) && used()==n && comparisons==(bank?0u:3u));
+        unsigned prior = comparisons;
         expected_compare=bank ? 0x968 : 0x648;
-        assert(same(first,get(5,bank,0)) && used()==n && comparisons==(bank?0u:1u));
-        if(bank){ g_x_setverify=1; assert(same(first,get(5,bank,0)) && used()==n && comparisons==1); }
+        g_x_setverify=1;
+        assert(same(first,get(5,bank,0)) && used()==n && comparisons==prior+1);
     }
 }
 static void ordinary(void) {
