@@ -64,13 +64,15 @@ __thread VkFormat vk_view_fmt;
 __thread VkComponentMapping vk_view_swizzle;
 __thread VkImageSubresourceRange vk_view_range;
 
-typedef struct { const unsigned *b; unsigned ndyn; } vkshader_t;
+typedef struct { int reg; } dmsv_bind;
+typedef struct { const dmsv_bind *b; unsigned ndyn; } vkshader_t;
 enum { MEMO_CB = 16 };
 static uint64_t g_set_epoch, g_bind_gen[6], g_tex_gen, g_samp_gen, g_ubo_gen[6], g_ubd_gen;
+static uint64_t g_ubo_reg_gen[6][16];
 static uint64_t g_num_um, g_num_im, g_num_r32;
 static uint32_t g_draw_binst;
 static uint32_t vk_pool_gen(void) { return 0; }
-static void cbuf_desc(int st, vkshader_t *s, const unsigned *b, VkDescriptorBufferInfo *out) {
+static void cbuf_desc(int st, vkshader_t *s, const dmsv_bind *b, VkDescriptorBufferInfo *out) {
     (void)st; (void)s; (void)b; (void)out; assert(0);
 }
 
