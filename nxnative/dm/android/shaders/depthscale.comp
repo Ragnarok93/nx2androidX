@@ -16,6 +16,20 @@ void main() {
     if (p.bytes == 4u) { if (i < n) d[i] = s[src_of(i)]; return; }
     if (i * 4u >= n) return;
     uint w = 0u;
+    uint first = i * 4u, x = first % p.dw;
+    // A packed stencil word usually stays in one destination row.
+    // Reuse its exact integer source-row mapping for all four bytes.
+    if (p.dw - x >= 4u && n - first >= 4u) {
+        uint y = first / p.dw;
+        uint row = min((2u * y + 1u) * p.sh / (2u * p.dh), p.sh - 1u) * p.sw;
+        for (uint k = 0u; k < 4u; k++) {
+            uint st = row + min((2u * (x + k) + 1u) * p.sw / (2u * p.dw), p.sw - 1u);
+            w |= ((s[st >> 2] >> (8u * (st & 3u))) & 0xffu) << (8u * k);
+        }
+        d[i] = w;
+        return;
+    }
+    // Words crossing a row or ending in padding retain the original path.
     for (uint k = 0u; k < 4u; k++) {
         uint t = i * 4u + k; if (t >= n) break;
         uint st = src_of(t); w |= ((s[st >> 2] >> (8u * (st & 3u))) & 0xffu) << (8u * k);
