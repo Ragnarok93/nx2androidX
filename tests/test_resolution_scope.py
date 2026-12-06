@@ -101,7 +101,8 @@ class ScopeTests(unittest.TestCase):
 #include "nvn_obj.h"
 #define LOG(...) ((void)0)
 """
-        code += part("static size_t rec_flat(", "static uint64_t g_flat_bytes")
+        flatten = source.index("static size_t rec_flat(")
+        code += source[flatten:source.index("\n}", flatten) + 2] + "\n"
         code += part("static void resolution_snapshot_free(", "#endif")
         code += r"""
 int main(void) {
