@@ -3141,9 +3141,13 @@ static void ubd_read_pending(uint64_t a, uint64_t n, uint8_t *dst, int pending) 
     // Start at the newest deferred write that covers the whole requested
     // interval. It supersedes base memory and every earlier overlay, but
     // later partial updates must still be applied in command order.
-    int first = 0;
+    // Remember the newest intersection while looking for a cover. The
+    // forward overlay pass need not revisit a proven disjoint suffix.
+    int first = 0, last_pending = 0;
     for (int i = pending; i-- > 0;) {
-        if (g_ubd[i].lo <= a && a <= g_ubd[i].hi && n <= g_ubd[i].hi - a) {
+        if (g_ubd[i].lo >= a+n || a >= g_ubd[i].hi) continue;
+        if (!last_pending) last_pending = i + 1;
+        if (g_ubd[i].lo <= a && n <= g_ubd[i].hi - a) {
             memcpy(dst, g_ubd[i].p + (a - g_ubd[i].lo), n);
             first = i + 1;
             break;
@@ -3189,7 +3193,7 @@ static void ubd_read_pending(uint64_t a, uint64_t n, uint8_t *dst, int pending) 
     if (!first && g_ninfl) {
         for (int i = infl_first; i < g_ninfl; i++) { if (g_infl[i].fence <= done) continue; uint64_t lo = g_infl[i].lo > a ? g_infl[i].lo : a, hi = g_infl[i].hi < a + n ? g_infl[i].hi : a + n;
             if (lo < hi) memcpy(dst + (lo - a), g_infl[i].data + (lo - g_infl[i].lo), hi - lo); } }
-    for (int i = first; i < pending; i++) { uint64_t lo = g_ubd[i].lo > a ? g_ubd[i].lo : a, hi = g_ubd[i].hi < a + n ? g_ubd[i].hi : a + n;
+    for (int i = first; i < last_pending; i++) { uint64_t lo = g_ubd[i].lo > a ? g_ubd[i].lo : a, hi = g_ubd[i].hi < a + n ? g_ubd[i].hi : a + n;
         if (lo < hi) memcpy(dst + (lo - a), g_ubd[i].p + (lo - g_ubd[i].lo), hi - lo); }
 }
 void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst) {
