@@ -2883,10 +2883,30 @@ void vk_gpu_wrote(uint64_t a, uint64_t n) {
             g_gw[i] = g_gw[--g_ngw];
         }
     }
-    if (g_ngw == g_cgw) {
-        uint64_t done = vk_fence_done(); size_t o = 0;
-        for (size_t i = 0; i < g_ngw; i++) if (g_gw[i].fence > done) g_gw[o++] = g_gw[i];
-        g_ngw = o;
+    // At capacity, or at a new fence after a large history, reclaim a
+    // retired prefix. Amortize proactive moves by requiring a majority
+    // retired; the capacity path must reclaim even a single record.
+    if (g_ngw == g_cgw || (g_ngw >= 512 && g_gw[g_ngw-1].fence != f)) {
+        uint64_t done = vk_fence_done();
+        if (g_ngw && g_gw[0].fence <= done &&
+            (g_ngw == g_cgw || g_gw[g_ngw/2].fence <= done)) {
+            size_t first = 0, last = g_ngw;
+            while (first < last) {
+                size_t mid = first + (last-first)/2;
+                if (g_gw[mid].fence <= done) first = mid + 1;
+                else last = mid;
+            }
+            g_ngw -= first;
+            if (g_ngw) memmove(g_gw,g_gw+first,g_ngw*sizeof *g_gw);
+            // Large transient bursts should not retain their high-water
+            // allocation forever. Leave at least half the new capacity free.
+            if (g_cgw >= 4096 && g_ngw <= g_cgw/8) {
+                size_t capacity = 512;
+                while (capacity < 2*g_ngw+2) capacity *= 2;
+                gpuw_t *next = realloc(g_gw,capacity*sizeof *next);
+                if (next) { g_gw = next; g_cgw = capacity; }
+            }
+        }
     }
     // nxnative gw_add: never evict live writes. The old bounded diagnostic
     // history was allowed to forget a dependency; a readiness check cannot.

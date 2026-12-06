@@ -105,3 +105,42 @@ int main(void){
             subprocess.run(["cc","-std=c11","-O2","-Wall","-Wextra","-Werror","-fsanitize=undefined",
                             "-fno-sanitize-recover=all",str(p),"-o",str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)
+
+    def test_retired_prefix_and_bounded_capacity(self):
+        source=(ROOT/"nxnative/dm/android/gfx_vk_core.c").read_text()
+        start=source.index("void vk_gpu_wrote(uint64_t a, uint64_t n) {")
+        fn=source[start:source.index("\n}",start)+2]
+        code=r'''
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <assert.h>
+#include <string.h>
+typedef struct {uint64_t lo,hi,fence;} gpuw_t;
+static gpuw_t *g_gw; static size_t g_ngw,g_cgw;
+static uint64_t g_fence,done;
+static unsigned writes,fail_shrink;
+static uint64_t vk_fence_done(void){return done;}
+static void die(const char *msg){fprintf(stderr,"%s\n",msg);abort();}
+static void sub_gpu_wrote(uint64_t a,uint64_t n){assert(n&&a<=UINT64_MAX-n);writes++;}
+static void *test_realloc(void *p,size_t n){if(fail_shrink&&n<g_cgw*sizeof *g_gw)return NULL;return realloc(p,n);}
+#define realloc test_realloc
+''' + fn + r'''
+#undef realloc
+static void reset(void){free(g_gw);g_gw=NULL;g_ngw=g_cgw=0;g_fence=done=writes=fail_shrink=0;}
+static void seed(size_t n,size_t capacity,size_t retired){reset();g_gw=malloc(capacity*sizeof *g_gw);assert(g_gw);g_cgw=capacity;g_ngw=n;g_fence=2;done=1;for(size_t i=0;i<n;i++)g_gw[i]=(gpuw_t){i*8,i*8+4,i<retired?1:2};}
+int main(void){
+ seed(6000,8192,5900);vk_gpu_wrote(100000,4);printf("history after retired burst: %zu records, capacity %zu\n",g_ngw,g_cgw);fflush(stdout);assert(g_ngw==101&&g_cgw==512);for(size_t i=0;i<100;i++)assert(g_gw[i].lo==(5900+i)*8&&g_gw[i].fence==2);assert(g_gw[100].fence==3&&writes==1);
+ seed(6000,8192,5900);fail_shrink=1;vk_gpu_wrote(100000,4);assert(g_ngw==101&&g_cgw==8192);fail_shrink=0;
+ seed(512,512,4);vk_gpu_wrote(100000,4);assert(g_ngw==509&&g_cgw==512&&g_gw[0].lo==32);
+ seed(512,512,0);vk_gpu_wrote(100000,4);assert(g_ngw==513&&g_cgw==1024);
+ seed(6000,8192,1000);vk_gpu_wrote(100000,4);assert(g_ngw==6001&&g_cgw==8192);
+ for(size_t i=0;i<10000;i++){size_t n=512+i%512,retired=i%(n+1);seed(n,1024,retired);vk_gpu_wrote(100000,4);size_t removed=retired>n/2?retired:0;assert(g_ngw==n-removed+1);for(size_t j=0;j<n-removed;j++)assert(g_gw[j].lo==(j+removed)*8&&g_gw[j].fence==(j+removed<retired?1u:2u));assert(g_gw[g_ngw-1].fence==3);}
+ reset();puts("10000 reclamation cases and growth/shrink failure PASS");
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"case.c";p.write_text(code);exe=p.with_suffix("")
+            subprocess.run(["cc","-std=c11","-O2","-Wall","-Wextra","-Werror","-fsanitize=undefined",
+                            "-fno-sanitize-recover=all",str(p),"-o",str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=10)
