@@ -1,0 +1,35 @@
+name: ENN native probe (experimental)
+on:
+  push:
+    branches: [experiment/enn-native-probe-20261205]
+    paths:
+      - 'devtools/enn-native-probe/**'
+      - '.github/workflows/enn-native-probe.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/experiment/enn-native-probe-20261205'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: devtools/enn-native-probe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - run: bash tests/run.sh
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
+      - run: gradle --no-daemon :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enn-native-probe-debug
+          path: devtools/enn-native-probe/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

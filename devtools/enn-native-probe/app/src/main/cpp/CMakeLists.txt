@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(enn_native_probe LANGUAGES CXX)
+add_library(ennprobe SHARED jni.cpp probe.cpp)
+target_compile_features(ennprobe PRIVATE cxx_std_17)
+target_compile_options(ennprobe PRIVATE -Wall -Wextra)
+target_link_libraries(ennprobe PRIVATE log dl)
