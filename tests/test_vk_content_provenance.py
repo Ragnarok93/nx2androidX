@@ -11,7 +11,7 @@ class ContentProvenance(unittest.TestCase):
     def test_binding_and_recorded_write_generations(self):
         src = (ROOT/'nxnative/dm/android/gfx_vk_tex.c').read_text()
         start = src.index('static uint64_t g_wseq')
-        end = src.index('static void alias_link(', start)
+        end = src.index('\n}', src.index('void vk_tex_mark_written(', start)) + 2
         fixture = r'''#include <stdint.h>
 #include <assert.h>
 #include <stddef.h>
