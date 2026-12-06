@@ -30,7 +30,7 @@ static struct { typeof(depth) *im; } P_att[9];
 static VkRenderingAttachmentInfo P_da, P_sa;
 static VkRenderingInfo P_ri = {.layerCount = 1};
 static struct { unsigned folded; } g_vkst;
-static int g_x_depth, g_x_tracepass, g_sub_pass, P_cleared;
+static int g_x_depth, g_x_tracepass, g_sub_pass, P_cleared, g_rs_pass_scaled;
 static VkAttachmentStoreOp store[16];
 static VkAttachmentLoadOp load[16];
 static unsigned begins, ends, clears, masked;

@@ -37,11 +37,11 @@ static struct {void *im;} P_att[8];
 static struct {int loadOp;VkClearValue clearValue;} P_ca[8];
 static struct {uint32_t layerCount;} P_ri;
 static struct {int folded;} g_vkst;
-static int calls,masked,masked_ok,last_index;static VkClearAttachment last;
-static int begin_pass(void){return 1;}
-static int pass_commit(void){return 1;}
+static int calls,masked,masked_ok,last_index,begins,commits,empty;static VkClearAttachment last;
+static int begin_pass(void){begins++;return 1;}
+static int pass_commit(void){commits++;return 1;}
 static int pass_whole(VkRect2D r){return r.extent.width!=0;}
-static VkRect2D scissor_rect(void){return (VkRect2D){{32,32}};}
+static VkRect2D scissor_rect(void){return (VkRect2D){{empty?0:32,32}};}
 static int clear_masked(const p_clear_color *c,VkRect2D r){(void)r;masked++;last_index=c->index;return masked_ok;}
 static int vk_cmd(void){return 0;}
 static void vkCmdClearAttachments(int cb,int n,const VkClearAttachment *a,int nr,const VkClearRect *r){(void)cb;(void)n;(void)nr;assert(r->layerCount==3);calls++;last=*a;}
@@ -63,6 +63,9 @@ int main(void){
     clear_color(&c); assert(last.clearValue.color.uint32[0]==UINT32_MAX && last.clearValue.color.uint32[1]==16777217u && last.clearValue.color.uint32[2]==UINT32_MAX && last.clearValue.color.uint32[3]==0);
     S.cfmt[0]=3; c.rgba[0]=2147483647.0; c.rgba[1]=-16777217.0; c.rgba[2]=-INFINITY;
     clear_color(&c); assert(last.clearValue.color.int32[0]==INT32_MAX && last.clearValue.color.int32[1]==-16777217 && last.clearValue.color.int32[2]==INT32_MIN && last.clearValue.color.int32[3]==0);
+    empty=1;S.pass_open=2;c.mask=15;int prior=commits;
+    clear_color(&c);assert(commits==prior&&S.pass_open==2);
+    c.mask=0;int before=begins;clear_color(&c);assert(begins==before);
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:

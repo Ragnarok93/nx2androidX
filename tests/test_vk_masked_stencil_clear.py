@@ -27,9 +27,9 @@ static struct{int pass_open;unsigned daspect;} S;
 static struct{int storeOp,loadOp;VkClearValue clearValue;} P_da,P_sa;
 static struct{unsigned layerCount;} P_ri={3};
 static struct{unsigned folded;} g_vkst;
-static int P_cleared,g_x_tracepass,g_sub_pass,ends,masked,full,depth,fail,empty,whole;
+static int P_cleared,g_x_tracepass,g_sub_pass,g_rs_pass_scaled,ends,masked,full,depth,fail,empty,whole,change_extent,begins;
 static unsigned value,last_mask,last_ref;
-static int begin_pass(void){if(!S.pass_open){S.pass_open=2;P_da.storeOp=P_sa.storeOp=0;}return 1;}
+static int begin_pass(void){begins++;if(!S.pass_open){S.pass_open=2;P_da.storeOp=P_sa.storeOp=0;if(change_extent)empty=0;}return 1;}
 static int pass_commit(void){S.pass_open=1;return 1;}
 static void vk_end_pass(void){S.pass_open=0;ends++;}
 static VkRect2D scissor_rect(void){return (VkRect2D){{0,0},{empty?0:32,32}};}
@@ -50,6 +50,16 @@ int main(void){
  fail=1;value=0xa5;clear_ds(&c);assert(value==0xa5&&masked==4&&full==1);
  empty=1;clear_ds(&c);assert(masked==4&&full==1);empty=0;
  S.daspect=2;c.depth_mask=0;clear_ds(&c);assert(masked==4&&full==1);
+ // Empty native clear cannot split a read-only pass.
+ S.daspect=6;S.pass_open=1;P_da.storeOp=P_sa.storeOp=2;
+ empty=1;c.depth_mask=1;c.stencil_mask=0;int prior=ends;
+ clear_ds(&c);assert(ends==prior&&S.pass_open==1);
+ // Scaled scissor may become nonempty when reopened.
+ g_rs_pass_scaled=1;change_extent=1;whole=0;int prior_depth=depth;
+ clear_ds(&c);assert(ends==prior+1&&depth==prior_depth+1);
+ // No selected aspect: do not prepare a new pass.
+ S.pass_open=0;c.depth_mask=0;c.stencil_mask=0x100;int prior_begins=begins;
+ clear_ds(&c);assert(begins==prior_begins&&!S.pass_open);
  (void)g_sub_pass;return 0;
 }
 '''

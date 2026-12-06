@@ -2193,7 +2193,7 @@ static int clear_masked(const p_clear_color *c, VkRect2D r) {   // 1 = done
     return 1;
 }
 static void clear_color(const p_clear_color *c) {
-    if (!begin_pass()) return;
+    if (!(c->mask & 0xf) || !begin_pass()) return;
     if (c->index < 0 || c->index >= S.ncol) return;
     p_clear_color mapped=*c;mapped.index=P_alias[c->index];c=&mapped;
     if (S.cfmt[c->index] == VK_FORMAT_UNDEFINED || P_att[c->index].im == &g_s0_image || !(c->mask & 0xf)) return;   // (slot 0's scratch is the game's empty slot: nothing to clear)
@@ -2208,6 +2208,7 @@ static void clear_color(const p_clear_color *c) {
     // kept what earlier frames added, and the pass of fog boxes that reads them (vertex shader 1300ca45ddca3566) came out different every frame on its first road
     // (pass dumps over 4 frames, centre of the road: 29.6, 40.7, 31.7, 39.7; with every layer cleared 30.4 in each, the passes before it the same either way)
     VkClearRect r = {scissor_rect(), 0, P_ri.layerCount ? P_ri.layerCount : 1};
+    if (!r.rect.extent.width || !r.rect.extent.height) return;
     if (S.pass_open == 2 && (c->mask & 0xf) == 0xf && pass_whole(r.rect)) {   // the whole attachment before any draw: its load op
         P_ca[c->index].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; P_ca[c->index].clearValue.color = a.clearValue.color; P_cleared = 1; P_color_cleared |= 1u << c->index; g_vkst.folded++; return;
     }
@@ -2238,16 +2239,21 @@ static int clear_stencil_masked(uint32_t ref, uint32_t mask, VkRect2D r) {
     return 1;
 }
 static void clear_ds(const p_clear_ds *c) {
-    if (!begin_pass() || !S.daspect) return;
     uint32_t mask = (uint32_t)c->stencil_mask & 0xffu;
+    if (!c->depth_mask && !mask) return;
+    if (!begin_pass() || !S.daspect) return;
     VkImageAspectFlags as = (c->depth_mask ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) | (mask ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
     as &= S.daspect; if (!as) return;
+    VkClearRect r = {scissor_rect(), 0, P_ri.layerCount ? P_ri.layerCount : 1};   // every layer (clear_color)
+    // A native empty scissor cannot write; preserve a read-only open pass.
+    // Scaled extents can change when reopened, so keep the old split there.
+    if (!g_rs_pass_scaled && (!r.rect.extent.width || !r.rect.extent.height)) return;
     if (S.pass_open == 1 && (P_da.storeOp == VK_ATTACHMENT_STORE_OP_NONE ||
                               P_sa.storeOp == VK_ATTACHMENT_STORE_OP_NONE)) {
         vk_end_pass();
         if (!begin_pass()) return;
+        r = (VkClearRect){scissor_rect(), 0, P_ri.layerCount ? P_ri.layerCount : 1};
     }
-    VkClearRect r = {scissor_rect(), 0, P_ri.layerCount ? P_ri.layerCount : 1};   // every layer (clear_color)
     if (!r.rect.extent.width || !r.rect.extent.height) return;
     if (g_x_tracepass == -2) VKLOG("--- depth-stencil clear: depth %g (mask %d), stencil %d (mask %#x), %ux%u at %d,%d, in pass %d%s", c->depth, (int)c->depth_mask, (int)c->stencil, (unsigned)c->stencil_mask,
         r.rect.extent.width, r.rect.extent.height, r.rect.offset.x, r.rect.offset.y, g_sub_pass - 1 + (S.pass_open == 2), S.pass_open == 2 ? " (before its first draw)" : "");
