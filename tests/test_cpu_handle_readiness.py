@@ -23,7 +23,7 @@ class Readiness(unittest.TestCase):
         for sig in ('static void uniform_ready(', 'static void shader_cpu_ready('):
             if sig in replay: stage+=function(replay,sig)
         if not stage: stage='static void shader_cpu_ready(const vkshader_t *s,int stage){}'
-        enums='\n'.join(l for l in header.splitlines() if l.startswith(('enum { RK_SUPPORT','enum { RS_NONE','typedef struct __attribute__((packed)) { uint8_t kind')))
+        enums='\n'.join(l for l in header.splitlines() if l.startswith(('enum { RK_SUPPORT','enum { RD_UBO','enum { RS_NONE','typedef struct __attribute__((packed)) { uint8_t kind')))
         code=r"""
 #include <assert.h>
 #include <stdint.h>
@@ -51,6 +51,7 @@ static char *test_getenv(const char *name){assert(!strcmp(name,"DM_VK_CPU_READY"
 CONFIG
 #undef getenv
 ENUMS
+#include "gfx_vk_descriptor_traits.h"
 typedef struct {uint64_t addr,size;} p_bind_buf;
 #define NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET 1
  typedef struct {void *mem;struct {int flags;} d;struct {uint64_t size;} L;} tex_t;
@@ -59,7 +60,7 @@ static int g_lin_back=1,g_pass_draws=1,P_cleared,ended;
 static unsigned P_color_cleared;
 static void vk_end_pass(void){ended++;S.pass_open=0;}
 WRAPPER
-typedef struct {int nbind;const dmsv_bind *b;} vkshader_t;
+typedef struct {int nbind;const dmsv_bind *b;unsigned desc_traits;} vkshader_t;
 static uint64_t address,length;static int reads;
 static void cpu_ready(uint64_t a,uint64_t n){address=a;length=n;reads++;}
 STAGE
@@ -87,20 +88,24 @@ int main(void){
  replay_ready(100,8);assert(!ended&&!waits&&!cuts);
  ready_env="1";cpu_ready_config();replay_ready(100,8);assert(ended==1&&waits==1&&cuts==1);
  reset();g_vk_cpu_ready=0;ready_env=NULL;cpu_ready_config();vk_gpu_wrote(100,8);vk_cpu_ready(100,8);assert(waits==1&&cuts==1);
- dmsv_bind b={.kind=RK_TEX_UBO,.reg=7,.count=32,.off=352};vkshader_t s={1,&b};
+ dmsv_bind b={.kind=RK_TEX_UBO,.reg=7,.count=32,.off=352};vkshader_t s={.nbind=1,.b=&b};
  S.ubo[1][7]=(p_bind_buf){0x10000,65536};shader_cpu_ready(&s,1);assert(reads==1&&address==0x10160&&length==252);
  S.ubo[1][7].size=356;shader_cpu_ready(&s,1);assert(length==4);int before=reads;
  S.ubo[1][7].size=352;shader_cpu_ready(&s,1);assert(reads==before);
- b.off=0;b.count=1;S.ubo[1][7].size=0;shader_cpu_ready(&s,1);assert(reads==before+1&&address==0x10000&&length==4);
- b=(dmsv_bind){.kind=RK_SBUF_UBO,.reg=2,.off=16};S.ubo[5][2]=(p_bind_buf){0x20000,32};shader_cpu_ready(&s,5);assert(address==0x20010&&length==8);
- b=(dmsv_bind){.kind=RK_TEX_UBO,.reg=-1,.samp=RS_UBO,.samp_arg=3|(64<<8)};S.ubo[0][3]=(p_bind_buf){0x30000,80};shader_cpu_ready(&s,0);assert(address==0x30040&&length==4);
+ s.desc_traits=0;b.off=0;b.count=1;S.ubo[1][7].size=0;shader_cpu_ready(&s,1);assert(reads==before+1&&address==0x10000&&length==4);
+ s.desc_traits=0;b=(dmsv_bind){.kind=RK_SBUF_UBO,.reg=2,.off=16};S.ubo[5][2]=(p_bind_buf){0x20000,32};shader_cpu_ready(&s,5);assert(address==0x20010&&length==8);
+ s.desc_traits=0;b=(dmsv_bind){.kind=RK_TEX_UBO,.reg=-1,.samp=RS_UBO,.samp_arg=3|(64<<8)};S.ubo[0][3]=(p_bind_buf){0x30000,80};shader_cpu_ready(&s,0);assert(address==0x30040&&length==4);
  before=reads;shader_cpu_ready(&s,-1);shader_cpu_ready(&s,6);S.ubo[0][3].addr=UINT64_MAX-8;shader_cpu_ready(&s,0);assert(reads==before);
+ // No reflected CPU dependency: no preflight, even on a repeated call.
+ s.desc_traits=0;b=(dmsv_bind){.kind=RK_CBUF,.reg=0};before=reads;
+ shader_cpu_ready(&s,0);shader_cpu_ready(&s,0);assert(reads==before);
+ assert(s.desc_traits&VK_DESC_VALID);
  puts("GPU readiness current/prior/coverage/pressure and descriptor bounds PASS");
 }
 """
         code=code.replace('DECL',decl).replace('WRITE',function(core,'void vk_gpu_wrote(uint64_t a, uint64_t n) {')).replace('\nREADY\n', '\n'+ready+'\n').replace('ENUMS',enums).replace('STAGE',stage).replace('CONFIG',config).replace('WRAPPER',wrapper)
         with tempfile.TemporaryDirectory(prefix='nx2a-ready-') as tmp:
             c=Path(tmp)/'check.c';exe=Path(tmp)/'check';c.write_text(code, encoding='utf-8')
-            subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Wno-unused-parameter','-fsanitize=undefined','-fno-sanitize-recover=all',*(['-fsanitize=address'] if os.environ.get('NX2A_TEST_SANITIZE') else []),str(c),'-o',str(exe)],check=True)
+            subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Wno-unused-parameter','-fsanitize=undefined','-fno-sanitize-recover=all',*(['-fsanitize=address'] if os.environ.get('NX2A_TEST_SANITIZE') else []),'-I',str(A),str(c),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True)
 if __name__=='__main__':unittest.main()
