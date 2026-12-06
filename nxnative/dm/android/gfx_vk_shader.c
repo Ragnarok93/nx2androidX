@@ -269,15 +269,32 @@ static VkDescriptorSetLayout shader_layout(const VkDescriptorSetLayoutBinding *b
     }
     return layout;
 }
+// Published shader objects live for the device lifetime. Positive entries
+// can bypass the registry mutex; misses (including lookahead) remain live.
+static __thread struct { uint64_t key; int stage; vkshader_t *shader; } g_shader_memo[64];
+static unsigned shader_memo_slot(uint64_t key,int stage) {
+    return (unsigned)((key ^ (key >> 32) ^ ((uint64_t)(unsigned)stage * UINT64_C(0x9e3779b9))) & 63u);
+}
+static vkshader_t *shader_memo_get(uint64_t key,int stage) {
+    unsigned i=shader_memo_slot(key,stage);
+    return g_shader_memo[i].key==key && g_shader_memo[i].stage==stage ? g_shader_memo[i].shader : NULL;
+}
+static vkshader_t *shader_memo_put(uint64_t key,int stage,vkshader_t *s) {
+    if (!s || s==(void *)1) return NULL;
+    unsigned i=shader_memo_slot(key,stage);
+    g_shader_memo[i]=(typeof(g_shader_memo[0])){key,stage,s};
+    return s;
+}
 static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet);
 vkshader_t *vk_shader(uint64_t key, int stage) { return vk_shader_q(key, stage, 0); }
 // Lookahead must not compile shaders or populate the module cache.
 vkshader_t *vk_shader_cached(uint64_t key,int stage) {
+    vkshader_t *memo=shader_memo_get(key,stage);if(memo)return memo;
     struct { uint64_t key,stage; } hk={key,(uint64_t)stage};
     pthread_mutex_lock(&g_sh_mu);
     vkshader_t *s=nvn_hm_get(&g_shaders,&hk);
     pthread_mutex_unlock(&g_sh_mu);
-    return s==(void *)1?NULL:s;
+    return shader_memo_put(key,stage,s);
 }
 // A geometry shader's input primitive is fixed when it is translated, and Maxwell's shader header doesn't give it: shader_vk.py translates each geometry shader for
 // triangles under its own key and for the other four kinds under derived keys. Read as triangles, the points Xenoblade Chronicles 3's particle updates draw were taken
@@ -299,18 +316,19 @@ vkshader_t *vk_shader_gs_topo(vkshader_t *gs, VkPrimitiveTopology topo) {
     return v;
 }
 static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
+    vkshader_t *memo=shader_memo_get(key,stage);if(memo)return memo;
     bundle_auto();
     struct { uint64_t key; uint64_t stage; } hk = {key, (uint64_t)stage};
     pthread_mutex_lock(&g_sh_mu);
     vkshader_t *s = nvn_hm_get(&g_shaders, &hk);
-    if (s) { pthread_mutex_unlock(&g_sh_mu); return s == (void *)1 ? NULL : s; }
+    if (s) { pthread_mutex_unlock(&g_sh_mu); return shader_memo_put(key,stage,s); }
     const bent *e = g_bundle ? find(key) : NULL;
     if (!e) { nvn_hm_put(&g_shaders, &hk, (void *)1); pthread_mutex_unlock(&g_sh_mu);
               static int n; if (!quiet && n++ < 16) VKLOG("[RED] shader %016llx (stage %d) is not in the bundle", (unsigned long long)key, stage); return NULL; }
     pthread_mutex_unlock(&g_sh_mu);
     uint32_t nw = 0, *w = bundle_spv(e, &nw);   // copied or decompressed outside the lock
     pthread_mutex_lock(&g_sh_mu);
-    if ((s = nvn_hm_get(&g_shaders, &hk))) { pthread_mutex_unlock(&g_sh_mu); free(w); return s == (void *)1 ? NULL : s; }   // another thread made it meanwhile
+    if ((s = nvn_hm_get(&g_shaders, &hk))) { pthread_mutex_unlock(&g_sh_mu); free(w); return shader_memo_put(key,stage,s); }   // another thread made it meanwhile
     if (!w) { nvn_hm_put(&g_shaders, &hk, (void *)1); pthread_mutex_unlock(&g_sh_mu); return NULL; }
     // A SampleId input requires the enabled Vulkan sampleRateShading feature.
     // Never submit an invalid module or silently return sample 0 on a device
@@ -433,7 +451,7 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     s->dsl = shader_layout(lb, nl);
     nvn_hm_put(&g_shaders, &hk, s);
     pthread_mutex_unlock(&g_sh_mu);
-    return s;
+    return shader_memo_put(key,stage,s);
 }
 VkShaderModule vk_shader_guest_bilinear(vkshader_t *s) {
     if (!s || !s->guest_filter_certified) return VK_NULL_HANDLE;

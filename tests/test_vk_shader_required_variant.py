@@ -22,7 +22,7 @@ typedef uintptr_t VkShaderModule;
 enum {SPVI_R32=4};
 typedef struct {int type;void *next;unsigned flags;size_t size;const uint32_t *words;} VkShaderModuleCreateInfo;
 typedef struct {uint16_t binding;} Bind;
-typedef struct {int stage,depth_repl,nbind;uint64_t key;VkShaderModule mod;uint32_t *spv,nspv;Bind b[64];} vkshader_t;
+typedef struct {int stage,depth_repl,nbind;uint64_t key,float_outputs_cache;VkShaderModule mod;uint32_t *spv,nspv;Bind b[64];} vkshader_t;
 static struct {int dev;} V;
 static pthread_mutex_t g_sh_mu=PTHREAD_MUTEX_INITIALIZER;
 static int fail,depth_calls,create_calls,alt_calls,typed_calls;
@@ -34,7 +34,7 @@ static VkShaderModule shader_variant_publish(vkshader_t *s,uint64_t u,uint64_t i
     (void)s;(void)u;(void)i;(void)r;(void)x;(void)f;return published=m;
 }
 static uint32_t *words(uint32_t *n,uint32_t tag){*n=1;uint32_t *p=malloc(4);assert(p);*p=tag;return p;}
-static uint32_t nx_spv_float_outputs(const uint32_t *w,uint32_t n){assert(w&&n);return 255;}
+static int nx_spv_float_outputs_cached(uint64_t *cache,const uint32_t *w,uint32_t n,uint32_t *out){assert(cache&&w&&n);if(fail==4)return 0;*out=255;return 1;}
 static VkShaderModule alt_module(vkshader_t *s){++alt_calls;return s->mod;}
 static uint32_t *spv_int_images(const uint32_t *w,uint32_t n,const uint16_t *b,const uint8_t *k,int nb,uint32_t *on){
     assert(w&&n&&b&&k&&nb);++typed_calls;return fail==1?NULL:words(on,2);
@@ -67,6 +67,8 @@ int main(void){
     assert(vk_shader_module_(&s,0,0,0,0,1)==99);
     fail=0;assert(vk_shader_module_(&s,0,0,1,1u<<31,0)==102&&!alt_calls);
     assert(!vk_shader_module_(&s,2,0,0,0,0));
+    fail=4;int before=create_calls;assert(!vk_shader_module_(&s,0,0,0,0,1<<8)&&create_calls==before);
+    fail=0;assert(vk_shader_module_(&s,0,0,0,0,1<<8)==106);
     s.spv=NULL;assert(!vk_shader_module_(&s,1,0,0,0,0));
     assert(!vk_shader_module_(&s,0,0,0,0,1<<8));
     assert(vk_shader_module_(&s,0,0,0,0,0)==99);
