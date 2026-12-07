@@ -2593,6 +2593,7 @@ static VkPipeline graphics_pipeline(const pkey *k, VkPipelineLayout layout) {
 #define PIPE_MAGIC 0x32455050u   // "PPE2"; the header also holds sizeof(pkey), so a changed key layout starts a new file
 // debug_mode shifted the key's fields without changing its padded size; PPE1 prewarm records otherwise decoded as 76 colour targets and crashed Adreno at startup.
 static FILE *g_prec;
+static char g_prec_path[1024]; // immutable once prewarm_start publishes the writer
 // The records are written by a thread of their own: a flush to the app's files folder (FUSE) took tens of milliseconds, and made under g_pipe_mu it held up the replay's
 // pipeline lookups (a 66 ms frame with no pipeline built in it)
 enum { PREC_Q = 512 };
@@ -2609,8 +2610,20 @@ static void *pipe_record_thread(void *arg) {
         pthread_mutex_lock(&g_precq_mu); while (!g_precq_n) pthread_cond_wait(&g_precq_cv, &g_precq_mu);
         int n = g_precq_n; memcpy(b, g_precq, sizeof *b * (size_t)n); g_precq_n = 0; FILE *f = g_prec; pthread_mutex_unlock(&g_precq_mu);
         size_t written;
-        if ((!history.slots && !vk_history_index_init(&history,f,sizeof *b,(64u<<20)/sizeof *b)) ||
-            !vk_history_append_unique(&history,f,b,(size_t)n,&written)) {
+        int ok=1;
+        if (!history.slots) {
+            ok=vk_history_index_init(&history,f,sizeof *b,(64u<<20)/sizeof *b);
+            if (ok) {
+                size_t before=history.count;
+                FILE *next=vk_history_compact(&history,f,g_prec_path);
+                if (next) {
+                    pthread_mutex_lock(&g_precq_mu);g_prec=next;pthread_mutex_unlock(&g_precq_mu);
+                    fclose(f);f=next;
+                    VKLOG("graphics pipeline history compacted: %zu -> %zu records",before,history.count);
+                }
+            }
+        }
+        if (!ok || !vk_history_append_unique(&history,f,b,(size_t)n,&written)) {
             pthread_mutex_lock(&g_precq_mu); g_prec = NULL; g_precq_n = 0; pthread_mutex_unlock(&g_precq_mu);
             vk_history_index_free(&history);
             fclose(f); VKLOG("[RED] graphics pipeline history index/write failed; recording disabled for this run"); return NULL;
@@ -2699,6 +2712,7 @@ static void prewarm_start(void) {
         len = snprintf(legacy, sizeof legacy, "%s/vk_pipelines.bin", root);
         if (len < 0 || (size_t)len >= sizeof legacy) legacy[0] = 0;
     }
+    memcpy(g_prec_path,path,(size_t)strlen(path)+1);
     g_prec = vk_graphics_history_open(path, legacy, PIPE_MAGIC, (uint32_t)sizeof(pkey), NULL, &g_pw_n);
     if (!g_prec) VKLOG("[RED] graphics pipeline history unavailable: %s", path);
     if (!g_pw_n || getenv("DM_VK_NOPREWARM")) {

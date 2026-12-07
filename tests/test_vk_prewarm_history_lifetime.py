@@ -31,6 +31,7 @@ static int g_pipes,g_prewarm_admission;
 static pthread_mutex_t g_pipe_mu=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_pipe_ready=PTHREAD_COND_INITIALIZER;
 static FILE *g_prec;
+static char g_prec_path[1024];
 static unsigned closes,creates,waits,releases,builds;
 static int reader=-1;
 static int mode;
