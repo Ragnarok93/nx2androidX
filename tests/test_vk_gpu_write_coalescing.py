@@ -21,7 +21,7 @@ typedef struct {uint64_t lo,hi,fence;} gpuw_t;
 static gpuw_t *g_gw; static size_t g_ngw,g_cgw;
 static uint64_t g_fence,done;
 static unsigned writes;
-static uint64_t vk_fence_done(void){return done;}
+static uint64_t guest_memory_done(void){return done;}
 static void die(const char *msg){fprintf(stderr,"%s\n",msg);abort();}
 static void sub_gpu_wrote(uint64_t a,uint64_t n){assert(n && a<=UINT64_MAX-n);writes++;}
 ''' + fn + r'''
@@ -59,7 +59,7 @@ typedef struct {uint64_t lo,hi,fence;} gpuw_t;
 static gpuw_t *g_gw; static size_t g_ngw,g_cgw;
 static uint64_t g_fence,done,last_a,last_n;
 static unsigned writes;
-static uint64_t vk_fence_done(void){return done;}
+static uint64_t guest_memory_done(void){return done;}
 static void die(const char *msg){fprintf(stderr,"%s\n",msg);abort();}
 static void sub_gpu_wrote(uint64_t a,uint64_t n){assert(n && a<=UINT64_MAX-n);writes++;last_a=a;last_n=n;}
 ''' + fn + r'''
@@ -120,7 +120,7 @@ typedef struct {uint64_t lo,hi,fence;} gpuw_t;
 static gpuw_t *g_gw; static size_t g_ngw,g_cgw;
 static uint64_t g_fence,done;
 static unsigned writes,fail_shrink;
-static uint64_t vk_fence_done(void){return done;}
+static uint64_t guest_memory_done(void){return done;}
 static void die(const char *msg){fprintf(stderr,"%s\n",msg);abort();}
 static void sub_gpu_wrote(uint64_t a,uint64_t n){assert(n&&a<=UINT64_MAX-n);writes++;}
 static void *test_realloc(void *p,size_t n){if(fail_shrink&&n<g_cgw*sizeof *g_gw)return NULL;return realloc(p,n);}

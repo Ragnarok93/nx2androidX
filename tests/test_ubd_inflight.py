@@ -21,7 +21,6 @@ static void VKLOG(const char *f, ...) { (void)f; }
 typedef struct { uint64_t lo, hi; const uint8_t *p; uint8_t *own; } ubd_t;
 static ubd_t g_ubd[64]; static int g_nubd;
 static uint64_t g_done, g_fence, g_ubd_racy; static int g_x_inflkeep;
-static uint64_t vk_fence_done(void) { return g_done; }
 static uint64_t guest_memory_done(void) { return g_done; }
 static int vk_gpu_pending(uint64_t a, uint64_t n) { (void)a; (void)n; return 0; }
 @INFL@

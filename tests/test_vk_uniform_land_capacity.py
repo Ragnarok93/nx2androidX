@@ -28,6 +28,7 @@ static struct {uint64_t lo,hi;VkBuffer sb;VkDeviceSize so;const uint8_t *p;uint8
 static int g_nubd;int g_x_inflkeep;
 static uint64_t done,g_fence=9,g_ubd_landed,g_ubd_gen;
 static uint64_t vk_fence_done(void){return done;}
+static uint64_t guest_memory_done(void){return done;}
 static void *count_realloc(void *p,size_t n){allocs++;return fail_alloc?NULL:realloc(p,n);}
 static void count_free(void *p){if(p)frees++;free(p);}
 #define VKRED_ONCE(id, ...) ((void)0)

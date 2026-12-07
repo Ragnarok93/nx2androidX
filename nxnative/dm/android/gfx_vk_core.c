@@ -2916,7 +2916,10 @@ static int infl_racy_overlaps(uint64_t a, uint64_t n, uint64_t done) {
 
 static void infl_prune(void) {
     if (!g_ninfl) return;
-    uint64_t done = vk_fence_done();
+    // CPU-only overlay metadata and its heap copies are no longer needed
+    // once the completed bytes are visible to the guest. GPU scratch and
+    // command resources retain their independent full-retirement fence.
+    uint64_t done = guest_memory_done();
     // Fence order survives supersession and append. Only the retired prefix
     // owns heap copies to free; leave the live suffix untouched if none retired.
     int retired = 0;
@@ -3068,7 +3071,8 @@ void vk_gpu_wrote(uint64_t a, uint64_t n) {
     // retired prefix. Amortize proactive moves by requiring a majority
     // retired; the capacity path must reclaim even a single record.
     if (g_ngw == g_cgw || (g_ngw >= 512 && g_gw[g_ngw-1].fence != f)) {
-        uint64_t done = vk_fence_done();
+        // This history protects CPU readers, not Vulkan resource reuse.
+        uint64_t done = guest_memory_done();
         if (g_ngw && g_gw[0].fence <= done &&
             (g_ngw == g_cgw || g_gw[g_ngw/2].fence <= done)) {
             size_t first = 0, last = g_ngw;

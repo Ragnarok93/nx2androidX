@@ -82,6 +82,13 @@ int main(void){
  // An open producer's cut waits for earlier producers as well, in one drain.
  reset();vk_gpu_wrote(100,4);g_fence=1;vk_gpu_wrote(104,4);vk_cpu_ready(100,8);assert(waits==1&&cuts==1&&resumes==1&&done==2);
  reset();vk_gpu_wrote(100,8);g_fence=done=1;vk_gpu_wrote(200,8);vk_cpu_ready(100,8);assert(!waits&&!cuts&&!retired);
+ // The metadata is reclaimable at guest visibility even while command
+ // retirement is stalled. New GPU producers must still remain live.
+ reset();for(unsigned i=0;i<512;i++)vk_gpu_wrote(100+i*64,8);
+ assert(g_ngw==512);g_fence=done=1;vk_gpu_wrote(90000,8);
+ assert(g_ngw==1&&g_gw[0].fence==2&&!retired);
+ vk_cpu_ready(100,8);assert(!cuts&&!waits);
+ vk_cpu_ready(90000,8);assert(cuts==1&&waits==1);
  reset();for(unsigned i=0;i<2049;i++)vk_gpu_wrote(100+i*64,8);vk_cpu_ready(100,8);assert(cuts==1);
  reset();vk_gpu_wrote(100,8);vk_cpu_ready(UINT64_MAX-1,8);vk_cpu_ready(100,0);assert(!cuts);
  // The same parser is refreshed by x_read each submission; disabling skips linear pass ends too.
