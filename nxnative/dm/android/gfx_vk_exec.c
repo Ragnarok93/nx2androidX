@@ -6210,7 +6210,17 @@ static void dispatch(const p_dispatch *d) {
 static VkImageSubresourceLayers sub_of(vkimg_t *im, const view_t *v, int has_v, int z) {
     uint32_t lv = has_v && v->set_levels ? v->base_level : 0, ly = has_v && v->set_layers ? v->min_layer : 0;
     int layered = im->layers > 1;
-    return (VkImageSubresourceLayers){im->aspect & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_STENCIL_BIT), lv, ly + (layered ? (uint32_t)z : 0), 1};
+    VkImageAspectFlags aspects = im->nvn_format == 0x31 ? VK_IMAGE_ASPECT_STENCIL_BIT : im->aspect;
+    return (VkImageSubresourceLayers){aspects & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : (aspects & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_STENCIL_BIT), lv, ly + (layered ? (uint32_t)z : 0), 1};
+}
+// A stencil-only NVN texture may use a combined Vulkan backing. Transfers
+// must operate on the logical planes, not the extra backing depth plane.
+static VkImageAspectFlags transfer_aspects(const vkimg_t *im) {
+    return im->nvn_format == 0x31 ? VK_IMAGE_ASPECT_STENCIL_BIT : im->aspect;
+}
+static int copy_both_depth_stencil(const vkimg_t *s,const vkimg_t *d) {
+    const VkImageAspectFlags both = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    return s->fmt == d->fmt && transfer_aspects(s) == both && transfer_aspects(d) == both;
 }
 int nvn_host_readable(uint64_t addr, uint64_t size);
 static int plain_alias_region_kind(const vkimg_t *im, VkImageSubresourceLayers l, VkOffset3D o, VkExtent3D e) {
@@ -6405,10 +6415,12 @@ static void depth_scale_barrier(VkCommandBuffer cb, VkBuffer buffer, int to_comp
         0, 0, NULL, 1, &b, 0, NULL);
 }
 static int depth_scale(VkCommandBuffer cb, vkimg_t *s, vkimg_t *d, VkImageSubresourceLayers ss, VkImageSubresourceLayers ds, const p_copy_t2t *k) {   // 1: copied
-    if (s->fmt != d->fmt || !(s->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) || s->aspect != d->aspect || !dsc_init()) return 0;
+    VkImageAspectFlags aspects=transfer_aspects(s);
+    if (s->fmt != d->fmt || !(aspects & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) ||
+        aspects != transfer_aspects(d) || !dsc_init()) return 0;
     uint32_t sw = (uint32_t)k->sr.width, sh = (uint32_t)k->sr.height, dw = (uint32_t)k->dr.width, dh = (uint32_t)k->dr.height;
     for (int a = 0; a < 2; a++) {
-        VkImageAspectFlags as = a ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT; if (!(s->aspect & as)) continue;
+        VkImageAspectFlags as = a ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT; if (!(aspects & as)) continue;
         uint32_t bytes = a ? 1 : s->fmt == VK_FORMAT_D16_UNORM ? 0 : 4; if (!bytes) return 0;   // (16-bit depth: two texels a word, not handled)
         if (!dsc_buf(0, ((VkDeviceSize)sw * sh * bytes + 3) & ~3ull) || !dsc_buf(1, ((VkDeviceSize)dw * dh * bytes + 3) & ~3ull)) return 0;
         if (!g_dsc.set) {
@@ -6724,6 +6736,12 @@ static void copy_t2t(const p_copy_t2t *c) {
     // Early validation/no-op exits below record no work after this barrier;
     // do not repeat it. Keep synchronization around actual transfers.
     VkImageSubresourceLayers ss = sub_of(s, &c->sv, c->has_sv, c->sr.zoffset), ds = sub_of(d, &c->dv, c->has_dv, c->dr.zoffset);
+    if (ss.mipLevel >= s->levels || ds.mipLevel >= d->levels || ss.mipLevel >= 32 || ds.mipLevel >= 32 ||
+        ss.baseArrayLayer >= s->layers || ds.baseArrayLayer >= d->layers ||
+        transfer_aspects(s) != transfer_aspects(d)) {
+        VKRED_ONCE(72, "texture copy subresource or logical aspect mismatch: skipped");
+        return;
+    }
     // Vulkan refuses (vkEndCommandBuffer fails for the whole submission) a region outside either image or a blit the format cannot do: regions are clipped
     // to both images' levels, a copy with nothing left is skipped
     int32_t sw = (int32_t)(s->w >> ss.mipLevel ? s->w >> ss.mipLevel : 1), sh = (int32_t)(s->h >> ss.mipLevel ? s->h >> ss.mipLevel : 1);
@@ -6739,10 +6757,10 @@ static void copy_t2t(const p_copy_t2t *c) {
         VKRED_ONCE(72, "texture copy outside its images (src %dx%d @%d,%d of %dx%d level %u, dst %dx%d @%d,%d of %dx%d level %u): skipped", c->sr.width, c->sr.height, c->sr.xoffset, c->sr.yoffset, sw, sh, ss.mipLevel,
                    c->dr.width, c->dr.height, c->dr.xoffset, c->dr.yoffset, dw, dh, ds.mipLevel); return; }
     int same = k.sr.width == k.dr.width && k.sr.height == k.dr.height;
-    if (k.sr.xoffset + k.sr.width > sw) { VKRED_ONCE(73, "texture copy source region clipped to its image"); k.sr.width = sw - k.sr.xoffset; if (same) k.dr.width = k.sr.width; }
-    if (k.sr.yoffset + k.sr.height > sh) { VKRED_ONCE(73, "texture copy source region clipped to its image"); k.sr.height = sh - k.sr.yoffset; if (same) k.dr.height = k.sr.height; }
-    if (k.dr.xoffset + k.dr.width > dw) { VKRED_ONCE(74, "texture copy destination region clipped to its image"); k.dr.width = dw - k.dr.xoffset; if (same) k.sr.width = k.dr.width; }
-    if (k.dr.yoffset + k.dr.height > dh) { VKRED_ONCE(74, "texture copy destination region clipped to its image"); k.dr.height = dh - k.dr.yoffset; if (same) k.sr.height = k.dr.height; }
+    if (k.sr.width > sw - k.sr.xoffset) { VKRED_ONCE(73, "texture copy source region clipped to its image"); k.sr.width = sw - k.sr.xoffset; if (same) k.dr.width = k.sr.width; }
+    if (k.sr.height > sh - k.sr.yoffset) { VKRED_ONCE(73, "texture copy source region clipped to its image"); k.sr.height = sh - k.sr.yoffset; if (same) k.dr.height = k.sr.height; }
+    if (k.dr.width > dw - k.dr.xoffset) { VKRED_ONCE(74, "texture copy destination region clipped to its image"); k.dr.width = dw - k.dr.xoffset; if (same) k.sr.width = k.dr.width; }
+    if (k.dr.height > dh - k.dr.yoffset) { VKRED_ONCE(74, "texture copy destination region clipped to its image"); k.dr.height = dh - k.dr.yoffset; if (same) k.sr.height = k.dr.height; }
     if (k.sr.width <= 0 || k.sr.height <= 0 || k.dr.width <= 0 || k.dr.height <= 0) { return; }
     if (!(c->flags & DM_COPY_RESOLVE) && (mir || !(k.sr.width == k.dr.width && k.sr.height == k.dr.height && sf->vk == df->vk))) {   // a blit: both formats must allow it (and linear filtering)
         VkFormatProperties sp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, sf->vk);
@@ -6790,8 +6808,7 @@ static void copy_t2t(const p_copy_t2t *c) {
     } else if (!mir && c->sr.width == c->dr.width && c->sr.height == c->dr.height && sf->vk == df->vk) {
         VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, s->layers > 1 ? 0 : c->sr.zoffset}, ds, {c->dr.xoffset, c->dr.yoffset, d->layers > 1 ? 0 : c->dr.zoffset},
                          {(uint32_t)c->sr.width, (uint32_t)(c->sr.height ? c->sr.height : 1), s->layers > 1 ? 1 : (uint32_t)(c->sr.depth ? c->sr.depth : 1)}};
-        if (s->aspect == d->aspect && (s->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) &&
-            (s->nvn_format == 0x35 || d->nvn_format == 0x35) && s->fmt == VK_FORMAT_D32_SFLOAT_S8_UINT) {
+        if (copy_both_depth_stencil(s,d)) {
             VkImageCopy copy[2] = {r, r};
             copy[1].srcSubresource.aspectMask = copy[1].dstSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
             vkCmdCopyImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 2, copy);
@@ -6818,6 +6835,10 @@ static void copy_t2t(const p_copy_t2t *c) {
         if (mir & CF_MIRROR_X) { int32_t x = r.dstOffsets[0].x; r.dstOffsets[0].x = r.dstOffsets[1].x; r.dstOffsets[1].x = x; }
         if (mir & CF_MIRROR_Y) { int32_t y = r.dstOffsets[0].y; r.dstOffsets[0].y = r.dstOffsets[1].y; r.dstOffsets[1].y = y; }
         vkCmdBlitImage(cb, si, VK_IMAGE_LAYOUT_GENERAL, di, VK_IMAGE_LAYOUT_GENERAL, 1, &r, (c->flags & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        if (copy_both_depth_stencil(s,d) && si == s->img && di == d->img) {
+            r.srcSubresource.aspectMask = r.dstSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+            vkCmdBlitImage(cb, si, VK_IMAGE_LAYOUT_GENERAL, di, VK_IMAGE_LAYOUT_GENERAL, 1, &r, VK_FILTER_NEAREST);
+        }
         if (di != d->img) { transfer_image_read_barrier(cb, di); vkCmdCopyImage(cb, di, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &back); }
     }
     const int observe = g_pd_state == 1 && g_pd_full;
@@ -6868,7 +6889,7 @@ static void clear_tex(const p_clear_tex *c) {
         if (g_pd_state == 1 && g_pd_full) surface_clear(im, rg, &(VkClearValue){.color = v});
     } else {
         VkClearDepthStencilValue v = {c->c.f[0], c->c.u[1]};
-        rg.aspectMask = im->aspect;
+        rg.aspectMask = transfer_aspects(im);
         vkCmdClearDepthStencilImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &rg);
         if (g_pd_state == 1 && g_pd_full) surface_clear(im, rg, &(VkClearValue){.depthStencil = v});
     }

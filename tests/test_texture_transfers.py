@@ -46,6 +46,12 @@ class TextureTransfers(unittest.TestCase):
     def test_d24s8_fallback_copies_both_aspects(self):
         self.check_case('depth_stencil_copy')
 
+    def test_native_and_scaled_depth_stencil_planes(self):
+        self.check_case('depth_stencil_native_and_scaled')
+
+    def test_copy_region_bounds(self):
+        self.check_case('copy_region_bounds')
+
     def test_resolve_uses_equal_image_formats(self):
         self.check_case('resolve')
 

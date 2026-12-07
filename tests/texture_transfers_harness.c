@@ -52,7 +52,11 @@ static const vkfmt_t *vk_fmt(int n) {
     case NVN_FORMAT_BGRA8_SRGB:case NVN_FORMAT_BGRX8_SRGB:return &f[3];
     case NVN_FORMAT_DEPTH32F:return &f[4];
     case NVN_FORMAT_DEPTH16:return &f[5];
-    case NVN_FORMAT_DEPTH24_STENCIL8:return &f[6];
+    case NVN_FORMAT_DEPTH24_STENCIL8: {
+        static const vkfmt_t native_d24={.vk=VK_FORMAT_D24_UNORM_S8_UINT};
+        return images[0].fmt==VK_FORMAT_D24_UNORM_S8_UINT ? &native_d24 : &f[6];
+    }
+    case 0x36: case 0x31: return &f[6];
     default:abort();
     }
 }
@@ -224,6 +228,36 @@ int main(int argc,char **argv) {
             assert(offered==(unsigned)linear);
             scaled_active=g_rs_replay=0;
         }
+    }
+    if (!strcmp(argv[1], "depth_stencil_native_and_scaled")) {
+        const VkFormat fmt[]={VK_FORMAT_D24_UNORM_S8_UINT,VK_FORMAT_D32_SFLOAT_S8_UINT,VK_FORMAT_D32_SFLOAT_S8_UINT};
+        const int guest[]={0x35,0x35,0x36};
+        for(unsigned i=0;i<3;i++) {
+            p_copy_t2t c=setup(guest[i],fmt[i],fmt[i]);
+            images[0].nvn_format=images[1].nvn_format=guest[i];
+            images[0].aspect=images[1].aspect=VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT;
+            copy_t2t(&c);
+            assert(copies==2&&!blits&&last_copy.srcSubresource.aspectMask==VK_IMAGE_ASPECT_DEPTH_BIT);
+            assert(last_stencil_copy.srcSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT);
+            c.dr.width=2;c.dr.height=2;c.flags=1;
+            copy_t2t(&c);
+            assert(blits==2&&last_blit.srcSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT&&last_filter==VK_FILTER_NEAREST);
+        }
+        p_copy_t2t c=setup(0x31,VK_FORMAT_D32_SFLOAT_S8_UINT,VK_FORMAT_D32_SFLOAT_S8_UINT);
+        images[0].nvn_format=images[1].nvn_format=0x31;
+        images[0].aspect=images[1].aspect=VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT;
+        copy_t2t(&c);
+        assert(copies==1&&last_copy.srcSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT&&last_copy.dstSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT);
+        c.dr.width=2;copy_t2t(&c);
+        assert(blits==1&&last_blit.srcSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT);
+    }
+    if (!strcmp(argv[1], "copy_region_bounds")) {
+        p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        c.sv.base_level=32;copy_t2t(&c);assert(!copies&&!blits);
+        c.sv.base_level=1;c.sr.zoffset=4;copy_t2t(&c);assert(!copies&&!blits);
+        c.sr.zoffset=1;c.sr.width=c.dr.width=INT32_MAX;
+        copy_t2t(&c);
+        assert(copies==1&&last_copy.extent.width==13);
     }
     if (!strcmp(argv[1], "depth_stencil_copy")) {
         p_copy_t2t c = setup(NVN_FORMAT_DEPTH24_STENCIL8, VK_FORMAT_D32_SFLOAT_S8_UINT,
