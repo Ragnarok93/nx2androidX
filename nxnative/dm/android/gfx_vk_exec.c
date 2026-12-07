@@ -6251,20 +6251,16 @@ static void plain_alias_certify_transfer(vkimg_t *im, int complete) {
     if (complete) { im->plain_alias_write = im->wseq; ++g_guest_clear_revision; }
 }
 static void track_texture_readback(const vkimg_t *im,const vkfmt_t *f,
-        const VkBufferImageCopy *r,uint64_t addr,VkBuffer b,int valid_region) {
+        const VkBufferImageCopy *r,uint64_t addr,uint64_t verified_span) {
     void vk_gpu_wrote(uint64_t a, uint64_t n);
-    // The guest format table supplies native color block geometry only.
-    // Keep converted and depth/stencil copies on the conservative path.
-    uint64_t span=0;
-    if (valid_region && !f->dec && !f->depth && !f->stencil && im->fmt==f->vk &&
+    // copy_b2t already proved the actual color backing, full byte footprint,
+    // alignment and mapped buffer identity before recording the command.
+    // Reuse that evidence, including shared UNORM/sRGB backing. Keep the
+    // depth/stencil paths conservative until device validation.
+    if (verified_span && !f->dec && !f->depth && !f->stencil &&
         im->samples==1 && im->aspect==VK_IMAGE_ASPECT_COLOR_BIT &&
-        r->imageSubresource.aspectMask==VK_IMAGE_ASPECT_COLOR_BIT &&
-        f->bpb && r->bufferOffset%f->bpb==0)
-        span=dm_readback_span(r->imageExtent.width,r->imageExtent.height,r->imageExtent.depth,
-            r->imageSubresource.layerCount,r->bufferRowLength,r->bufferImageHeight,f->bw,f->bh,f->bpb);
-    VkBuffer checked; VkDeviceSize off;
-    if (span && vk_buf_at(addr,span,&checked,&off) && checked==b && off==r->bufferOffset) {
-        vk_gpu_wrote(addr,span);
+        r->imageSubresource.aspectMask==VK_IMAGE_ASPECT_COLOR_BIT) {
+        vk_gpu_wrote(addr,verified_span);
         return;
     }
     vkpool_t *p=vk_pool_of(addr,1);
@@ -6412,7 +6408,7 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
         plain_alias_certify_transfer(im, alias_complete);
     }
     else { vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, b, 1, &r);
-        track_texture_readback(im,f,&r,c->src,b,c->r.width>0 && c->r.height>=0 && c->r.depth>=0); }
+        track_texture_readback(im,f,&r,c->src,bytes); }
     vk_img_barrier_all(cb);
 }
 // Scaled copies of depth and stencil: Adreno blits no depth-stencil format (Pokémon Legends: Arceus copies its 1920x1080 D24S8 depth to a 480x270 one, which stayed unwritten), so each

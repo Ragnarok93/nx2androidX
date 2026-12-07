@@ -54,37 +54,40 @@ int main(void){
 #include <stdint.h>
 #include <assert.h>
 #include <stdio.h>
-#include "gfx_vk_readback_span.h"
-typedef uint64_t VkBuffer,VkDeviceSize;
 enum {VK_IMAGE_ASPECT_COLOR_BIT=1};
 typedef struct {int fmt,samples,aspect;} vkimg_t;
-typedef struct {int dec,depth,stencil,vk;unsigned bw,bh,bpb;} vkfmt_t;
-typedef struct {uint64_t bufferOffset;uint32_t bufferRowLength,bufferImageHeight;struct {unsigned aspectMask,layerCount;} imageSubresource;struct {uint32_t width,height,depth;} imageExtent;} VkBufferImageCopy;
+typedef struct {int dec,depth,stencil,vk;} vkfmt_t;
+typedef struct {struct {unsigned aspectMask;} imageSubresource;} VkBufferImageCopy;
 typedef struct {uint64_t hi;} vkpool_t;
 static vkpool_t pool={100+64*1024*1024};
-static uint64_t written;static int unknown,backing,lookup;
-static int vk_buf_at(uint64_t a,uint64_t n,VkBuffer *b,VkDeviceSize *o){assert(a==100);lookup++;*b=backing==1?8:7;*o=backing==2?8:4;return backing!=3&&n<=pool.hi-a;}
-static vkpool_t *vk_pool_of(uint64_t a,uint64_t n){assert(a==100&&n==1);return &pool;}
+static uint64_t written;static int unknown,lookup;
+static vkpool_t *vk_pool_of(uint64_t a,uint64_t n){assert(a==100&&n==1);lookup++;return &pool;}
 void vk_gpu_wrote(uint64_t a,uint64_t n){assert(a==100);written=n;}
 static void vk_readback_unknown(void){unknown++;}
 ''' + body + r'''
-int main(void){vkimg_t im={9,1,1};vkfmt_t f={0,0,0,9,1,1,4};VkBufferImageCopy r={4,0,0,{1,1},{64,64,1}};
-for(unsigned mask=0;mask<1024;mask++){vkimg_t x=im;vkfmt_t y=f;VkBufferImageCopy z=r;backing=0;unknown=0;written=0;lookup=0;
-if(mask&1)y.dec=1;
-if(mask&2)y.depth=1;
-if(mask&4)y.stencil=1;
-if(mask&8)x.fmt=10;
-if(mask&16)x.samples=2;
-if(mask&32)x.aspect=2;
-if(mask&64)z.imageSubresource.aspectMask=2;
-if(mask&128)z.bufferOffset=1;
-if(mask&256)backing=1;
-if(mask&512)backing=2;
-track_texture_readback(&x,&y,&z,100,7,1);assert(written==(mask?64*1024*1024:16384)&&unknown==!!mask);}
-backing=3;unknown=0;track_texture_readback(&im,&f,&r,100,7,1);assert(unknown&&written==64*1024*1024);
-backing=0;unknown=0;track_texture_readback(&im,&f,&r,100,7,0);assert(unknown);
-puts("1024 format/backing combinations and invalid range fallback PASS");}
+int main(void){
+    vkimg_t im={37,1,1};vkfmt_t f={0,0,0,43};VkBufferImageCopy r={{1}};
+    for(unsigned mask=0;mask<128;mask++){
+        vkimg_t x=im;vkfmt_t y=f;VkBufferImageCopy z=r;
+        uint64_t span=16384;unknown=written=lookup=0;
+        if(mask&1)y.dec=1;
+        if(mask&2)y.depth=1;
+        if(mask&4)y.stencil=1;
+        if(mask&8)x.samples=2;
+        if(mask&16)x.aspect=2;
+        if(mask&32)z.imageSubresource.aspectMask=2;
+        if(mask&64)span=0;
+        track_texture_readback(&x,&y,&z,100,span);
+        assert(written==(mask?64*1024*1024:16384)&&unknown==!!mask&&lookup==!!mask);
+    }
+    f.vk=37;unknown=lookup=0;
+    track_texture_readback(&im,&f,&r,100,16384);
+    assert(written==16384&&!unknown&&!lookup);
+    puts("128 verified color and conservative fallback combinations PASS");
+}
 ''')
         copy=s.split("static void copy_b2t(const p_copy_b2t *c, int to_texture) {",1)[1].split("\n}",1)[0]
-        self.assertLess(copy.index("vkCmdCopyImageToBuffer("),copy.index("track_texture_readback("))
+        self.assertLess(copy.index("bytes=dm_readback_span("),copy.index("vk_buf_at(c->src,bytes,&b,&o)"))
+        self.assertLess(copy.index("vk_buf_at(c->src,bytes,&b,&o)"),copy.index("vkCmdCopyImageToBuffer("))
+        self.assertLess(copy.index("vkCmdCopyImageToBuffer("),copy.index("track_texture_readback(im,f,&r,c->src,bytes)"))
         self.assertTrue(copy.rstrip().endswith("vk_img_barrier_all(cb);"))
