@@ -32,6 +32,7 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_fg_flow.h"
 #include "gfx_vk_fg_coordination.h"
 #include "gfx_vk_present_admission.h"
+#include "gfx_vk_present_slot.h"
 #include "gfx_vk_source_budget.h"
 #include "gfx_vk_recon_headroom.h"
 #include "gfx_vk_present_gpu_cost.h"
@@ -1711,6 +1712,9 @@ static int present_dependency_ready(VkFence fence) {
     // A reconstruction or frame-generation fence is independently owned.
     return vkWaitForFences(V.dev, 1, &fence, VK_TRUE, 0) == VK_SUCCESS;
 }
+static int present_slot_ready(unsigned slot) {
+    return g_swap && !g_present_failed && g_pfence[slot] && present_dependency_ready(g_pfence[slot]);
+}
 static uint64_t pace_dependencies_remaining(vk_replay_dependency dependency,
         VkFence source_chain, VkFence reused) {
     // The slot wait proved the old fence complete before its reset. After
@@ -2536,11 +2540,21 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     const char *optional_reason = NULL;
     uint64_t optional_deadline = dm_present_optional_deadline(source_ns, hold, (unsigned)ng);
     present_cost_begin(ticket);
-    for (int g = 0; g < ng; g++) {
+    struct dm_present_slot_plan slots=dm_present_reserve_real(g_pi,(unsigned)ng,present_slot_ready);
+    if (slots.optional_limit<(unsigned)ng)
+        optional_reason="generated real slot unavailable";
+    for (unsigned g = 0; g < slots.optional_limit; g++) {
         if (!present_one(NULL, gen[g], generated_rect, picture, 0, hold, 0, 0,
                          ticket,optional_deadline, &optional_reason, source_dependency)) break;
         ++accepted_generated;
+        if ((unsigned)accepted_generated< (unsigned)ng &&
+            (unsigned)accepted_generated==slots.optional_limit)
+            optional_reason="generated real slot unavailable";
     }
+    // A rejected optional prefix may have used fewer slots than planned.
+    // Skip unused slots, not the reserved real one. Only this present
+    // owner advances g_pi or resets these fences.
+    if (slots.reserved) g_pi=slots.real_cursor;
     double real_period = dm_present_recovery_period(period, hold, (unsigned)ng,
         (unsigned)accepted_generated, optional_deadline ? mono_ns() : 0, optional_deadline);
     int accepted_real = present_one(source, source->img, rect, picture, flip_y,
