@@ -729,6 +729,10 @@ static int rebuild(VkExtent2D e, int flow) {
                 VRED("frame generation: graph retirement poll failed (%d); retaining graphs", result);
                 return 0;
             }
+            // A later slot can still be busy. Keep this exact completion
+            // proof and release its source lease now, not on eventual reuse.
+            vk_fg_fence_retired(fence);
+            F.fr[i].pending = 0;
         }
         lsfg_chain_free(F.chain);
         F.chain = F.rebuild_ready;
