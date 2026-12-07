@@ -6375,6 +6375,7 @@ static struct {
     VkImage image; VkDeviceMemory memory;
     VkFormat format; uint32_t width,height;
     uint64_t bytes,fence;
+    int released; // last recorded use ended at the copy's publication barrier
 } transfer_cache[4];
 static uint64_t transfer_cache_bytes;
 static uint64_t transfer_cache_limit(uint64_t cap) {
@@ -6384,9 +6385,11 @@ static VkImage transfer_cache_take(VkFormat fmt,uint32_t w,uint32_t h,
         uint64_t fence,uint64_t done,uint64_t cap) {
     if (!fence || done>=fence || transfer_cache_bytes>transfer_cache_limit(cap)) return VK_NULL_HANDLE;
     for (unsigned i=0;i<sizeof transfer_cache/sizeof *transfer_cache;i++) {
-        if (!transfer_cache[i].image || transfer_cache[i].fence>done ||
+        if (!transfer_cache[i].image || (transfer_cache[i].fence>done &&
+                (transfer_cache[i].fence!=fence || !transfer_cache[i].released)) ||
             transfer_cache[i].format!=fmt || transfer_cache[i].width!=w || transfer_cache[i].height!=h) continue;
         transfer_cache[i].fence=fence;
+        transfer_cache[i].released=0;
         return transfer_cache[i].image;
     }
     return VK_NULL_HANDLE;
@@ -6404,6 +6407,15 @@ static int transfer_cache_keep(VkImage image,VkDeviceMemory memory,VkFormat fmt,
         return 1;
     }
     return 0;
+}
+// Only called after the complete copy sequence and its full guest barrier.
+// An abandoned copy keeps its reservation until retirement; the source
+// and destination temporaries of one blit can never alias.
+static void transfer_cache_release(VkImage image,uint64_t fence) {
+    if (!image || !fence) return;
+    for (unsigned i=0;i<sizeof transfer_cache/sizeof *transfer_cache;i++)
+        if (transfer_cache[i].image==image && transfer_cache[i].fence==fence)
+            transfer_cache[i].released=1;
 }
 static void transfer_image_trim(void) {
     if (!transfer_cache_bytes) return;
@@ -6560,6 +6572,7 @@ static void copy_t2t(const p_copy_t2t *c) {
         (s->pool != d->pool || (s->off >= d->off ? (uint64_t)(s->off-d->off) >= (uint64_t)d->size :
                                                    (uint64_t)(d->off-s->off) >= (uint64_t)s->size)) &&
         vk_tex_plain_alias_compute_base(s) && (alias_dst == 2 || vk_tex_plain_alias_compute_base(d));
+    VkImage release_src=VK_NULL_HANDLE, release_dst=VK_NULL_HANDLE;
     if (c->flags & DM_COPY_RESOLVE) {
         VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
         if (s->fmt == d->fmt) vkCmdResolveImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
@@ -6572,6 +6585,7 @@ static void copy_t2t(const p_copy_t2t *c) {
                 vk_img_barrier_all(cb); return;
             }
             VkImage tmp = transfer_image(cb, s->fmt, r.extent.width, r.extent.height); if (!tmp) return;
+            release_src=tmp;
             VkImageCopy cp = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, ds, r.dstOffset, r.extent};
             r.dstSubresource = cp.srcSubresource; r.dstOffset = cp.srcOffset;
             vkCmdResolveImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, tmp, VK_IMAGE_LAYOUT_GENERAL, 1, &r); transfer_image_read_barrier(cb, tmp);
@@ -6593,12 +6607,14 @@ static void copy_t2t(const p_copy_t2t *c) {
         VkImageCopy back = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, ds, r.dstOffsets[0], {(uint32_t)c->dr.width, (uint32_t)c->dr.height, 1}};
         if (s->fmt != sf->vk) {
             si = transfer_image(cb, sf->vk, (uint32_t)c->sr.width, (uint32_t)c->sr.height); if (!si) return;
+            release_src=si;
             VkImageCopy cp = {ss, r.srcOffsets[0], {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
             vkCmdCopyImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, si, VK_IMAGE_LAYOUT_GENERAL, 1, &cp); transfer_image_read_barrier(cb, si);
             r.srcSubresource = cp.dstSubresource; r.srcOffsets[0] = cp.dstOffset; r.srcOffsets[1] = (VkOffset3D){c->sr.width, c->sr.height, 1};
         }
         if (d->fmt != df->vk) {
             di = transfer_image(cb, df->vk, (uint32_t)c->dr.width, (uint32_t)c->dr.height); if (!di) return;
+            release_dst=di;
             r.dstSubresource = back.srcSubresource; r.dstOffsets[0] = back.srcOffset; r.dstOffsets[1] = (VkOffset3D){c->dr.width, c->dr.height, 1};
         }
         if (mir & CF_MIRROR_X) { int32_t x = r.dstOffsets[0].x; r.dstOffsets[0].x = r.dstOffsets[1].x; r.dstOffsets[1].x = x; }
@@ -6624,6 +6640,13 @@ static void copy_t2t(const p_copy_t2t *c) {
     plain_alias_certify_transfer(d, alias_complete);
     if (observe) surface_transfer(d, ds, "copy-destination", status);
     vk_img_barrier_all(cb);
+    // The same-queue full barrier orders all preceding temporary reads
+    // and writes before the next copy's discard/layout transition.
+    if (release_src || release_dst) {
+        uint64_t fence=mtl_last_fence()+1;
+        transfer_cache_release(release_src,fence);
+        transfer_cache_release(release_dst,fence);
+    }
 }
 static void clear_tex(const p_clear_tex *c) {
     vk_end_pass();

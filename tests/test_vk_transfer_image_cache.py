@@ -1,4 +1,4 @@
-"""Private transfer images can be reused only after replay-fence retirement."""
+"""Private transfer images reuse after ordered copy completion or fence retirement."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -41,6 +41,12 @@ int main(void){
  now=1;assert(!transfer_cache_take(9,1280,720,now,retired,pressure.down_cap));
  assert(transfer_cache_keep(1,2,9,1280,720,4*CACHE_MIB,now,pressure.down_cap));
  assert(!transfer_cache_take(9,1280,720,now,retired,pressure.down_cap));
+ transfer_cache_release(1,now+1); // wrong fence cannot release
+ assert(!transfer_cache_take(9,1280,720,now,retired,pressure.down_cap));
+ transfer_cache_release(1,now);
+ assert(transfer_cache_take(9,1280,720,now,retired,pressure.down_cap)==1);
+ assert(!transfer_cache_take(9,1280,720,now,retired,pressure.down_cap)); // reserved again
+ transfer_cache_release(1,now);
  now=2;assert(!transfer_cache_take(9,1280,720,now,retired,pressure.down_cap));
  retired=1;assert(!transfer_cache_take(10,1280,720,now,retired,pressure.down_cap));assert(!transfer_cache_take(9,1281,720,now,retired,pressure.down_cap));
  assert(transfer_cache_take(9,1280,720,now,retired,pressure.down_cap)==1);

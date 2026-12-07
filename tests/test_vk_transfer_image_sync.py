@@ -16,7 +16,8 @@ class TransferImageSync(unittest.TestCase):
         self.assertIn("vkCmdCopyImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, si, VK_IMAGE_LAYOUT_GENERAL, 1, &cp); transfer_image_read_barrier(cb, si);",copy)
         self.assertIn("if (di != d->img) { transfer_image_read_barrier(cb, di); vkCmdCopyImage(",copy)
         self.assertLess(copy.index("vk_img_barrier_all(cb);"),copy.index("transfer_image_read_barrier("))
-        self.assertTrue(copy.rstrip().endswith("vk_img_barrier_all(cb);"))
+        self.assertLess(copy.rindex("vk_img_barrier_all(cb);"),copy.index("transfer_cache_release(release_src,fence)"))
+        self.assertLess(copy.rindex("vk_img_barrier_all(cb);"),copy.index("transfer_cache_release(release_dst,fence)"))
         self.assertIn("plain_alias_certify_transfer(d, alias_complete);",copy)
         code=r'''
 #include <stdint.h>

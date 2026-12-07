@@ -67,6 +67,9 @@ class TextureTransfers(unittest.TestCase):
     def test_dedicated_temporary_cache_reuses_retired_images(self):
         self.check_case('memory_reuse')
 
+    def test_ordered_same_submission_temporary_reuse(self):
+        self.check_case('ordered_reuse')
+
     def test_temporary_allocation_failures_skip_transfers(self):
         self.check_case('memory_failure')
 

@@ -193,6 +193,21 @@ int main(int argc,char **argv) {
         assert(pool_calls==1 && direct_allocs==0 && retired==1 && !destroyed);
         assert(bound_offset==(own?0:4096) && pooled_retired==!own && direct_retired==own);
     }
+    if(!strcmp(argv[1],"ordered_reuse")) {
+        p_copy_t2t c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        dedicated=1;pressure=(dm_fg_pressure_report){1,16ull<<20};
+        c.flags=4; // mirrored blit needs two distinct logical sRGB images
+        copy_t2t(&c);
+        assert(blits==1 && create_calls==2 && !retired);
+        assert(transfer_cache[0].released && transfer_cache[1].released);
+        assert(transfer_cache[0].image!=transfer_cache[1].image);
+        copy_t2t(&c);
+        assert(blits==2 && create_calls==2 && !retired);
+        assert(transfer_cache[0].released && transfer_cache[1].released);
+        // New unretired fence cannot borrow the same scratch.
+        last_fence=1;copy_t2t(&c);
+        assert(blits==3 && create_calls==4);
+    }
     if(!strcmp(argv[1],"memory_reuse")) {
         setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_SRGB,VK_FORMAT_R8G8B8A8_UNORM);
         dedicated=1; pressure=(dm_fg_pressure_report){1,16ull<<20};
