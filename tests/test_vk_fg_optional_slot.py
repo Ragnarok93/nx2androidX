@@ -174,3 +174,44 @@ int main(void){
                             '-I',str(android),str(c),'-lm','-o',str(exe)],check=True)
             run = subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+
+    def test_optional_ring_advances_only_after_successful_submission(self):
+        android = ROOT/'nxnative/dm/android'
+        s=(android/'dm_framegen.c').read_text()
+        start=s.index('    unsigned slot_index=F.fi')
+        choose=s[start:s.index('\n',start)]
+        start=s.index('    F.fi=(slot_index+1)%NFG;')
+        advance=s[start:s.index('\n',start)]
+        code=r'''
+#include <assert.h>
+#include <stdio.h>
+enum { NFG=3, VK_SUCCESS=0, VK_TIMEOUT=2, VK_ERROR_DEVICE_LOST=-4 };
+static struct {unsigned fi;} F;
+static unsigned attempted;
+static int frame(int begin_result,int submit_result){
+'''+choose+r'''
+    attempted=slot_index;
+    if(begin_result)return begin_result;
+    if(submit_result)return submit_result;
+'''+advance+r'''
+    return VK_SUCCESS;
+}
+int main(void){
+    F.fi=2;
+    assert(frame(VK_TIMEOUT,0)==VK_TIMEOUT&&attempted==2&&F.fi==2);
+    assert(frame(VK_TIMEOUT,0)==VK_TIMEOUT&&attempted==2&&F.fi==2);
+    assert(frame(0,VK_ERROR_DEVICE_LOST)==VK_ERROR_DEVICE_LOST&&F.fi==2);
+    assert(frame(0,0)==0&&attempted==2&&F.fi==0);
+    for(unsigned i=0;i<10000;i++)
+        assert(frame(0,0)==0&&attempted==i%3&&F.fi==(i+1)%3);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'ring.c';p.write_text(code);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                            '-fno-sanitize-recover=all',str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=5)
+        submitted=s.index('    result = submit_slot(slot);')
+        self.assertLess(s.index('    if (result) goto command_error;',submitted),
+                        s.index('    F.fi=(slot_index+1)%NFG;'))

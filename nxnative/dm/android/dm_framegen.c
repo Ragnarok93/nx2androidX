@@ -1210,7 +1210,9 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
             goto report;
         }
     }
-    unsigned slot_index=F.fi++%NFG;
+    // A busy poll did not consume a submission slot. Retry the oldest
+    // outstanding slot rather than rotating past it to newer GPU work.
+    unsigned slot_index=F.fi%NFG;
     fg_slot *slot = &F.fr[slot_index];
     VkResult result = begin_slot(slot);
     if (result == VK_TIMEOUT) {
@@ -1273,6 +1275,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     fg_timing_stamp(cb,qb+FG_EXECUTION_QUERY+1);
     result = submit_slot(slot);
     if (result) goto command_error;
+    F.fi=(slot_index+1)%NFG;
     F.active_history_ticket=graph_ticket;
     F.cold_init=0;
     F.output_init=0;
