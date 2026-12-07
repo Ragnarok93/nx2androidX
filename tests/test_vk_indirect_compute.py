@@ -72,7 +72,7 @@ class IndirectCompute(unittest.TestCase):
         folder = Path(cls.tmp.name)
         header, state, slots, core, replay, lifecycle, wrapper, usage = production()
         (folder / 'runtime.h').write_text(header)
-        code = '#include "gfx_vk_pool_handle.h"\n' + (ROOT / 'tests/vk_indirect_compute_harness.c').read_text()
+        code = '#include "gfx_vk_pool_handle.h"\n#include "gfx_vk_ubd_changes.h"\n' + (ROOT / 'tests/vk_indirect_compute_harness.c').read_text()
         for marker, value in [('STATE', state), ('SLOTS', slots), ('CORE', core),
                               ('REPLAY', replay), ('LIFECYCLE', lifecycle), ('STAGE_CALL', wrapper), ('USAGE', usage)]:
             code = code.replace('/* ' + marker + ' */', value)
