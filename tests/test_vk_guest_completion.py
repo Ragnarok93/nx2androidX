@@ -72,9 +72,65 @@ int main(void) {
 
     def test_publication_follows_copyback_and_counters_but_precedes_host_retirement(self):
         s=CORE.read_text().split('static void *completion_main(void *a) {',1)[1].split('static void completion_start',1)[0]
-        point=s.index('guest_completion_publish(c->fence);')
+        point=s.index('if (c->n) guest_completion_publish(c->fence);')
+        early=s.index('if (!c->n) guest_completion_publish(c->fence);')
+        self.assertLess(s.index('pools_copy_back('),early)
+        self.assertLess(early,s.index('vkGetQueryPoolResults('))
+        self.assertLess(point,s.index('vk_frame_timing_add('))
         self.assertLess(s.index('pools_copy_back('),point)
         self.assertLess(s.index('memcpy((void *)(uintptr_t)o->addr'),point)
         self.assertLess(point,s.index('budget_read_retired('))
         self.assertLess(point,s.index('vkResetCommandBuffer('))
         self.assertLess(point,s.index('__atomic_store_n(&g_done'))
+
+    def test_no_post_ops_publish_before_driver_query_and_all_timing_is_after_publication(self):
+        source=CORE.read_text()
+        start=source.index('        if (c->copied_pools) pools_copy_back(&g_slot[c->rslot]);',source.index('static void *completion_main'))
+        body=source[start:source.index('        uint64_t replay_ns=0;',start)]
+        code=r'''
+#include <stdint.h>
+#include <stddef.h>
+#include <assert.h>
+#include <string.h>
+#include <stdio.h>
+enum {CQ=8,VK_SUCCESS=0,VK_QUERY_RESULT_64_BIT=1,DM_GAME_RENDER_COND=0,NVN_COUNTER_TYPE_SAMPLES_PASSED=3};
+typedef struct {int kind,mode,q,type;uint32_t *val,v;uintptr_t addr;} post_op;
+typedef struct {int copied_pools,rslot,slot,n;uint64_t fence,frame;post_op ops[2];} cpend;
+typedef struct {uint64_t ticks,ready;} counter_query_result;
+static struct {int dev;struct {struct {double timestampPeriod;} limits;} props;} V={1,{{625}}};
+static int g_slot[1],g_tsq=1,g_frame_timing;
+static uint64_t g_gpu_ns,guest_done,record[2];
+static uint32_t event;
+static int copied,published,queries,aggregations,expected_posts,failed_query,batches;
+static void pools_copy_back(int *s){assert(s==g_slot&&!published);copied=1;}
+static void guest_completion_publish(uint64_t fence){assert(copied&&!published);if(expected_posts){assert(event==42&&record[0]==1000&&record[1]==1000);}guest_done=fence;published++;}
+static int vkGetQueryPoolResults(int dev,int pool,uint32_t first,uint32_t count,size_t size,void *data,uint64_t stride,unsigned flags){
+    assert(dev==1&&pool==1&&!first&&count==2&&size==16&&stride==8&&flags==1&&copied);
+    assert(published==!expected_posts);queries++;
+    if(failed_query)return 1;
+    uint64_t t[2]={10,20};memcpy(data,t,sizeof t);return 0;
+}
+static void vk_frame_timing_add(int *p,uint64_t frame,uint64_t ns){assert(p==&g_frame_timing&&frame==5&&ns==6250&&published);aggregations++;}
+static uint64_t gpu_ticks(void){return 1000;}
+static int counter_read_retired(cpend *c,uint64_t tend,counter_query_result *rows){assert(c->n&&!published);(void)tend;(void)rows;batches++;return 0;}
+static uint64_t counter_retired_ticks(cpend *c,int q,uint64_t tend,counter_query_result *rows,int batch){(void)c;(void)q;(void)tend;(void)rows;(void)batch;return 0;}
+static void run(cpend *c){
+'''+body+r'''
+}
+int main(void){
+    cpend c={.copied_pools=1,.fence=1,.frame=5};
+    run(&c);assert(published==1&&queries==1&&aggregations==1&&guest_done==1&&!batches);
+    copied=published=0;expected_posts=1;c.n=2;c.fence=2;
+    c.ops[0]=(post_op){.kind=1,.val=&event,.v=42};
+    c.ops[1]=(post_op){.addr=(uintptr_t)record};
+    run(&c);assert(published==1&&queries==2&&aggregations==2&&guest_done==2&&batches==1);
+    copied=published=expected_posts=0;failed_query=1;c.n=0;c.fence=3;
+    run(&c);assert(published==1&&queries==3&&aggregations==2&&guest_done==3&&g_gpu_ns==12500&&batches==1);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                            '-fno-sanitize-recover=all',str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=5)

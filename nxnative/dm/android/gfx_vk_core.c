@@ -3491,17 +3491,21 @@ static void *completion_main(void *a) {
                                   c->source_ticket, c->fence, 0);
 #endif
         if (c->copied_pools) pools_copy_back(&g_slot[c->rslot]);
+        // With no guest post-operations, copyback is the last guest
+        // dependency. A slow driver timing query must not delay SyncWait
+        // or the next copied-pool refresh. The slot still waits for g_done.
+        if (!c->n) guest_completion_publish(c->fence);
         // The completed slot's timestamp pair is immutable until g_done.
         // Reuse it for both GPU duration and guest counter-clock anchoring.
-        uint64_t tend=0;
+        uint64_t tend=0, frame_ns=0;
+        int frame_timed=0;
         if (g_tsq && c->slot >= 0) {
             uint64_t t[2];
             if (vkGetQueryPoolResults(V.dev,g_tsq,2*(uint32_t)c->slot,2,sizeof t,t,8,VK_QUERY_RESULT_64_BIT)==VK_SUCCESS) {
                 tend=t[1];
                 if (t[1]>t[0]) {
-                    uint64_t ns=(uint64_t)((double)(t[1]-t[0])*V.props.limits.timestampPeriod);
-                    __atomic_fetch_add(&g_gpu_ns,ns,__ATOMIC_RELAXED);
-                    vk_frame_timing_add(&g_frame_timing,c->frame,ns);
+                    frame_ns=(uint64_t)((double)(t[1]-t[0])*V.props.limits.timestampPeriod);
+                    frame_timed=1;
                 }
             }
         }
@@ -3517,7 +3521,7 @@ static void *completion_main(void *a) {
             ts_end = g_ts_o + qe;
         }
         counter_query_result counter_rows[CQ];
-        int counter_batch = counter_read_retired(c, tend, counter_rows);
+        int counter_batch = c->n && counter_read_retired(c, tend, counter_rows);
         for (int i = 0; i < c->n; i++) {
             post_op *o = &c->ops[i];
             if (o->kind == 1) { if (o->mode == 1) *o->val += o->v; else *o->val = o->v; continue; }
@@ -3533,7 +3537,11 @@ static void *completion_main(void *a) {
         // The GPU, copied pool writes and guest-visible post operations are
         // complete. NVN SyncWait need not wait for unrelated timing aggregation
         // or host command-buffer recycling. Slot reuse still requires g_done.
-        guest_completion_publish(c->fence);
+        if (c->n) guest_completion_publish(c->fence);
+        if (frame_timed) {
+            __atomic_fetch_add(&g_gpu_ns,frame_ns,__ATOMIC_RELAXED);
+            vk_frame_timing_add(&g_frame_timing,c->frame,frame_ns);
+        }
         uint64_t replay_ns=0;
         int replay_timed=budget_read_retired(c,&replay_ns);
         vk_replay_work_complete(&g_replay_work,c->source_ticket,replay_ns,replay_timed);
