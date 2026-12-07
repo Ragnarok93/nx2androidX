@@ -23,12 +23,15 @@ static struct {struct {struct {uint64_t minStorageBufferOffsetAlignment;} limits
 enum {SB_ALIGN=256,RK_UBO_PTR=2};
 #define VKRED_ONCE(...) ((void)0)
 static uint64_t wrote_addr,wrote_size;
-static unsigned crossings,writes;
+static unsigned crossings,writes,write_flag,spv_writes;
+typedef struct {int unused;} vkshader_t;
+static int shader_wmem(vkshader_t *s){(void)s;return spv_writes;}
 static void vk_cross(int kind,uint64_t a,uint64_t n,const vkpool_t *p){assert(kind==1&&a>=p->lo&&n>p->hi-a);crossings++;}
 void vk_gpu_wrote(uint64_t a,uint64_t n){wrote_addr=a;wrote_size=n;writes++;}
 static VkBuffer vk_zero_buffer(void){return 99;}
 static VkDescriptorBufferInfo bind(vkpool_t *p,uint64_t a,uint64_t n,int st,int kind){
-    struct {int kind;} value={kind},*b=&value;
+    struct {int kind;unsigned flags;} value={kind,write_flag},*b=&value;
+    vkshader_t shader={0},*s=&shader;
     VkDescriptorBufferInfo bi[1];int nw=0;VkBuffer buf;VkDeviceSize off;
 ''' + source[start:end] + r'''
     return bi[0];
@@ -45,7 +48,16 @@ int main(void){
     d=bind(&p,8191,UINT64_MAX,0,0);assert(d.range==256&&crossings==3&&writes==4);
     p.end=p.hi;d=bind(&p,4353,UINT64_MAX,5,0);assert(d.range==3840&&crossings==3&&writes==5);
     d=bind(NULL,0,UINT64_MAX,5,0);assert(d.buffer==99&&d.range==65536&&writes==5);
-    puts("storage range clamp, zero size, aligned offset, cross-chunk and GPU write extent PASS");
+    for(int stage=0;stage<6;stage++) for(int kind=0;kind<3;kind++)
+    for(write_flag=0;write_flag<8;write_flag++) for(spv_writes=0;spv_writes<2;spv_writes++){
+        writes=0;
+        d=bind(&p,4353,16,stage,kind);
+        assert(d.buffer==42&&d.range==17);
+        unsigned expected=kind!=RK_UBO_PTR&&(stage==5||(write_flag&4)||spv_writes);
+        assert(writes==expected);
+        if(expected)assert(wrote_addr==4353&&wrote_size==16);
+    }
+    puts("storage range and 288 graphics/compute writer combinations PASS");
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:
