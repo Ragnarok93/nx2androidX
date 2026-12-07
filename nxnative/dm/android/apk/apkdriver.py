@@ -7,6 +7,7 @@
 # Usage: apkdriver.py <in.apk> <out.apk> <key.json> [--driver <lib.so> | --system] [--host <libdmhost.so>] [--asset NAME=FILE ...]   → prints the driver library's name in the APK ('' with --system)
 import argparse, json, os, sys, zipfile, struct, tempfile
 from pathlib import Path
+from apk_axml import upgrade_game_mode_config
 
 from apksign import build_zip, sign_v2, build_zip_file, sign_v2_file, ZipEntrySource, read_signer, spki
 
@@ -100,7 +101,7 @@ def checked_signer(src, central, key):
 
 
 def rewrite_runtime(src, out, key, host, dex, assets=None):
-    """Replace only runtime code, retaining the exact manifest and existing game assets."""
+    """Replace runtime code and known Game Mode policy, retaining manifest and game assets."""
     src, out = Path(src), Path(out)
     if src.resolve() == out.resolve(): raise ValueError('choose a separate output APK')
     replace = {ABI+'libdmhost.so': host, 'classes.dex': dex}
@@ -116,6 +117,12 @@ def rewrite_runtime(src, out, key, host, dex, assets=None):
             raise ValueError('not a supported standalone nx2android APK')
         if not {ABI+'libdmhost.so', 'classes.dex', 'AndroidManifest.xml'} <= names:
             raise ValueError('APK is missing standalone runtime components')
+        game_mode = 'res/xml/game_mode_config.xml'
+        if game_mode in names:
+            data = archive.read(game_mode)
+            updated = upgrade_game_mode_config(data)
+            if updated != data:
+                replace[game_mode] = updated
         entries = [(i.filename, replace.get(i.filename, ZipEntrySource(archive, i)),
                     16384 if i.filename.startswith(ABI) else 4) for i in infos]
         entries += [(n, p, 4) for n,p in replace.items() if n not in names]

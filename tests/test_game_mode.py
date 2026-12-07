@@ -89,6 +89,19 @@ class GameMode(unittest.TestCase):
             result = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    def test_game_mode_upgrade_only_known_policy(self):
+        with patch.object(sys, 'path', [str(APK), *sys.path]):
+            from apk_axml import axml, LEGACY_GAME_MODE_CONFIG, GAME_MODE_CONFIG, upgrade_game_mode_config
+        legacy = axml(LEGACY_GAME_MODE_CONFIG)
+        modern = axml(GAME_MODE_CONFIG)
+        self.assertNotEqual(legacy, modern)
+        self.assertEqual(upgrade_game_mode_config(legacy), modern)
+        self.assertEqual(upgrade_game_mode_config(modern), modern)
+        self.assertEqual(upgrade_game_mode_config(b'custom'), b'custom')
+        self.assertEqual(elements(modern), [('game-mode-config', {
+            'supportsPerformanceGameMode': (0x12, 0xffffffff, 0x01010657),
+            'allowGameFpsOverride': (0x12, 0, 0x0101065a)})])
+
     def test_packed_configuration_and_icon_resources(self):
         # Exercise production main but capture ZIP entries before signing; no signing key or APK is generated.
         for enabled, icon in ((enabled, icon) for enabled in (False, True) for icon in ('none', 'plain', 'adaptive')):
@@ -118,7 +131,7 @@ class GameMode(unittest.TestCase):
                     self.assertEqual(metadata['com.android.app.gamemode.performance.enabled']['value'][1], 0xffffffff)
                     target = res[ref[1]]; self.assertEqual(len(target), 1)
                     config = elements(captured[target[0]])
-                    self.assertEqual(config, [('game-mode-config', {'supportsPerformanceGameMode': (0x12, 0xffffffff, 0x01010657)})])
+                    self.assertEqual(config, [('game-mode-config', {'supportsPerformanceGameMode': (0x12, 0xffffffff, 0x01010657), 'allowGameFpsOverride': (0x12, 0, 0x0101065a)})])
                 else:
                     self.assertNotIn('android.game_mode_config', metadata)
                     self.assertNotIn('com.android.app.gamemode.performance.enabled', metadata)

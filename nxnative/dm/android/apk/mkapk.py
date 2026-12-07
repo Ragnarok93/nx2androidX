@@ -39,13 +39,7 @@ CONFIG_CHANGES = (0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 |
                                                # smallestScreenSize density layoutDirection colorMode fontWeightAdjustment fontScale
 
 # ---------------- binary XML ----------------
-ATTR_IDS = {  # android: attribute resource IDs (frameworks/base/core/res/res/values/public.xml)
-    'theme': 0x01010000, 'label': 0x01010001, 'icon': 0x01010002, 'name': 0x01010003, 'hasCode': 0x0101000c, 'debuggable': 0x0101000f, 'exported': 0x01010010,
-    'configChanges': 0x0101001f, 'screenOrientation': 0x0101001e, 'value': 0x01010024, 'resource': 0x01010025, 'minSdkVersion': 0x0101020c, 'versionCode': 0x0101021b,
-    'versionName': 0x0101021c, 'targetSdkVersion': 0x01010270, 'maxSdkVersion': 0x01010271, 'isGame': 0x010103f4, 'extractNativeLibs': 0x010104ea, 'appCategory': 0x01010545,
-    'requestLegacyExternalStorage': 0x01010603, 'enableOnBackInvokedCallback': 0x0101066c, 'drawable': 0x01010199,
-    'supportsPerformanceGameMode': 0x01010657}   # framework public-final.xml; GameModeConfig since API33
-T_REF, T_STRING, T_INT_DEC, T_INT_HEX, T_BOOL = 0x01, 0x03, 0x10, 0x11, 0x12
+from apk_axml import axml, ATTR_IDS, T_REF, T_STRING, T_INT_DEC, T_INT_HEX, T_BOOL, GAME_MODE_CONFIG
 ICON_ID, ICON_FG_ID, ICON_BG_ID = 0x7f010000, 0x7f010001, 0x7f010002   # drawable/icon, icon_fg, icon_bg in resources.arsc (res_table)
 # A plain icon is drawn small on a white disc by Android 8+ launchers; an adaptive one fills the launcher's icon shape
 ADAPTIVE_ICON = ('adaptive-icon', [], [('background', [(True, 'drawable', ('ref', ICON_BG_ID))], []), ('foreground', [(True, 'drawable', ('ref', ICON_FG_ID))], [])])
@@ -55,7 +49,6 @@ ADAPTIVE_ICON = ('adaptive-icon', [], [('background', [(True, 'drawable', ('ref'
 # hides the status bar, and the page wants the bars translucent over its backdrop.
 THEME_NO_TITLE = 0x0103022e
 GAME_MODE_ID = 0x7f020000   # xml/game_mode_config; drawable IDs stay unchanged
-GAME_MODE_CONFIG = ('game-mode-config', [(True, 'supportsPerformanceGameMode', True)], [])
 
 # (tag, [(ns_android?, name, value)], children)
 MANIFEST = ('manifest', [(False, 'package', PKG), (True, 'versionCode', ARGS.version_code), (True, 'versionName', ARGS.version_name)], [
@@ -97,45 +90,6 @@ MANIFEST = ('manifest', [(False, 'package', PKG), (True, 'versionCode', ARGS.ver
                 ('action', [(True, 'name', 'android.intent.action.MAIN')], []),
                 ('category', [(True, 'name', 'android.intent.category.LAUNCHER')], [])])]))])])
 
-def axml(root):
-    # string pool: attribute names that carry resource IDs come first, in resource-map order
-    res_names = sorted({n for _, n, _ in walk_attrs(root) if n in ATTR_IDS}, key=lambda n: ATTR_IDS[n])
-    strings = list(res_names)
-    def s(x):
-        if x not in strings: strings.append(x)
-        return strings.index(x)
-    s('android'); s(ANDROID_NS)
-    body = []
-    def chunk(t, hsize, payload): return struct.pack('<HHI', t, hsize, 8 + len(payload)) + payload
-    def node(n, line=[1]):
-        tag, attrs, kids = n
-        enc = []
-        for is_ns, name, v in attrs:
-            ns = s(ANDROID_NS) if is_ns else 0xffffffff
-            if isinstance(v, bool): raw, dt, data = 0xffffffff, T_BOOL, 0xffffffff if v else 0
-            elif isinstance(v, int): raw, dt, data = 0xffffffff, T_INT_DEC, v
-            elif isinstance(v, tuple): raw, dt, data = 0xffffffff, T_REF if v[0] == 'ref' else T_INT_HEX, v[1]
-            else: raw, dt, data = s(v), T_STRING, s(v)
-            enc.append((ATTR_IDS.get(name, 0xffffffff) if is_ns else 0xffffffff, struct.pack('<IIIHBBI', ns, s(name), raw, 8, 0, dt, data)))
-        enc.sort(key=lambda a: a[0])   # resource-ID attributes ascending, plain ones (package) last
-        a = b''.join(e for _, e in enc)
-        body.append(chunk(0x0102, 16, struct.pack('<II', line[0], 0xffffffff) + struct.pack('<IIHHHHHH', 0xffffffff, s(tag), 20, 20, len(attrs), 0, 0, 0) + a))
-        line[0] += 1
-        for k in kids: node(k)
-        body.append(chunk(0x0103, 16, struct.pack('<IIII', line[0], 0xffffffff, 0xffffffff, s(tag)))); line[0] += 1
-    ns = struct.pack('<IIII', 1, 0xffffffff, s('android'), s(ANDROID_NS))
-    node(root)
-    nodes = chunk(0x0100, 16, ns) + b''.join(body) + chunk(0x0101, 16, ns)
-    # UTF-16 string pool
-    offs, data = [], b''
-    for x in strings:
-        offs.append(len(data)); u = x.encode('utf-16-le'); data += struct.pack('<H', len(x)) + u + b'\0\0'
-    data += b'\0' * (-len(data) % 4)
-    hdr = struct.pack('<IIIII', len(strings), 0, 0, 28 + 4 * len(strings), 0)
-    pool = chunk(0x0001, 28, hdr + b''.join(struct.pack('<I', o) for o in offs) + data)
-    rmap = chunk(0x0180, 8, b''.join(struct.pack('<I', ATTR_IDS[n]) for n in res_names))
-    return chunk(0x0003, 8, pool + rmap + nodes)
-
 # ---------------- resources.arsc: the icon's drawables ----------------
 def rchunk(t, hsize, header, body=b''): return struct.pack('<HHI', t, hsize, hsize + len(body)) + header + body
 def string_pool(strings):   # UTF-16 string pool chunk
@@ -169,9 +123,6 @@ def res_table(drawables, game_mode=False):   # drawable i is ICON_ID + i; the op
     pkg = rchunk(0x0200, 288, struct.pack('<I', 0x7f) + name + struct.pack('<IIIII', 288, len(groups), 288 + len(types), key_base, 0), types + keys + typs)
     return rchunk(0x0002, 12, struct.pack('<I', 1), string_pool(paths) + pkg)
 
-def walk_attrs(n):
-    for a in n[1]: yield a
-    for k in n[2]: yield from walk_attrs(k)
 
 from apksign import build_zip_file, persistent_signer, read_signer, sign_v2_file, upgrade_version
 
