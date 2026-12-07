@@ -268,6 +268,17 @@ static int task_ticks(int tid, uint64_t *ticks) {
     *ticks = ut + st;
     return 1;
 }
+// A utilization sample may outlive its thread. Prune such entries only
+// on a rejected membership update, without polling owned worker roles.
+static void hint_prune_sampled(int32_t *sampled,int nsampled,const int32_t *critical,int ncritical) {
+    for (int i=0;i<nsampled;++i) {
+        if (sampled[i]<=0) continue;
+        int owned=0;
+        for (int j=0;j<ncritical;++j) owned|=sampled[i]==critical[j];
+        uint64_t ticks;
+        if (!owned && !task_ticks(sampled[i],&ticks)) sampled[i]=0;
+    }
+}
 static void hint_threads_scan(int32_t self) {
     if (!g_hint || !H.set_threads) return; // no /proc scan when hints cannot use it
     static dm_adpf_task prev[512]; static int np; static int64_t last;
@@ -317,6 +328,7 @@ static void hint_threads_scan(int32_t self) {
     if (same) { retry_at=0; return; }
     if (now<retry_at) return;
     if (H.set_threads(g_hint, pick, (size_t)npick)) {
+        hint_prune_sampled(sampled,nsampled,critical,ncritical);
         retry_at=now+500000000ll;
         LOG("[perf] ADPF: the session refused threads");
         return;
@@ -808,21 +820,37 @@ void dm_perf_window(ANativeWindow *w, double fps) {
 }
 
 
+// Retain producer identity only for a current acquisition. A failed
+// lookup of the same candidate is retried at most twice per second.
+static void hint_producer_update(const dm_perf_work_sample *work,uint64_t epoch) {
+    static int32_t rejected;
+    static int64_t retry_at;
+    if (g_hint_producer_epoch!=epoch) {
+        g_hint_producer=0; rejected=0; retry_at=0;
+    }
+    g_hint_producer_epoch=epoch;
+    if (!work || work->start<=0 || !dm_lifecycle_source_current(work->epoch,epoch) || work->producer_tid<=0) {
+        g_hint_producer=0;
+        return;
+    }
+    int32_t tid=work->producer_tid;
+    if (g_hint_producer==tid) return;
+    g_hint_producer=0;
+    if (tid==rejected && perf_now()<retry_at) return;
+    uint64_t ticks;
+    if (task_ticks(tid,&ticks)) {
+        g_hint_producer=tid; rejected=0; retry_at=0;
+    } else {
+        rejected=tid; retry_at=perf_now()+500000000ll;
+    }
+}
+
 // Source-aware NVN entry point. The legacy GL path has no backend GPU join.
 void dm_perf_frame_source(double period,uint64_t ticket,uint64_t cpu_ns,int cpu_known) {
     g_adpf_ticket=ticket;g_adpf_epoch=dm_front_lifecycle_epoch();
     // The immutable queued sample belongs to this source, not to the
     // next acquire on the producer. Do not sample all threads to learn it.
-    if (!g_bound_frame_set || g_hint_producer_epoch!=g_adpf_epoch) g_hint_producer=0;
-    if (g_bound_frame_set && g_bound_frame_work.start &&
-            dm_lifecycle_source_current(g_bound_frame_work.epoch,g_adpf_epoch) &&
-            g_bound_frame_work.producer_tid>0 && g_hint_producer!=g_bound_frame_work.producer_tid) {
-        uint64_t ticks;
-        if (task_ticks(g_bound_frame_work.producer_tid,&ticks))
-            g_hint_producer=g_bound_frame_work.producer_tid;
-        else g_hint_producer=0;
-    }
-    g_hint_producer_epoch=g_adpf_epoch;
+    hint_producer_update(g_bound_frame_set?&g_bound_frame_work:NULL,g_adpf_epoch);
     g_adpf_replay_cpu=cpu_ns;g_adpf_cpu_known=cpu_known;
     g_bound_hint_report=hint_report_source;
     dm_perf_frame(period);
