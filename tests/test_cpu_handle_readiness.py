@@ -32,14 +32,15 @@ class Readiness(unittest.TestCase):
 #include <string.h>
 #define die(...) abort()
 static int vk_replay_failure(void) { return 0; }
-static uint64_t g_fence,done,g_infl_racy_fence;static int waits,cuts,resumes;
+static uint64_t g_fence,done,retired,g_infl_racy_fence;static int waits,cuts,resumes;
 static int pool_cpu_view_racy(uint64_t a,uint64_t n){return 0;}
 static int infl_racy_overlaps(uint64_t a,uint64_t n,uint64_t retired){return 0;}
 typedef struct {uint64_t lo,hi;} ubd_t;
 static ubd_t g_ubd[512];static int g_nubd;
 static void sub_gpu_wrote(uint64_t a,uint64_t n){}
-uint64_t vk_fence_done(void){return done;}
-int mtl_wait(uint64_t f,uint64_t timeout){assert(f<=g_fence);done=f;waits++;return 1;}
+uint64_t vk_fence_done(void){return retired;}
+static uint64_t guest_memory_done(void){return done;}
+int mtl_wait_guest(uint64_t f,uint64_t timeout){assert(f<=g_fence);done=f;waits++;return 1;}
 uint64_t mtl_sub_commit(void){cuts++;return ++g_fence;}
 void vk_sub_resume(void){resumes++;}
 DECL
@@ -65,7 +66,7 @@ static uint64_t address,length;static int reads,word_reads;
 static void cpu_ready(uint64_t a,uint64_t n){address=a;length=n;reads++;}
 static void vk_cpu_ready_words(uint64_t a,uint32_t count){word_reads++;cpu_ready(a,8ull*(count-1)+4);}
 STAGE
-static void reset(void){g_ngw=g_nubd=g_fence=done=waits=cuts=resumes=ended=0;g_vk_cpu_ready=1;}
+static void reset(void){g_ngw=g_nubd=g_fence=done=retired=waits=cuts=resumes=ended=0;g_vk_cpu_ready=1;}
 int main(void){
  reset();vk_gpu_wrote(100,8);vk_cpu_ready(104,4);assert(cuts==1&&resumes==1&&waits==1);
  reset();vk_gpu_wrote(100,8);vk_cpu_ready(108,4);assert(!cuts&&!waits);
@@ -80,7 +81,7 @@ int main(void){
  reset();vk_gpu_wrote(100,4);g_fence=1;vk_gpu_wrote(104,4);g_fence=2;vk_cpu_ready(100,8);assert(waits==1&&done==2&&!cuts);
  // An open producer's cut waits for earlier producers as well, in one drain.
  reset();vk_gpu_wrote(100,4);g_fence=1;vk_gpu_wrote(104,4);vk_cpu_ready(100,8);assert(waits==1&&cuts==1&&resumes==1&&done==2);
- reset();vk_gpu_wrote(100,8);g_fence=done=1;vk_gpu_wrote(200,8);vk_cpu_ready(100,8);assert(!waits&&!cuts);
+ reset();vk_gpu_wrote(100,8);g_fence=done=1;vk_gpu_wrote(200,8);vk_cpu_ready(100,8);assert(!waits&&!cuts&&!retired);
  reset();for(unsigned i=0;i<2049;i++)vk_gpu_wrote(100+i*64,8);vk_cpu_ready(100,8);assert(cuts==1);
  reset();vk_gpu_wrote(100,8);vk_cpu_ready(UINT64_MAX-1,8);vk_cpu_ready(100,0);assert(!cuts);
  // The same parser is refreshed by x_read each submission; disabling skips linear pass ends too.
