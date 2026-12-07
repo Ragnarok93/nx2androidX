@@ -27,6 +27,7 @@
 #include "gfx_vk_adpf_threads.h"
 #include "gfx_vk_turbo_need.h"
 #include "gfx_vk_replay_need.h"
+#include "gfx_vk_perf_vendor.h"
 
 // Headless and legacy player fronts retain gap-based continuity.
 __attribute__((weak)) uint64_t dm_front_lifecycle_epoch(void) { return 0; }
@@ -75,6 +76,12 @@ static int64_t perf_thread_cpu(void) {
     return (int64_t)ts.tv_sec*1000000000+ts.tv_nsec;
 }
 
+static _Atomic uint32_t g_perf_gpu_vendor;
+void dm_perf_gpu_vendor(uint32_t vendor) {
+    atomic_store_explicit(&g_perf_gpu_vendor,vendor,memory_order_release);
+    if (vendor==0x144d)
+        LOG("[perf] Samsung Vulkan: native Android performance hints; automatic prime-only replay pinning disabled");
+}
 static _Atomic int g_thermal_boost_blocked;
 
 // The pressure worker is the only writer. Keep reporting actual work to
@@ -137,6 +144,7 @@ static int turbo_set(int want) {
     errno = err; return r;
 }
 static void gpu_turbo(void) {
+    if (!dm_perf_vendor_kgsl(atomic_load_explicit(&g_perf_gpu_vendor,memory_order_acquire))) return;
     pthread_mutex_lock(&g_turbo_mu);
     if (g_turbo_dead) { pthread_mutex_unlock(&g_turbo_mu); return; }
     const char *e = getenv("DM_GPU_TURBO");
@@ -370,7 +378,12 @@ static void replay_need(void) {
 void dm_perf_replay_thread(void) {
     static _Thread_local int need = -1;
     if (need < 0) { const char *e = getenv("DM_PIN_REPLAY"); need = e && !strcmp(e, "need"); }
-    if (need) { replay_need(); return; }
+    if (need) {
+        // Device enumeration may follow replay-worker creation. Wait for
+        // its identity instead of narrowing the affinity speculatively.
+        if (dm_perf_vendor_need_pin(atomic_load_explicit(&g_perf_gpu_vendor,memory_order_acquire))) replay_need();
+        return;
+    }
     static int state, tries, calls;   // state: 0 not asked yet, 1 settled (pinned, not wanted or given up), 2 refused so far
     if (state == 1 || (state == 2 && ++calls % 120)) return;
     const char *e = getenv("DM_PIN_REPLAY"); if (!e || !*e || !strcmp(e, "0")) { state = 1; return; }
@@ -556,22 +569,27 @@ void dm_perf_source_gpu_publish(uint64_t ticket,uint64_t epoch,int64_t ns) {
     dm_adpf_gpu_publish(&g_adpf_gpu,ticket,epoch,ns);
 }
 static void hint_report_source(int64_t w,int64_t pq,int64_t pace,int64_t now,int64_t target,const dm_perf_work_sample *work) {
+    (void)w;
     (void)pq;
     (void)pace;
     if(!dm_lifecycle_source_current(g_adpf_epoch,work->epoch))return;
+    // Adjacent replay presents can be nearly simultaneous when a queued
+    // source catches up. That interval is not this source's work envelope.
+    int64_t wall=dm_adpf_source_wall(work->start,now);
+    if (!wall) return;
 
     int complete;
     int64_t replay_ns = g_adpf_cpu_known && g_adpf_replay_cpu <= (uint64_t)INT64_MAX ?
         (int64_t)g_adpf_replay_cpu : -1;
     int64_t cpu = dm_adpf_participant_cpu(g_hint_tids,g_hint_n,work->producer_tid,
         work->producer_cpu_known ? work->producer_cpu_ns : -1,(int32_t)gettid(),
-        replay_ns,w,&complete);
+        replay_ns,wall,&complete);
     if(!H.report2&&!H.increase){
         if(cpu>0)H.report(g_hint,cpu);
         return;
     }
     dm_adpf_report sample={.ticket=g_adpf_ticket,.epoch=g_adpf_epoch,.target=target,
-        .thread_revision=g_hint_thread_revision,.start=now-w,.wall=w,.cpu=cpu,
+        .thread_revision=g_hint_thread_revision,.start=work->start,.wall=wall,.cpu=cpu,
         .cpu_complete=complete};
     if(!dm_adpf_report_push(&g_adpf_reports,sample)&&cpu>0)H.report(g_hint,cpu);
 }

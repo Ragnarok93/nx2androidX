@@ -353,6 +353,8 @@ void vk_init(void) {
         die("[vk] no GPU");
     }
     vkGetPhysicalDeviceProperties(V.pd, &V.props); vkGetPhysicalDeviceMemoryProperties(V.pd, &V.mem);
+    extern void dm_perf_gpu_vendor(uint32_t);
+    dm_perf_gpu_vendor(V.props.vendorID);
     // the device names itself before any check below can stop: a Moto g 5G 2024's log (Adreno 619) ended at the timeline check with no GPU or driver named.
     // driver: as Qualcomm encodes it (VK_MAKE_VERSION: 512.530.0), with the raw value for other vendors
     { uint32_t d = V.props.driverVersion;

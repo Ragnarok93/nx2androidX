@@ -59,6 +59,9 @@ int main(void) {
 #include <stdlib.h>
 #include <string.h>
 #include "gfx_vk_turbo_need.h"
+#include "gfx_vk_perf_vendor.h"
+#include <stdatomic.h>
+static _Atomic uint32_t g_perf_gpu_vendor;
 #define LOG(...) do { if (0) printf(__VA_ARGS__); } while (0)
 static pthread_mutex_t g_turbo_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_turbo_on, g_turbo_dead, g_turbo_need_mode;
@@ -76,6 +79,9 @@ static int turbo_set(int want) { ++calls; return !want && fail_release; }
 #define getenv setting
 ''' + turbo + '''
 int main(void) {
+    atomic_store(&g_perf_gpu_vendor,0x144d);
+    gpu_turbo();assert(!g_turbo_on&&!calls);
+    atomic_store(&g_perf_gpu_vendor,0x5143);
     gpu_turbo();
     assert(g_turbo_on && calls == 1);
     blocked = fail_release = 1;

@@ -28,6 +28,12 @@ typedef struct {
     int cpu_complete,gpu_known;
 } dm_adpf_report;
 
+// Use the actual immutable source acquisition timestamp, not the gap
+// between two adjacent replay presentations (which may drain in bursts).
+static inline int64_t dm_adpf_source_wall(int64_t start,int64_t now) {
+    return start>0 && now>start ? now-start : 0;
+}
+
 // A negative result means no observed participant, not zero work. The
 // producer and replay intervals can overlap, including on the same TID.
 static inline int64_t dm_adpf_participant_cpu(const int32_t *tids, int count,

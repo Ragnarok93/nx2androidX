@@ -15,6 +15,9 @@ int main(void){
 #ifndef HAVE_REPORTS
     fprintf(stderr,"no source-correlated ADPF report queue\n");return 1;
 #else
+    assert(dm_adpf_source_wall(1000000000,1024000000)==24000000);
+    assert(!dm_adpf_source_wall(0,1024000000));
+    assert(!dm_adpf_source_wall(1024000000,1000000000));
     dm_adpf_gpu_history h=DM_ADPF_GPU_INIT;
     dm_adpf_report_queue q={0};dm_adpf_report out;
     dm_adpf_report a={.ticket=10,.epoch=2,.target=16666667,.start=1000000000,.wall=12000000,.cpu=8000000,.cpu_complete=1};
