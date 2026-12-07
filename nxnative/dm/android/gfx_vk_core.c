@@ -3124,6 +3124,21 @@ static void sub_gpu_wrote(uint64_t a, uint64_t n) {   // into the open submissio
     // pools. The separate GPU write history still tracks CPU dependencies.
     if (!s->copied_pools) return;
     uint64_t lo = a, hi = a + n, bd = ~0ull; int best = -1;
+    if (s->readback_ranges) {
+        // Certified writes need not publish untouched gaps. Compact every
+        // overlapping or touching range before considering the bounded hull.
+        for (int k=s->ngw; k-- > 0;) {
+            if (s->gw[k].lo<=hi && lo<=s->gw[k].hi) {
+                if (s->gw[k].lo<lo) lo=s->gw[k].lo;
+                if (s->gw[k].hi>hi) hi=s->gw[k].hi;
+                s->gw[k]=s->gw[--s->ngw];
+            }
+        }
+        if (s->ngw<GW_SUB) {
+            s->gw[s->ngw].lo=lo; s->gw[s->ngw++].hi=hi;
+            return;
+        }
+    }
     for (int k = 0; k < s->ngw; k++) { uint64_t d = lo > s->gw[k].hi ? lo - s->gw[k].hi : s->gw[k].lo > hi ? s->gw[k].lo - hi : 0; if (d < bd) { bd = d; best = k; } }
     if (best >= 0 && (bd <= 65536 || s->ngw == GW_SUB)) { if (lo < s->gw[best].lo) s->gw[best].lo = lo; if (hi > s->gw[best].hi) s->gw[best].hi = hi; }
     else { s->gw[s->ngw].lo = lo; s->gw[s->ngw].hi = hi; s->ngw++; }
