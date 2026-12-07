@@ -24,7 +24,7 @@ class PrewarmHistoryLifetime(unittest.TestCase):
 #define VK_PIPE_BUILDING 2
 #define VK_PIPE_FAILED 1
 typedef void *VkPipeline,*VkDescriptorSetLayout,*VkPipelineLayout;
-typedef struct {uint64_t key[3];unsigned nattr,nbind,ncol,alt,guest_filter,raster_discard;} pkey;
+typedef struct {uint64_t key[3];unsigned nattr,nbind,ncol,alt,guest_filter,raster_discard,samples;} pkey;
 typedef struct {int set;VkDescriptorSetLayout dsl;} vkshader_t;
 static struct {int has_independent_blend,dev;} V;
 static int g_pipes,g_prewarm_admission;
@@ -44,14 +44,19 @@ static int tracked_dup(int fd){if(mode==4)return -1;reader=dup(fd);return reader
 static int tracked_close(int fd){assert(fd==reader);++closes;return close(fd);}
 static FILE *vk_graphics_history_open(const char *p,const char *l,uint32_t m,uint32_t n,void **out,size_t *count){
     assert(p&&l&&m==PIPE_MAGIC&&n==sizeof(pkey)&&!out);
-    *count=mode==3?0:4;
+    *count=mode==3?0:8;
     return tmpfile();
 }
 static int vk_graphics_history_read(int fd,uint32_t stride,size_t count,size_t index,void *out){
-    assert(fd==reader&&stride==sizeof(pkey)&&count==4&&index<count);
+    assert(fd==reader&&stride==sizeof(pkey)&&count==8&&index<count);
     pkey *k=out;*k=(pkey){0};
     if(mode==5&&index==2)return 0;
-    if(!index)k->ncol=9;else k->key[0]=index;
+    k->samples=1;k->key[0]=index;
+    if(!index)k->ncol=9;
+    if(index==4)k->samples=0;
+    if(index==5)k->samples=3;
+    if(index==6)k->samples=128;
+    if(index==7)k->key[0]=0;
     return 1;
 }
 static void vk_pkey_normalize(pkey *k,int x){(void)k;(void)x;}

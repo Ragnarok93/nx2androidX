@@ -2639,6 +2639,13 @@ static void pipe_record(const pkey *k) {   // (under g_pipe_mu: only queued here
     pthread_cond_signal(&g_precq_cv); pthread_mutex_unlock(&g_precq_mu);
 }
 static int g_pw_fd=-1; static size_t g_pw_n; static volatile size_t g_pw_next, g_pw_done;
+// Untrusted persisted records must never reach the driver with an invalid
+// sample count or missing vertex stage. Demand replay supplies its own key.
+static inline int prewarm_record_sane(const pkey *k) {
+    return k->key[0] && k->nattr<=16 && k->nbind<=17 && k->ncol<=8 &&
+        k->samples && k->samples<=64 && !(k->samples&(k->samples-1)) &&
+        !k->alt && k->guest_filter<=SP_BILINEAR;
+}
 // One speculative worker owns the read descriptor after successful startup.
 // Positional reads never disturb the append-only writer.
 static void prewarm_history_release(void) { if (g_pw_fd>=0) close(g_pw_fd); g_pw_fd=-1; g_pw_n=0; }
@@ -2651,9 +2658,10 @@ static void *prewarm_thread(void *arg) {
         if (!vk_graphics_history_read(g_pw_fd,sizeof *k,g_pw_n,i,k)) {
             VKLOG("[RED] graphics prewarm history read failed at record %zu",i);break;
         }
+        if (!prewarm_record_sane(k)) continue;
         vk_pkey_normalize(k, V.has_independent_blend);
         pthread_mutex_lock(&g_pipe_mu); int have = nvn_hm_get(&g_pipes, k) != NULL; pthread_mutex_unlock(&g_pipe_mu);
-        if (have || k->nattr > 16 || k->nbind > 17 || k->ncol > 8 || k->alt || k->guest_filter > SP_BILINEAR) continue;
+        if (have) continue;
         prewarm_wait();
         // Demand may have supplied this key while admission was closed.
         pthread_mutex_lock(&g_pipe_mu);
