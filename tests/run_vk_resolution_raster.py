@@ -59,7 +59,7 @@ def main():
         for name in ("rot.vert","rot.frag"):
             spv=b/(name+".spv")
             subprocess.run(["glslc","--target-env=vulkan1.1","-O",VK/"shaders"/name,"-o",spv],check=True)
-            subprocess.run(["spirv-val","--target-env=vulkan1.1",spv],check=True)
+            subprocess.run(["spirv-val","--target-env","vulkan1.1",spv],check=True)
             words=", ".join(hex(w[0]) for w in struct.iter_unpack("<I",spv.read_bytes()))
             stem=name.replace(".","_")
             (b/(stem+".spv.h")).write_text("static const uint32_t "+stem+"_spv[]={"+words+"};\n")
