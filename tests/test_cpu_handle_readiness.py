@@ -16,6 +16,7 @@ class Readiness(unittest.TestCase):
         i=core.index('typedef struct { uint64_t lo, hi, fence; } gpuw_t;')
         decl=core[i:core.index('static void sub_gpu_wrote',i)]
         ready=function(core,'void vk_cpu_ready(') if 'void vk_cpu_ready(' in core else 'void vk_cpu_ready(uint64_t a,uint64_t n) {}'
+        if 'static int cpu_wait_writer(' in core: ready=function(core,'static int cpu_wait_writer(')+ready
         if 'g_vk_cpu_ready' not in decl: decl+='int g_vk_cpu_ready=1;\n'
         config=function(replay, 'static void cpu_ready_config(') if 'static void cpu_ready_config(' in replay else 'static void cpu_ready_config(void){}'
         wrapper=function(replay, 'static void cpu_ready(').replace('static void cpu_ready(', 'static void replay_ready(')
@@ -32,6 +33,8 @@ class Readiness(unittest.TestCase):
 #include <string.h>
 #define die(...) abort()
 static int vk_replay_failure(void) { return 0; }
+#define VK_ERROR_UNKNOWN -13
+static void replay_fail(const char *where,int result){(void)where;(void)result;assert(0);}
 static uint64_t g_fence,done,retired,g_infl_racy_fence;static int waits,cuts,resumes;
 static int pool_cpu_view_racy(uint64_t a,uint64_t n){return 0;}
 static int infl_racy_overlaps(uint64_t a,uint64_t n,uint64_t retired){return 0;}
