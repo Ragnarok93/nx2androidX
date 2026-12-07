@@ -3664,6 +3664,8 @@ static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs) {
         // Publish direct-binding certificates only if every descriptor
         // still matches. A failed memo probe must not change its old proof.
         uint8_t direct[MEMO_CB]; memcpy(direct,m->direct,(size_t)m->ncb);
+        uint32_t offsets[96];
+        memcpy(offsets,m->dofs,sizeof *offsets*(size_t)s->ndyn);
         for (int c = 0; c < m->ncb; c++) {
             const dmsv_bind *b = &s->b[m->ci[c]];
             unsigned reg = (unsigned)b->reg;
@@ -3676,11 +3678,12 @@ static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs) {
             VkDescriptorBufferInfo d; int bound=cbuf_desc(st, s, b, &d);
             direct[c]=bound==2;
             if (d.buffer != m->cd[c].buffer || d.range != m->cd[c].range || (m->cpos[c] == 0xff && d.offset != m->cd[c].offset)) return 0;
-            if (m->cpos[c] != 0xff) m->dofs[m->cpos[c]] = (uint32_t)d.offset; }
+            if (m->cpos[c] != 0xff) offsets[m->cpos[c]] = (uint32_t)d.offset; }
         for (int c = 0; c < m->ncb; c++) {
             unsigned reg = (unsigned)s->b[m->ci[c]].reg;
             m->crev[c] = reg < 16 ? g_ubo_reg_gen[st][reg] : 0;
         }
+        memcpy(m->dofs,offsets,sizeof *offsets*(size_t)s->ndyn);
         memcpy(m->direct,direct,(size_t)m->ncb);
         m->ubo = g_ubo_gen[st]; m->ubd = g_ubd_gen; }
     memcpy(dofs, m->dofs, sizeof *dofs * (size_t)s->ndyn); g_num_um = m->um; g_num_im = m->im; g_num_r32 = 0;

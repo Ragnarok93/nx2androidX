@@ -1236,9 +1236,10 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         if (!dm_present_generation_fits_composed(now,deadline,cost_ms,(unsigned)ng,present_compose_ns)) {
             admission_reason = now >= deadline ? "generated GPU deadline expired" :
                 "generated GPU cost exceeds deadline";
-            F.count = F.warm_streak = F.pacer.issued = 0;
+            // Preserve chronological input/alpha history when the slot
+            // is ready. No generated output has been committed yet.
+            F.pacer.issued = 0;
             ng = 0;
-            goto report;
         }
     }
     // A busy poll did not consume a submission slot. Retry the oldest

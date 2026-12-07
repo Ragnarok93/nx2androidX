@@ -1572,6 +1572,7 @@ static void pace_poll(uint64_t source) {
             if (result == VK_SUCCESS &&
                 vk_pace_refresh_update(&g_refresh_ns,rc.refreshDuration)) {
                 atomic_store(&g_refresh_published,g_refresh_ns);
+                g_committed_last_present_ns=0;
                 VKLOG("[perf] display timing: refresh %.3f ms", g_refresh_ns / 1e6);
                 g_pace_target = g_pace_ideal = g_pace_anchor = 0;
                 g_pace_anchor_first = g_pace_id + 1;
@@ -2413,6 +2414,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
                 g_pace_anchor_first = g_pace_id + 1;
                 vk_native_fifo_refresh_epoch(&g_native_fifo,g_pace_anchor_first);
                 atomic_store(&g_hud_last_ns, 0);
+                g_committed_last_present_ns=0;
                 g_pace_source_recovery = 0;
             } else if (source_reset & (DM_RECON_SOURCE_GAP | DM_RECON_SOURCE_STALL)) {
                 g_pace_source_recovery = 1;

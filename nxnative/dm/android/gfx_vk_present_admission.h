@@ -87,7 +87,10 @@ static inline uint64_t dm_present_committed_due(uint64_t last,uint64_t now,doubl
     uint64_t interval=(uint64_t)(hold*1e9+.5);
     if (last>UINT64_MAX-interval) return now;
     uint64_t due=last+interval;
-    return due>now?due:now;
+    // Small recording delays must retain the scheduled phase too.
+    uint64_t tolerance=interval/8;
+    if(tolerance>1000000)tolerance=1000000;
+    return due>=now || now-due<=tolerance ? due : now;
 }
 
 // Small host wake-up/lock jitter must not accumulate into a permanent

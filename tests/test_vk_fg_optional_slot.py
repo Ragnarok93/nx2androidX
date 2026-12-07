@@ -86,7 +86,7 @@ int main(void){
             run = subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
 
-    def test_expired_batch_and_busy_slot_do_not_enter_recording(self):
+    def test_expired_batch_seeds_only_and_busy_slot_does_not_record(self):
         android = ROOT / 'nxnative/dm/android'
         src = (android / 'dm_framegen.c').read_text()
         start = src.index('    // Only a recent stable matching batch predicts')
@@ -124,6 +124,7 @@ static int try_batch_with_compose_cost(unsigned ng, double period, int fixed_bas
     (void)period;(void)fixed_base;(void)rns;
     (void)mono_s;
 ''' + body + r'''
+    if(admission_reason){assert(!ng&&!F.pacer.issued&&F.count==4&&F.warm_streak==3);return 2;}
     return 1;
 report:
     assert(admission_reason && ng==0 && F.count==0 && F.warm_streak==0 && F.pacer.issued==0);
@@ -138,40 +139,39 @@ static void reset_history(void){F.count=4;F.warm_streak=3;F.pacer.issued=1;}
 int main(void){
     F.source_ns=1000000000;F.pacer.smoothed_interval=1./60.;now=1.020;
     reset_history();
-    if(try_batch(1,1./60.,60,8333333)!=0 || begins){
-        fprintf(stderr,"expired optional batch reached recording\n");return 1;
-    }
+    assert(try_batch(1,1./60.,60,8333333)==2&&begins==1);
     now=1.001;reset_history();result_value=VK_TIMEOUT;
-    assert(try_batch(1,1./60.,60,8333333)==0&&begins==1);
+    assert(try_batch(1,1./60.,60,8333333)==0&&begins==2);
     reset_history();result_value=0;
-    assert(try_batch(1,1./60.,60,8333333)==1&&begins==2);
+    assert(try_batch(1,1./60.,60,8333333)==1&&begins==3);
     result_value=VK_ERROR_DEVICE_LOST;
-    assert(try_batch(1,1./60.,60,8333333)==-1&&begins==3);
-    // No optional output deadline exists for a history-only opportunity.
+    assert(try_batch(1,1./60.,60,8333333)==-1&&begins==4);
     result_value=0;now=1.020;
-    assert(try_batch(0,1./60.,60,8333333)==1&&begins==4);
+    assert(try_batch(0,1./60.,60,8333333)==1&&begins==5);
     F.flow=50;F.timing_epoch=2;F.timing_serial=10;F.graph_ticket=100;
     F.timing_latest=(dm_fg_timing){
         .serial=9,.epoch=2,.scale=50,.width=1920,.height=1080,
         .generated=1,.valid=1,.total_ms=5.0,.source_sequence=93};
     now=1.011;reset_history();
-    assert(try_batch(1,1./60.,60,8333333)==0&&begins==4); // predicted to miss
+    assert(try_batch(1,1./60.,60,8333333)==2&&begins==6);
     F.timing_latest.epoch=1;reset_history();
-    assert(try_batch(1,1./60.,60,8333333)==1&&begins==5); // stale estimate
+    assert(try_batch(1,1./60.,60,8333333)==1&&begins==7);
     F.timing_latest.epoch=2;F.timing_latest.total_ms=2.0;reset_history();
-    assert(try_batch(1,1./60.,60,8333333)==1&&begins==6); // inside deadline
+    assert(try_batch(1,1./60.,60,8333333)==1&&begins==8);
     F.timing_latest.total_ms=5.0;F.graph_ticket=101;reset_history();
-    assert(try_batch(1,1./60.,60,8333333)==1&&begins==7); // stale source despite fresh serial
+    assert(try_batch(1,1./60.,60,8333333)==1&&begins==9);
     F.timing_latest.source_sequence=102;reset_history();
-    assert(try_batch(1,1./60.,60,8333333)==1&&begins==8); // future observation not trusted
+    assert(try_batch(1,1./60.,60,8333333)==1&&begins==10);
     F.timing_latest.source_sequence=100;reset_history();
-    assert(try_batch(1,1./60.,60,8333333)==0&&begins==8); // fresh measured deadline miss
+    assert(try_batch(1,1./60.,60,8333333)==2&&begins==11);
     now=1.020;F.graph_ticket=109;reset_history();
-    assert(try_batch(1,1./60.,60,8333333)==0&&begins==8); // actual expired deadline still vetoes
+    assert(try_batch(1,1./60.,60,8333333)==2&&begins==12);
     now=1.011;F.graph_ticket=101;F.timing_latest.total_ms=2.0;reset_history();
-    assert(try_batch_with_compose_cost(1,1./60.,60,8333333,4000000)==0&&begins==8);
+    assert(try_batch_with_compose_cost(1,1./60.,60,8333333,4000000)==2&&begins==13);
     reset_history();
-    assert(try_batch_with_compose_cost(1,1./60.,60,8333333,1000000)==1&&begins==9);
+    assert(try_batch_with_compose_cost(1,1./60.,60,8333333,1000000)==1&&begins==14);
+    now=1.020;reset_history();result_value=VK_TIMEOUT;
+    assert(try_batch(1,1./60.,60,8333333)==0&&begins==15);
 }
 '''
         with tempfile.TemporaryDirectory() as d:

@@ -21,6 +21,8 @@ int main(void){
     assert(!dm_present_committed_retry(0,1,0));
     assert(dm_present_committed_due(1000000000,1001000000,1./60)==1016666667);
     assert(dm_present_committed_due(1000000000,1030000000,1./60)==1030000000);
+    assert(dm_present_committed_due(1000000000,1017066667,1./60)==1016666667);
+    assert(dm_present_committed_due(1000000000,1017666668,1./60)==1017666668);
     assert(dm_present_committed_due(0,1030000000,1./60)==1030000000);
     assert(dm_present_committed_due(UINT64_MAX-1,UINT64_MAX-1,.01)==UINT64_MAX-1);
     // Fixed wake-up jitter must not grow linearly into lost output FPS.

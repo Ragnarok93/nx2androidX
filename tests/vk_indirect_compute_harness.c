@@ -119,6 +119,7 @@ static uint64_t write_addr, write_bytes;
 void vk_gpu_wrote(uint64_t a, uint64_t n) { writes++; write_addr = a; write_bytes = n; }
 static void sub_gpu_wrote(uint64_t a, uint64_t n) {}
 uint64_t vk_fence_done(void) { return 0; }
+static uint64_t guest_memory_done(void) { return 0; }
 static uint64_t mem_handle(uint64_t h) { abort(); }
 static void shader_cpu_ready(const vkshader_t *s,int stage) {
     for(int i=0;i<s->nbind;i++) assert(s->b[i].kind!=RK_SBUF_UBO && s->b[i].kind!=RK_TEX_UBO && s->b[i].samp!=RS_UBO);
