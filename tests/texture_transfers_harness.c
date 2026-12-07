@@ -20,10 +20,11 @@ static struct { VkDevice dev; VkPhysicalDevice pd; } V;
 static uint64_t g_tex_frame, g_guest_clear_revision;
 typedef struct {int fresh;uint64_t down_cap;} dm_fg_pressure_report;
 static dm_fg_pressure_report pressure;
-static uint64_t done_fence, last_fence;
+static uint64_t done_fence, executed_fence, last_fence;
 static unsigned freed_memories;
 static dm_fg_pressure_report vk_fg_pressure_snapshot(void){return pressure;}
 static uint64_t vk_fence_done(void){return done_fence;}
+static uint64_t vk_gpu_execution_done(void){return executed_fence;}
 static uint64_t mtl_last_fence(void){return last_fence;}
 enum { VK_CONTENT_GPU = 1, VK_CONTENT_CPU = 2 };
 /* Alias-copy service is out of scope: these cases use non-alias images. */
@@ -241,8 +242,16 @@ int main(int argc,char **argv) {
     if(!strcmp(argv[1],"memory")) for(int own=0;own<2;own++) {
         setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_SRGB,VK_FORMAT_R8G8B8A8_UNORM);dedicated=own;
         assert(transfer_image(vk_cmd(),VK_FORMAT_R8G8B8A8_SRGB,8,8));
-        assert(pool_calls==1 && direct_allocs==0 && retired==1 && !destroyed);
-        assert(bound_offset==(own?0:4096) && pooled_retired==!own && direct_retired==own);
+        assert(pool_calls==1 && direct_allocs==0 && retired==!own && !destroyed);
+        assert(bound_offset==(own?0:4096) && pooled_retired==!own && !direct_retired);
+        if(own) {
+            assert(transfer_cache_bytes==4096);
+            // No idle retention budget: the temporary is reserved only
+            // for the current submission and cannot be freed prematurely.
+            executed_fence=1;transfer_image_trim();assert(!destroyed);
+            done_fence=1;last_fence=1;transfer_image_trim();
+            assert(destroyed==1&&freed_memories==1&&!transfer_cache_bytes);
+        }
     }
     if(!strcmp(argv[1],"ordered_reuse")) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
@@ -265,12 +274,15 @@ int main(int argc,char **argv) {
         VkImage a=transfer_image(vk_cmd(),VK_FORMAT_R8G8B8A8_SRGB,8,8);
         VkImage b=transfer_image(vk_cmd(),VK_FORMAT_R8G8B8A8_SRGB,8,8);
         assert(a && b && a!=b && create_calls==2 && pool_calls==2 && !retired);
-        last_fence=1;done_fence=1;
+        last_fence=1;executed_fence=1;
+        assert(!done_fence);
         assert(transfer_image(vk_cmd(),VK_FORMAT_R8G8B8A8_SRGB,8,8)==a);
         assert(create_calls==2 && pool_calls==2 && barriers==3 && reused_barriers==1);
         pressure.fresh=0;transfer_image_trim();
+        assert(!destroyed&&transfer_cache_bytes==8192);
+        done_fence=1;transfer_image_trim();
         assert(destroyed==1 && freed_memories==1 && transfer_cache_bytes==4096);
-        last_fence=2;done_fence=2;transfer_image_trim();
+        last_fence=2;executed_fence=2;done_fence=2;transfer_image_trim();
         assert(destroyed==2 && freed_memories==2 && !transfer_cache_bytes);
     }
     if(!strcmp(argv[1],"memory_failure")) for(int failure=1;failure<=3;failure++) for(int path=0;path<3;path++) {
