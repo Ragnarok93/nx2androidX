@@ -73,8 +73,14 @@ static inline int dm_present_generation_fits_composed(uint64_t now,uint64_t dead
 // The sentinel distinguishes committed outputs from pre-generation budget
 // calculations and from ordinary, non-FG presentation.
 #define DM_PRESENT_COMMITTED_BATCH UINT64_MAX
+#define DM_PRESENT_COMMITTED_BUDGET UINT64_C(200000000)
 static inline int dm_present_committed_retry(int transient,unsigned attempts,uint64_t elapsed) {
-    return transient && attempts<4 && elapsed<UINT64_C(200000000);
+    return transient && attempts<201 && elapsed<DM_PRESENT_COMMITTED_BUDGET;
+}
+static inline uint64_t dm_present_committed_wait(uint64_t requested,uint64_t elapsed) {
+    if (elapsed>=DM_PRESENT_COMMITTED_BUDGET) return 0;
+    uint64_t remaining=DM_PRESENT_COMMITTED_BUDGET-elapsed;
+    return requested<remaining?requested:remaining;
 }
 static inline uint64_t dm_present_committed_due(uint64_t last,uint64_t now,double hold) {
     if (!last || !isfinite(hold) || hold<=0 || hold>.1) return now;

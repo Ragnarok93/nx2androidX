@@ -1892,8 +1892,21 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // abandon a GPU-generated output. Bound exceptional driver failure.
     while (committed && dm_present_committed_retry(r==VK_TIMEOUT || r==VK_NOT_READY,
                 acquire_attempts,mono_ns()-acquire_start)) {
+        // Some Android WSI implementations return NOT_READY immediately
+        // despite a positive timeout. Do not burn the retry budget in a
+        // tight loop before the next refresh. Bound each requested wait by
+        // the remaining transaction budget; no shared queue lock is held.
+        uint64_t now=mono_ns();
+        uint64_t pause=dm_present_committed_wait(1000000,now-acquire_start);
+        if (!pause) break;
+        uint64_t due=now+pause;
+        struct timespec at={(time_t)(due/1000000000ull),(long)(due%1000000000ull)};
+        int sleep_result=clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&at,NULL);
+        if (sleep_result && sleep_result!=EINTR) break;
+        uint64_t retry_wait=dm_present_committed_wait(acquire_wait,mono_ns()-acquire_start);
+        if (!retry_wait) break;
         ++acquire_attempts;
-        r=vkAcquireNextImageKHR(V.dev,g_swap,acquire_wait,g_acq[k],VK_NULL_HANDLE,&idx);
+        r=vkAcquireNextImageKHR(V.dev,g_swap,retry_wait,g_acq[k],VK_NULL_HANDLE,&idx);
     }
     if (!committed && radv_acquire && source_ticket && period > 0) {
         uint64_t backoff = dm_present_radv_backoff_until(acquire_start, mono_ns(), optional, vk_refresh_cycle_ns());

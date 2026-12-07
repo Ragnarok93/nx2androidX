@@ -42,6 +42,8 @@ class PresentAdmission(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
+#include <errno.h>
 #ifdef NEW_ADMISSION
 #include "gfx_vk_present_admission.h"
 #endif
@@ -73,6 +75,10 @@ static int wait_result, acquire_result, last_rejection;
 static unsigned rejected_attempts, fence_rejects;
 static int last_fence_rejection;
 static uint64_t mono_ns(void){return now;}
+#define CLOCK_MONOTONIC 1
+#define TIMER_ABSTIME 1
+static int fake_sleep(int c,int flags,const struct timespec *at,void *unused){(void)c;(void)flags;(void)unused;uint64_t due=(uint64_t)at->tv_sec*1000000000ull+at->tv_nsec;assert(due>=now);now=due;return 0;}
+#define clock_nanosleep fake_sleep
 static int vk_pass_dump_user_active(void){return 0;}
 static uint64_t vk_refresh_cycle_ns(void){return 8333333;}
 static VkExtent2D picture_extent(int w,int h){return (VkExtent2D){(unsigned)w,(unsigned)h};}
@@ -228,10 +234,13 @@ int main(void){
     assert(attempt(0,0,NULL) && acquire_timeout>=50000000);
     // Committed images ignore the legacy optional cooldown and wait on
     // the same slot until transient acquisition pressure clears.
-    acquire_result=VK_SUCCESS;transient_acquires=2;called=acquire_calls;
-    assert(attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&acquire_calls==called+3&&acquire_timeout>=50000000);
-    acquire_result=VK_TIMEOUT;called=acquire_calls;
-    assert(!attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&g_present_failed&&acquire_calls==called+4);
+    acquire_result=VK_SUCCESS;transient_acquires=6;called=acquire_calls;
+    uint64_t begin=now;
+    assert(attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&acquire_calls==called+7&&acquire_timeout>=50000000);
+    assert(now-begin==6000000);
+    acquire_result=VK_TIMEOUT;called=acquire_calls;begin=now;
+    assert(!attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&g_present_failed&&acquire_calls==called+200);
+    assert(now-begin==DM_PRESENT_COMMITTED_BUDGET);
     assert(!strcmp(why,"committed acquire safety timeout"));
     g_present_failed=0;
     acquire_result=VK_ERROR_DEVICE_LOST;called=acquire_calls;

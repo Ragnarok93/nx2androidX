@@ -10,7 +10,13 @@ class CommittedPresent(unittest.TestCase):
 int main(void){
     assert(dm_present_committed_retry(1,1,0));
     assert(dm_present_committed_retry(1,3,150000000));
-    assert(!dm_present_committed_retry(1,4,150000000));
+    assert(dm_present_committed_retry(1,4,4000000));
+    assert(dm_present_committed_retry(1,100,100000000));
+    assert(!dm_present_committed_retry(1,201,100000000));
+    assert(dm_present_committed_wait(50000000,175000000)==25000000);
+    assert(dm_present_committed_wait(50000000,200000000)==0);
+    assert(dm_present_committed_wait(50000000,0)==50000000);
+    assert(dm_present_committed_wait(50000000,UINT64_MAX)==0);
     assert(!dm_present_committed_retry(1,2,200000000));
     assert(!dm_present_committed_retry(0,1,0));
     assert(dm_present_committed_due(1000000000,1001000000,1./60)==1016666667);
