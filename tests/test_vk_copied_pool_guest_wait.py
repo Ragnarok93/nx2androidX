@@ -17,7 +17,9 @@ class CopiedPoolGuestWait(unittest.TestCase):
 #include <stdint.h>
 #include <stdio.h>
 static uint64_t g_fence=9;
-static int g_cur=1,g_sub_lock,guest_ready,retired,guest_calls,retire_calls,syncs,unlocks,notes;
+static int g_cur=1,g_sub_lock,guest_ready,retired,guest_calls,retire_calls,syncs,unlocks,notes,failures;
+#define VK_ERROR_UNKNOWN -13
+static void replay_fail(const char *where,int result){assert(where&&result==VK_ERROR_UNKNOWN);failures++;}
 static int mem_diag_on(void){return 1;}
 static uint64_t mem_diag_ns(void){return 10;}
 static void mem_diag_note(int n,uint64_t t,int bytes){assert(!n&&t==10&&!bytes);notes++;}
@@ -34,7 +36,7 @@ int main(void){
     guest_ready=1;begin(1);
     if(syncs!=1||g_cur!=1||unlocks||retire_calls){fprintf(stderr,"copied pool sync blocked by unrelated retirement\n");return 1;}
     guest_ready=0;begin(1);
-    assert(syncs==1&&notes==1&&g_cur==-1&&unlocks==1&&guest_calls==2);
+    assert(syncs==1&&notes==1&&g_cur==-1&&unlocks==1&&guest_calls==2&&failures==1);
     return 0;
 }
 '''

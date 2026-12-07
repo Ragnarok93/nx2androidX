@@ -10,6 +10,8 @@ class CpuReadyCover(unittest.TestCase):
         s=(ROOT/"nxnative/dm/android/gfx_vk_core.c").read_text()
         i=s.index("void vk_cpu_ready(uint64_t a, uint64_t n) {")
         fn=s[i:s.index("\n}",i)+2]
+        h=s.index("static int cpu_wait_writer(")
+        helper=s[h:s.index("\n}",h)+2]
         a=fn.index("    if (!g_ngw || g_gw[g_ngw-1].fence <= done) return;")
         b=fn.index("    // Appends and compaction preserve fence order.")
         self.assertLess(fn.index("if (infl_racy_overlaps("),a)
@@ -32,10 +34,12 @@ static unsigned waits,cuts,resumes;static uint64_t visits,probes;
 static int pool_cpu_view_racy(uint64_t a,uint64_t n){(void)a;(void)n;return 0;}
 static uint64_t guest_memory_done(void){return done;}
 static int infl_racy_overlaps(uint64_t a,uint64_t n,uint64_t d){return g_infl_racy_fence>d&&a<racy_hi&&racy_lo<a+n;}
-static void mtl_wait_guest(uint64_t f,uint64_t timeout){assert(timeout==UINT64_MAX&&f<=g_fence);done=f;waits++;}
+#define VK_ERROR_UNKNOWN -13
+static void replay_fail(const char *where,int result){(void)where;(void)result;assert(0);}
+static int mtl_wait_guest(uint64_t f,uint64_t timeout){assert(timeout==UINT64_MAX&&f<=g_fence);done=f;waits++;return 1;}
 static uint64_t mtl_sub_commit(void){cuts++;g_nubd=0;return ++g_fence;}
 static void vk_sub_resume(void){resumes++;}
-''' + instrument(original,"old_ready") + "\n" + instrument(fn,"new_ready") + r'''
+''' + helper + "\n" + instrument(original,"old_ready") + "\n" + instrument(fn,"new_ready") + r'''
 static uint32_t rng=1234567;static uint32_t rand32(void){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return rng;}
 int main(void){
  g_ngw=2048;g_fence=3;g_nubd=1;g_ubd[0]=(ubd_t){100,108};

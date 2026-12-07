@@ -2844,6 +2844,7 @@ static void begin_segment(int continuing) {
         // do not access these pool bytes; the selected slot has already
         // passed its separate full retirement wait above.
         if (!mtl_wait_guest(g_fence, ~0ull)) {
+            replay_fail("Copied pool guest completion wait", VK_ERROR_UNKNOWN);
             g_cur = -1;
             pthread_mutex_unlock(&g_sub_lock);
             return;
@@ -3202,6 +3203,17 @@ int vk_rc_operand(uint64_t a, uint64_t *v) {
     memcpy(v, bytes, 8);
     return 1;
 }
+static int cpu_wait_writer(uint64_t fence) {
+    int cut = fence > g_fence;
+    if (cut) fence = mtl_sub_commit();
+    if (!mtl_wait_guest(fence, UINT64_MAX)) {
+        replay_fail("CPU-visible GPU write wait", VK_ERROR_UNKNOWN);
+        return 0;
+    }
+    if (cut) vk_sub_resume();
+    return 1;
+}
+
 // Port of nxnative 26c898e4e / 1f01e28c cpu_access_ready and gw_wait_prior.
 // Called only by replay, before this command allocates descriptors or scratch.
 // Target inline updates are already visible through vk_ubd_read. Any updates
@@ -3209,11 +3221,10 @@ int vk_rc_operand(uint64_t a, uint64_t *v) {
 // them first), so they are the donor's later cpu_known ranges. Fills and
 // already-landed updates conservatively retain the GPU wait on this backend.
 void vk_cpu_ready(uint64_t a, uint64_t n) {
-    if (!g_vk_cpu_ready || !n || a > UINT64_MAX - n || pool_cpu_view_racy(a, n)) return;
+    if (!g_vk_cpu_ready || !n || a > UINT64_MAX - n || (!g_ngw && !g_infl_racy_fence) || pool_cpu_view_racy(a, n)) return;
     uint64_t done = guest_memory_done();
     if (infl_racy_overlaps(a, n, done)) {
-        if (g_infl_racy_fence <= g_fence) mtl_wait_guest(g_infl_racy_fence, UINT64_MAX);
-        else { mtl_wait_guest(mtl_sub_commit(), UINT64_MAX); vk_sub_resume(); }
+        if (!cpu_wait_writer(g_infl_racy_fence)) return;
         done = guest_memory_done();
     }
     if (!g_ngw || g_gw[g_ngw-1].fence <= done) return;
@@ -3241,8 +3252,7 @@ void vk_cpu_ready(uint64_t a, uint64_t n) {
             at = covered < end ? covered : end;
         }
         if (at == end) continue;   // deferred bytes cover prior and open producers alike
-        if (w->fence <= g_fence) mtl_wait_guest(w->fence, UINT64_MAX);
-        else { mtl_wait_guest(mtl_sub_commit(), UINT64_MAX); vk_sub_resume(); }
+        cpu_wait_writer(w->fence);
         return;
     }
 }
@@ -3250,7 +3260,7 @@ void vk_cpu_ready(uint64_t a, uint64_t n) {
 // CPU-decoded texture handles occupy the low four bytes of each eight-byte
 // slot. Scan the live writer history once, ignoring padding-only overlaps.
 void vk_cpu_ready_words(uint64_t a, uint32_t count) {
-    if (!g_vk_cpu_ready || !count) return;
+    if (!g_vk_cpu_ready || !count || (!g_ngw && !g_infl_racy_fence)) return;
     uint64_t n = 8ull * (count - 1) + 4;
     if (a > UINT64_MAX - n) return;
     if (count == 1 || count > 384 || pool_cpu_view_racy(a,n)) {
@@ -3287,8 +3297,7 @@ void vk_cpu_ready_words(uint64_t a, uint32_t count) {
                 at = covered < end ? covered : end;
             }
             if (at == end) continue;
-            if (w->fence <= g_fence) mtl_wait_guest(w->fence, UINT64_MAX);
-            else { mtl_wait_guest(mtl_sub_commit(), UINT64_MAX); vk_sub_resume(); }
+            cpu_wait_writer(w->fence);
             return;
         }
     }

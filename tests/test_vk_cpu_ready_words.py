@@ -12,6 +12,7 @@ class CpuReadyWords(unittest.TestCase):
         def extract(signature):
             i=s.index(signature)
             return s[i:s.index("\n}",i)+2]
+        helper=extract("static int cpu_wait_writer(")
         body=extract("void vk_cpu_ready_words(")
         contiguous=extract("void vk_cpu_ready(uint64_t a, uint64_t n) {")
         code=r'''
@@ -28,7 +29,9 @@ static int racy,waits,cuts,resumes;
 static int pool_cpu_view_racy(uint64_t a,uint64_t n){(void)a;(void)n;return racy;}
 static uint64_t guest_memory_done(void){return done;}
 static int infl_racy_overlaps(uint64_t a,uint64_t n,uint64_t d){return g_infl_racy_fence>d&&a<rhi&&rlo<a+n;}
-static void mtl_wait_guest(uint64_t f,uint64_t t){assert(f<=g_fence&&t==UINT64_MAX);done=f;waits++;}
+#define VK_ERROR_UNKNOWN -13
+static void replay_fail(const char *where,int result){(void)where;(void)result;assert(0);}
+static int mtl_wait_guest(uint64_t f,uint64_t t){assert(f<=g_fence&&t==UINT64_MAX);done=f;waits++;return 1;}
 static uint64_t mtl_sub_commit(void){cuts++;return ++g_fence;}
 static void vk_sub_resume(void){resumes++;}
 static uint64_t need(uint64_t a,uint64_t n,int strided){
@@ -43,7 +46,7 @@ static uint64_t need(uint64_t a,uint64_t n,int strided){
         }
     }return f;
 }
-''' + contiguous + "\n" + body + r'''
+''' + helper + "\n" + contiguous + "\n" + body + r'''
 static uint32_t rng=1234567;static uint32_t rnd(void){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return rng;}
 int main(void){
  g_fence=3;g_ngw=1;g_gw[0]=(gpuw_t){104,108,4};
