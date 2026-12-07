@@ -92,6 +92,7 @@ static struct { VkDevice dev; int has_timeline; } V;
 static VkSemaphore g_timeline;
 enum { NFRING=4 }; static VkFence g_fring[NFRING];
 static VkResult result; static int reads, waits;
+static uint64_t g_gpu_done;
 #include "gfx_vk_fence_wait.h"
 static void replay_fail(const char *source,VkResult r) { assert(source && r==result && !reads); }
 static int mtl_wait(uint64_t f, uint64_t t) { (void)f; (void)t; assert(0); return 0; }
@@ -117,6 +118,7 @@ int main(int argc,char **argv) {
     assert(argc==3); V.has_timeline=atoi(argv[1]); result=(VkResult)atoi(argv[2]);
     const int complete_ok = complete()!=NULL;
     assert(waits==1 && reads==(result==VK_SUCCESS) && complete_ok==(result==VK_SUCCESS));
+    assert(g_gpu_done==(result==VK_SUCCESS ? 1u : 0u));
     return 0;
 }
 '''.replace('/* WAIT */', wait).replace('COMPLETION', completion)
