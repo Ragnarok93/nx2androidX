@@ -2166,7 +2166,19 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
         job_ns += now_ns() - w0;
         tk = __atomic_load_n(&o->ticket[*idx], __ATOMIC_ACQUIRE);
     }
-    if (tk) { uint64_t w0 = now_ns(); mtl_present_wait(tk); retire_ns += now_ns() - w0; }
+    if (tk) {
+        uint64_t w0 = now_ns();
+#ifdef __ANDROID__
+        // Android's native same-queue image lease can release acquisition
+        // after the final source-consuming submit. Window finalization
+        // continues to use mtl_present_wait for full job retirement.
+        extern void vk_present_source_wait(uint64_t);
+        vk_present_source_wait(tk);
+#else
+        mtl_present_wait(tk);
+#endif
+        retire_ns += now_ns() - w0;
+    }
     pq_ns=job_ns+retire_ns;
     g_pq_job_ns+=job_ns;g_pq_retire_ns+=retire_ns;
     g_pq_wait_ns += pq_ns;

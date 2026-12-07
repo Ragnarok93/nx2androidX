@@ -32,6 +32,7 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_fg_flow.h"
 #include "gfx_vk_fg_coordination.h"
 #include "gfx_vk_present_admission.h"
+#include "gfx_vk_present_source.h"
 #include "gfx_vk_present_slot.h"
 #include "gfx_vk_surface_format.h"
 #include "gfx_vk_source_budget.h"
@@ -1808,6 +1809,7 @@ static void present_cpu_report(void) {
               (unsigned long long)w.ns,(unsigned long long)w.max_ns,w.last_result);
     }
 }
+static void present_source_submitted(uint64_t ticket);
 static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D picture,
                         int flip_y, double period, uint64_t ticket, int with_meta,
                         uint64_t source_ticket,uint64_t optional_deadline_ns, const char **optional_reason, VkFence source_dependency) {
@@ -2105,6 +2107,11 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         g_spatial.image[SP_OUTPUT].last_use = g_pfence[k];
     if (src == g_spatial.image[SP_RESOLVE].texture.img)
         g_spatial.image[SP_RESOLVE].last_use = g_pfence[k];
+    // The last real composition is now queued, including all earlier FG
+    // and reconstruction reads. Native replay can order its next GPU
+    // access behind these commands on V.q, independently of WSI latency.
+    // The native lease and per-fence consumers remain owned as before.
+    if (with_meta && ticket && period>=0) present_source_submitted(ticket);
     // Submit composition immediately. The present owner still holds
     // g_present_mu, so no other presenter can replace this swapchain or
     // reuse its slot. The submitted semaphore preserves GPU readiness.
@@ -2321,7 +2328,8 @@ static void present_drop_last(void) {
     vk_rs_variant_destroy(g_last_present.native.present_backing);
     memset(&g_last_present,0,sizeof g_last_present);
 }
-static uint64_t g_pq_head, g_pq_tail, g_pq_done;   // queued [tail, head), presents up to ticket g_pq_done are blitted
+static uint64_t g_pq_head, g_pq_tail, g_pq_done;   // queued [tail, head), jobs up to g_pq_done fully retired
+static dm_present_source g_pq_source;
 static pthread_mutex_t g_pq_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_pq_cv;
 static pthread_once_t g_pq_cv_once = PTHREAD_ONCE_INIT;
@@ -2335,6 +2343,14 @@ static void present_queue_cv_init(void) {
 }
 static void present_queue_cv_ready(void) {
     if (pthread_once(&g_pq_cv_once, present_queue_cv_init)) die("[vk] presentation condition initialization");
+}
+static void present_source_submitted(uint64_t ticket) {
+    // No call site holds g_pq_mu while acquiring g_vk_queue_mu or
+    // g_present_mu. Full job retirement and queue occupancy are unchanged.
+    pthread_mutex_lock(&g_pq_mu);
+    if (dm_present_source_submit(&g_pq_source,ticket))
+        pthread_cond_broadcast(&g_pq_cv);
+    pthread_mutex_unlock(&g_pq_mu);
 }
 // While the game is held (the pause menu) no frame comes: dm_overlay_redraw presents the last one again with what the overlay now shows.
 static _Atomic int g_redraw;
@@ -2731,6 +2747,7 @@ static void *present_thread(void *arg) {
         }
         typeof(g_pq[0]) e = g_pq[g_pq_tail % PQ_N];
         if (e.native.present_backing) e.im=&e.native;
+        dm_present_source_begin(&g_pq_source,e.n,e.native.present_backing!=NULL);
         // Ownership moved to this local entry, not the ring slot.
         g_pq[g_pq_tail % PQ_N].native.present_backing=NULL;
         g_pq[g_pq_tail % PQ_N].physical.backing=NULL;
@@ -2767,6 +2784,7 @@ static void *present_thread(void *arg) {
         vk_rs_variant_destroy(e.native.present_backing);
         pthread_mutex_lock(&g_pq_mu);
         g_pq_tail++; g_pq_done = e.n;
+        dm_present_source_end(&g_pq_source);
         if (e.trace.source_ns) e.trace.retire_ns = mono_ns();
         pthread_cond_broadcast(&g_pq_cv);
         pthread_mutex_unlock(&g_pq_mu);
@@ -3048,15 +3066,15 @@ uint64_t vk_present_vkimg(vkimg_t *im, double period) {
     if (shot_wanted(n) && im->layout == VK_IMAGE_LAYOUT_GENERAL) shot(im, n);
     return present_enqueue(im, NULL, n, period, 0, NULL);
 }
-void mtl_present_wait(uint64_t tk) {   // NVN acquire: the window texture's last present has been blitted (the game may draw into it again)
+static void present_wait_ticket(uint64_t tk,int source_only) {
     if (!tk) return;
     present_queue_cv_ready();
     pthread_mutex_lock(&g_pq_mu);
     struct timespec dl; clock_gettime(CLOCK_MONOTONIC, &dl); dl.tv_sec += 1;
-    while (g_pq_done < tk) {
+    while (!dm_present_source_ready(&g_pq_source,tk,g_pq_done,source_only)) {
         int rc = pthread_cond_timedwait(&g_pq_cv, &g_pq_mu, &dl);
         if (rc == ETIMEDOUT) {
-            if (g_pq_done >= tk) break;
+            if (dm_present_source_ready(&g_pq_source,tk,g_pq_done,source_only)) break;
             VKLOG("[perf] presentation retirement wait: target=%llu completed=%llu occupancy=%llu",
                 (unsigned long long)tk, (unsigned long long)g_pq_done,
                 (unsigned long long)(g_pq_head-g_pq_tail));
@@ -3065,6 +3083,11 @@ void mtl_present_wait(uint64_t tk) {   // NVN acquire: the window texture's last
     }
     pthread_mutex_unlock(&g_pq_mu);
 }
+// Finalization and external clients still wait for the complete WSI job.
+void mtl_present_wait(uint64_t tk) { present_wait_ticket(tk,0); }
+// NVN acquire only: same-queue source ordering, not scanout or resource
+// retirement. Synchronous and non-native jobs use full retirement.
+void vk_present_source_wait(uint64_t tk) { present_wait_ticket(tk,1); }
 double mtl_presented_time(uint64_t n) { return present_time_get(n); }
 double vk_refresh_ms(void) { return V.has_dtiming && atomic_load(&g_pres_recorded) ? atomic_load(&g_refresh_published) / 1e6 : 0; }   // perf_android.c's late check: the display's refresh, when display times are what it gets
 uint64_t vk_refresh_cycle_ns(void) { return V.has_dtiming ? atomic_load(&g_refresh_published) : 0; }   // dm_framegen.c: the refresh cap (how many presented images fit a game frame)

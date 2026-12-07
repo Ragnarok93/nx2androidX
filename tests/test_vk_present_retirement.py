@@ -27,6 +27,7 @@ class PresentRetirement(unittest.TestCase):
 #include <time.h>
 #include "gfx_vk_present_queue_trace.h"
 #include "gfx_vk_source_continuity.h"
+#include "gfx_vk_present_source.h"
 #define PQ_N 4
 typedef struct {int img;void *present_backing;} vkimg_t;
 typedef struct {void *backing;} vk_reconstruction_input;
@@ -41,6 +42,7 @@ static struct {
     vk_reconstruction_input physical;
 } g_pq[PQ_N];
 static uint64_t g_pq_head,g_pq_tail,g_pq_done;
+static dm_present_source g_pq_source;
 static pthread_mutex_t g_pq_mu=PTHREAD_MUTEX_INITIALIZER,g_present_mu=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_pq_cv=PTHREAD_COND_INITIALIZER;
 static _Atomic int g_present_thread_started;
@@ -52,6 +54,7 @@ static int test_clock(clockid_t id,struct timespec *ts){last_clock=id;ts->tv_sec
 static int test_wait(pthread_cond_t *cv,pthread_mutex_t *mu,const struct timespec *dl){
     (void)cv;(void)mu;(void)dl;++waits;
     if(wait_mode==1 && waits==1)return 0; // spurious
+    if(wait_mode==2 && waits==1){assert(dm_present_source_submit(&g_pq_source,target));return 0;}
     if(waits==1)return ETIMEDOUT;
     g_pq_done=target;return 0;
 }
@@ -74,7 +77,9 @@ static void present_window(vkimg_t *im,const int *crop,double period,uint64_t n,
 static unsigned leases_released;
 static void vk_rs_variant_destroy(void *b){if(b)++leases_released;}
 static void vk_capture_scale_queue(uint64_t n,dm_present_queue_trace s){(void)n;(void)s;}
-''' + function('static uint64_t present_enqueue(') + '\n' + function('void mtl_present_wait(') + r'''
+''' + function('static uint64_t present_enqueue(') + '\n' + function('static void present_wait_ticket(') + '\n' +
+            'void mtl_present_wait(uint64_t tk){present_wait_ticket(tk,0);}\n' +
+            'void vk_present_source_wait(uint64_t tk){present_wait_ticket(tk,1);}\n' + r'''
 int main(void){
     unsetenv("DM_VK_SYNC_PRESENT");
     target=9;g_pq_done=8;mtl_present_wait(target);
@@ -93,7 +98,21 @@ int main(void){
     assert(present_enqueue(&native,NULL,13,1./60.,0,NULL)==13&&leases_released==2);
     assert(g_pq_head==2&&g_pq_done==11&&g_pq[1].n==13&&!g_pq[1].im&&!g_pq[1].native.present_backing);
     assert(g_pq[1].trace.entry_occupied==2&&g_pq[1].trace.source_ns);
-    puts("timeout predicate, spurious wake, detached ordered retirement: PASS");
+    // The producer waits for source consumption without pretending WSI
+    // completed. No early grant to the next queued or external ticket.
+    target=12;waits=0;wait_mode=2;
+    dm_present_source_begin(&g_pq_source,target,1);
+    vk_present_source_wait(target);assert(waits==1&&g_pq_done==11);
+    assert(g_pq_tail==0&&g_pq_head==2);
+    assert(!dm_present_source_ready(&g_pq_source,12,g_pq_done,0));
+    assert(!dm_present_source_ready(&g_pq_source,13,g_pq_done,1));
+    assert(!dm_present_source_submit(&g_pq_source,12));
+    wait_mode=0;waits=0;mtl_present_wait(12);assert(waits==2&&g_pq_done==12);
+    dm_present_source_end(&g_pq_source);
+    dm_present_source_begin(&g_pq_source,13,0);
+    assert(!dm_present_source_submit(&g_pq_source,13));
+    target=13;waits=0;vk_present_source_wait(13);assert(waits==2&&g_pq_done==13);
+    puts("timeout predicate, spurious wake, detached ordered retirement and native source submission: PASS");
 }
 '''
         with tempfile.TemporaryDirectory() as d:
