@@ -1828,15 +1828,17 @@ vkimg_t *vk_tex_for_present(const tex_t *t) {
     // Presentation can resolve a new wrapper outside a replay submission.
     // Restore before lookup so the overlap guard cannot see an unprepared
     // alias and so an asynchronous present never receives scaled storage.
+    // A self-owned restore needs completed GPU writes and guest publication,
+    // not the subsequent host query aggregation or slot recycling.
     if (vk_rs_cache_has_scaled() && t) {
         nx_rs_draw_extent extent;
         if (vk_rs_preflight_view(t,NULL,0,&extent)==2) {
-            void mtl_sub_begin(void); uint64_t mtl_sub_commit(void); int mtl_wait(uint64_t,uint64_t);
+            void mtl_sub_begin(void); uint64_t mtl_sub_commit(void); int mtl_wait_guest(uint64_t,uint64_t);
             int own=!vk_sub_open();
             if (own) mtl_sub_begin();
             if (!vk_sub_open()) return NULL;
             int ok=vk_rs_cache_restore_all();
-            if (own && !mtl_wait(mtl_sub_commit(),~0ull)) return NULL;
+            if (own && !mtl_wait_guest(mtl_sub_commit(),~0ull)) return NULL;
             if (!ok) die("[vk] resolution: presentation overlap could not restore native backing");
         }
     }
@@ -1845,12 +1847,12 @@ vkimg_t *vk_tex_for_present(const tex_t *t) {
     // Presentation currently expects logical-sized images and may queue a
     // pointer for asynchronous use. Restore before handing it to that queue.
     if (rs_is_scaled(im)) {
-        void mtl_sub_begin(void); uint64_t mtl_sub_commit(void); int mtl_wait(uint64_t,uint64_t);
+        void mtl_sub_begin(void); uint64_t mtl_sub_commit(void); int mtl_wait_guest(uint64_t,uint64_t);
         int own=!vk_sub_open();
         if (own) mtl_sub_begin();
         if (!vk_sub_open()) return NULL;
         int ok=vk_rs_require_native(im);
-        if (own && !mtl_wait(mtl_sub_commit(),~0ull)) return NULL;
+        if (own && !mtl_wait_guest(mtl_sub_commit(),~0ull)) return NULL;
         if (!ok) die("[vk] resolution: native presentation backing could not be restored");
     }
     // Ownership is independent of whether provenance diagnostics are enabled.
