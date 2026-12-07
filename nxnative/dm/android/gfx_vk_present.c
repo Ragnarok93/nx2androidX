@@ -106,7 +106,7 @@ int vk_present_fence_failure(void) {
 static void present_fence_failure(const char *source, VkResult result) {
     g_present_failed = 1;
     atomic_store_explicit(&g_present_fence_failure, result, memory_order_relaxed);
-    VKLOG("[RED] %s fence wait failed (%d); retaining in-flight resources", source, result);
+    VKLOG("[RED] %s failed (%d); retaining in-flight resources", source, result);
 }
 // Acquire semaphores belong to submission slots. Present wait semaphores
 // belong to swapchain images: reacquisition proves the old present wait
@@ -1883,6 +1883,10 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR && period >= 0)
         present_acquire_rejected(source_ticket, with_meta, acquire_start, acquire_attempts, r);
+    if (r == VK_ERROR_DEVICE_LOST) {
+        present_fence_failure("presentation acquire",r);
+        return 0;
+    }
     if (r == VK_ERROR_OUT_OF_DATE_KHR && optional) {
         *optional_reason = "generated swapchain out of date";
         return 0;
@@ -2133,12 +2137,19 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         // The failed present may not have consumed its wait semaphore.
         // Recreate image-owned semaphores instead of signaling one again.
         VKRED_ONCE(92, "vkQueuePresentKHR: %d", r);
-        if (r == VK_ERROR_DEVICE_LOST) g_present_failed = 1;
-        swap_destroy();
+        if (r == VK_ERROR_DEVICE_LOST) present_fence_failure("queue present",r);
+        else swap_destroy();
     }
     else if (r == VK_SUBOPTIMAL_KHR && g_pre != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {   // the device turned over (ROTATE_90 <-> ROTATE_270): a swapchain for the new turn
-        VkSurfaceCapabilitiesKHR c; vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, g_surf, &c);
-        if ((c.currentTransform & (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR)) != (VkSurfaceTransformFlagsKHR)g_pre) swap_destroy();
+        VkSurfaceCapabilitiesKHR c;
+        VkResult caps_result=vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, g_surf, &c);
+        if (caps_result==VK_SUCCESS) {
+            if ((c.currentTransform & (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR)) != (VkSurfaceTransformFlagBitsKHR)g_pre) swap_destroy();
+        } else if (caps_result==VK_ERROR_SURFACE_LOST_KHR || caps_result==VK_ERROR_OUT_OF_DATE_KHR) {
+            swap_destroy();
+        } else if (caps_result==VK_ERROR_DEVICE_LOST) {
+            present_fence_failure("presentation surface capabilities",caps_result);
+        }
     }
     return r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
 }
