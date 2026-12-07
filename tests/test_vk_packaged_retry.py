@@ -45,4 +45,7 @@ int main(void){
         s=(A/'gfx_vk_tex.c').read_text().split('static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {',1)[1].split('static int packaged_tex(',1)[0]
         self.assertIn('if (!(copy = malloc(t->L.size))) {im->pkg_upload_pending=1;return;}',s)
         self.assertIn('if (f->dec && !blocks) {im->pkg_upload_pending=1;goto finish;}',s)
-        self.assertEqual(s.count('im->pkg_upload_pending=1'),2)
+        self.assertIn('if (!dst) { im->pkg_upload_pending=1; goto finish; }',s)
+        self.assertIn('if (!dst) { free(blocks); im->pkg_upload_pending=1; goto finish; }',s)
+        self.assertEqual(s.count('if (!stencil) { im->pkg_upload_pending=1; goto finish; }'),2)
+        self.assertEqual(s.count('im->pkg_upload_pending=1'),6)

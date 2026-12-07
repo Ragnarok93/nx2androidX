@@ -97,11 +97,18 @@ VKAPI_ATTR VkResult VKAPI_CALL vkMapMemory(VkDevice device, VkDeviceMemory memor
     VkDeviceSize size, VkMemoryMapFlags flags, void **data) {
     (void)device; assert(!offset && size == VK_WHOLE_SIZE && !flags); *data = (void *)(uintptr_t)memory; return VK_SUCCESS;
 }
+/* This fixture tests successful scratch growth, not allocation fault injection. */
+VKAPI_ATTR void VKAPI_CALL vkDestroyBuffer(VkDevice device, VkBuffer buffer, const VkAllocationCallbacks *callbacks) {
+    (void)device;(void)buffer;(void)callbacks;abort();
+}
+VKAPI_ATTR void VKAPI_CALL vkFreeMemory(VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks *callbacks) {
+    (void)device;(void)memory;(void)callbacks;abort();
+}
 #define POOL_USAGE (VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
 #define VKCHK(call) assert((call) == VK_SUCCESS)
 #define realloc move_metadata
 static void die(const char *message) { fputs(message,stderr); abort(); }
-''' + function(core, 'static int scratch_span(') + function(core, 'static int scratch_size(') + function(core, 'void *vk_scratch(') + r'''
+''' + function(core, 'static int scratch_span(') + function(core, 'static int scratch_size(') + function(core, 'void *vk_scratch_try(') + function(core, 'void *vk_scratch(') + r'''
 #undef realloc
 ''' + hash_fn + r'''
 /* An ordinary unit-test stub deliberately makes unequal inputs hash alike. */

@@ -39,6 +39,6 @@ int main(void){
             subprocess.run([str(exe)],check=True,timeout=5)
         s=(A/'gfx_vk_tex.c').read_text()
         pkg=s.split('static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {',1)[1].split('static int packaged_tex(',1)[0]
-        self.assertLess(pkg.index('!vk_linear_span('),pkg.index('vk_scratch(slab,'))
+        self.assertLess(pkg.index('!vk_linear_span('),pkg.index('vk_scratch_try(slab,'))
         linear=s.split('static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {',1)[1].split('\n}',1)[0]
         self.assertLess(linear.index('!vk_linear_span('),linear.index('!vk_buf_at('))
