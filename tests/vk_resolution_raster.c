@@ -2,6 +2,7 @@
 // Tests physical memory requirements, mapped viewport/scissor, depth, and
 // logical-coordinate sampling into a native-size image. No Android device
 // or game bundle is required; this does not validate the full NVN replay.
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
@@ -20,10 +21,10 @@
 #include "producer.frag.h"
 #include "consumer.frag.h"
 #define CHECK(x) do {VkResult r=(x);if(r!=VK_SUCCESS){fprintf(stderr,"%s: %d\n",#x,r);exit(1);}}while(0)
-static struct {VkPhysicalDevice pd;VkDevice dev;VkPhysicalDeviceProperties props;VkPhysicalDeviceMemoryProperties mem;} V;
+static struct {VkPhysicalDevice pd;VkDevice dev;VkPhysicalDeviceProperties props;VkPhysicalDeviceMemoryProperties mem;VkPipelineCache pcache;int has_dynrender;} V;
 static int vk_sub_open(void){return 1;}
 // Match the production allocator's format contract, not just its flags.
-typedef struct {int compressed,is_int; VkFormat vk;} vkfmt_t;
+typedef struct {int compressed,is_int,dec,depth,stencil; VkFormat vk;} vkfmt_t;
 static const vkfmt_t *vk_fmt(int fmt) {
     static const vkfmt_t rgba8={.vk=VK_FORMAT_R8G8B8A8_UNORM},
         rgba16={.vk=VK_FORMAT_R16G16B16A16_SFLOAT},
@@ -50,7 +51,7 @@ static struct {vkimg_t *im;uint32_t w,h,layers;VkFormat fmt;} P_att[9];
 static VkRenderingInfo P_ri;
 static nx_rs_raster g_rs_raster;
 static int g_rs_pass_scaled,g_lower_left,g_flipy;
-static struct {uint32_t pass_w,pass_h;int sc_set;p_scissor sc;} S;
+static struct {uint32_t pass_w,pass_h;int sc_set;p_scissor sc;VkPipeline bound_pipe;} S;
 #include "rs_raster.inc"
 enum {W=1384,H=780,OUT_W=1920,OUT_H=1080};
 static VkQueue queue;
@@ -122,7 +123,7 @@ static void setup(uint32_t qf) {
     CHECK(vkCreateCommandPool(V.dev,&cp,NULL,&cmdpool));
     VkCommandBufferAllocateInfo ca={VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,NULL,cmdpool,VK_COMMAND_BUFFER_LEVEL_PRIMARY,1};
     CHECK(vkAllocateCommandBuffers(V.dev,&ca,&cb));
-    VkBufferCreateInfo bi={VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,NULL,0,(OUT_W*OUT_H+2*W*H)*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_SHARING_MODE_EXCLUSIVE};
+    VkBufferCreateInfo bi={VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,NULL,0,(OUT_W*OUT_H+2*W*H)*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_SHARING_MODE_EXCLUSIVE};
     CHECK(vkCreateBuffer(V.dev,&bi,NULL,&host));VkMemoryRequirements mr;vkGetBufferMemoryRequirements(V.dev,host,&mr);
     uint32_t mt=vk_mem_type(mr.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,0);assert(mt!=UINT32_MAX);
     VkMemoryAllocateInfo ma={VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,NULL,mr.size,mt};
@@ -227,6 +228,119 @@ static void run(unsigned pct) {
     vk_rs_variant_destroy(first);vk_rs_variant_destroy(c);vk_rs_variant_destroy(d);vk_rs_variant_destroy(o);
     assert(!atomic_load(&g_rs_budget.bytes) && !atomic_load(&g_rs_restore_budget.bytes));
 }
+// Probe-only ownership adapters; actual shader/pipeline/recording code
+// comes from gfx_vk_exec.c. Exact view creation uses the same format,
+// identity mapping, single subresource and role usage as production.
+static int g_bc_stale;
+static VkDescriptorPool direct_pool;
+static VkImageView direct_views[2];
+static unsigned direct_nviews;
+static VkFormatProperties format_properties_cached(PFN_vkGetPhysicalDeviceFormatProperties get,VkPhysicalDevice pd,VkFormat fmt) {
+    VkFormatProperties p;get(pd,fmt,&p);return p;
+}
+void vk_dsl_register(VkDescriptorSetLayout l,const VkDescriptorSetLayoutBinding *b,uint32_t n) {
+    assert(l && n==1 && b->descriptorType==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+}
+static void vk_pipeline_cache_changed(void) {}
+static VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
+    VkDescriptorSet result;
+    VkDescriptorSetAllocateInfo a={VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,NULL,direct_pool,1,&l};
+    CHECK(vkAllocateDescriptorSets(V.dev,&a,&result));
+    return result;
+}
+static VkImageView vk_img_exact_color_view(vkimg_t *im,VkFormat fmt,int attach) {
+    assert(direct_nviews<2);
+    VkImageViewUsageCreateInfo u={VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,NULL,
+        attach?VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT:VK_IMAGE_USAGE_SAMPLED_BIT};
+    VkImageViewCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,&u,0,im->img,VK_IMAGE_VIEW_TYPE_2D,
+        fmt,{0},{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+    VkImageView v;CHECK(vkCreateImageView(V.dev,&ci,NULL,&v));
+    direct_views[direct_nviews++]=v;return v;
+}
+#include "rs_direct_blit.inc"
+static vkimg_t direct_image(uint32_t w,uint32_t h,VkFormat fmt,int mutable) {
+    VkImageUsageFlags usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|
+        (mutable?(VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT):0);
+    vkimg_t i={.fmt=fmt,.w=w,.h=h,.d=1,.layers=1,.levels=1,.samples=1,
+        .vtype=VK_IMAGE_VIEW_TYPE_2D,.aspect=VK_IMAGE_ASPECT_COLOR_BIT,.usage=usage,
+        .cflags=mutable?VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT:0};
+    VkImageCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,NULL,i.cflags,VK_IMAGE_TYPE_2D,fmt,{w,h,1},1,1,
+        VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_OPTIMAL,usage,VK_SHARING_MODE_EXCLUSIVE,0,NULL,VK_IMAGE_LAYOUT_UNDEFINED};
+    CHECK(vkCreateImage(V.dev,&ci,NULL,&i.img));
+    VkMemoryRequirements req;vkGetImageMemoryRequirements(V.dev,i.img,&req);
+    uint32_t mt=vk_mem_type(req.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0);
+    VkMemoryAllocateInfo ma={VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,NULL,req.size,mt};
+    CHECK(vkAllocateMemory(V.dev,&ma,NULL,&i.mem));CHECK(vkBindImageMemory(V.dev,i.img,i.mem,0));
+    return i;
+}
+static void direct_prepare(vkimg_t *i) {
+    VkImageMemoryBarrier b={VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,NULL,0,
+        VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,
+        VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,i->img,{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,NULL,0,NULL,1,&b);
+    i->layout=VK_IMAGE_LAYOUT_GENERAL;
+}
+static void direct_drop(vkimg_t *i) {
+    vkDestroyImage(V.dev,i->img,NULL);vkFreeMemory(V.dev,i->mem,NULL);
+}
+static void direct_compare(void) {
+    V.has_dynrender=1;
+    assert(!setenv("DM_VK_BLIT_DRAW","1",1));
+    VkDescriptorPoolSize ps={VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1};
+    VkDescriptorPoolCreateInfo pi={VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,NULL,0,1,1,&ps};
+    CHECK(vkCreateDescriptorPool(V.dev,&pi,NULL,&direct_pool));
+    const vkfmt_t f={.vk=VK_FORMAT_R8G8B8A8_SRGB};
+    const VkImageSubresourceLayers sub={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+    for(unsigned mode=0;mode<8;mode++) {
+        vkimg_t src=direct_image(4,4,VK_FORMAT_R8G8B8A8_UNORM,1),
+            dst=direct_image(8,8,VK_FORMAT_R8G8B8A8_UNORM,1),
+            staged_src=direct_image(4,4,f.vk,0),staged_dst=direct_image(8,8,f.vk,0);
+        for(unsigned i=0;i<16;i++) {
+            mapped[4*i]=(uint8_t)(11+13*i);mapped[4*i+1]=(uint8_t)(240-11*i);
+            mapped[4*i+2]=(uint8_t)(40+7*i);mapped[4*i+3]=(uint8_t)(31+14*i);
+        }
+        CHECK(vkResetDescriptorPool(V.dev,direct_pool,0));direct_nviews=0;
+        CHECK(vkResetCommandBuffer(cb,0));
+        VkCommandBufferBeginInfo begin={VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,NULL,VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        CHECK(vkBeginCommandBuffer(cb,&begin));
+        direct_prepare(&src);direct_prepare(&dst);direct_prepare(&staged_src);direct_prepare(&staged_dst);
+        VkBufferImageCopy upload={0,0,0,sub,{0,0,0},{4,4,1}};
+        vkCmdCopyBufferToImage(cb,host,src.img,VK_IMAGE_LAYOUT_GENERAL,1,&upload);
+        memory_barrier();
+        p_copy_t2t copy={.sr={0,0,0,4,4,1},.dr={0,0,0,8,8,1},
+            .flags=(mode&1)|((mode&2)?4:0)|((mode&4)?8:0)};
+        assert(direct_format_blit(cb,&src,&dst,&f,&f,&copy));
+        memory_barrier();
+        VkImageCopy cp={sub,{0,0,0},sub,{0,0,0},{4,4,1}};
+        vkCmdCopyImage(cb,src.img,VK_IMAGE_LAYOUT_GENERAL,staged_src.img,VK_IMAGE_LAYOUT_GENERAL,1,&cp);
+        memory_barrier();
+        VkImageBlit blit={sub,{{0,0,0},{4,4,1}},sub,{{0,0,0},{8,8,1}}};
+        if(copy.flags&4){blit.dstOffsets[0].x=8;blit.dstOffsets[1].x=0;}
+        if(copy.flags&8){blit.dstOffsets[0].y=8;blit.dstOffsets[1].y=0;}
+        vkCmdBlitImage(cb,staged_src.img,VK_IMAGE_LAYOUT_GENERAL,staged_dst.img,VK_IMAGE_LAYOUT_GENERAL,1,&blit,
+            (copy.flags&1)?VK_FILTER_LINEAR:VK_FILTER_NEAREST);
+        memory_barrier();
+        VkBufferImageCopy out={64,0,0,sub,{0,0,0},{8,8,1}};
+        vkCmdCopyImageToBuffer(cb,dst.img,VK_IMAGE_LAYOUT_GENERAL,host,1,&out);
+        out.bufferOffset+=256;
+        vkCmdCopyImageToBuffer(cb,staged_dst.img,VK_IMAGE_LAYOUT_GENERAL,host,1,&out);
+        memory_barrier();CHECK(vkEndCommandBuffer(cb));
+        VkSubmitInfo submit={VK_STRUCTURE_TYPE_SUBMIT_INFO,NULL,0,NULL,NULL,1,&cb};
+        CHECK(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));CHECK(vkQueueWaitIdle(queue));
+        for(unsigned i=0;i<256;i++) {
+            int delta=abs((int)mapped[64+i]-(int)mapped[320+i]);
+            if(delta>1){fprintf(stderr,"direct sRGB mismatch mode=%u byte=%u delta=%d\\n",mode,i,delta);abort();}
+        }
+        for(unsigned i=0;i<direct_nviews;i++)vkDestroyImageView(V.dev,direct_views[i],NULL);
+        direct_drop(&src);direct_drop(&dst);direct_drop(&staged_src);direct_drop(&staged_dst);
+    }
+    vkDestroyDescriptorPool(V.dev,direct_pool,NULL);
+    for(unsigned i=0;i<g_direct_blit.n;i++)if(g_direct_blit.pipeline[i])vkDestroyPipeline(V.dev,g_direct_blit.pipeline[i],NULL);
+    for(unsigned i=0;i<2;i++)vkDestroySampler(V.dev,g_direct_blit.sampler[i],NULL);
+    vkDestroyShaderModule(V.dev,g_direct_blit.vs,NULL);vkDestroyShaderModule(V.dev,g_direct_blit.fs,NULL);
+    vkDestroyPipelineLayout(V.dev,g_direct_blit.layout,NULL);vkDestroyDescriptorSetLayout(V.dev,g_direct_blit.dsl,NULL);
+    puts("direct sRGB blit: nearest/linear and X/Y mirror byte equivalence within one LSB PASS");
+}
 int main(void) {
     VkApplicationInfo app={VK_STRUCTURE_TYPE_APPLICATION_INFO,NULL,"nx2androidX physical raster",1,NULL,0,VK_API_VERSION_1_3};
     VkInstanceCreateInfo ici={VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,NULL,0,&app};
@@ -239,7 +353,7 @@ int main(void) {
     vkGetPhysicalDeviceQueueFamilyProperties(V.pd,&n,q);unsigned qf=0;while(qf<n&&!(q[qf].queueFlags&VK_QUEUE_GRAPHICS_BIT))qf++;assert(qf<n);free(q);
     float pr=1;VkDeviceQueueCreateInfo qi={VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,NULL,0,qf,1,&pr};
     VkDeviceCreateInfo dev={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&dr,0,1,&qi};CHECK(vkCreateDevice(V.pd,&dev,NULL,&V.dev));vkGetDeviceQueue(V.dev,qf,0,&queue);
-    setup(qf);run(100);run(75);run(50);
+    setup(qf);run(100);run(75);run(50);direct_compare();
     vkDestroyPipeline(V.dev,depth_prepass,NULL);vkDestroyPipeline(V.dev,producer,NULL);vkDestroyPipeline(V.dev,consumer,NULL);vkDestroyPipelineLayout(V.dev,layout,NULL);
     vkDestroyDescriptorPool(V.dev,pool,NULL);vkDestroyDescriptorSetLayout(V.dev,dsl,NULL);vkDestroySampler(V.dev,sampler,NULL);
     vkUnmapMemory(V.dev,hostmem);vkDestroyBuffer(V.dev,host,NULL);vkFreeMemory(V.dev,hostmem,NULL);vkDestroyCommandPool(V.dev,cmdpool,NULL);

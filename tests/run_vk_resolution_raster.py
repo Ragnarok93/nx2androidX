@@ -51,8 +51,20 @@ def main():
             subprocess.run(["spirv-val","--target-env","vulkan1.1",spv],check=True)
             words=", ".join(hex(w[0]) for w in struct.iter_unpack("<I",spv.read_bytes()))
             (b/(name+".h")).write_text("static const uint32_t "+name.replace(".","_")+"[]={"+words+"};\n")
+        # Exercise the production direct-blit recording/pipeline code with
+        # real Vulkan images. Android descriptor and view-cache ownership
+        # are replaced only by the probe's dedicated allocations.
+        direct=cut(VK/"gfx_vk_exec.c","// Whole-image logical-format blits;","enum { CF_MIRROR_X")
+        (b/"rs_direct_blit.inc").write_text(direct)
+        for name in ("rot.vert","rot.frag"):
+            spv=b/(name+".spv")
+            subprocess.run(["glslc","--target-env=vulkan1.1","-O",VK/"shaders"/name,"-o",spv],check=True)
+            subprocess.run(["spirv-val","--target-env=vulkan1.1",spv],check=True)
+            words=", ".join(hex(w[0]) for w in struct.iter_unpack("<I",spv.read_bytes()))
+            stem=name.replace(".","_")
+            (b/(stem+".spv.h")).write_text("static const uint32_t "+stem+"_spv[]={"+words+"};\n")
         exe=b/"resolution-raster"
-        subprocess.run([os.environ.get("CC","cc"),"-std=c11","-O2","-Wall","-Wextra","-Wno-missing-field-initializers","-I",str(b),"-I",str(NVN),"-I",str(NVN/"include"),"-I",str(ROOT/"nxnative/dm/gfx/tex"),ROOT/"tests/vk_resolution_raster.c","-lvulkan","-lm","-o",exe],check=True)
+        subprocess.run([os.environ.get("CC","cc"),"-std=c11","-O2","-Wall","-Wextra","-Wno-missing-field-initializers","-I",str(b),"-I",str(VK),"-I",str(NVN),"-I",str(NVN/"include"),"-I",str(ROOT/"nxnative/dm/gfx/tex"),ROOT/"tests/vk_resolution_raster.c","-lvulkan","-lm","-o",exe],check=True)
         r=subprocess.run([exe],capture_output=True,text=True)
         print(r.stdout,end="");print(r.stderr,end="")
         return 1 if "Validation Error" in r.stdout+r.stderr else r.returncode
