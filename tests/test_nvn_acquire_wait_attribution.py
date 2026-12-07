@@ -27,7 +27,9 @@ class AcquireWaitAttribution(unittest.TestCase):
         b=present[i:present.index('\n}',i)]
         self.assertLess(b.index('if (vkQueueSubmit(V.q'),b.index('vk_native_present_submit('))
         self.assertLess(b.index('vk_native_present_submit('),b.index('if (with_meta && ticket && period>=0) present_source_submitted(ticket);'))
-        self.assertLess(b.index('present_source_submitted(ticket);'),b.index('clock_nanosleep('))
+        # Acquisition retries may sleep before a source is submitted;
+        # only the post-submit cadence wait must follow publication.
+        self.assertLess(b.index('present_source_submitted(ticket);'),b.index('clock_nanosleep(',b.index('if (vkQueueSubmit(V.q')))
         self.assertLess(b.index('present_source_submitted(ticket);'),b.index('vkQueuePresentKHR('))
         s=HLE.read_text()
         self.assertIn('if (latest_present) mtl_present_wait(latest_present);',s)

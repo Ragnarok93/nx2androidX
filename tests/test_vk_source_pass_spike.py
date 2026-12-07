@@ -19,13 +19,14 @@ class SourcePassSpike(unittest.TestCase):
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <pthread.h>
+ #include <pthread.h>
+#include "gfx_vk_replay_spans.h"
 enum { PASSQ=512, FPASSQ=512, PT_DISPATCH=99, VK_SUCCESS=0, VK_QUERY_RESULT_64_BIT=1 };
 typedef struct { uint32_t w,h,fmt,draws,fidx; } pass_meta;
 typedef struct {uint64_t frame,source_ticket,fence; int slot,npass;pass_meta pmeta[PASSQ];} cpend;
 static int g_pq=1, fail_query;
 static uint64_t duration;
-static struct {int dev;struct {struct {double timestampPeriod;} limits;} props;} V={0,{{1000000.0}}};
+static struct {int dev;unsigned timestamp_bits;struct {struct {double timestampPeriod;} limits;} props;} V={0,64,{{1000000.0}}};
 static pthread_mutex_t g_pass_stats_mu=PTHREAD_MUTEX_INITIALIZER;
 static double g_pacc[FPASSQ]; static uint32_t g_pcnt[FPASSQ]; static pass_meta g_plast[FPASSQ]; static int g_pmax;
 static int pass_times_on(void){return 1;}
@@ -69,5 +70,5 @@ int main(void){
 '''
         with tempfile.TemporaryDirectory() as tmp:
             c=Path(tmp)/'case.c';c.write_text(code);exe=c.with_suffix('')
-            subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-pthread','-fsanitize=undefined','-fno-sanitize-recover=all',str(c),'-o',str(exe)],check=True)
+            subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-pthread','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(ROOT/'nxnative/dm/android'),str(c),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=5)

@@ -75,6 +75,8 @@ typedef struct { unsigned img,fmt,aspect,layout,w,h,d,layers,levels,samples,usag
 static unsigned destroyed;
 static void vk_rs_variant_destroy(vk_rs_variant *v) { if(v && atomic_fetch_sub(&v->refs,1)==1) ++destroyed; }
 #include "gfx_vk_native_present.h"
+#include "gfx_vk_present_source.h"
+static dm_present_source g_pq_source;
 #define PQ_N 4
 static struct entry { vkimg_t *im,native; uint64_t n; double period; int has_crop,crop[4];
     struct { vk_rs_variant *backing; } physical; } g_pq[PQ_N],g_last_present;
@@ -88,6 +90,7 @@ static void push(vkimg_t *im,uint64_t n) {
 }
 static void pop(int current) {
 '''+dequeue+r'''
+    assert(g_pq_source.active_native==e.n&&!g_pq_source.submitted);
     if(current) {
 '''+redraw+r'''
     }
