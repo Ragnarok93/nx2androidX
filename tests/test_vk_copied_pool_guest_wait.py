@@ -49,4 +49,7 @@ int main(void){
         begin=s.split('static void begin_segment(int continuing) {',1)[1].split('void mtl_sub_begin',1)[0]
         self.assertLess(begin.index('slot_recycle(s,'),begin.index('mtl_wait_guest(g_fence'))
         recycle=s.split('static int slot_recycle(vksub_t *s, uint64_t *wait_end) {',1)[1].split('static vksub_t *cur',1)[0]
-        self.assertIn('slot_requires_retirement(s) ? mtl_wait',recycle)
+        self.assertIn('slot_requires_retirement(s) ? slot_wait_ready',recycle)
+        retire=s.split('static void *completion_retire_main(void *a) {',1)[1]
+        self.assertLess(retire.index('completion_reset_commands(c)'),retire.index('slot_publish_ready(c->fence)'))
+        self.assertLess(retire.index('completion_reset_descriptors(c)'),retire.index('slot_publish_ready(c->fence)'))

@@ -5,7 +5,7 @@ A=Path(__file__).resolve().parents[1]/'nxnative/dm/android'
 class NativeImagePressure(unittest.TestCase):
     def test_pressure_gate_and_empty_only_reclaim(self):
         s=(A/'gfx_vk_core.c').read_text()
-        start=s.index('        if (!V.has_bc || V.bc_cpu_mask) {',s.index('static void *zcf_pressure_main('))
+        start=s.index('        // All devices allocate upload scratch;',s.index('static void *zcf_pressure_main('))
         monitor=s[start:s.index('        // Invalid observations',start)]
         i=s.index('static void bc_img_blocks_pressure(int pressure,int report_bc) {')
         trim=s[i:s.index('    // These are different ownership layers:',i)]+'}\n'
@@ -40,6 +40,7 @@ int main(void){
     g_imgblk[0]=make(2,8,8,live);
     g_imgblk[1]=make(3,8,8,NULL);
     monitor(1,1,1200*1024,total);assert(!released);
+    assert(atomic_load(&g_bc_available_kb)==1200*1024 && atomic_load(&g_bc_available_ns)==1);
     monitor(1,0,0,total);assert(!released);
     monitor(0,1,800*1024,total);assert(!released);
     monitor(1,1,800*1024,total);

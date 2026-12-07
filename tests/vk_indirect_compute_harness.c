@@ -26,7 +26,8 @@ static vk_prewarm_admission g_prewarm_admission=VK_PREWARM_ADMISSION_INIT;
 #define MAXPOOL 8
 vkdev_t V = {.has_bc = 1};
 static _Atomic uint64_t g_bc_available_ns, g_bc_available_kb, g_bc_scratch_bytes;
-static uint64_t clock_reads;
+static uint64_t clock_reads,g_slot_ready;
+static int slot_wait_ready(uint64_t fence);
 static uint64_t mem_diag_ns(void) { return ++clock_reads * 100; }
 #define DEFINE(f) PFN_##f f;
 VK_FNS(DEFINE) VK_DEV_FNS(DEFINE)
@@ -325,6 +326,12 @@ static VkResult reset_descriptors(VkDevice dev, VkDescriptorPool pool, VkDescrip
 }
 static int wait_fence(uint64_t fence) { assert(g_slot[0].blk[0].used != 0); run_gpu(); waited++; return 1; }
 int mtl_wait(uint64_t fence, uint64_t timeout) { retired++; return wait_fence(fence); }
+// Model the retirement owner publishing readiness after GPU execution.
+static int slot_wait_ready(uint64_t fence) {
+    retired++;
+    if (!wait_fence(fence)) return 0;
+    g_slot_ready=fence;return 1;
+}
 static void make_pool(uint64_t lo, uint64_t hi, uint64_t base, uint64_t end, uint64_t boff) {
     int i = g_npool++; assert(i < MAXPOOL); VkBuffer b = make_buffer(boff + hi - lo, POOL_USAGE); buffers[nbuffer++] = buffer(b);
     g_pool[i] = (vkpool_t){.lo=lo,.hi=hi,.base=base,.end=end,.boff=boff,.buf=b}; g_pool_ord[i]=i; pool_span_append(i); g_pool_gen++;

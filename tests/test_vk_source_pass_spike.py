@@ -11,8 +11,10 @@ class SourcePassSpike(unittest.TestCase):
         src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text()
         a = src.index('// DM_VK_PASS_SPIKE=')
         report = src[a:src.index('static int budget_read_retired', a)]
-        a = src.index('        if (g_pq && pass_times_on()', src.index('vk_replay_work_complete(&g_replay_work,c->source_ticket'))
-        completion = src[a:src.index('        // Do not unlink or publish full retirement', a)]
+        a = src.index('        int pass_enabled=', src.index('static void *completion_retire_main(void *a) {'))
+        queries = src[a:src.index('        // No query pool',a)]
+        a = src.index('        if (pass_enabled) {', src.index('vk_replay_work_complete(&g_replay_work,c->source_ticket'))
+        completion = queries + src[a:src.index('        pthread_mutex_lock(&g_cmu);', a)]
         code = r'''
 #include <assert.h>
 #include <stdint.h>

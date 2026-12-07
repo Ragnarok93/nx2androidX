@@ -2339,12 +2339,20 @@ static int slot_reset_descriptors(vksub_t *s) {
 static int slot_wait_ready(uint64_t fence) {
     if (__atomic_load_n(&g_slot_ready,__ATOMIC_ACQUIRE)>=fence) return 1;
     if (vk_replay_failure()) return 0;
-    struct timespec dl; clock_gettime(CLOCK_MONOTONIC,&dl); dl.tv_sec+=3600;
+    struct timespec dl;
+    if (clock_gettime(CLOCK_MONOTONIC,&dl)) {
+        replay_fail("Replay slot wait clock",VK_ERROR_UNKNOWN);
+        return 0;
+    }
+    uint64_t ns=(uint64_t)dl.tv_nsec+VK_REQUIRED_FENCE_WAIT_NS;
+    dl.tv_sec+=(time_t)(ns/1000000000ull);dl.tv_nsec=(long)(ns%1000000000ull);
     pthread_mutex_lock(&g_done_mu); ++g_slot_waiters;
     while (g_slot_ready<fence&&!vk_replay_failure())
         if (pthread_cond_timedwait(&g_done_cv,&g_done_mu,&dl)) break;
     int ok=g_slot_ready>=fence; --g_slot_waiters;
-    pthread_mutex_unlock(&g_done_mu); return ok;
+    pthread_mutex_unlock(&g_done_mu);
+    if (!ok && !vk_replay_failure()) replay_fail("Replay slot readiness timeout",VK_TIMEOUT);
+    return ok;
 }
 static void slot_publish_ready(uint64_t fence) {
     pthread_mutex_lock(&g_done_mu);
@@ -2363,7 +2371,9 @@ static int slot_recycle(vksub_t *s, uint64_t *wait_end) {   // the GPU has passe
     int cpu_bc=!V.has_bc || V.bc_cpu_mask;
     uint64_t stamp = atomic_load_explicit(&g_bc_available_ns, memory_order_acquire);
     uint64_t available = atomic_load_explicit(&g_bc_available_kb, memory_order_relaxed);
-    int pressure = nx_bc_pressure_low(available, stamp, mem_diag_ns());
+    // Missing or non-low samples do not need a clock read on every replay.
+    int pressure = s->nblk && available && available<NX_BC_PRESSURE_KB && stamp &&
+        nx_bc_pressure_low(available, stamp, mem_diag_ns());
     if ((cpu_bc || pressure) && s->nblk &&
         __atomic_load_n(&g_slot_ready,__ATOMIC_ACQUIRE) >= s->fence) {
         VkDeviceSize kept = 0, freed = 0;
@@ -3562,7 +3572,7 @@ static int completion_reset_commands(const cpend *c) {
     if (g_prereset > 0 && c->rslot >= 0) {
         vksub_t *s = &g_slot[c->rslot];
         if (s->fence == c->fence) {
-            // The replay cannot reuse this slot until g_done advances.
+            // The replay cannot reuse this slot until slot readiness advances.
             // Only reset the command buffers used by this submission.
             for (int i = 0; i < s->nmain_used; i++) {
                 VkResult result=vkResetCommandBuffer(s->mains[i], 0);
