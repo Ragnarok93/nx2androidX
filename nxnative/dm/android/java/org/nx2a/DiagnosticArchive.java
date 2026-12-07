@@ -89,14 +89,23 @@ final class DiagnosticArchive {
     // One pending report per game bounds disk usage and survives process death.
     static synchronized File preparePendingMetadataArchive(File root, File pending, String systemInfo)
             throws IOException {
+        boolean replaceInvalid = false;
         if (pending.exists()) {
-            validateMetadataArchive(pending);
-            return pending;
+            try {
+                validateMetadataArchive(pending);
+                return pending;
+            } catch (IOException invalid) {
+                // Do not let a corrupt pending file permanently block a
+                // new finalized capture. Retain it until replacement is valid.
+                replaceInvalid = true;
+            }
         }
         if (!isMetadataOnly(root)) throw new IOException("Metadata capture mode is unavailable");
         File staged = prepareMetadataArchive(root, pending.getParentFile(), systemInfo);
         try {
-            Files.move(staged.toPath(), pending.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            if (replaceInvalid) Files.move(staged.toPath(), pending.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            else Files.move(staged.toPath(), pending.toPath(), StandardCopyOption.ATOMIC_MOVE);
             return pending;
         } finally {
             Files.deleteIfExists(staged.toPath());
@@ -150,6 +159,32 @@ final class DiagnosticArchive {
             remaining -= n;
         }
         if (in.read() != -1) throw new IOException("Destination ZIP has unexpected trailing data");
+    }
+
+    // Metadata ZIPs are already staged. Compare actual provider bytes,
+    // including same-size corruption, without keeping an archive in RAM.
+    static void verifyMetadataTransfer(InputStream in, File staged) throws IOException {
+        long expected=staged.length();
+        if (in == null || expected <= 0) throw new IOException("Destination ZIP cannot be verified");
+        byte[] actual=new byte[64*1024], original=new byte[64*1024];
+        try (InputStream source=new FileInputStream(staged)) {
+            long remaining=expected;
+            while (remaining>0) {
+                int n=source.read(original,0,(int)Math.min(original.length,remaining));
+                if(n<=0) throw new IOException("Staged ZIP changed during transfer");
+                int off=0;
+                while(off<n) {
+                    int got=in.read(actual,off,n-off);
+                    if(got<=0) throw new IOException("Destination ZIP is empty or incomplete");
+                    off+=got;
+                }
+                for(int i=0;i<n;++i) if(actual[i]!=original[i])
+                    throw new IOException("Destination ZIP differs from saved capture");
+                remaining-=n;
+            }
+            if(source.read()!=-1 || in.read()!=-1)
+                throw new IOException("ZIP has unexpected trailing data");
+        }
     }
 
     private static int exportPriority(File file) {

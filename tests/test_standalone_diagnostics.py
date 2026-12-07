@@ -240,6 +240,22 @@ public final class DiagnosticArchiveFixture {
             check(transferRejected, "unknown-size transfer with incorrect readback rejected");
             check(Arrays.equals(original, Files.readAllBytes(pendingFile.toPath())), "failed transfer preserves ZIP");
         }
+        DiagnosticArchive.verifyMetadataTransfer(new ByteArrayInputStream(original), pendingFile);
+        byte[] corrupt = original.clone(); corrupt[corrupt.length / 2] ^= 1;
+        boolean corruptRejected=false;
+        try { DiagnosticArchive.verifyMetadataTransfer(new ByteArrayInputStream(corrupt), pendingFile); }
+        catch (IOException expected) { corruptRejected=true; }
+        check(corruptRejected,"same-length damaged transfer rejected");
+        Files.write(pendingFile.toPath(),new byte[]{1,2,3});
+        Files.delete(perf.resolve("scaling_frames.tsv"));
+        boolean noReplacement=false;
+        try { DiagnosticArchive.preparePendingMetadataArchive(perf.toFile(),pendingFile,"replacement unavailable"); }
+        catch (IOException expected) { noReplacement=true; }
+        check(noReplacement && Files.size(pendingFile.toPath())==3,"retain invalid pending until verified replacement");
+        put(perf,"scaling_frames.tsv",bytes("ticket\\tlatched_pct\\n1800\\t95\\n"));
+        DiagnosticArchive.preparePendingMetadataArchive(perf.toFile(),pendingFile,"replacement");
+        DiagnosticArchive.validateMetadataArchive(pendingFile);
+        check(Files.size(pendingFile.toPath())>3,"replace damaged pending with validated archive");
         Files.delete(pendingFile.toPath());
         Files.delete(perf.resolve("scaling_frames.tsv"));
         boolean rejected = false;

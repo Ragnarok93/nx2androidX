@@ -41,9 +41,14 @@ final class DiagnosticsExport {
                     File source = new File(root);
                     File archive = pending(activity);
                     boolean retry = archive.exists();
+                    if (retry) {
+                        try { DiagnosticArchive.validateMetadataArchive(archive); }
+                        catch (IOException invalid) { retry = false; }
+                    }
+                    final boolean retryExisting = retry;
                     if (!retry && !source.isDirectory())
                         throw new IOException("Game diagnostic folder is unavailable");
-                    if (retry || DiagnosticArchive.isMetadataOnly(source))
+                    if (archive.exists() || DiagnosticArchive.isMetadataOnly(source))
                         DiagnosticArchive.preparePendingMetadataArchive(source, archive, systemInfo(activity));
                     activity.runOnUiThread(() -> {
                         try {
@@ -53,9 +58,9 @@ final class DiagnosticsExport {
                             intent.addCategory(Intent.CATEGORY_OPENABLE);
                             intent.setType("application/zip");
                             String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(
-                                    retry ? new Date(archive.lastModified()) : new Date());
+                                    retryExisting ? new Date(archive.lastModified()) : new Date());
                             intent.putExtra(Intent.EXTRA_TITLE, "nx2android-render-diagnostics-" + stamp + ".zip");
-                            if (retry) {
+                            if (retryExisting) {
                                 intent.putExtra(Intent.EXTRA_TITLE, "nx2android-retry-diagnostics-" + stamp + ".zip");
                                 new GameUi(activity).feedback("Retrying saved metadata ZIP. Export again for the current capture.");
                             }
@@ -184,7 +189,11 @@ final class DiagnosticsExport {
                         throw new IOException("Performance ZIP transfer incomplete");
                 }
             }
-            verifyDestination(activity, target, expected);
+            if (staged != null) {
+                try (InputStream in=activity.getContentResolver().openInputStream(target)) {
+                    DiagnosticArchive.verifyMetadataTransfer(in,staged);
+                }
+            } else verifyDestination(activity, target, expected);
             result = 1;
         } catch (Exception | OutOfMemoryError error) {
             Log.e("nx2a-diag", "Cannot write diagnostics", error);
