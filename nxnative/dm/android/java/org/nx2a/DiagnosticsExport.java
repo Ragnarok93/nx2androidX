@@ -38,17 +38,11 @@ final class DiagnosticsExport {
         try {
             new Thread(() -> {
                 try {
-                    File source = new File(root);
+                    File source = root == null || root.isEmpty() ? null : new File(root);
                     File archive = pending(activity);
-                    boolean retry = archive.exists();
-                    if (retry) {
-                        try { DiagnosticArchive.validateMetadataArchive(archive); }
-                        catch (IOException invalid) { retry = false; }
-                    }
-                    final boolean retryExisting = retry;
-                    if (!retry && !source.isDirectory())
-                        throw new IOException("Game diagnostic folder is unavailable");
-                    if (archive.exists() || DiagnosticArchive.isMetadataOnly(source))
+                    DiagnosticArchive.ExportSource choice = DiagnosticArchive.exportSource(source, archive);
+                    final boolean retryExisting = choice == DiagnosticArchive.ExportSource.PENDING;
+                    if (choice == DiagnosticArchive.ExportSource.METADATA)
                         DiagnosticArchive.preparePendingMetadataArchive(source, archive, systemInfo(activity));
                     activity.runOnUiThread(() -> {
                         try {
@@ -170,10 +164,11 @@ final class DiagnosticsExport {
         String failure = "Diagnostic export failed.";
         try {
             File archive = pending(activity);
-            if (archive.exists()) {
-                DiagnosticArchive.validateMetadataArchive(archive);
+            File source = root == null || root.isEmpty() ? null : new File(root);
+            DiagnosticArchive.ExportSource choice = DiagnosticArchive.exportSource(source, archive);
+            if (choice == DiagnosticArchive.ExportSource.PENDING) {
                 staged = archive;
-            } else if (root == null || DiagnosticArchive.isMetadataOnly(new File(root))) {
+            } else if (choice == DiagnosticArchive.ExportSource.METADATA) {
                 throw new IOException("Finalized metadata ZIP is unavailable");
             }
             long expected;
@@ -181,7 +176,7 @@ final class DiagnosticsExport {
                 if (stream == null) throw new IOException("Destination cannot be opened");
                 if (staged == null) {
                     CountedStream counted = new CountedStream(stream);
-                    DiagnosticArchive.write(new File(root), counted, systemInfo(activity));
+                    DiagnosticArchive.write(source, counted, systemInfo(activity));
                     expected = counted.bytes;
                 } else {
                     expected = staged.length();

@@ -227,6 +227,8 @@ public final class DiagnosticArchiveFixture {
         File pendingFile = new File(durable.toFile(), "pending.zip");
         File ready = DiagnosticArchive.preparePendingMetadataArchive(perf.toFile(), pendingFile, "first");
         byte[] original = Files.readAllBytes(ready.toPath());
+        check(DiagnosticArchive.exportSource(null,pendingFile)==DiagnosticArchive.ExportSource.PENDING,
+              "valid durable report recoverable with no source directory");
         put(perf, "scaling_frames.tsv", bytes("ticket\tlatched_pct\n1700\t90\n"));
         check(DiagnosticArchive.preparePendingMetadataArchive(perf.toFile(), pendingFile, "second").equals(pendingFile),
               "retry uses the existing archive");
@@ -247,6 +249,15 @@ public final class DiagnosticArchiveFixture {
         catch (IOException expected) { corruptRejected=true; }
         check(corruptRejected,"same-length damaged transfer rejected");
         Files.write(pendingFile.toPath(),new byte[]{1,2,3});
+        check(DiagnosticArchive.exportSource(root.toFile(),pendingFile)==DiagnosticArchive.ExportSource.SNAPSHOT,
+              "damaged pending report does not block full snapshot");
+        check(DiagnosticArchive.exportSource(perf.toFile(),pendingFile)==DiagnosticArchive.ExportSource.METADATA,
+              "metadata capture replaces damaged pending report");
+        boolean missingSource=false;
+        try { DiagnosticArchive.exportSource(null,pendingFile); }
+        catch (IOException expected) { missingSource=true; }
+        check(missingSource && Files.size(pendingFile.toPath())==3,
+              "missing source with invalid pending rejected without deleting report");
         Files.delete(perf.resolve("scaling_frames.tsv"));
         boolean noReplacement=false;
         try { DiagnosticArchive.preparePendingMetadataArchive(perf.toFile(),pendingFile,"replacement unavailable"); }

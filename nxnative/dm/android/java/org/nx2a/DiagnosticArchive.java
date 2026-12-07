@@ -67,6 +67,19 @@ final class DiagnosticArchive {
         }
         return false;
     }
+    enum ExportSource { PENDING, METADATA, SNAPSHOT }
+
+    // Prefer a verified durable report even when the original capture root
+    // disappeared. A damaged pending report must not block a full snapshot.
+    static ExportSource exportSource(File root, File pending) throws IOException {
+        if (pending.exists()) {
+            try { validateMetadataArchive(pending); return ExportSource.PENDING; }
+            catch (IOException invalid) { /* Retain until verified replacement. */ }
+        }
+        if (root == null || !root.isDirectory()) throw new IOException("Game diagnostic folder is unavailable");
+        return isMetadataOnly(root) ? ExportSource.METADATA : ExportSource.SNAPSHOT;
+    }
+
     private static boolean performanceName(String name) {
         return logName(name) || crashTraceName(name) || name.equals("capture_meta.txt") ||
                name.equals("scaling_frames.tsv") || name.equals("capture_timeline.tsv");
