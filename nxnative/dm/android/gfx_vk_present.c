@@ -1547,7 +1547,9 @@ static void pace_reset(void) {
     // Rebuilding the swapchain changes the source counter, not the vote's age.
     g_refresh_fast_until = g_refresh_fast_until > g_pace_poll_n ?
         g_refresh_fast_until - g_pace_poll_n : 0;
-    g_refresh_query_at = g_feedback_query_at = g_pace_poll_n = 0;
+    // Driver cooldowns are monotonic deadlines, not swapchain feedback.
+    // Recreating WSI must not immediately repeat a slow timing query.
+    g_pace_poll_n = 0;
     g_refresh_next_source = 0;
     g_pace_anchor_first = g_pace_id + 1;
     g_pace_last_fence = VK_NULL_HANDLE;
@@ -2672,8 +2674,11 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         }
         ++accepted_generated;
     }
-    // Real-only sources can still use a later ready slot. Do not allow
-    // the real image to overtake a committed generated prefix.
+    // Reuse a known-ready slot for real-only sources without extra driver
+    // polls. Committed generated prefixes retain their contiguous slots.
+    if (!ng) g_pi=dm_present_ready_cursor(g_pi,g_present_fence_ready);
+    // FG preflight may have found no cached proof; retain its existing
+    // bounded search for a later ready real slot.
     if (!ng && fg_capacity_check && !fg_capacity && !present_slot_ready(g_pi%8)) {
         struct dm_present_slot_plan slots=dm_present_reserve_real(g_pi,3,present_slot_ready);
         if (slots.reserved) g_pi=slots.real_cursor;

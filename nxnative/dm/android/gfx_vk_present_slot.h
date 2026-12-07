@@ -18,6 +18,16 @@ static inline struct dm_present_slot_plan dm_present_reserve_real(uint32_t curso
     return p;
 }
 
+// Real-only outputs may reuse a previously proven ready fence without
+// another driver poll. Never apply this to a committed generated prefix.
+static inline uint32_t dm_present_ready_cursor(uint32_t cursor,unsigned ready_mask) {
+    ready_mask &= 255u;
+    if (!ready_mask) return cursor;
+    for (unsigned i=0;i<8;++i)
+        if (ready_mask&(1u<<((cursor+i)%8))) return cursor+i;
+    return cursor;
+}
+
 // Before dispatch, count the contiguous ready prefix, keeping one slot
 // for the required real output. A later ready slot alone is not proof
 // that the preceding optional commands can be recorded without waiting.
