@@ -3521,7 +3521,18 @@ static void *completion_main(void *a) {
         // With no guest post-operations, copyback is the last guest
         // dependency. A slow driver timing query must not delay SyncWait
         // or the next copied-pool refresh. The slot still waits for g_done.
-        if (!c->n) guest_completion_publish(c->fence);
+        int event_only=1;
+        for (int i=0;i<c->n;i++) if (c->ops[i].kind!=1) {event_only=0;break;}
+        if (event_only) {
+            // Events do not use the GPU clock. Publish in recorded order
+            // without waiting for timestamp queries; mixed batches retain
+            // their original ordering and counter-clock anchoring.
+            for (int i=0;i<c->n;i++) {
+                post_op *o=&c->ops[i];
+                if (o->mode==1) *o->val+=o->v; else *o->val=o->v;
+            }
+            guest_completion_publish(c->fence);
+        }
         // The completed slot's timestamp pair is immutable until g_done.
         // Reuse it for both GPU duration and guest counter-clock anchoring.
         uint64_t tend=0, frame_ns=0;
@@ -3548,8 +3559,8 @@ static void *completion_main(void *a) {
             ts_end = g_ts_o + qe;
         }
         counter_query_result counter_rows[CQ];
-        int counter_batch = c->n && counter_read_retired(c, tend, counter_rows);
-        for (int i = 0; i < c->n; i++) {
+        int counter_batch = !event_only && counter_read_retired(c, tend, counter_rows);
+        for (int i = 0; !event_only && i < c->n; i++) {
             post_op *o = &c->ops[i];
             if (o->kind == 1) { if (o->mode == 1) *o->val += o->v; else *o->val = o->v; continue; }
             // The guest measures frame time as the difference of two reports; back-dating each to its own submission's completion compressed
@@ -3564,7 +3575,7 @@ static void *completion_main(void *a) {
         // The GPU, copied pool writes and guest-visible post operations are
         // complete. NVN SyncWait need not wait for unrelated timing aggregation
         // or host command-buffer recycling. Slot reuse still requires g_done.
-        if (c->n) guest_completion_publish(c->fence);
+        if (!event_only) guest_completion_publish(c->fence);
         if (frame_timed) {
             __atomic_fetch_add(&g_gpu_ns,frame_ns,__ATOMIC_RELAXED);
             vk_frame_timing_add(&g_frame_timing,c->frame,frame_ns);

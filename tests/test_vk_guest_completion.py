@@ -72,8 +72,9 @@ int main(void) {
 
     def test_publication_follows_copyback_and_counters_but_precedes_host_retirement(self):
         s=CORE.read_text().split('static void *completion_main(void *a) {',1)[1].split('static void completion_start',1)[0]
-        point=s.index('if (c->n) guest_completion_publish(c->fence);')
-        early=s.index('if (!c->n) guest_completion_publish(c->fence);')
+        point=s.index('if (!event_only) guest_completion_publish(c->fence);')
+        early=s.index('guest_completion_publish(c->fence);')
+        self.assertLess(s.index('*o->val+=o->v'),early)
         self.assertLess(s.index('pools_copy_back('),early)
         self.assertLess(early,s.index('vkGetQueryPoolResults('))
         self.assertLess(point,s.index('vk_frame_timing_add('))
@@ -103,10 +104,10 @@ static uint64_t g_gpu_ns,guest_done,record[2];
 static uint32_t event;
 static int copied,published,queries,aggregations,expected_posts,failed_query,batches;
 static void pools_copy_back(int *s){assert(s==g_slot&&!published);copied=1;}
-static void guest_completion_publish(uint64_t fence){assert(copied&&!published);if(expected_posts){assert(event==42&&record[0]==1000&&record[1]==1000);}guest_done=fence;published++;}
+static void guest_completion_publish(uint64_t fence){assert(copied&&!published);if(expected_posts==1){assert(event==42&&record[0]==1000&&record[1]==1000);}if(expected_posts==2)assert(event==45);guest_done=fence;published++;}
 static int vkGetQueryPoolResults(int dev,int pool,uint32_t first,uint32_t count,size_t size,void *data,uint64_t stride,unsigned flags){
     assert(dev==1&&pool==1&&!first&&count==2&&size==16&&stride==8&&flags==1&&copied);
-    assert(published==!expected_posts);queries++;
+    assert(published==(expected_posts!=1));queries++;
     if(failed_query)return 1;
     uint64_t t[2]={10,20};memcpy(data,t,sizeof t);return 0;
 }
@@ -124,8 +125,11 @@ int main(void){
     c.ops[0]=(post_op){.kind=1,.val=&event,.v=42};
     c.ops[1]=(post_op){.addr=(uintptr_t)record};
     run(&c);assert(published==1&&queries==2&&aggregations==2&&guest_done==2&&batches==1);
-    copied=published=expected_posts=0;failed_query=1;c.n=0;c.fence=3;
-    run(&c);assert(published==1&&queries==3&&aggregations==2&&guest_done==3&&g_gpu_ns==12500&&batches==1);
+    copied=published=0;expected_posts=2;c.fence=3;
+    c.ops[1]=(post_op){.kind=1,.mode=1,.val=&event,.v=3};
+    run(&c);assert(published==1&&queries==3&&aggregations==3&&guest_done==3&&batches==1&&event==45);
+    copied=published=expected_posts=0;failed_query=1;c.n=0;c.fence=4;
+    run(&c);assert(published==1&&queries==4&&aggregations==3&&guest_done==4&&g_gpu_ns==18750&&batches==1);
     return 0;
 }
 '''
