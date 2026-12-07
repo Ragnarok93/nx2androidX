@@ -1132,11 +1132,11 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
     int linear = (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) != 0;
     unsigned bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1, bpb = f->bpb;
     if (!bpb) { free(copy); VKRED_ONCE(12, "packaged texture format %#x has no block size", t->d.format); return; }
-    // Keep each region's original scratch offset. Only independent native
-    // color mip/layer writes can share a command. The other upload paths
-    // retain their original ordering and one-region calls.
+    // Preserve each region's original scratch offset. Independent native
+    // color mip/layer writes, including native compressed blocks, can share
+    // a command. Converted, sparse and aliased paths remain independent.
     int batch_color = (im->levels > 1 || im->layers > 1) && !sparse &&
-        !f->compressed && !f->dec && f->vk == im->fmt &&
+        !f->dec && f->vk == im->fmt &&
         im->aspect == VK_IMAGE_ASPECT_COLOR_BIT && im->samples == 1 &&
         !im->novl && !im->plain_alias_layout.bpb && !im->rs_backing && !im->bc_of && !im->bc_draw;
     pkg_copy_batch batch = {.count = 0};
@@ -1340,6 +1340,8 @@ static void alias_envelope_add(alias_envelope *e,int64_t off,int64_t size) {
 static void alias_link(vkimg_t *im) {
     // Called before keyed insertion, including inserts that rehash the table.
     g_alias_slots.valid=0;
+    int valid=alias_envelope_range(im->off,im->size);
+    if (!valid) im->plain_alias_incomplete=1;
     alias_envelope *e=alias_envelope_for(im->pool);
     if (alias_envelope_disjoint(e,im->pool,im->off,im->size)) {
         alias_envelope_add(e,im->off,im->size);
@@ -1350,6 +1352,12 @@ static void alias_link(vkimg_t *im) {
         vkimg_t *o = g_by_key.vals[i];
         if (!o || o == im || o->pool != im->pool) continue;
         alias_envelope_add(e,o->off,o->size);
+        // Unknown spans must not authorize alias copies or scaled ownership.
+        if (!valid || !alias_envelope_range(o->off,o->size)) {
+            im->plain_alias_incomplete=o->plain_alias_incomplete=1;
+            if (vk_rs_tracking()) { vk_rs_note(im,NX_RO_ALIAS); vk_rs_note(o,NX_RO_ALIAS); }
+            continue;
+        }
         if (o->off >= im->off + im->size || im->off >= o->off + o->size) continue;
         // Observe ALL overlaps, even when the legacy eight-neighbor list is full.
         if (vk_rs_tracking()) { vk_rs_note(im,NX_RO_ALIAS); vk_rs_note(o,NX_RO_ALIAS); }
