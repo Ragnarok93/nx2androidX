@@ -53,6 +53,7 @@ class PresentAdmission(unittest.TestCase):
 #define VK_SUBOPTIMAL_KHR 1000001003
 #define VK_ERROR_OUT_OF_DATE_KHR (-1000001004)
 #define VK_ERROR_SURFACE_LOST_KHR (-1000000000)
+#define VK_ERROR_DEVICE_LOST (-4)
 #define VKLOG(...) ((void)0)
 #define VKRED_ONCE(...) ((void)0)
 typedef int VkImage, VkResult, vkimg_t, VkFence;
@@ -224,7 +225,10 @@ int main(void){
     assert(!strcmp(why,"generated deadline after fence"));
     retire_delay=0;
     assert(attempt(0,0,NULL) && acquire_timeout>=50000000);
-    puts("finite WSI timeout, predictive admission, and chronological real interval: PASS");
+    acquire_result=VK_ERROR_DEVICE_LOST;called=acquire_calls;
+    assert(!attempt(1,now+5000000,&why)&&g_present_failed&&acquire_calls==called+1);
+    assert(!attempt(0,0,NULL)&&acquire_calls==called+1);
+    puts("finite WSI timeout, predictive admission, chronological real interval and device loss: PASS");
 }
 '''
         with tempfile.TemporaryDirectory() as d:

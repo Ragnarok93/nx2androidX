@@ -18,7 +18,7 @@ class PackagedCopyBatch(unittest.TestCase):
         upload = source[end:upload_end]
         self.assertLess(upload.index("pkg_copy_add("), upload.index("\nfinish:"))
         self.assertLess(upload.index("pkg_copy_flush("), upload.index("vk_tex_note_content_write("))
-        self.assertIn("if (f->dec && !blocks) goto finish;", upload)
+        self.assertIn("if (f->dec && !blocks) {im->pkg_upload_pending=1;goto finish;}", upload)
         fixture = r"""
 #include <assert.h>
 #include <stdint.h>

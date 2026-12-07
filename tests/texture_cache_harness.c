@@ -25,6 +25,7 @@ typedef struct { int depth,stencil,vk,compressed,dec; } vkfmt_t;
 struct vk_rs_variant { uint32_t physical_w, physical_h; };
 typedef struct vkimg {
     uint64_t pool,used,pkg_used,pkg_vgen,pkg_stamp,pkg_seen,pkg_hash;
+    uint64_t pkg_retry_frame,pkg_retry_seq;int pkg_upload_pending;
     int64_t off,size; int flags,looked,packaged,pkg_sparse,pkg_released,gpu_w;
     const void *pkg_span,*pkg_mem,*lin_mem;size_t pkg_len,lin_len;
     void *img,*mem,*sub;
@@ -69,7 +70,7 @@ void mtl_tex_cpu_written(const tex_t *t) { written |= 1u << (t->serial - 1); }
 static uint64_t nvn_dirty_now(void) {return dirty_now;}
 static uint64_t pkg_hash(const uint8_t *mem,size_t size) {(void)size;return mem[0];}
 static void pkg_upload(vkimg_t *im,const tex_t *t,const vkfmt_t *f) {
-    (void)f;uploads++;im->packaged++;im->content=t->mem[0];im->pkg_seen=im->pkg_stamp=dirty_now;
+    (void)f;uploads++;im->packaged++;im->content=t->mem[0];im->pkg_seen=im->pkg_stamp=dirty_now;im->pkg_upload_pending=0;
     im->pkg_hash=pkg_hash(t->mem,t->L.size);im->pkg_mem=t->mem;im->pkg_span=t->mem;im->pkg_len=t->L.size;
 }
 static int nvn_sparse_since(const void *pool,uint64_t addr,size_t size,uint64_t gen,uint64_t stamp) {(void)pool;(void)addr;(void)size;(void)gen;(void)stamp;return 0;}
