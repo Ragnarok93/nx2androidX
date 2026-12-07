@@ -13,7 +13,7 @@ class TransferImageCache(unittest.TestCase):
         end=source.index("static VkImage transfer_image(VkCommandBuffer cb",start)
         body=source[start:end]
         transfer=source[end:source.index("\n}",end)+2]
-        self.assertIn("transfer_cache_take(fmt,w,h,fence,vk_fence_done(),cap)",transfer)
+        self.assertIn("transfer_cache_acquire(fmt,w,h,fence,cap)",transfer)
         self.assertIn("if (sub) vk_defer_free_image_sub(im, sub);",transfer)
         self.assertIn("else if (r || !transfer_cache_keep",transfer)
         self.assertIn("VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL",transfer)
@@ -27,12 +27,13 @@ class TransferImageCache(unittest.TestCase):
 typedef uint64_t VkImage,VkDeviceMemory;typedef uint32_t VkFormat;
 #define VK_NULL_HANDLE 0
 #define CACHE_MIB UINT64_C(1048576)
-static unsigned destroys,frees; static uint64_t retired,now;
+static unsigned destroys,frees; static uint64_t retired,now,executed;
 static struct {int dev;} V;
 typedef struct {int fresh;uint64_t down_cap;} dm_fg_pressure_report;
 static dm_fg_pressure_report pressure={1,16*CACHE_MIB};
 static dm_fg_pressure_report vk_fg_pressure_snapshot(void){return pressure;}
 static uint64_t vk_fence_done(void){return retired;}
+static uint64_t vk_gpu_execution_done(void){return executed;}
 static uint64_t mtl_last_fence(void){return now-1;}
 static void vkDestroyImage(int dev,VkImage im,const void *p){(void)dev;assert(im&&!p);destroys++;}
 static void vkFreeMemory(int dev,VkDeviceMemory mem,const void *p){(void)dev;assert(mem&&!p);frees++;}
@@ -73,7 +74,19 @@ int main(void){
  retired=now;now++;
  assert(!transfer_cache_take(9,1280,720,now,retired,0));
  transfer_image_trim();assert(!transfer_cache_bytes&&destroys==8&&frees==8);
- puts("10000 reuse cycles, exact key, fence retirement, cap, pressure and idle trim PASS");
+ // Driver execution can complete before unrelated CPU retirement.
+ pressure.down_cap=16*CACHE_MIB;
+ now++;executed=retired=now-1;
+ assert(transfer_cache_keep(601,602,9,1280,720,4*CACHE_MIB,now));
+ now++;assert(!transfer_cache_acquire(9,1280,720,now,pressure.down_cap));
+ executed=now-1;
+ assert(retired<executed);
+ assert(transfer_cache_acquire(9,1280,720,now,pressure.down_cap)==601);
+ assert(!transfer_cache_acquire(9,1280,720,now,pressure.down_cap));
+ pressure.down_cap=0;executed=now;
+ transfer_image_trim();assert(destroys==8&&transfer_cache_bytes==4*CACHE_MIB);
+ retired=now;transfer_image_trim();assert(destroys==9&&frees==9&&!transfer_cache_bytes);
+ puts("10000 reuse cycles, exact key, execution/retirement split, cap and pressure PASS");
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:

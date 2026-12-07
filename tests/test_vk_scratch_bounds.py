@@ -48,11 +48,20 @@ int main(void) {
         self.assertLess(post.index('if (!next) die('),post.index('s->post=next'))
 
     def test_completed_pair_read_once_for_two_consumers(self):
-        s=CORE.read_text().split('static void *completion_main(void *a) {',1)[1].split('static void completion_start(void) {',1)[0]
-        self.assertEqual(s.count('vkGetQueryPoolResults(V.dev,g_tsq,'),1)
-        self.assertNotIn('vkGetQueryPoolResults(V.dev, g_tsq,',s)
-        self.assertIn('tend=t[1];',s)
-        self.assertIn('vk_frame_timing_add(&g_frame_timing,c->frame,frame_ns);',s)
-        self.assertLess(s.index('if (!event_only) guest_completion_publish(c->fence);'),s.index('vk_frame_timing_add(&g_frame_timing,c->frame,frame_ns);'))
-        self.assertIn('if (tend) {',s)
-        self.assertLess(s.index('tend=t[1];'),s.index('uint64_t now = gpu_ticks();'))
+        s=CORE.read_text()
+        helper=s.split('static int frame_read_retired(',1)[1].split('static void *completion_main',1)[0]
+        guest,retire=s.split('static void *completion_main(void *a) {',1)[1].split('static void *completion_retire_main(void *a) {',1)
+        retire=retire.split('static void completion_start(void) {',1)[0]
+        self.assertEqual(helper.count('vkGetQueryPoolResults(V.dev,g_tsq,'),1)
+        self.assertIn('*tend=t[1];',helper)
+        self.assertNotIn('vkGetQueryPoolResults(V.dev,g_tsq,',guest+retire)
+        self.assertIn('c->frame_timing_deferred=event_only;',guest)
+        self.assertIn('if (!event_only) {',guest)
+        self.assertEqual(guest.count('frame_read_retired('),1)
+        self.assertEqual(retire.count('frame_read_retired('),1)
+        self.assertIn('if (c->frame_timing_deferred) {',retire)
+        self.assertLess(guest.index('frame_read_retired('),guest.index('uint64_t now = gpu_ticks();'))
+        self.assertIn('if (tend) {',guest)
+        self.assertNotIn('vk_frame_timing_add(',guest)
+        self.assertIn('vk_frame_timing_add(&g_frame_timing,c->frame,c->frame_ns);',retire)
+        self.assertLess(retire.index('frame_read_retired('),retire.index('completion_reset_commands(c)'))

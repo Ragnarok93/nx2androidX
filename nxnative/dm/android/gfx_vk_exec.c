@@ -6527,7 +6527,8 @@ enum { CF_MIRROR_X = 4, CF_MIRROR_Y = 8 };   // NVNcopyFlags (copy_t2t)
 // so an sRGB resolve/blit needs a temporary image in the texture's logical format.
 // Copying bytes into/out of it preserves encoding; reuse only retired images.
 // Replay-thread-owned cache of private, individually allocated transfer images.
-// Cross-submission reuse and destruction require retirement. Within the
+// Cross-submission reuse requires GPU execution completion; destruction
+// still requires full host retirement. Within the
 // same submission only a fully recorded, released copy can reuse an entry.
 #define TRANSFER_CACHE_CAP (16ull<<20)
 static struct {
@@ -6555,6 +6556,12 @@ static VkImage transfer_cache_take(VkFormat fmt,uint32_t w,uint32_t h,
         return transfer_cache[i].image;
     }
     return VK_NULL_HANDLE;
+}
+// Private, individually allocated transfer images have no guest copyback
+// or host query consumers. Only the replay owner re-records their use.
+static VkImage transfer_cache_acquire(VkFormat fmt,uint32_t w,uint32_t h,
+        uint64_t fence,uint64_t cap) {
+    return transfer_cache_take(fmt,w,h,fence,vk_gpu_execution_done(),cap);
 }
 static int transfer_cache_keep(VkImage image,VkDeviceMemory memory,VkFormat fmt,
         uint32_t w,uint32_t h,uint64_t bytes,uint64_t fence) {
@@ -6600,7 +6607,7 @@ static VkImage transfer_image(VkCommandBuffer cb, VkFormat fmt, uint32_t w, uint
     dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
     uint64_t cap=pressure.fresh?pressure.down_cap:0;
     uint64_t fence=mtl_last_fence()+1;
-    VkImage im=transfer_cache_take(fmt,w,h,fence,vk_fence_done(),cap);
+    VkImage im=transfer_cache_acquire(fmt,w,h,fence,cap);
     int reused=im!=VK_NULL_HANDLE;
     if (!im) {
         VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, fmt, {w, h, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT,

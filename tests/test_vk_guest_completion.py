@@ -54,6 +54,8 @@ int main(void) {
     pthread_condattr_destroy(&attr);
     assert(!mtl_wait_guest(1,0));
     assert(vk_gpu_pending(100,4) && vk_gpu_pending(104,4));
+    assert(!vk_gpu_pending(101,0)&&!vk_gpu_pending(108,1));
+    assert(vk_gpu_pending(UINT64_MAX-1,4));
     pthread_t worker;
     assert(!pthread_create(&worker,NULL,work,NULL));
     assert(mtl_wait_guest(1,1000000000));
@@ -73,6 +75,7 @@ int main(void) {
     assert(mtl_wait_guest(1,0));
     assert(!mtl_wait_guest(2,UINT64_MAX));
     assert(!mtl_wait(2,UINT64_MAX));
+    g_ngw=0;assert(vk_gpu_pending(UINT64_MAX,1)&&!vk_gpu_pending(UINT64_MAX,0));
     return 0;
 }
 '''

@@ -2268,6 +2268,9 @@ static void replay_fail(const char *source, VkResult result) {
 static int wait_fence(uint64_t f) {
     if (!f) return 1;
     if (!V.has_timeline) return mtl_wait(f, ~0ull);
+    // Execution proof only: never substitute this for guest publication
+    // or the command/descriptor retirement wait.
+    if (vk_gpu_execution_done()>=f) return 1;
     VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, NULL, 0, 1, &g_timeline, &f};
     VkResult result = vkWaitSemaphores(V.dev, &wi, VK_REQUIRED_FENCE_WAIT_NS);
     if (result != VK_SUCCESS) replay_fail("GPU timeline wait", result);
@@ -3109,6 +3112,9 @@ void vk_gpu_wrote(uint64_t a, uint64_t n) {
     sub_gpu_wrote(a, n);
 }
 int vk_gpu_pending(uint64_t a, uint64_t n) {
+    if (!n) return 0;
+    // A wrapping range cannot be certified as safe to read on the CPU.
+    if (n > UINT64_MAX - a) return 1;
     if (pool_cpu_view_racy(a, n)) return 1;
     if (!g_ngw && !g_infl_racy_fence) return 0;
     uint64_t done = guest_memory_done();
