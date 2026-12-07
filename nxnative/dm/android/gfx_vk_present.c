@@ -33,6 +33,7 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_fg_coordination.h"
 #include "gfx_vk_present_admission.h"
 #include "gfx_vk_present_slot.h"
+#include "gfx_vk_surface_format.h"
 #include "gfx_vk_source_budget.h"
 #include "gfx_vk_recon_headroom.h"
 #include "gfx_vk_present_gpu_cost.h"
@@ -382,17 +383,23 @@ static int swap_make(void) {
     if (g_swap) return 1;
     VkAndroidSurfaceCreateInfoKHR si = {VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, NULL, 0, w};
     VkSurfaceKHR surface;
-    if (vkCreateAndroidSurfaceKHR(V.inst, &si, NULL, &surface)) return 0;
+    VkResult r = vkCreateAndroidSurfaceKHR(V.inst, &si, NULL, &surface);
+    if (r != VK_SUCCESS) {
+        if (r==VK_ERROR_DEVICE_LOST) present_fence_failure("Android surface creation",r);
+        return 0;
+    }
     g_surf = surface;
     VkSurfaceCapabilitiesKHR caps;
-    VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, g_surf, &caps);
+    r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, g_surf, &caps);
     if (r != VK_SUCCESS) goto surface_unavailable;
     VkSurfaceFormatKHR sf[32];
     uint32_t nf = sizeof sf / sizeof sf[0];
     r = vkGetPhysicalDeviceSurfaceFormatsKHR(V.pd, g_surf, &nf, sf);
-    if (r < 0 || !nf) goto surface_unavailable;
-    g_sfmt = sf[0].format; for (uint32_t i = 0; i < nf; i++) if (sf[i].format == VK_FORMAT_R8G8B8A8_UNORM) g_sfmt = sf[i].format;
-    for (uint32_t i = 0; i < nf; i++) if (sf[i].format == g_want) g_sfmt = g_want;   // the window texture's sRGB-ness (g_want), so the blit copies its bytes as they are
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) goto surface_unavailable;
+    if (nf > sizeof sf / sizeof sf[0] || !dm_present_sdr_format(sf,nf,g_want,&g_sfmt)) {
+        r=VK_ERROR_FORMAT_NOT_SUPPORTED;
+        goto surface_unavailable;
+    }
     if (g_sfmt != g_want) VKRED_ONCE(95, "the surface offers no format %d for the window texture: its picture is %s", g_want, g_want == VK_FORMAT_R8G8B8A8_SRGB ? "darker" : "lighter");
     g_sext = ww > 0 && wh > 0 ? (VkExtent2D){(uint32_t)ww, (uint32_t)wh} : caps.currentExtent;
     if (!g_sext.width || !g_sext.height || g_sext.width == UINT32_MAX || g_sext.height == UINT32_MAX)
@@ -407,7 +414,7 @@ static int swap_make(void) {
         (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR : VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_PRESENT_MODE_FIFO_KHR, 1, VK_NULL_HANDLE};
     VkSwapchainKHR swap;
     r = vkCreateSwapchainKHR(V.dev, &ci, NULL, &swap);
-    if (r) { VKLOG("[RED] swapchain creation failed: %d", r); swap_destroy(); return 0; }
+    if (r) { VKLOG("[RED] swapchain creation failed: %d", r); goto surface_unavailable; }
     g_swap = swap;
     uint32_t images = sizeof g_simg / sizeof g_simg[0];
     r = vkGetSwapchainImagesKHR(V.dev, g_swap, &images, g_simg);
@@ -441,7 +448,8 @@ static int swap_make(void) {
     return 1;
 surface_unavailable:
     VKRED_ONCE(96, "presentation surface unavailable: %d", r);
-    swap_destroy();
+    if (r==VK_ERROR_DEVICE_LOST) present_fence_failure("presentation surface setup",r);
+    else swap_destroy();
     return 0;
 }
 static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to) {
