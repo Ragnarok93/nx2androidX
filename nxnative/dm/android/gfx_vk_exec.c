@@ -6542,11 +6542,14 @@ static uint64_t transfer_cache_limit(uint64_t cap) {
 }
 static VkImage transfer_cache_take(VkFormat fmt,uint32_t w,uint32_t h,
         uint64_t fence,uint64_t done,uint64_t cap) {
-    if (!fence || done>=fence || transfer_cache_bytes>transfer_cache_limit(cap)) return VK_NULL_HANDLE;
+    if (!fence || done>=fence) return VK_NULL_HANDLE;
     for (unsigned i=0;i<sizeof transfer_cache/sizeof *transfer_cache;i++) {
         if (!transfer_cache[i].image || (transfer_cache[i].fence>done &&
                 (transfer_cache[i].fence!=fence || !transfer_cache[i].released)) ||
             transfer_cache[i].format!=fmt || transfer_cache[i].width!=w || transfer_cache[i].height!=h) continue;
+        // The pressure cap limits retention across submissions, not
+        // reuse of an already allocated temporary within this submission.
+        if (transfer_cache[i].fence!=fence && transfer_cache_bytes>transfer_cache_limit(cap)) continue;
         transfer_cache[i].fence=fence;
         transfer_cache[i].released=0;
         return transfer_cache[i].image;
@@ -6554,8 +6557,10 @@ static VkImage transfer_cache_take(VkFormat fmt,uint32_t w,uint32_t h,
     return VK_NULL_HANDLE;
 }
 static int transfer_cache_keep(VkImage image,VkDeviceMemory memory,VkFormat fmt,
-        uint32_t w,uint32_t h,uint64_t bytes,uint64_t fence,uint64_t cap) {
-    uint64_t limit=transfer_cache_limit(cap);
+        uint32_t w,uint32_t h,uint64_t bytes,uint64_t fence) {
+    // The allocation already exists and must survive its GPU use. Keep a
+    // bounded same-submission reservation even when idle retention is zero.
+    uint64_t limit=TRANSFER_CACHE_CAP;
     if (!image || !memory || !fence || !bytes || bytes>limit || transfer_cache_bytes>limit-bytes) return 0;
     for (unsigned i=0;i<sizeof transfer_cache/sizeof *transfer_cache;i++) {
         if (transfer_cache[i].image) continue;
@@ -6611,7 +6616,7 @@ static VkImage transfer_image(VkCommandBuffer cb, VkFormat fmt, uint32_t w, uint
         // Suballocated images stay on the normal retirement path. Only an
         // individually allocated, successfully bound image may be cached.
         if (sub) vk_defer_free_image_sub(im, sub);
-        else if (r || !transfer_cache_keep(im,mem,fmt,w,h,rq.size,fence,cap)) vk_defer_free_image(im, mem);
+        else if (r || !transfer_cache_keep(im,mem,fmt,w,h,rq.size,fence)) vk_defer_free_image(im, mem);
         if (r == VK_ERROR_DEVICE_LOST) VKCHK(r);
         if (r) { VKRED_ONCE(110, "transfer image memory binding failed (%d): copy skipped", r); return VK_NULL_HANDLE; }
     }

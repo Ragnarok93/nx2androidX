@@ -39,7 +39,7 @@ static void vkFreeMemory(int dev,VkDeviceMemory mem,const void *p){(void)dev;ass
 ''' + body + r'''
 int main(void){
  now=1;assert(!transfer_cache_take(9,1280,720,now,retired,pressure.down_cap));
- assert(transfer_cache_keep(1,2,9,1280,720,4*CACHE_MIB,now,pressure.down_cap));
+ assert(transfer_cache_keep(1,2,9,1280,720,4*CACHE_MIB,now));
  assert(!transfer_cache_take(9,1280,720,now,retired,pressure.down_cap));
  transfer_cache_release(1,now+1); // wrong fence cannot release
  assert(!transfer_cache_take(9,1280,720,now,retired,pressure.down_cap));
@@ -53,11 +53,26 @@ int main(void){
  assert(!transfer_cache_take(9,1280,720,now,retired,pressure.down_cap));
  pressure.down_cap=0;transfer_image_trim();assert(!destroys&&transfer_cache_bytes==4*CACHE_MIB);
  retired=2;transfer_image_trim();assert(destroys==1&&frees==1&&!transfer_cache_bytes);
- pressure.down_cap=16*CACHE_MIB;now=3;for(unsigned i=0;i<4;i++)assert(transfer_cache_keep(10+i,20+i,9,640,480,4*CACHE_MIB,now,pressure.down_cap));
- assert(!transfer_cache_keep(30,40,9,640,480,1,now,pressure.down_cap));assert(!transfer_cache_keep(30,40,9,640,480,17*CACHE_MIB,now,pressure.down_cap));
+ pressure.down_cap=16*CACHE_MIB;now=3;for(unsigned i=0;i<4;i++)assert(transfer_cache_keep(10+i,20+i,9,640,480,4*CACHE_MIB,now));
+ assert(!transfer_cache_keep(30,40,9,640,480,1,now));assert(!transfer_cache_keep(30,40,9,640,480,17*CACHE_MIB,now));
  retired=3;now=124;transfer_image_trim();assert(destroys==5&&frees==5&&!transfer_cache_bytes);
- for(unsigned i=0;i<10000;i++){now=125+i;retired=now-2;VkImage im=transfer_cache_take(9,1280,720,now,retired,pressure.down_cap);if(!im)assert(transfer_cache_keep(100+i,200+i,9,1280,720,4*CACHE_MIB,now,pressure.down_cap));assert(transfer_cache_bytes<=8*CACHE_MIB);}
+ for(unsigned i=0;i<10000;i++){now=125+i;retired=now-2;VkImage im=transfer_cache_take(9,1280,720,now,retired,pressure.down_cap);if(!im)assert(transfer_cache_keep(100+i,200+i,9,1280,720,4*CACHE_MIB,now));assert(transfer_cache_bytes<=8*CACHE_MIB);}
  assert(transfer_cache_bytes==8*CACHE_MIB);pressure.fresh=0;retired=now;transfer_image_trim();assert(!transfer_cache_bytes&&destroys==7&&frees==7);
+ // Under a zero idle cache budget, an existing required temporary can
+ // still serve subsequent ordered transfers in the same submission.
+ pressure.fresh=1;pressure.down_cap=0;now++;retired=now-1;
+ assert(transfer_cache_keep(501,502,9,1280,720,4*CACHE_MIB,now));
+ assert(!transfer_cache_take(9,1280,720,now,retired,0));
+ transfer_cache_release(501,now);
+ assert(transfer_cache_take(9,1280,720,now,retired,0)==501);
+ assert(!transfer_cache_take(9,1280,720,now,retired,0));
+ assert(!transfer_cache_keep(503,504,9,1280,720,13*CACHE_MIB,now));
+ transfer_cache_release(501,now);
+ assert(!transfer_cache_take(9,1280,720,now+1,retired,0));
+ transfer_image_trim();assert(transfer_cache_bytes==4*CACHE_MIB&&destroys==7);
+ retired=now;now++;
+ assert(!transfer_cache_take(9,1280,720,now,retired,0));
+ transfer_image_trim();assert(!transfer_cache_bytes&&destroys==8&&frees==8);
  puts("10000 reuse cycles, exact key, fence retirement, cap, pressure and idle trim PASS");
 }
 '''
