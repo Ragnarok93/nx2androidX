@@ -6369,7 +6369,8 @@ enum { CF_MIRROR_X = 4, CF_MIRROR_Y = 8 };   // NVNcopyFlags (copy_t2t)
 // so an sRGB resolve/blit needs a temporary image in the texture's logical format.
 // Copying bytes into/out of it preserves encoding; reuse only retired images.
 // Replay-thread-owned cache of private, individually allocated transfer images.
-// No entry can be reused or destroyed before its last submission retires.
+// Cross-submission reuse and destruction require retirement. Within the
+// same submission only a fully recorded, released copy can reuse an entry.
 #define TRANSFER_CACHE_CAP (16ull<<20)
 static struct {
     VkImage image; VkDeviceMemory memory;
@@ -6437,6 +6438,7 @@ static VkImage transfer_image(VkCommandBuffer cb, VkFormat fmt, uint32_t w, uint
     uint64_t cap=pressure.fresh?pressure.down_cap:0;
     uint64_t fence=mtl_last_fence()+1;
     VkImage im=transfer_cache_take(fmt,w,h,fence,vk_fence_done(),cap);
+    int reused=im!=VK_NULL_HANDLE;
     if (!im) {
         VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, fmt, {w, h, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT,
             VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
@@ -6457,9 +6459,13 @@ static VkImage transfer_image(VkCommandBuffer cb, VkFormat fmt, uint32_t w, uint
     }
     // Every acquisition discards previous contents, even when a dropped
     // submission never executed its initial layout transition.
-    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+    VkAccessFlags access=VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    // Reusing a private image may follow earlier commands in this same
+    // submission. Explicitly order their reads/writes before discarding
+    // the old contents; UNDEFINED alone is not a memory dependency.
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, reused?access:0, access,
         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, im, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+    vkCmdPipelineBarrier(cb, reused?VK_PIPELINE_STAGE_TRANSFER_BIT:VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
     return im;
 }
 #include "gfx_vk_resolution_transfer.h"

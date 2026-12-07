@@ -32,7 +32,8 @@ static int vk_tex_plain_alias_compute_base(vkimg_t *im) {(void)im; abort();}
 static int vk_buf_at(uint64_t addr, uint64_t n, VkBuffer *b, VkDeviceSize *off) {(void)addr;(void)n;(void)b;(void)off;abort();}
 static tex_t src, dst;
 static vkimg_t images[16];
-static int nimages, copies, blits, resolves, retired, barriers, same_image;
+static int nimages, copies, blits, resolves, retired, barriers, same_image, reused_barriers;
+static unsigned char initial_transition[16];
 static VkImageCopy last_copy, last_stencil_copy;
 static VkImageResolve last_resolve;
 static VkImageBlit last_blit;
@@ -102,8 +103,15 @@ static void vkCmdPipelineBarrier(VkCommandBuffer cb,VkPipelineStageFlags srcstag
     assert(range.aspectMask==VK_IMAGE_ASPECT_COLOR_BIT && !range.baseMipLevel && range.levelCount==1 &&
            !range.baseArrayLayer && range.layerCount==1);
     if(ib->oldLayout==VK_IMAGE_LAYOUT_UNDEFINED) {
-        assert(srcstage==VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT && dststage==VK_PIPELINE_STAGE_TRANSFER_BIT);
-        assert(!ib->srcAccessMask && ib->dstAccessMask==(VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT));
+        unsigned index=(unsigned)(uintptr_t)ib->image-1;
+        assert(index<16 && dststage==VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkAccessFlags access=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        assert(ib->dstAccessMask==access);
+        if(initial_transition[index]) {
+            assert(srcstage==VK_PIPELINE_STAGE_TRANSFER_BIT && ib->srcAccessMask==access);
+            reused_barriers++;
+        } else assert(srcstage==VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT && !ib->srcAccessMask);
+        initial_transition[index]=1;
     } else {
         assert(ib->oldLayout==VK_IMAGE_LAYOUT_GENERAL);
         assert(srcstage==VK_PIPELINE_STAGE_TRANSFER_BIT && dststage==VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -145,6 +153,7 @@ static void surface_clear(const vkimg_t *im, VkImageSubresourceRange range, cons
 /* FUNCTIONS */
 static p_copy_t2t setup(int fmt,VkFormat sf,VkFormat df) {
     src=(tex_t){.d={.format=fmt}};dst=src;nimages=2;copies=blits=resolves=retired=barriers=same_image=red_calls=0;fail_alloc=dedicated=direct_allocs=pool_calls=pooled_retired=direct_retired=destroyed=0;bound_offset=0;create_calls=0;fail_n=1;
+    memset(initial_transition,0,sizeof initial_transition);reused_barriers=0;
     images[0]=(vkimg_t){.img=(VkImage)(uintptr_t)1,.fmt=sf,.w=32,.h=32,.d=1,.levels=2,.layers=4,.samples=1,.aspect=VK_IMAGE_ASPECT_COLOR_BIT};
     images[1]=images[0];images[1].img=(VkImage)(uintptr_t)2;images[1].fmt=df;
     return (p_copy_t2t){.src=&src,.dst=&dst,.sr={1,2,1,4,4,1},.dr={3,4,2,4,4,1},.has_sv=1,.has_dv=1,.sv={.set_levels=1,.base_level=1},.dv={.set_levels=1,.base_level=1}};
@@ -202,7 +211,7 @@ int main(int argc,char **argv) {
         assert(transfer_cache[0].released && transfer_cache[1].released);
         assert(transfer_cache[0].image!=transfer_cache[1].image);
         copy_t2t(&c);
-        assert(blits==2 && create_calls==2 && !retired);
+        assert(blits==2 && create_calls==2 && !retired && reused_barriers==2);
         assert(transfer_cache[0].released && transfer_cache[1].released);
         // New unretired fence cannot borrow the same scratch.
         last_fence=1;copy_t2t(&c);
@@ -216,7 +225,7 @@ int main(int argc,char **argv) {
         assert(a && b && a!=b && create_calls==2 && pool_calls==2 && !retired);
         last_fence=1;done_fence=1;
         assert(transfer_image(vk_cmd(),VK_FORMAT_R8G8B8A8_SRGB,8,8)==a);
-        assert(create_calls==2 && pool_calls==2 && barriers==3);
+        assert(create_calls==2 && pool_calls==2 && barriers==3 && reused_barriers==1);
         pressure.fresh=0;transfer_image_trim();
         assert(destroyed==1 && freed_memories==1 && transfer_cache_bytes==4096);
         last_fence=2;done_fence=2;transfer_image_trim();
