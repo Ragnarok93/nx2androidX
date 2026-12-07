@@ -77,9 +77,7 @@ static void present_window(vkimg_t *im,const int *crop,double period,uint64_t n,
 static unsigned leases_released;
 static void vk_rs_variant_destroy(void *b){if(b)++leases_released;}
 static void vk_capture_scale_queue(uint64_t n,dm_present_queue_trace s){(void)n;(void)s;}
-''' + function('static uint64_t present_enqueue(') + '\n' + function('static void present_wait_ticket(') + '\n' +
-            'void mtl_present_wait(uint64_t tk){present_wait_ticket(tk,0);}\n' +
-            'void vk_present_source_wait(uint64_t tk){present_wait_ticket(tk,1);}\n' + r'''
+''' + function('static uint64_t present_enqueue(') + '\n' + function('static void present_wait_ticket(') + '\n' + '\n'.join(l for l in src.splitlines() if l.startswith(('void mtl_present_wait(', 'void vk_present_source_wait('))) + '\n' + r'''
 int main(void){
     unsetenv("DM_VK_SYNC_PRESENT");
     target=9;g_pq_done=8;mtl_present_wait(target);

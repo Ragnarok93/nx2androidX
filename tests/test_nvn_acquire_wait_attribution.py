@@ -1,4 +1,4 @@
-"""Keep NVN acquire dependency waits separately attributed without changing policy."""
+"""Keep NVN acquire dependency waits separately attributed while preserving the guest replay-drain policy."""
 from pathlib import Path
 import unittest
 ROOT=Path(__file__).resolve().parents[1]
