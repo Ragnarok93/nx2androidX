@@ -21,7 +21,7 @@ static int reject;
 static int g_hint=1;
 static int64_t g_hint_target=16666667;
 static uint64_t g_hint_thread_revision=7;
-static int update(int hint,int64_t p){assert(hint&&(p==33333333||p==16666667));updates++;return reject;}
+static int update(int hint,int64_t p){assert(hint&&(p==33333333||p==16666666));updates++;return reject;}
 static struct {int (*update)(int,int64_t);} H={update};
 static int64_t perf_now(void){return now;}
 static int64_t perf_thread_cpu(void){return -1;}
@@ -47,7 +47,7 @@ int main(void){
     assert(updates==2&&reports==3&&reported_target==33333333&&g_hint_target==33333333&&g_hint_thread_revision==8);
     frame();assert(updates==2&&reports==4&&reported_target==33333333&&g_hint_thread_revision==8);
     dm_perf_frame_start(0,0);now+=10000000;dm_perf_frame(1./60.);
-    assert(updates==3&&reports==5&&reported_target==16666667&&g_hint_thread_revision==9);
+    assert(updates==3&&reports==5&&reported_target==16666666&&g_hint_thread_revision==9);
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:

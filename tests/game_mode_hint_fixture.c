@@ -18,6 +18,7 @@ typedef int AWorkDuration;
 static AWorkDuration *g_wd;
 static void *g_hint = (void *)1;
 static int64_t g_hint_target = 16666667, g_frame_gpu = 6000000;
+static uint64_t g_hint_thread_revision;
 static int64_t now, observed_work;
 static int increases, reports;
 static int report(void *session, int64_t work) { (void)session; assert(work == 33333333); reports++; return 0; }
