@@ -261,6 +261,7 @@ int main(void){
     assert(cost->ticket==23&&cost->serial==123&&!cost->generated&&!cost->known&&!cost->prospective_full);
     // Fully suppressed FG is known zero even though the graph remains enabled.
     suppress_fg=1;real(24,1);
+    assert(present_calls==1&&observed[0].deadline==DM_PRESENT_COMMITTED_BATCH);
     cost=&g_recon_headroom.rows[24%DM_RECON_COST_SLOTS];
     assert(cost->ticket==24&&!cost->serial&&!cost->generated&&cost->known&&!cost->fg_ms&&!cost->prospective_full);
     dm_recon_menu_status empty={0};
@@ -289,6 +290,7 @@ int main(void){
     for(unsigned i=0;i<4;i++)assert(observed[i].deadline==DM_PRESENT_COMMITTED_BATCH);
     g_pi=7;slot_mask=1u<<0;gen_count=0;real(605,1);
     assert(present_calls==1&&observed[0].slot==0&&observed[0].ticket==605);
+    assert(observed[0].deadline==DM_PRESENT_COMMITTED_BATCH);
     g_pi=7;slot_mask=0;real(606,1);
     assert(present_calls==1&&observed[0].slot==7&&observed[0].ticket==606);
     assert(!cap.generated_accepted&&cap.present_accepted);

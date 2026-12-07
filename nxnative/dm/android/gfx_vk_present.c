@@ -2613,10 +2613,13 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         struct dm_present_slot_plan slots=dm_present_reserve_real(g_pi,3,present_slot_ready);
         if (slots.reserved) g_pi=slots.real_cursor;
     }
+    // Warmup and seed-only sources still belong to the enabled LSFG
+    // cadence. Use the whole source period, not a second pacing policy.
     int accepted_real=0;
     if (accepted_generated==ng) {
         accepted_real=present_one(source,source->img,rect,picture,flip_y,
-            ng?hold:period,ticket,1,ticket,ng?DM_PRESENT_COMMITTED_BATCH:0,NULL,source_dependency);
+            ng?hold:period,ticket,1,ticket,
+            (ng || fg_capacity_check)?DM_PRESENT_COMMITTED_BATCH:0,NULL,source_dependency);
         if (ng && !accepted_real)
             VKLOG("[RED] committed LSFG real output failed source=%llu generated=%d",
                   (unsigned long long)ticket,ng);
