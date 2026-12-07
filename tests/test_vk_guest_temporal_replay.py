@@ -72,8 +72,13 @@ static uint64_t g_ubo_reg_gen[6][16];
 static uint64_t g_num_um, g_num_im, g_num_r32;
 static uint32_t g_draw_binst;
 static uint32_t vk_pool_gen(void) { return 0; }
-static void cbuf_desc(int st, vkshader_t *s, const dmsv_bind *b, VkDescriptorBufferInfo *out) {
-    (void)st; (void)s; (void)b; (void)out; assert(0);
+typedef struct { uint64_t addr,size; } p_bind_buf;
+static struct { p_bind_buf ubo[6][16]; } S;
+static int vk_ubd_range_unchanged(uint64_t prior,uint64_t a,uint64_t n) {
+    (void)prior; (void)a; (void)n; assert(0); return 0;
+}
+static int cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescriptorBufferInfo *out) {
+    (void)st; (void)s; (void)b; (void)out; assert(0); return 0;
 }
 
 static struct { VkDevice dev; } V;
