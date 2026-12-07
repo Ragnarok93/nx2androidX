@@ -63,12 +63,14 @@ int main(void) {
 
     def test_retirement_resets_only_command_buffers_touched_by_this_submission(self):
         source = CORE.read_text()
-        start = source.index("        if (g_prereset > 0 && c->rslot >= 0)")
-        end = source.index("        uint64_t retired_fence", start)
+        start = source.index("static int completion_reset_commands(")
+        end = source.index("\n}",start)+2
         fixture = r"""
 #include <assert.h>
 #include <stdint.h>
 typedef unsigned VkCommandBuffer;
+typedef int VkResult;
+enum { VK_SUCCESS=0, VK_ERROR_DEVICE_LOST=-4 };
 typedef struct {
     uint64_t fence;
     int nmain_alloc, nup_alloc, nmain_used, nup_used, up_used;
@@ -80,18 +82,20 @@ static vksub_t g_slot[] = {{
     .mains = {1, 2, 3, 4}, .ups = {5, 6, 7, 8}
 }};
 static int g_prereset = 1;
-static unsigned resets, seen;
+static unsigned resets, seen, fail_cmd;
+static int failure;
+static void replay_fail(const char *source,VkResult result) { assert(source&&result!=VK_SUCCESS);failure=result; }
 static int vkResetCommandBuffer(VkCommandBuffer cmd, unsigned flags) {
     assert(cmd >= 1 && cmd <= 8 && !flags);
     assert(!(seen & (1u << cmd)));
     resets++;
     seen |= 1u << cmd;
-    return 0;
+    return cmd==fail_cmd ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
 }
+""" + source[start:end] + r"""
 static void retire(const cpend *c, unsigned expected, unsigned mask) {
     resets = seen = 0;
-    (void)c->slot;
-""" + source[start:end] + r"""
+    assert(completion_reset_commands(c));
     assert(resets == expected && seen == mask);
 }
 int main(void) {
@@ -101,6 +105,13 @@ int main(void) {
     retire(&done, 1, 1u << 1); // small submission after a burst
     s->nmain_used = 2;
     s->nup_used = 3;
+    fail_cmd=2;resets=seen=0;
+    assert(!completion_reset_commands(&done));
+    assert(failure==VK_ERROR_DEVICE_LOST&&resets==2&&seen==6);
+    fail_cmd=5;resets=seen=0;failure=0;
+    assert(!completion_reset_commands(&done));
+    assert(failure==VK_ERROR_DEVICE_LOST&&resets==3&&seen==0x26);
+    fail_cmd=0;failure=0;
     retire(&done, 4, 0x66); // earlier split uploads, unused last upload slot
     s->up_used = 1;
     retire(&done, 5, 0xe6); // last upload was also recorded
@@ -128,7 +139,8 @@ int main(void) {
         s=CORE.read_text()
         main=s.split('static void *completion_main(void *a) {',1)[1].split('static void completion_start(void) {',1)[0]
         self.assertLess(main.index('g_ch = c->next'),main.index('completion_record_release(c);'))
-        self.assertLess(main.index('vkResetCommandBuffer'),main.index('completion_record_release(c);'))
+        self.assertLess(main.index('if (!completion_reset_commands(c)) break;'),main.index('g_ch = c->next'))
+        self.assertLess(main.index('g_ch = c->next'),main.index('completion_record_release(c);'))
         after=main.split('completion_record_release(c);',1)[1]
         self.assertNotIn('c->',after)
         self.assertIn('__atomic_store_n(&g_done, retired_fence, __ATOMIC_RELEASE)',after)

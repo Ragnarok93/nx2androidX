@@ -80,7 +80,7 @@ int main(void) {
         self.assertLess(s.index('pools_copy_back('),point)
         self.assertLess(s.index('memcpy((void *)(uintptr_t)o->addr'),point)
         self.assertLess(point,s.index('budget_read_retired('))
-        self.assertLess(point,s.index('vkResetCommandBuffer('))
+        self.assertLess(point,s.index('completion_reset_commands(c)'))
         self.assertLess(point,s.index('__atomic_store_n(&g_done'))
 
     def test_no_post_ops_publish_before_driver_query_and_all_timing_is_after_publication(self):

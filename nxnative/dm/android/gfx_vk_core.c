@@ -3466,6 +3466,33 @@ static void guest_completion_publish(uint64_t fence) {
     }
     pthread_mutex_unlock(&g_done_mu);
 }
+static int completion_reset_commands(const cpend *c) {
+    if (g_prereset > 0 && c->rslot >= 0) {
+        vksub_t *s = &g_slot[c->rslot];
+        if (s->fence == c->fence) {
+            // The replay cannot reuse this slot until g_done advances.
+            // Only reset the command buffers used by this submission.
+            for (int i = 0; i < s->nmain_used; i++) {
+                VkResult result=vkResetCommandBuffer(s->mains[i], 0);
+                if (result != VK_SUCCESS) {
+                    replay_fail("Vulkan retired main command reset", result);
+                    return 0;
+                }
+            }
+            // A dropped submission can clear up_used even if its last
+            // upload buffer was begun. Keep that reset on the error path.
+            int uploads = s->nup_used - (c->slot >= 0 && !s->up_used);
+            for (int i = 0; i < uploads; i++) {
+                VkResult result=vkResetCommandBuffer(s->ups[i], 0);
+                if (result != VK_SUCCESS) {
+                    replay_fail("Vulkan retired upload command reset", result);
+                    return 0;
+                }
+            }
+        }
+    }
+    return 1;
+}
 static void *completion_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "dm-vk-complete"); crash_thread_init();
 #ifdef __ANDROID__
@@ -3567,22 +3594,10 @@ static void *completion_main(void *a) {
             }
             g_sf_untimed += !!untimed;
         }
+        // Do not unlink or publish full retirement if driver reset fails.
+        // Guest publication, already proven above, remains valid.
+        if (!completion_reset_commands(c)) break;
         pthread_mutex_lock(&g_cmu); g_ch = c->next; if (!g_ch) g_ct = NULL; pthread_mutex_unlock(&g_cmu);
-        if (g_prereset > 0 && c->rslot >= 0) {
-            vksub_t *s = &g_slot[c->rslot];
-            if (s->fence == c->fence) {
-                // The replay cannot reuse this slot until g_done advances.
-                // Buffers beyond this submission's used prefixes were never
-                // begun or were already reset at an earlier retirement.
-                for (int i = 0; i < s->nmain_used; i++)
-                    vkResetCommandBuffer(s->mains[i], 0);
-                // A dropped submission can clear up_used even if its last
-                // upload buffer was begun. Keep that reset on the error path.
-                int uploads = s->nup_used - (c->slot >= 0 && !s->up_used);
-                for (int i = 0; i < uploads; i++)
-                    vkResetCommandBuffer(s->ups[i], 0);
-            }
-        }
         uint64_t retired_fence=c->fence;
         completion_record_release(c);
         pthread_mutex_lock(&g_done_mu); if (retired_fence > g_done) __atomic_store_n(&g_done, retired_fence, __ATOMIC_RELEASE); pthread_cond_broadcast(&g_done_cv); pthread_mutex_unlock(&g_done_mu);
