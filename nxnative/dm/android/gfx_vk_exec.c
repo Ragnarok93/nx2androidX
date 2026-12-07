@@ -19,6 +19,7 @@
 #include "gfx_vk_easu_headroom.h"
 #include "gfx_vk_readback_span.h"
 #include "gfx_vk_graphics_history.h"
+#include "gfx_vk_history_index.h"
 #include "gfx_vk_pipeline_claim.h"
 #include "gfx_vk_prewarm_admission.h"
 #include "gfx_vk_replay_cpu.h"
@@ -2599,12 +2600,26 @@ static unsigned g_prec_dropped;
 static pkey g_precq[PREC_Q]; static int g_precq_n, g_precw_on; static pthread_mutex_t g_precq_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_precq_cv = PTHREAD_COND_INITIALIZER;
 static void *pipe_record_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk pipe record"); static pkey b[PREC_Q];
+    // Adapt the upstream record deduplication (shirai91/nx2android
+    // 27d96e79a65e, MIT; NOTICE.md) without keeping full keys in RAM or
+    // doing history I/O while holding the replay's pipeline lock.
+    setpriority(PRIO_PROCESS,0,10);
+    vk_history_index history={0};
     for (;;) {
         pthread_mutex_lock(&g_precq_mu); while (!g_precq_n) pthread_cond_wait(&g_precq_cv, &g_precq_mu);
         int n = g_precq_n; memcpy(b, g_precq, sizeof *b * (size_t)n); g_precq_n = 0; FILE *f = g_prec; pthread_mutex_unlock(&g_precq_mu);
-        if (fwrite(b, sizeof *b, (size_t)n, f) != (size_t)n || fflush(f)) {
+        size_t written;
+        if ((!history.slots && !vk_history_index_init(&history,f,sizeof *b,(64u<<20)/sizeof *b)) ||
+            !vk_history_append_unique(&history,f,b,(size_t)n,&written)) {
             pthread_mutex_lock(&g_precq_mu); g_prec = NULL; g_precq_n = 0; pthread_mutex_unlock(&g_precq_mu);
-            fclose(f); VKLOG("[RED] graphics pipeline history write failed; recording disabled for this run"); return NULL;
+            vk_history_index_free(&history);
+            fclose(f); VKLOG("[RED] graphics pipeline history index/write failed; recording disabled for this run"); return NULL;
+        }
+        if (history.count==history.max) {
+            pthread_mutex_lock(&g_precq_mu);g_prec=NULL;g_precq_n=0;pthread_mutex_unlock(&g_precq_mu);
+            vk_history_index_free(&history);fclose(f);
+            VKLOG("graphics pipeline history reached 64 MiB limit; recording stopped");
+            return NULL;
         }
     }
     return NULL;
