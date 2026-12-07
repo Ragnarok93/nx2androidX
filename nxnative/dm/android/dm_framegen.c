@@ -963,6 +963,19 @@ static VkResult submit_slot(fg_slot *slot) {
     return VK_SUCCESS;
 }
 
+// No timing sample is required to retire a completed source lease. Do not
+// reset its fence or command buffer; graph masks retain their own ownership.
+static void fg_collect_untimed(void) {
+    if (F.timing_queries) return;
+    for (unsigned i=0;i<NFG;i++) {
+        fg_slot *slot=&F.fr[i];
+        if (!slot->pending || !slot->fence) continue;
+        if (vk.vkWaitForFences(V.dev,1,&slot->fence,VK_TRUE,0)!=VK_SUCCESS) continue;
+        vk_fg_fence_retired(slot->fence);
+        slot->pending=0;
+    }
+}
+
 int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, unsigned source_reset,
                 double period, VkImage gen[3], double *hold, double *out_period, VkFence *consumer) {
     settings_init();
@@ -988,6 +1001,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         F.longer_since = 0;
     }
     fg_collect_retired();
+    fg_collect_untimed();
     if(F.requested_flow!=flow){
         if (F.cold.phase && !teardown()) return fg_skip("GPU retirement unproven; restart required");
         fg_timing_invalidate();F.auto_applied=0;F.requested_flow=flow;
