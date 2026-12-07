@@ -86,14 +86,18 @@ int main(void){
 #include <stdint.h>
 enum {DM_PRESENT_GPU_SLOTS=8,VK_TRUE=1,VK_SUCCESS=0};
 static struct {int dev;} V;
-static int g_pres_cost_queries=1,g_native_consumers;
+static int g_pres_cost_queries=1;
+typedef unsigned VkFence;
+enum {VK_NATIVE_PRESENT_CONSUMERS=11};
+typedef struct {struct {VkFence fence;} slots[VK_NATIVE_PRESENT_CONSUMERS];} native_consumers;
+static native_consumers g_native_consumers;
 static unsigned g_present_fence_ready=1, polls, retired;
 static unsigned g_pfence[8]={1,2,3,4,5,6,7,8};
 static struct {uint64_t slot_ticket[8];} g_pres_cost={{1,2,3}};
 static int vkWaitForFences(int dev,int count,unsigned *f,int all,uint64_t timeout){
     (void)dev;assert(count==1&&all&&!timeout);polls++;return *f==3?1:0;
 }
-static void vk_native_present_retire(int *owner,unsigned f){assert(owner==&g_native_consumers&&f<3);}
+static void vk_native_present_retire(native_consumers *owner,unsigned f){assert(owner==&g_native_consumers&&f<3);}
 static void present_cost_retire(unsigned i){retired++;g_pres_cost.slot_ticket[i]=0;}
 '''+body+r'''
 int main(void){
