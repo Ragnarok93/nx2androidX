@@ -20,6 +20,7 @@ class PresentTiming(unittest.TestCase):
         harness = r'''
 #include <assert.h>
 #include <vulkan/vulkan_core.h>
+#include "gfx_vk_surface_format.h"
 static struct { VkPhysicalDevice pd; } V;
 static VkSurfaceKHR g_surf;
 static VkFormat g_sfmt;
@@ -39,10 +40,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceFormatsKHR(
     if (format_result < 0) return format_result;
     assert(*count >= available);
     *count = available;
-    if (available) formats[0].format = g_want;
+    if (available) formats[0] = (VkSurfaceFormatKHR){g_want,VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
     return format_result;
 }
 static int read_surface(void) {
+    VkResult r;
 ''' + query + r'''
     return 1;
 surface_unavailable:
@@ -58,13 +60,15 @@ int main(void) {
     assert(!read_surface() && queried == 2 && g_sfmt == VK_FORMAT_UNDEFINED);
     available = 1;
     assert(read_surface() && queried == 3 && g_sfmt == g_want);
+    format_result = VK_INCOMPLETE;
+    assert(read_surface() && queried == 4 && g_sfmt == g_want);
 }
 '''
         headers = SOURCE.parents[1] / 'third_party/vulkan-headers/include'
         with tempfile.TemporaryDirectory(prefix='nx2a_surface_query_') as tmp:
             c, exe = Path(tmp) / 'check.c', Path(tmp) / 'check'
             c.write_text(harness, encoding='utf-8')
-            subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', str(headers),
+            subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', str(headers), '-I', str(SOURCE.parent),
                             str(c), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 
