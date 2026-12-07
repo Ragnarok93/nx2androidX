@@ -2530,6 +2530,20 @@ static void df_destroy(vk_retire_entry *d) {
     else if (d->kind == 8) slab_destroy_retired(d->a);
     if (d->pool_bytes) atomic_fetch_sub_explicit(&g_pool_retiring_bytes, d->pool_bytes, memory_order_relaxed);
 }
+// A deferred free can target a reserved, not yet submitted fence. Unlike
+// replay slot reuse, waiting here must not impose a GPU-hang deadline.
+static int df_wait_ready(uint64_t fence) {
+    if (__atomic_load_n(&g_slot_ready,__ATOMIC_ACQUIRE)>=fence) return 1;
+    if (vk_replay_failure()) return 0;
+    pthread_mutex_lock(&g_done_mu); ++g_slot_waiters;
+    int rc=0;
+    while (g_slot_ready<fence && !vk_replay_failure() && !rc)
+        rc=pthread_cond_wait(&g_done_cv,&g_done_mu);
+    int ok=g_slot_ready>=fence; --g_slot_waiters;
+    pthread_mutex_unlock(&g_done_mu);
+    if (rc && !ok) replay_fail("Resource retirement wait",VK_ERROR_UNKNOWN);
+    return ok;
+}
 static void *df_main(void *unused) {
     (void)unused; pthread_setname_np(pthread_self(), "dm-vk-retire"); crash_thread_init();
     for (;;) {
@@ -2537,15 +2551,12 @@ static void *df_main(void *unused) {
         while (!g_df.head) pthread_cond_wait(&g_df_cv, &g_df_mu);
         uint64_t fence = g_df.head->fence;
         pthread_mutex_unlock(&g_df_mu);
-        // Only this worker waits. Completion publishes CPU-visible work
-        // before the fence is considered retired on either Vulkan path.
-        if (!mtl_wait(fence, UINT64_MAX)) {
-            if (vk_replay_failure()) return NULL;
-            continue;
-        }
+        // Slot readiness proves GPU completion, guest effects and all
+        // slot-owned query reads/resets. CPU-only aggregates hold no objects.
+        if (!df_wait_ready(fence)) return NULL;
         for (;;) {
             pthread_mutex_lock(&g_df_mu);
-            vk_retire_entry *d = vk_retire_pop(&g_df, vk_fence_done());
+            vk_retire_entry *d = vk_retire_pop(&g_df, __atomic_load_n(&g_slot_ready,__ATOMIC_ACQUIRE));
             pthread_mutex_unlock(&g_df_mu);
             if (!d) break;
             df_destroy(d);
@@ -3938,7 +3949,7 @@ int mtl_wait_guest(uint64_t fence, uint64_t timeout_ns) {
     if (__atomic_load_n(&g_guest_done, __ATOMIC_ACQUIRE) >= fence) return 1;
     if (!timeout_ns) return 0;
     if (vk_replay_failure()) return __atomic_load_n(&g_guest_done, __ATOMIC_ACQUIRE) >= fence;
-    struct timespec dl; clock_gettime(CLOCK_MONOTONIC, &dl);
+    struct timespec dl; if (clock_gettime(CLOCK_MONOTONIC, &dl)) return 0;
     uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600ull * 1000000000ull ? 3600ull * 1000000000ull : timeout_ns);
     dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
     pthread_mutex_lock(&g_done_mu);
@@ -3952,7 +3963,7 @@ int mtl_wait(uint64_t fence, uint64_t timeout_ns) {
     if (__atomic_load_n(&g_done, __ATOMIC_ACQUIRE) >= fence) return 1;
     if (!timeout_ns) return 0;
     if (vk_replay_failure()) return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE) >= fence;
-    struct timespec dl; clock_gettime(CLOCK_MONOTONIC, &dl);
+    struct timespec dl; if (clock_gettime(CLOCK_MONOTONIC, &dl)) return 0;
     uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600ull * 1000000000ull ? 3600ull * 1000000000ull : timeout_ns);
     dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
     pthread_mutex_lock(&g_done_mu);
