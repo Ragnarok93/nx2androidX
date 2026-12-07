@@ -410,7 +410,7 @@ static _Atomic int g_fps_pin = -1;
 __attribute__((weak)) uint64_t dm_nvn_interval_changes(void) { return 0; }
 typedef struct { uint64_t count; int64_t start; int step, guest_controls; } dm_rate_conflict;
 static dm_rate_conflict g_rate_conflict;
-static int dm_rate_conflict_update(dm_rate_conflict *s, int step, int ceiling,
+static inline int dm_rate_conflict_update(dm_rate_conflict *s, int step, int ceiling,
         uint64_t changes, int64_t now) {
     if (s->guest_controls) return 1;
     if (step <= ceiling || s->step != step || !s->start ||

@@ -104,9 +104,14 @@ static VkResult vkWaitForFences(VkDevice dev, uint32_t n, const VkFence *f, VkBo
 /* WAIT */
 static void *complete(void) {
     struct { uint64_t fence; } item={1}, *c=&item;
+    // Production completion_main runs inside a loop; a failed GPU wait
+    // breaks that loop before readback and unregisters the worker.
+    do {
 COMPLETION
-    reads++;
-    return (void *)1;
+        reads++;
+        return (void *)1;
+    } while (0);
+    return NULL;
 }
 int main(int argc,char **argv) {
     assert(argc==3); V.has_timeline=atoi(argv[1]); result=(VkResult)atoi(argv[2]);

@@ -20,7 +20,10 @@ class UnlockedRateTest(unittest.TestCase):
         self.assertIn("if (fixed == -1) return 0;", s)
         adapt = s.split("static void adapt_frame(", 1)[1].split("\n}", 1)[0]
         self.assertIn("int fixed = dm_graphics_target_fps();", adapt)
-        self.assertIn("if (fixed == -1 || fixed == 30 || fixed == 40 || fixed == 60 || !adaptive_enabled()) return;", adapt)
+        guard = adapt.split("if (fixed == -1 || fixed == 30 || fixed == 40 || fixed == 60 || !adaptive_enabled()) {", 1)[1].split("}", 2)
+        # Compound-literal reset precedes the early return; no adaptive work may run.
+        self.assertIn("g_rate_conflict=(dm_rate_conflict){0}", adapt)
+        self.assertIn("return;", guard[1])
     def test_ui_and_fg(self):
         s = (ROOT / "android/gfx_vk_present.c").read_text()
         self.assertIn('dm_menu_rate() == -1) snprintf(value, sizeof value, "Unlocked")', s)
