@@ -23,9 +23,12 @@ static struct { VkPhysicalDevice pd; } V;
 static VkFormatFeatureFlags d24_features, d32_features;
 static VkResult d24_result = VK_SUCCESS, d32_result = VK_SUCCESS;
 static unsigned queries;
+static int native_depth(VkFormat fmt) {
+    return fmt == VK_FORMAT_D24_UNORM_S8_UINT || fmt == VK_FORMAT_X8_D24_UNORM_PACK32;
+}
 static void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice pd, VkFormat fmt, VkFormatProperties *props) {
     (void)pd;
-    *props = (VkFormatProperties){.optimalTilingFeatures = fmt == VK_FORMAT_D24_UNORM_S8_UINT ? d24_features : d32_features};
+    *props = (VkFormatProperties){.optimalTilingFeatures = native_depth(fmt) ? d24_features : d32_features};
 }
 static VkResult vkGetPhysicalDeviceImageFormatProperties(VkPhysicalDevice pd, VkFormat fmt, VkImageType type,
         VkImageTiling tiling, VkImageUsageFlags usage, VkImageCreateFlags flags, VkImageFormatProperties *props) {
@@ -34,7 +37,7 @@ static VkResult vkGetPhysicalDeviceImageFormatProperties(VkPhysicalDevice pd, Vk
     assert(usage == (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT));
     queries++;
-    return fmt == VK_FORMAT_D24_UNORM_S8_UINT ? d24_result : d32_result;
+    return native_depth(fmt) ? d24_result : d32_result;
 }
 CUT
 int main(void) {
@@ -63,6 +66,15 @@ int main(void) {
     d32_result = VK_ERROR_FORMAT_NOT_SUPPORTED;
     assert(vk_d24s8_attachment_format() == VK_FORMAT_UNDEFINED);
 
+    d24_result = d32_result = VK_SUCCESS; queries = 0;
+    assert(vk_d24_attachment_format() == VK_FORMAT_X8_D24_UNORM_PACK32 && queries == 1);
+    d24_features = all & ~VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT; queries = 0;
+    assert(vk_d24_attachment_format() == VK_FORMAT_D32_SFLOAT && queries == 1);
+    d24_features = all; d24_result = VK_ERROR_FORMAT_NOT_SUPPORTED; queries = 0;
+    assert(vk_d24_attachment_format() == VK_FORMAT_D32_SFLOAT && queries == 2);
+    d32_features = all & ~VK_FORMAT_FEATURE_TRANSFER_DST_BIT; queries = 0;
+    assert(vk_d24_attachment_format() == VK_FORMAT_UNDEFINED && queries == 1);
+
     uint32_t guest[] = {0x5a000000, 0x079fffff, 0xff000001, 0x81fffffe, 0x80ffffff};
     uint8_t stencil[5]; uint32_t host[5], roundtrip[5];
     memcpy(host, guest, sizeof guest);
@@ -81,7 +93,8 @@ class DepthStencilReadback(unittest.TestCase):
         headers = TEX.parents[1] / 'third_party/vulkan-headers/include'
         src = TEX.read_text()
         cut = ''
-        for name in ('vk_d24s8_attachment_format', 'vk_d24s8_unpack_upload', 'ds_texels'):
+        for name in ('vk_depth_attachment_format', 'vk_d24s8_attachment_format',
+                     'vk_d24_attachment_format', 'vk_d24s8_unpack_upload', 'ds_texels'):
             start = src.rindex('\nstatic ', 0, src.index(f' {name}('))
             cut += src[start:src.index('\n}\n', start) + 3]
         with tempfile.TemporaryDirectory(prefix='nx2a-ds-') as tmp:

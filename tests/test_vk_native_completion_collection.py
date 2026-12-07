@@ -14,7 +14,7 @@ class NativeCompletionCollection(unittest.TestCase):
             a = src.index(start)
             return src[a:src.index(end, a)]
         present = extract('gfx_vk_present.c', 'static void present_cost_collect(void)',
-                          'static void present_cost_begin(')
+                          'static uint64_t present_fg_compose_cost(')
         fg = extract('dm_framegen.c', 'static void fg_timing_collect_idle(void)',
                      'static void fg_timing_stamp(')
         code = r'''

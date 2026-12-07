@@ -117,7 +117,8 @@ static double now;
 static double mono_s(void){return now;}
 static int result_value, begins;
 static VkResult begin_slot(fg_slot *s){(void)s;begins++;return result_value;}
-static int try_batch(unsigned ng, double period, int fixed_base, uint64_t rns){
+static int try_batch_with_compose_cost(unsigned ng, double period, int fixed_base, uint64_t rns,
+                                      uint64_t present_compose_ns){
     const char *admission_reason=NULL;
     struct {unsigned width,height;} e={1920,1080};
     (void)period;(void)fixed_base;(void)rns;
@@ -129,6 +130,9 @@ report:
     return 0;
 command_error:
     return -1;
+}
+static int try_batch(unsigned ng, double period, int fixed_base, uint64_t rns){
+    return try_batch_with_compose_cost(ng, period, fixed_base, rns, 0);
 }
 static void reset_history(void){F.count=4;F.warm_streak=3;F.pacer.issued=1;}
 int main(void){
@@ -164,6 +168,10 @@ int main(void){
     assert(try_batch(1,1./60.,60,8333333)==0&&begins==8); // fresh measured deadline miss
     now=1.020;F.graph_ticket=109;reset_history();
     assert(try_batch(1,1./60.,60,8333333)==0&&begins==8); // actual expired deadline still vetoes
+    now=1.011;F.graph_ticket=101;F.timing_latest.total_ms=2.0;reset_history();
+    assert(try_batch_with_compose_cost(1,1./60.,60,8333333,4000000)==0&&begins==8);
+    reset_history();
+    assert(try_batch_with_compose_cost(1,1./60.,60,8333333,1000000)==1&&begins==9);
 }
 '''
         with tempfile.TemporaryDirectory() as d:
