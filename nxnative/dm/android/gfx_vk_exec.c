@@ -3005,7 +3005,8 @@ static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshade
 }
 
 // ---------------- descriptors ----------------
-static uint64_t c2_handle(int st, int off) {   // the driver's handle table c2, as dmsh_build.py lays it out
+static uint64_t c2_handle(int st, int64_t off) {   // the driver's handle table c2, as dmsh_build.py lays it out
+    if ((unsigned)st >= 6) return 0;
     if (off >= 0x20 && off < 0x120) return S.tex[st][(off - 0x20) / 8];
     if (off >= 0x120 && off < 0x160) return S.img[st][(off - 0x120) / 8];
     if (off >= 0x168 && off < 0x568) return S.tex[st][128 + (off - 0x168) / 8];
@@ -3063,9 +3064,13 @@ static void shader_cpu_ready(vkshader_t *s, int stage) {
     }
 }
 static void graphics_cpu_ready(void) { for (int st = 0; st < 3; st++) shader_cpu_ready(S.sh[st], st); }
-static uint32_t ubo_word(int st, int reg, int off) {
-    const p_bind_buf *u = reg >= 0 && reg < 16 ? &S.ubo[st][reg] : NULL; uint32_t v = 0;
-    if (u && u->addr && off >= 0 && (uint64_t)off + 4 <= (u->size ? u->size : 4) && vk_pool_of(u->addr + off, 4)) vk_ubd_read(u->addr + off, 4, (uint8_t *)&v);   // with the deferred updates
+static uint32_t ubo_word(int st, int reg, int64_t off) {
+    const p_bind_buf *u = (unsigned)st < 6 && (unsigned)reg < 16 ? &S.ubo[st][reg] : NULL; uint32_t v = 0;
+    if (!u || !u->addr || off < 0) return 0;
+    uint64_t extent=u->size ? u->size : 4, pos=(uint64_t)off;
+    if (extent<4 || pos>extent-4 || pos>UINT64_MAX-4 || u->addr>UINT64_MAX-pos-4) return 0;
+    uint64_t addr=u->addr+pos;
+    if (vk_pool_of(addr,4)) vk_ubd_read(addr,4,(uint8_t *)&v);
     return v;
 }
 // Resolve guest-local handles read from memory using the same executing
@@ -3765,7 +3770,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             uint64_t a = 0, n = 0;
             if (b->kind == RK_SBUF && b->reg >= 0 && b->reg < 16) { a = S.ssbo[st][b->reg].addr; n = S.ssbo[st][b->reg].size; }
             else if (b->kind == RK_UBO_PTR && b->reg >= 0 && b->reg < 16) { a = S.ubo[st][b->reg].addr; n = S.ubo[st][b->reg].size; }
-            else if (b->kind == RK_SBUF_UBO) { a = (uint64_t)ubo_word(st, b->reg, b->off) | (uint64_t)ubo_word(st, b->reg, b->off + 4) << 32; }
+            else if (b->kind == RK_SBUF_UBO) { a = (uint64_t)ubo_word(st, b->reg, b->off) | (uint64_t)ubo_word(st, b->reg, (int64_t)b->off + 4) << 32; }
             vkpool_t *p = a ? vk_pool_of(a, 1) : NULL;
             if (p) { buf = p->buf; off = a - p->lo; 
                 uint64_t remaining = p->hi - a;   // vk_pool_of(a, 1) proved a is inside the chunk
@@ -3788,7 +3793,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             if (nii + (uint32_t)cnt > sizeof ii / sizeof *ii) goto capacity_exceeded;
             for (int k = 0; k < cnt; k++) {
                 uint64_t h = b->kind == RK_TEX ? vk_tex_slot_handle(S.tex[st], S.img[st], (unsigned)b->reg) :
-                             b->kind == RK_TEX_UBO ? mem_handle(ubo_word(st, b->reg, b->off + 8 * k)) : (b->off >= 0 ? c2_handle(st, b->off + 8 * k) : 0);
+                             b->kind == RK_TEX_UBO ? mem_handle(ubo_word(st, b->reg, (int64_t)b->off + 8ll * k)) : (b->off >= 0 ? c2_handle(st, (int64_t)b->off + 8ll * k) : 0);
                 g_tex_sseq = b->kind == RK_TEX && b->reg >= 0 && b->reg < 256 ? S.tex_sseq[st][b->reg] : 0;
                 int num = tex_desc_for(st, b, h, &ii[nii + k], (unsigned)k, 0);
                 if (!ii[nii+k].imageView || !ii[nii+k].sampler) {g_rs_collect=NULL;return VK_NULL_HANDLE;}

@@ -125,7 +125,7 @@ static uint64_t mem_handle(uint64_t h) { abort(); }
 static void shader_cpu_ready(const vkshader_t *s,int stage) {
     for(int i=0;i<s->nbind;i++) assert(s->b[i].kind!=RK_SBUF_UBO && s->b[i].kind!=RK_TEX_UBO && s->b[i].samp!=RS_UBO);
 }
-static uint32_t ubo_word(int a, int b, int c) { abort(); }
+static uint32_t ubo_word(int a, int b, int64_t c) { abort(); }
 static int cbuf_desc(int a, const vkshader_t *s, const dmsv_bind *b, VkDescriptorBufferInfo *d) { abort(); }
 void vk_shader_c1(vkshader_t *s, VkBuffer *b, VkDeviceSize *o, VkDeviceSize *n) { abort(); }
 VkBuffer vk_support_buffer(void) { abort(); }
