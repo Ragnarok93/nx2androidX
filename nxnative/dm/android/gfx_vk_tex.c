@@ -975,9 +975,15 @@ static uint64_t pkg_hash(const uint8_t *m, size_t n) {   // FNV-1a over 8-byte w
     for (; i < n; i++) h = (h ^ m[i]) * 1099511628211ull;
     return h;
 }
+extern uint64_t g_tex_frame;
 static void pkg_upload(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
     struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
+    im->pkg_upload_pending=0;
     pkg_upload_(im, t, f);
+    if (im->pkg_upload_pending) {
+        im->pkg_retry_frame=g_tex_frame;
+        im->pkg_retry_seq=im->content_seq;
+    }
     clock_gettime(CLOCK_MONOTONIC, &b); g_pkg_ns += (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)); g_pkg_n++; g_pkg_bytes += t->L.size;
 }
 // Convert tight guest D24S8 words to the two host transfer planes. Depth
@@ -1104,7 +1110,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
     if ((im->pkg_sparse = sparse)) {   // through the page table (see above); its physical pages stay protected, so no sweep releases them (pkg_mem NULL)
         im->pkg_vgen = nvn_sparse_gen(); nvn_sparse_protect(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size); im->pkg_stamp = nvn_dirty_now(); im->pkg_seen = im->pkg_stamp;
         im->pkg_span = NULL; im->pkg_mem = NULL; im->pkg_len = 0; im->pkg_released = 0;
-        if (!(copy = malloc(t->L.size))) return;
+        if (!(copy = malloc(t->L.size))) {im->pkg_upload_pending=1;return;}
         uint64_t miss = nvn_sparse_copy(t->pool, copy, (uint64_t)(uintptr_t)t->mem, t->L.size); mem = copy;
         { static int n; const char *e = getenv("DM_VK_LOG_SPARSE"); if (e && atoi(e) && n < 400) { n++;   // which sparse textures are read, and how much of them was not mapped yet
             VKLOG("sparse upload: serial %llu %ux%ux%u format %#x levels %u flags %#x size %#llx mem %p pool %p tileH %u: %#llx bytes not mapped%s", (unsigned long long)t->serial, t->d.width, t->d.height,
@@ -1133,7 +1139,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
             VkBuffer sb;
             VkDeviceSize so;
             uint8_t *blocks = f->dec ? malloc(slab) : NULL;
-            if (f->dec && !blocks) goto finish;
+            if (f->dec && !blocks) {im->pkg_upload_pending=1;goto finish;}
             uint8_t *dst = blocks ? blocks : vk_scratch(slab, 16, &sb, &so);
             if (linear) {   // linear storage: rows of the texture's stride, one level, one layer
                 size_t stride = t->d.stride ? t->d.stride : pitch;
@@ -2216,6 +2222,12 @@ static vkimg_t *vk_tex_lookup(const tex_t *t, int sampled) {
     else if (t->mem && (tracked_cpu_storage || packaged_tex(t) ||
                         (first && (material || nvn_ft_written(t) || cpu_content_tex(t, f))))) {
         im->pkg_used = g_tex_frame;
+        // A later authoritative write must not be overwritten by an old
+        // failed CPU upload. Otherwise retry transient staging failure,
+        // even without a new guest dirty generation. Bound attempts on
+        // memory pressure to one per four real sources, not per binding.
+        if (im->pkg_upload_pending && im->pkg_retry_seq!=im->content_seq)
+            im->pkg_upload_pending=0;
         if (!im->packaged) {
             im->packaged = 1;
             pkg_upload(im, t, f);
@@ -2227,6 +2239,9 @@ static vkimg_t *vk_tex_lookup(const tex_t *t, int sampled) {
                           t->d.format, t->d.levels, (void *)t->pool, (unsigned long long)t->off,
                           (unsigned long long)t->L.size, (unsigned long long)im->pkg_hash);
             }
+        }
+        else if (im->pkg_upload_pending) {
+            if (g_tex_frame-im->pkg_retry_frame>=4) pkg_upload(im,t,f);
         }
         else {
             uint64_t now = nvn_dirty_now();
