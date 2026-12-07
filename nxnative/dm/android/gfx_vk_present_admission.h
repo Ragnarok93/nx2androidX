@@ -58,3 +58,13 @@ static inline double dm_present_recovery_period(double period, double hold,
         return hold;
     return dm_present_real_period(period, hold, planned, accepted);
 }
+
+// The optional cutoff already reserves a separate real-frame interval.
+// Include measured composition of the optional outputs themselves, not just
+// the interpolation graph. No fresh cost means retain the old admission.
+static inline int dm_present_generation_fits_composed(uint64_t now,uint64_t deadline,
+        double cost_ms,unsigned generated,uint64_t compose_ns) {
+    if(generated>3)return 0;
+    if(!isfinite(cost_ms)||cost_ms<0)cost_ms=0;
+    return dm_present_generation_fits(now,deadline,cost_ms+generated*(compose_ns/1e6));
+}

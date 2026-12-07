@@ -37,12 +37,20 @@ static char g_reason[256] = "off";
 static _Thread_local dm_fg_decision fg_decision;
 #ifdef NX_LSFG
 static _Thread_local unsigned fg_present_capacity=3;
+static _Thread_local uint64_t fg_present_compose_ns;
 #endif
 void dm_fg_set_present_capacity(unsigned capacity) {
 #ifdef NX_LSFG
     fg_present_capacity=capacity>3?3:capacity;
 #else
     (void)capacity;
+#endif
+}
+void dm_fg_set_present_compose_ns(uint64_t ns) {
+#ifdef NX_LSFG
+    fg_present_compose_ns=ns;
+#else
+    (void)ns;
 #endif
 }
 dm_fg_decision dm_fg_last_decision(void) { return fg_decision; }
@@ -961,6 +969,8 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     *hold = 0; *out_period = 0; *consumer = VK_NULL_HANDLE;
     const unsigned present_capacity=fg_present_capacity;
     fg_present_capacity=3;
+    const uint64_t present_compose_ns=fg_present_compose_ns;
+    fg_present_compose_ns=0;
     fg_decision=(dm_fg_decision){.period_ms=period*1000.0};
     int on = atomic_load(&g_on) > 0, mult = atomic_load(&g_mult), target = atomic_load(&g_target), flow = atomic_load(&g_flow);
     fg_decision.requested_flow=flow;
@@ -1223,7 +1233,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
             timing.height == e.height && timing.generated == ng &&
             F.graph.phase == LSFG_GRAPH_EMPTY && !F.cold_init)
             cost_ms = timing.total_ms;
-        if (!dm_present_generation_fits(now, deadline, cost_ms)) {
+        if (!dm_present_generation_fits_composed(now,deadline,cost_ms,(unsigned)ng,present_compose_ns)) {
             admission_reason = now >= deadline ? "generated GPU deadline expired" :
                 "generated GPU cost exceeds deadline";
             F.count = F.warm_streak = F.pacer.issued = 0;

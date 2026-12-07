@@ -24,6 +24,7 @@ class OutputPresent(unittest.TestCase):
 static uint32_t g_pi;
 static unsigned slot_mask=255, fg_capacity_seen;
 static void dm_fg_set_present_capacity(unsigned n){assert(n<=3);fg_capacity_seen=n;}
+static void dm_fg_set_present_compose_ns(uint64_t n){(void)n;}
 static int present_slot_ready(unsigned slot){assert(slot<8);return !!(slot_mask&(1u<<slot));}
 #include "gfx_vk_present_cpu_timing.h"
 #include "gfx_vk_source_budget.h"
@@ -85,6 +86,7 @@ static VkImage fg_image;
 static int reject_generated, gen_count=1, suppress_fg;
 static unsigned fg_encoding;
 static VkExtent2D g_sext={1920,1080},g_next={1920,1080};
+static uint64_t present_fg_compose_cost(int w,int h,VkExtent2D pic){(void)w;(void)h;(void)pic;return 1000000;}
 static struct {VkImage image;unsigned slot;int w,h,meta,flip;VkExtent2D display;uint64_t ticket,deadline;double period;} observed[4];
 static vk_capture_scale_present_sample cap;
 int dm_recon_output_height(void){return configured;}

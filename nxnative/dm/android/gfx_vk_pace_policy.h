@@ -139,3 +139,21 @@ static inline uint64_t vk_pace_compose_ns(const vk_pace_cost_history *history,
     if (!highest) return VK_PACE_COMPOSE_PROVISIONAL_NS;
     return refresh && highest > refresh ? refresh : highest;
 }
+
+// Before LSFG recording, use recent completed generated-output composition
+// costs of the same geometry and swapchain. Select the highest matching
+// observation across overlay/color paths. Unknown history grants no measured
+// cost; unlike the pacing estimate this does not invent provisional work.
+static inline uint64_t vk_pace_fg_compose_ns(const vk_pace_cost_history *history,
+        const uint32_t geometry[6],uint32_t format,uint32_t transform,uint32_t next_id) {
+    uint64_t highest=0;
+    for(unsigned i=0;i<VK_PACE_COST_HISTORY;i++) {
+        const vk_pace_cost_sample *s=&history->samples[i];
+        uint32_t age=next_id-s->id;
+        if(!age||age>VK_PACE_COST_HISTORY||!s->ns||(s->key.words[9]&(1u<<6))||
+            s->key.words[7]!=format||s->key.words[8]!=transform||
+            memcmp(s->key.words,geometry,6*sizeof geometry[0]))continue;
+        if(s->ns>highest)highest=s->ns;
+    }
+    return highest;
+}

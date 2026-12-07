@@ -254,6 +254,10 @@ static void present_cost_collect(void) {
             present_cost_retire(slot);
         }
 }
+static uint64_t present_fg_compose_cost(int cw,int ch,VkExtent2D picture) {
+    const uint32_t geometry[]={cw,ch,picture.width,picture.height,g_sext.width,g_sext.height};
+    return vk_pace_fg_compose_ns(&g_compose_cost,geometry,(uint32_t)g_sfmt,(uint32_t)g_pre,g_pace_id+1);
+}
 static void present_cost_begin(uint64_t ticket) {
     if(g_pres_cost_queries)dm_present_gpu_begin(&g_pres_cost,ticket);
 }
@@ -2481,6 +2485,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     int fg_capacity_check=dm_fg_wants_input();
     unsigned fg_capacity=fg_capacity_check?dm_present_preflight_capacity(g_pi,present_slot_ready):3;
     dm_fg_set_present_capacity(fg_capacity);
+    dm_fg_set_present_compose_ns(fg_capacity_check?present_fg_compose_cost(rect[2],rect[3],picture):0);
     int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence);
     vk_quality_recovery_fg_busy(dm_fg_quality_busy());
     if (fg_fence && fg_source &&
