@@ -138,9 +138,12 @@ int main(void) {
     def test_production_retirement_order(self):
         s=CORE.read_text()
         main=s.split('static void *completion_main(void *a) {',1)[1].split('static void completion_start(void) {',1)[0]
-        self.assertLess(main.index('g_ch = c->next'),main.index('completion_record_release(c);'))
-        self.assertLess(main.index('if (!completion_reset_commands(c)) break;'),main.index('g_ch = c->next'))
-        self.assertLess(main.index('g_ch = c->next'),main.index('completion_record_release(c);'))
+        guest,retire=main.split('static void *completion_retire_main(void *a) {',1)
+        self.assertNotIn('completion_record_release(c);',guest)
+        self.assertNotIn('completion_reset_commands(c)',guest)
+        self.assertLess(guest.index('vk_replay_work_complete('),guest.index('completion_transfer(c);'))
+        self.assertLess(retire.index('if (!completion_reset_commands(c)) break;'),retire.index('g_rh=c->next'))
+        self.assertLess(retire.index('g_rh=c->next'),retire.index('completion_record_release(c);'))
         after=main.split('completion_record_release(c);',1)[1]
         self.assertNotIn('c->',after)
         self.assertIn('__atomic_store_n(&g_done, retired_fence, __ATOMIC_RELEASE)',after)

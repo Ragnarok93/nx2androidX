@@ -3366,6 +3366,21 @@ static void completion_record_release(cpend *c) {
     else free(c);
 }
 static cpend *g_ch, *g_ct; static pthread_mutex_t g_cmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_ccv = PTHREAD_COND_INITIALIZER;
+static cpend *g_rh,*g_rt;
+static pthread_cond_t g_rcv=PTHREAD_COND_INITIALIZER;
+// Both queues share the same completion records. Move ownership only
+// after guest copyback, post-ops and required budget queries. The second
+// worker retains the slot until its pass queries and resets are finished.
+static void completion_transfer(cpend *c) {
+    pthread_mutex_lock(&g_cmu);
+    g_ch=c->next;
+    if (!g_ch) g_ct=NULL;
+    c->next=NULL;
+    if (g_rt) g_rt->next=c; else g_rh=c;
+    g_rt=c;
+    pthread_cond_signal(&g_rcv);
+    pthread_mutex_unlock(&g_cmu);
+}
 uint64_t guest_ns(void);
 static uint64_t gpu_ticks(void) { uint64_t g = guest_ns(); if (!g) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); g = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; } return g * 12 / 625; }
 // GPU time per NVN frame (the sum of its submissions' timestamp spans), for the timing line's GPU column: the frame a submission belongs to is the one being replayed
@@ -3510,6 +3525,7 @@ static void *completion_main(void *a) {
         pthread_mutex_lock(&g_cmu);
         while (!g_ch) pthread_cond_wait(&g_ccv, &g_cmu);
         cpend *c = g_ch; pthread_mutex_unlock(&g_cmu);
+        if (vk_replay_failure()) break;
         if (V.has_timeline) {
             if (!wait_fence(c->fence)) break;
         } else {
@@ -3591,6 +3607,26 @@ static void *completion_main(void *a) {
         uint64_t replay_ns=0;
         int replay_timed=budget_read_retired(c,&replay_ns);
         vk_replay_work_complete(&g_replay_work,c->source_ticket,replay_ns,replay_timed);
+        completion_transfer(c);
+        // Do not touch c after transfer; the retirement worker can free it.
+        if (vk_replay_failure()) break;
+    }
+#ifdef __ANDROID__
+    dm_perf_critical_thread(DM_ADPF_WORKER_COMPLETE,0);
+#endif
+    return NULL;
+}
+static void *completion_retire_main(void *a) {
+    (void)a; pthread_setname_np(pthread_self(), "dm-vk-reset"); crash_thread_init();
+#ifdef __ANDROID__
+    dm_perf_critical_thread(DM_ADPF_WORKER_RETIRE,1);
+#endif
+    for (;;) {
+        pthread_mutex_lock(&g_cmu);
+        while (!g_rh) pthread_cond_wait(&g_rcv,&g_cmu);
+        cpend *c=g_rh;
+        pthread_mutex_unlock(&g_cmu);
+        if (vk_replay_failure()) break;
         if (g_pq && pass_times_on()) {   // this submission's passes
             int np = c->npass; uint64_t t[PASSQ * 2];
             if (c->source_ticket != g_sf_source) {
@@ -3616,13 +3652,16 @@ static void *completion_main(void *a) {
         // Do not unlink or publish full retirement if driver reset fails.
         // Guest publication, already proven above, remains valid.
         if (!completion_reset_commands(c)) break;
-        pthread_mutex_lock(&g_cmu); g_ch = c->next; if (!g_ch) g_ct = NULL; pthread_mutex_unlock(&g_cmu);
+        pthread_mutex_lock(&g_cmu);
+        g_rh=c->next;
+        if (!g_rh) g_rt=NULL;
+        pthread_mutex_unlock(&g_cmu);
         uint64_t retired_fence=c->fence;
         completion_record_release(c);
         pthread_mutex_lock(&g_done_mu); if (retired_fence > g_done) __atomic_store_n(&g_done, retired_fence, __ATOMIC_RELEASE); pthread_cond_broadcast(&g_done_cv); pthread_mutex_unlock(&g_done_mu);
     }
 #ifdef __ANDROID__
-    dm_perf_critical_thread(DM_ADPF_WORKER_COMPLETE,0);
+    dm_perf_critical_thread(DM_ADPF_WORKER_RETIRE,0);
 #endif
     return NULL;
 }
@@ -3631,6 +3670,8 @@ static void completion_start(void) {
     // early or extend it. Both the condition and its deadline use uptime.
     if (completion_wait_init()) die("[vk] completion condition initialization");
     pthread_t t;
+    if (pthread_create(&t, NULL, completion_retire_main, NULL)) die("[vk] command retirement thread");
+    pthread_detach(t);
     if (pthread_create(&t, NULL, completion_main, NULL)) die("[vk] completion thread");
     pthread_detach(t);
     if (pthread_create(&t, NULL, df_main, NULL)) die("[vk] resource retirement thread");

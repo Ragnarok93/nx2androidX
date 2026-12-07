@@ -3,7 +3,7 @@
 #include <stdlib.h>
 
 enum { DM_ADPF_MAX_THREADS=6 };
-enum { DM_ADPF_WORKER_REPLAY, DM_ADPF_WORKER_PRESENT, DM_ADPF_WORKER_COMPLETE, DM_ADPF_WORKER_COUNT };
+enum { DM_ADPF_WORKER_REPLAY, DM_ADPF_WORKER_PRESENT, DM_ADPF_WORKER_COMPLETE, DM_ADPF_WORKER_RETIRE, DM_ADPF_WORKER_COUNT };
 void dm_perf_critical_thread(unsigned role, int active);
 
 // Critical workers can be almost idle in CPU sampling while still owning
