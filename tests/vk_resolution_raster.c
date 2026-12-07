@@ -20,6 +20,9 @@
 #include "producer.vert.h"
 #include "producer.frag.h"
 #include "consumer.frag.h"
+#include "stencil.frag.h"
+#include "gfx_vk_view_usage.h"
+#include "rs_stencil_swizzle.inc"
 #define CHECK(x) do {VkResult r=(x);if(r!=VK_SUCCESS){fprintf(stderr,"%s: %d\n",#x,r);exit(1);}}while(0)
 static struct {VkPhysicalDevice pd;VkDevice dev;VkPhysicalDeviceProperties props;VkPhysicalDeviceMemoryProperties mem;VkPipelineCache pcache;int has_dynrender;} V;
 static int vk_sub_open(void){return 1;}
@@ -341,6 +344,83 @@ static void direct_compare(void) {
     vkDestroyPipelineLayout(V.dev,g_direct_blit.layout,NULL);vkDestroyDescriptorSetLayout(V.dev,g_direct_blit.dsl,NULL);
     puts("direct sRGB blit: nearest/linear and X/Y mirror byte equivalence within one LSB PASS");
 }
+// Actual Vulkan sampled stencil plane, with the production component mapping.
+// Dedicated probe images avoid Android cache and guest pool dependencies.
+static void stencil_compare(void) {
+    VkPipeline p=pipeline(0,stencil_frag,sizeof stencil_frag);
+    const VkFormat formats[]={VK_FORMAT_D24_UNORM_S8_UINT,VK_FORMAT_D32_SFLOAT_S8_UINT};
+    const VkImageAspectFlags both=VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT;
+    for(unsigned fi=0;fi<2;fi++){
+        VkFormat fmt=formats[fi];
+        VkFormatProperties fp;vkGetPhysicalDeviceFormatProperties(V.pd,fmt,&fp);
+        assert((fp.optimalTilingFeatures&(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT))==
+            (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT));
+        VkImageCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,NULL,0,VK_IMAGE_TYPE_2D,fmt,{4,4,1},
+            1,1,VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_OPTIMAL,
+            VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VK_SHARING_MODE_EXCLUSIVE,0,NULL,VK_IMAGE_LAYOUT_UNDEFINED};
+        vkimg_t src={0};CHECK(vkCreateImage(V.dev,&ci,NULL,&src.img));
+        VkMemoryRequirements req;vkGetImageMemoryRequirements(V.dev,src.img,&req);
+        uint32_t mt=vk_mem_type(req.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0);
+        assert(mt!=UINT32_MAX);
+        VkMemoryAllocateInfo ma={VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,NULL,req.size,mt};
+        CHECK(vkAllocateMemory(V.dev,&ma,NULL,&src.mem));CHECK(vkBindImageMemory(V.dev,src.img,src.mem,0));
+        vkimg_t dst=direct_image(4,4,colorfmt,1);
+        VkImageViewUsageCreateInfo au={VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,NULL,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
+        VkImageViewCreateInfo av={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,&au,0,dst.img,VK_IMAGE_VIEW_TYPE_2D,colorfmt,
+            {0},{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+        VkImageView target;CHECK(vkCreateImageView(V.dev,&av,NULL,&target));
+        for(unsigned mode=0;mode<3;mode++){
+            tex_t t={0};view_t v={0};VkComponentMapping identity={0};
+            if(mode==1){t.set_swz=1;t.swz=4|(0<<3)|(5<<6)|(1<<9);}
+            if(mode==2){t.set_swz=1;t.swz=0;v.set_swizzle=1;v.swz[0]=4;v.swz[1]=0;v.swz[2]=5;v.swz[3]=1;}
+            VkComponentMapping map=sample_aspect_swizzle(&identity,&t,&v,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_STENCIL_BIT);
+            VkImageViewUsageCreateInfo su={VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,NULL,VK_IMAGE_USAGE_SAMPLED_BIT};
+            VkImageViewCreateInfo sv={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,&su,0,src.img,VK_IMAGE_VIEW_TYPE_2D,fmt,
+                map,{VK_IMAGE_ASPECT_STENCIL_BIT,0,1,0,1}};
+            VkImageView sample;CHECK(vkCreateImageView(V.dev,&sv,NULL,&sample));
+            VkDescriptorImageInfo di={sampler,sample,VK_IMAGE_LAYOUT_GENERAL};
+            VkWriteDescriptorSet wr={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,NULL,ds,0,0,1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,&di};
+            vkUpdateDescriptorSets(V.dev,1,&wr,0,NULL);
+            for(unsigned i=0;i<16;i++)mapped[i]=(uint8_t)(i*17);
+            CHECK(vkResetCommandBuffer(cb,0));
+            VkCommandBufferBeginInfo begin={VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,NULL,VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+            CHECK(vkBeginCommandBuffer(cb,&begin));
+            if(!mode){
+                VkImageMemoryBarrier b={VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,NULL,0,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,
+                    VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,
+                    src.img,{both,0,1,0,1}};
+                vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,NULL,0,NULL,1,&b);
+                direct_prepare(&dst);
+            }
+            VkBufferImageCopy upload={0,0,0,{VK_IMAGE_ASPECT_STENCIL_BIT,0,0,1},{0,0,0},{4,4,1}};
+            vkCmdCopyBufferToImage(cb,host,src.img,VK_IMAGE_LAYOUT_GENERAL,1,&upload);
+            memory_barrier();
+            VkRenderingAttachmentInfo ca={VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,NULL,target,VK_IMAGE_LAYOUT_GENERAL,
+                VK_RESOLVE_MODE_NONE,VK_NULL_HANDLE,VK_IMAGE_LAYOUT_UNDEFINED,VK_ATTACHMENT_LOAD_OP_DONT_CARE,VK_ATTACHMENT_STORE_OP_STORE};
+            VkRect2D area={{0,0},{4,4}};VkViewport vp={0,0,4,4,0,1};
+            VkRenderingInfo ri={VK_STRUCTURE_TYPE_RENDERING_INFO,NULL,0,area,1,0,1,&ca,NULL,NULL};
+            vkCmdBeginRendering(cb,&ri);vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,p);
+            vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&ds,0,NULL);
+            vkCmdSetViewport(cb,0,1,&vp);vkCmdSetScissor(cb,0,1,&area);vkCmdDraw(cb,3,1,0,0);vkCmdEndRendering(cb);
+            memory_barrier();
+            VkBufferImageCopy read={64,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{4,4,1}};
+            vkCmdCopyImageToBuffer(cb,dst.img,VK_IMAGE_LAYOUT_GENERAL,host,1,&read);
+            memory_barrier();CHECK(vkEndCommandBuffer(cb));
+            VkSubmitInfo sub={VK_STRUCTURE_TYPE_SUBMIT_INFO,NULL,0,NULL,NULL,1,&cb};
+            CHECK(vkQueueSubmit(queue,1,&sub,VK_NULL_HANDLE));CHECK(vkQueueWaitIdle(queue));
+            for(unsigned i=0;i<16;i++){
+                unsigned value=i*17;
+                const uint8_t *pixel=mapped+64+4*i;
+                assert(pixel[0]==value&&pixel[1]==(mode?0:value)&&pixel[2]==value&&pixel[3]==(mode?1:value));
+            }
+            vkDestroyImageView(V.dev,sample,NULL);
+        }
+        vkDestroyImageView(V.dev,target,NULL);direct_drop(&dst);direct_drop(&src);
+    }
+    vkDestroyPipeline(V.dev,p,NULL);
+    puts("sampled D24S8 and D32FS8: default, texture and view override stencil bytes PASS");
+}
 int main(void) {
     VkApplicationInfo app={VK_STRUCTURE_TYPE_APPLICATION_INFO,NULL,"nx2androidX physical raster",1,NULL,0,VK_API_VERSION_1_3};
     VkInstanceCreateInfo ici={VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,NULL,0,&app};
@@ -353,7 +433,7 @@ int main(void) {
     vkGetPhysicalDeviceQueueFamilyProperties(V.pd,&n,q);unsigned qf=0;while(qf<n&&!(q[qf].queueFlags&VK_QUEUE_GRAPHICS_BIT))qf++;assert(qf<n);free(q);
     float pr=1;VkDeviceQueueCreateInfo qi={VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,NULL,0,qf,1,&pr};
     VkDeviceCreateInfo dev={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&dr,0,1,&qi};CHECK(vkCreateDevice(V.pd,&dev,NULL,&V.dev));vkGetDeviceQueue(V.dev,qf,0,&queue);
-    setup(qf);run(100);run(75);run(50);direct_compare();
+    setup(qf);run(100);run(75);run(50);direct_compare();stencil_compare();
     vkDestroyPipeline(V.dev,depth_prepass,NULL);vkDestroyPipeline(V.dev,producer,NULL);vkDestroyPipeline(V.dev,consumer,NULL);vkDestroyPipelineLayout(V.dev,layout,NULL);
     vkDestroyDescriptorPool(V.dev,pool,NULL);vkDestroyDescriptorSetLayout(V.dev,dsl,NULL);vkDestroySampler(V.dev,sampler,NULL);
     vkUnmapMemory(V.dev,hostmem);vkDestroyBuffer(V.dev,host,NULL);vkFreeMemory(V.dev,hostmem,NULL);vkDestroyCommandPool(V.dev,cmdpool,NULL);

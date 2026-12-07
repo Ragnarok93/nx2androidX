@@ -15,6 +15,11 @@ def cut(path,start,end):
     return text[i:text.index(end,i)]
 
 SHADERS={
+"stencil.frag":"""#version 450
+layout(set=0,binding=0) uniform usampler2D source;
+layout(location=0) out vec4 color;
+void main(){color=vec4(texelFetch(source,ivec2(gl_FragCoord.xy),0))/255.0;}
+""",
 "producer.vert":"""#version 450
 void main(){vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4(p*2.0-1.0,0.25,1);}
 """,
@@ -45,6 +50,8 @@ def main():
         raster=cut(VK/"gfx_vk_exec.c","static int resolution_configure_pass(","// Attachment preflight")
         scissor=cut(VK/"gfx_vk_exec.c","static VkRect2D scissor_rect(","// A clear of some channels only")
         (b/"rs_raster.inc").write_text(raster+scissor)
+        swizzle=cut(VK/"gfx_vk_tex.c","static VkComponentSwizzle swz_comp","__thread VkFormat vk_view_fmt")
+        (b/"rs_stencil_swizzle.inc").write_text(swizzle)
         for name,src in SHADERS.items():
             path=b/name;path.write_text(src);spv=b/(name+".spv")
             subprocess.run(["glslc","--target-env=vulkan1.1","-O",path,"-o",spv],check=True)
