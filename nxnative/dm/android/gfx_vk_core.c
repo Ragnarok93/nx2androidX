@@ -2197,7 +2197,7 @@ static VkSemaphore g_timeline;   // submission f signals the value f (V.has_time
 static VkFence g_fring[NFRING];
 static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_done_cv, g_guest_done_cv;
-static uint64_t g_done, g_guest_done;
+static uint64_t g_done, g_guest_done, g_gpu_done;
 
 static int completion_wait_init(void) {
     pthread_condattr_t attr;
@@ -2236,6 +2236,9 @@ static void slots_init(void) {
     }
 }
 uint64_t vk_fence_done(void) { return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE); }   // written under g_done_mu (for the waiters) with a release store
+// Only the ordered completion owner publishes this execution watermark.
+// It is suitable for readiness estimates, never for guest memory or reuse.
+uint64_t vk_gpu_execution_done(void) { return __atomic_load_n(&g_gpu_done, __ATOMIC_ACQUIRE); }
 // Guest bytes are visible after GPU execution, copied-pool readback and
 // guest post-operations. Command and descriptor reuse still uses g_done.
 static uint64_t guest_memory_done(void) {
@@ -3391,8 +3394,12 @@ static cpend *completion_record_acquire(int slot,const post_op *ops,int n) {
 }
 // Called only after unlink, copyback, counter delivery and command reset.
 // The caller must not touch the record again, including its fence.
-static void completion_record_release(cpend *c) {
+static void completion_post_ops_release(cpend *c) {
     if (c->ops!=c->inline_ops) free(c->ops);
+    c->ops=NULL;c->n=0;
+}
+static void completion_record_release(cpend *c) {
+    completion_post_ops_release(c);
     int slot=c->rslot;
     if (c==&g_completion_slots[slot])
         atomic_store_explicit(&g_completion_busy[slot],0,memory_order_release);
@@ -3576,6 +3583,7 @@ static void *completion_main(void *a) {
                 break;
             }
         }
+        __atomic_store_n(&g_gpu_done,c->fence,__ATOMIC_RELEASE);
 #ifdef __ANDROID__
         if (dm_crash_trace_available())
             dm_crash_trace_record(DM_TRACE_REPLAY_COMPLETE, mem_diag_ns(),
@@ -3647,6 +3655,8 @@ static void *completion_main(void *a) {
         // Replay workload timestamps are not guest-visible post-ops.
         // Move them to the retirement owner so a slow query cannot
         // prevent the next record's guest-memory publication.
+        // Guest post-op heap storage is CPU-only and no longer consumed.
+        completion_post_ops_release(c);
         completion_transfer(c);
         // Do not touch c after transfer; the retirement worker can free it.
         if (vk_replay_failure()) break;

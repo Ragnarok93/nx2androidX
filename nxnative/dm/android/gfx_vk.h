@@ -130,7 +130,8 @@ void vk_defer_free_view(VkImageView v);
 void vk_defer_free_bview(VkBufferView v);   // a texel buffer view, destroyed when this submission completes
 void vk_defer_free_pipeline(VkPipeline p); // after the reserved submission fence completes
 VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l);    // from this submission's descriptor pools
-uint64_t vk_fence_done(void);   // the highest submission fence the GPU has completed
+uint64_t vk_fence_done(void);   // full host/resource retirement, including guest publication
+uint64_t vk_gpu_execution_done(void); // ordered GPU completion only; not safe for recycling
 
 // ---- formats and textures (gfx_vk_tex.c) ----
 // dec: a BC format the device lacks, decoded on the CPU (gfx_vk_tex.c bc_decode) into vk, dbpp bytes a texel; bw, bh and bpb stay the guest's blocks

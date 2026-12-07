@@ -76,3 +76,33 @@ int main(void){
             subprocess.run(cmd,check=True)
             r=subprocess.run([str(exe)],capture_output=True,text=True,timeout=5)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+
+    def test_ready_fence_does_not_repeat_driver_wait(self):
+        present=(ROOT/'nxnative/dm/android/gfx_vk_present.c').read_text()
+        start=present.index('static void present_cost_collect(void) {')
+        body=present[start:present.index('\n}',start)+2]
+        code=r'''
+#include <assert.h>
+#include <stdint.h>
+enum {DM_PRESENT_GPU_SLOTS=8,VK_TRUE=1,VK_SUCCESS=0};
+static struct {int dev;} V;
+static int g_pres_cost_queries=1,g_native_consumers;
+static unsigned g_present_fence_ready=1, polls, retired;
+static unsigned g_pfence[8]={1,2,3,4,5,6,7,8};
+static struct {uint64_t slot_ticket[8];} g_pres_cost={{1,2,3}};
+static int vkWaitForFences(int dev,int count,unsigned *f,int all,uint64_t timeout){
+    (void)dev;assert(count==1&&all&&!timeout);polls++;return *f==3?1:0;
+}
+static void vk_native_present_retire(int *owner,unsigned f){assert(owner==&g_native_consumers&&f<3);}
+static void present_cost_retire(unsigned i){retired++;g_pres_cost.slot_ticket[i]=0;}
+'''+body+r'''
+int main(void){
+    present_cost_collect();assert(polls==2&&retired==2&&g_present_fence_ready==3);
+    present_cost_collect();assert(polls==3&&retired==2);
+    g_pres_cost_queries=0;present_cost_collect();assert(polls==3);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'case.c';p.write_text(code);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all',str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=5)

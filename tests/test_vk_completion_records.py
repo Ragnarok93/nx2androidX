@@ -40,6 +40,10 @@ int main(void) {
     assert(overlap!=first&&overlap->ops!=overlap->inline_ops&&allocations==2);
     assert(first->ops[0].value==1&&first->fence==5&&first->next==first);
     assert(overlap->ops[0].value==99&&overlap->ops[64].value==65);
+    completion_post_ops_release(overlap);
+    assert(atomic_load(&g_completion_busy[0])&&frees==1&&!overlap->ops&&!overlap->n);
+    completion_post_ops_release(overlap); // idempotent; record still owned
+    assert(frees==1&&overlap->rslot==0);
     completion_record_release(overlap);
     assert(atomic_load(&g_completion_busy[0])&&frees==2);
     completion_record_release(first);

@@ -8,6 +8,11 @@ ANDROID = ROOT / 'nxnative/dm/android'
 class DependencyRetirement(unittest.TestCase):
     def test_submission_boundary_and_reused_fence(self):
         present = (ANDROID/'gfx_vk_present.c').read_text()
+        core = (ANDROID/'gfx_vk_core.c').read_text()
+        self.assertIn('vk_gpu_execution_done()',present)
+        worker=core.split('static void *completion_main(void *a) {',1)[1].split('static void *completion_retire_main',1)[0]
+        self.assertLess(worker.index('if (!wait_fence(c->fence)) break;'),worker.index('__atomic_store_n(&g_gpu_done,c->fence,__ATOMIC_RELEASE)'))
+        self.assertLess(worker.index('__atomic_store_n(&g_gpu_done,c->fence,__ATOMIC_RELEASE)'),worker.index('pools_copy_back('))
         start = present.index('static uint64_t pace_dependencies_remaining(')
         end = present.index('static void present_acquire_rejected', start)
         # Extract only the function under test; diagnostics may follow it.
@@ -37,7 +42,7 @@ static int vkWaitForFences(int dev,unsigned count,const VkFence *f,int all,uint6
     (void)dev;assert(count==1 && all && !timeout);
     ++polls;return !(ready&(1u<<*f));
 }
-static uint64_t vk_fence_done(void) { return done; }
+static uint64_t vk_gpu_execution_done(void) { return done; }
 static vk_replay_dependency vk_replay_source_dependency(uint64_t ticket) {
     assert(ticket==42 && !locked);++reads;return row;
 }

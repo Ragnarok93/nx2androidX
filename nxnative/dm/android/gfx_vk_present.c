@@ -249,7 +249,8 @@ static void present_cost_retire(unsigned slot) {
 static void present_cost_collect(void) {
     if(!g_pres_cost_queries)return;
     for(unsigned slot=0;slot<DM_PRESENT_GPU_SLOTS;slot++)
-        if(g_pres_cost.slot_ticket[slot]&&vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,0)==VK_SUCCESS) {
+        if(g_pres_cost.slot_ticket[slot]&&((g_present_fence_ready & (1u<<slot)) ||
+            vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,0)==VK_SUCCESS)) {
             g_present_fence_ready |= 1u << slot;
             vk_native_present_retire(&g_native_consumers,g_pfence[slot]);
             present_cost_retire(slot);
@@ -1739,7 +1740,7 @@ static uint64_t pace_dependencies_remaining(vk_replay_dependency dependency,
     int previous_pending = g_pace_last_fence && g_pace_last_fence != source_chain &&
         g_pace_last_fence != reused &&
         !present_dependency_ready(g_pace_last_fence);
-    return vk_pace_dependency_ns(g_refresh_ns, vk_fence_done(), dependency.last_serial,
+    return vk_pace_dependency_ns(g_refresh_ns, vk_gpu_execution_done(), dependency.last_serial,
         dependency.pending, dependency.submits, dependency.recent_ns,
         chain_ready, source_chain && !chain_ready, previous_pending);
 }
