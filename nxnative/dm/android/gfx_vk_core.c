@@ -2306,6 +2306,22 @@ static int slot_requires_retirement(const vksub_t *s) {
     return !V.has_timeline || g_prereset || s->copied_pools || g_tsq || g_pq || g_budget_q;
 }
 
+// Reset only the used descriptor-pool prefix. Successful background
+// retirement clears the cursor, making the replay-side fallback a no-op.
+static int slot_reset_descriptors(vksub_t *s) {
+    // Allocation walks the pools in order and records its last attempted
+    // pool in dp_counted. A smaller replay needs no resets past that point.
+    for (int i = 0; i < s->ndp && i <= s->dp_counted; i++) {
+        VkResult result = vkResetDescriptorPool(V.dev, s->dp[i], 0);
+        if (result != VK_SUCCESS) {
+            replay_fail("Vulkan descriptor pool reset", result);
+            return 0;
+        }
+    }
+    s->dp_cur = 0; s->dp_counted = -1;
+    return 1;
+}
+
 static int slot_recycle(vksub_t *s, uint64_t *wait_end) {   // the GPU has passed this slot's last submission: free what it held, rewind its allocators
     if (g_prereset < 0) { const char *e = getenv("DM_VK_X_NOPRERESET"); g_prereset = !(e && atoi(e)); }
     if (!(slot_requires_retirement(s) ? mtl_wait(s->fence, ~0ull) : wait_fence(s->fence)))
@@ -2344,16 +2360,7 @@ static int slot_recycle(vksub_t *s, uint64_t *wait_end) {   // the GPU has passe
                   (unsigned long long)freed, (unsigned long long)kept,
                   pressure, (unsigned long long)(available * 1024));
     } else for (int i = 0; i < s->nblk; i++) s->blk[i].used = 0;
-    // Allocation walks the pools in order and records its last attempted
-    // pool in dp_counted. A smaller replay needs no resets past that point.
-    for (int i = 0; i < s->ndp && i <= s->dp_counted; i++) {
-        VkResult result = vkResetDescriptorPool(V.dev, s->dp[i], 0);
-        if (result != VK_SUCCESS) {
-            replay_fail("Vulkan descriptor pool reset", result);
-            return 0;
-        }
-    }
-    s->dp_cur = 0; s->dp_counted = -1;
+    if (!slot_reset_descriptors(s)) return 0;
     // The pool is not reset: each command buffer is reset as it is begun again (the pool allows it). A reset of the transient pool made Adreno's driver free the
     // command memory and map it again as the next submission grew (ioctl, mmap and munmap): in Xenoblade Chronicles 3's battles the submission's start took 21%
     // of the replay thread, now 9%, and frames went from about 42 to 38 ms
@@ -3521,6 +3528,13 @@ static int completion_reset_commands(const cpend *c) {
     }
     return 1;
 }
+static int completion_reset_descriptors(const cpend *c) {
+    if (g_prereset > 0 && c->rslot >= 0) {
+        vksub_t *s = &g_slot[c->rslot];
+        if (s->fence == c->fence) return slot_reset_descriptors(s);
+    }
+    return 1;
+}
 static void *completion_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "dm-vk-complete"); crash_thread_init();
 #ifdef __ANDROID__
@@ -3657,6 +3671,9 @@ static void *completion_retire_main(void *a) {
         // Do not unlink or publish full retirement if driver reset fails.
         // Guest publication, already proven above, remains valid.
         if (!completion_reset_commands(c)) break;
+        // Command buffers have been reset and no pending descriptor use
+        // remains. Reclaim their pools here, not on the replay producer.
+        if (!completion_reset_descriptors(c)) break;
         pthread_mutex_lock(&g_cmu);
         g_rh=c->next;
         if (!g_rh) g_rt=NULL;
