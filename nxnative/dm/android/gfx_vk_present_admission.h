@@ -89,3 +89,14 @@ static inline uint64_t dm_present_committed_due(uint64_t last,uint64_t now,doubl
     uint64_t due=last+interval;
     return due>now?due:now;
 }
+
+// Small host wake-up/lock jitter must not accumulate into a permanent
+// output-rate reduction. Keep the scheduled phase only for a bounded
+// error (at most 1 ms or one eighth of a period). Larger lateness rebases
+// to the real enqueue time so a stalled FIFO cannot trigger a burst.
+static inline uint64_t dm_present_committed_anchor(uint64_t due,uint64_t actual,double hold) {
+    if (!due || actual<due || !isfinite(hold) || hold<=0 || hold>.1) return actual;
+    uint64_t tolerance=(uint64_t)(hold*1e9/8);
+    if (tolerance>1000000) tolerance=1000000;
+    return actual-due<=tolerance?due:actual;
+}

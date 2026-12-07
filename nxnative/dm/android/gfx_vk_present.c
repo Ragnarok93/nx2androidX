@@ -2102,8 +2102,10 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // reuse its slot. The submitted semaphore preserves GPU readiness.
     // Release the shared queue mutex during a committed cadence wait so
     // replay can submit while composition runs. Reacquire before WSI.
+    uint64_t committed_due=0;
     if (committed) {
         uint64_t now=mono_ns(),due=dm_present_committed_due(g_committed_last_present_ns,now,period);
+        committed_due=due;
         if (due>now) {
             pthread_mutex_unlock(&g_vk_queue_mu);
             struct timespec at={(time_t)(due/1000000000ull),(long)(due%1000000000ull)};
@@ -2141,7 +2143,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     uint64_t stall_present = mono_ns();
     pthread_mutex_unlock(&g_vk_queue_mu);
     if (r >= 0) {
-        if (committed) g_committed_last_present_ns=stall_pace;
+        if (committed) g_committed_last_present_ns=dm_present_committed_anchor(committed_due,stall_pace,period);
         if (V.has_dtiming)
             present_time_map(ptm.presentID,ticket,source_ticket,stall_pace,stall_present,ptm.desiredPresentTime);
         else

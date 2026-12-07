@@ -23,6 +23,22 @@ int main(void){
     assert(dm_present_committed_due(1000000000,1030000000,1./60)==1030000000);
     assert(dm_present_committed_due(0,1030000000,1./60)==1030000000);
     assert(dm_present_committed_due(UINT64_MAX-1,UINT64_MAX-1,.01)==UINT64_MAX-1);
+    // Fixed wake-up jitter must not grow linearly into lost output FPS.
+    const uint64_t start=1000000000,step=16666667,jitter=400000;
+    uint64_t anchor=start,actual=start;
+    for(unsigned i=1;i<=600;i++){
+        uint64_t due=dm_present_committed_due(anchor,actual,1./60);
+        assert(due>=actual && due-actual>=step-1000000);
+        actual=due+jitter;
+        anchor=dm_present_committed_anchor(due,actual,1./60);
+    }
+    assert(actual-start<=600*step+jitter);
+    assert(dm_present_committed_anchor(1000000000,1030000000,1./60)==1030000000);
+    assert(dm_present_committed_anchor(1000000000,1001000001,1./60)==1001000001);
+    assert(dm_present_committed_anchor(1000000000,999999999,1./60)==999999999);
+    assert(dm_present_committed_anchor(0,1000000000,1./60)==1000000000);
+    assert(dm_present_committed_anchor(1000000000,1000400000,NAN)==1000400000);
+    assert(dm_present_committed_anchor(1000000000,1000400000,1./1000)==1000400000);
 }
 '''
         with tempfile.TemporaryDirectory() as d:
@@ -64,6 +80,8 @@ static int sleep_at(int c,int mode,const struct timespec *at,void *unused){
 static void cadence(int committed,double period){
 '''+block+r'''
     assert(locked);
+    if(committed)assert(committed_due==now);
+    else assert(!committed_due);
 }
 int main(void){
     g_committed_last_present_ns=1000000000;now=1001000000;
