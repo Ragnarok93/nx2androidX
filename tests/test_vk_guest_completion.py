@@ -116,22 +116,24 @@ int main(void) {
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
+#include "gfx_vk_replay_spans.h"
 enum {CQ=8,VK_SUCCESS=0,VK_QUERY_RESULT_64_BIT=1,DM_GAME_RENDER_COND=0,NVN_COUNTER_TYPE_SAMPLES_PASSED=3};
 typedef struct {int kind,mode,q,type;uint32_t *val,v;uintptr_t addr;} post_op;
 typedef struct {int copied_pools,rslot,slot,n;uint64_t fence,frame,frame_ns;int frame_timed,frame_timing_deferred;post_op ops[2];} cpend;
 typedef struct {uint64_t ticks,ready;} counter_query_result;
-static struct {int dev;struct {struct {double timestampPeriod;} limits;} props;} V={1,{{625}}};
+static struct {int dev;unsigned timestamp_bits;struct {struct {double timestampPeriod;} limits;} props;} V={1,64,{{625}}};
 static int g_slot[1],g_tsq=1,g_frame_timing;
 static uint64_t g_gpu_ns,guest_done,record[2];
 static uint32_t event;
 static int copied,published,queries,aggregations,expected_posts,failed_query,batches;
+static uint64_t query_stamp[2]={10,20};
 static void pools_copy_back(int *s){assert(s==g_slot&&!published);copied=1;}
 static void guest_completion_publish(uint64_t fence){assert(copied&&!published);if(expected_posts==1){assert(event==42&&record[0]==1000&&record[1]==1000);}if(expected_posts==2)assert(event==45);guest_done=fence;published++;}
 static int vkGetQueryPoolResults(int dev,int pool,uint32_t first,uint32_t count,size_t size,void *data,uint64_t stride,unsigned flags){
     assert(dev==1&&pool==1&&!first&&count==2&&size==16&&stride==8&&flags==1&&copied);
     assert(published==(expected_posts!=1));queries++;
     if(failed_query)return 1;
-    uint64_t t[2]={10,20};memcpy(data,t,sizeof t);return 0;
+    memcpy(data,query_stamp,sizeof query_stamp);return 0;
 }
 static void vk_frame_timing_add(int *p,uint64_t frame,uint64_t ns){assert(p==&g_frame_timing&&frame==5&&ns==6250&&published);aggregations++;}
 static uint64_t gpu_ticks(void){return 1000;}
@@ -160,11 +162,23 @@ int main(void){
     copied=published=expected_posts=0;failed_query=1;c.n=0;c.fence=4;
     run(&c);assert(published==1&&queries==3&&aggregations==3&&guest_done==4&&g_gpu_ns==18750&&batches==1);
     retire(&c);assert(queries==4&&aggregations==3);
+    // Frame duration uses the same valid-bit arithmetic as replay budgets.
+    uint64_t end,ns;failed_query=0;V.timestamp_bits=8;
+    query_stamp[0]=250;query_stamp[1]=4;
+    assert(frame_read_retired(&c,&end,&ns)&&end==4&&ns==6250);
+    query_stamp[0]=4;query_stamp[1]=3;
+    assert(!frame_read_retired(&c,&end,&ns));
+    query_stamp[1]=4;assert(!frame_read_retired(&c,&end,&ns));
+    query_stamp[1]=14;assert(frame_read_retired(&c,&end,&ns)&&ns==6250);
+    V.timestamp_bits=0;assert(!frame_read_retired(&c,&end,&ns));
+    V.timestamp_bits=64;V.props.limits.timestampPeriod=INFINITY;
+    assert(!frame_read_retired(&c,&end,&ns));
+    failed_query=1;assert(!frame_read_retired(&c,&end,&ns)&&!end&&!ns);
     return 0;
 }
 '''
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
-                            '-fno-sanitize-recover=all',str(p),'-o',str(exe)],check=True)
+                            '-fno-sanitize-recover=all','-I',str(CORE.parent),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=5)

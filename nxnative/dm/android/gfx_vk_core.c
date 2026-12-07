@@ -2221,12 +2221,12 @@ static void slots_init(void) {
     if (V.has_timeline) VKCHK(vkCreateSemaphore(V.dev, &si, NULL, &g_timeline));
     else for (int i = 0; i < NFRING; i++) { VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; VKCHK(vkCreateFence(V.dev, &fi, NULL, &g_fring[i])); }
     VkQueryPoolCreateInfo qi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 2 * NSLOT};
-    if (V.props.limits.timestampComputeAndGraphics && vkCreateQueryPool(V.dev, &qi, NULL, &g_tsq)) g_tsq = VK_NULL_HANDLE;
+    if (V.timestamp_bits && V.props.limits.timestampComputeAndGraphics && vkCreateQueryPool(V.dev, &qi, NULL, &g_tsq)) g_tsq = VK_NULL_HANDLE;
     VkQueryPoolCreateInfo bqi={VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,NULL,0,VK_QUERY_TYPE_TIMESTAMP,NSLOT*BUDGET_QUERIES};
     if(V.timestamp_bits && V.props.limits.timestampComputeAndGraphics && vkCreateQueryPool(V.dev,&bqi,NULL,&g_budget_q))g_budget_q=VK_NULL_HANDLE;
     VkQueryPoolCreateInfo cqi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, NSLOT * CQ};
     if (!g_tsq || vkCreateQueryPool(V.dev, &cqi, NULL, &g_cq)) g_cq = VK_NULL_HANDLE;
-    { const char *e = getenv("DM_VK_PASS_TIMES"); if (e && atoi(e)) { VkQueryPoolCreateInfo pq = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, NSLOT * PASSQ * 2}; if (vkCreateQueryPool(V.dev, &pq, NULL, &g_pq)) g_pq = VK_NULL_HANDLE; } }
+    { const char *e = getenv("DM_VK_PASS_TIMES"); if (V.timestamp_bits && V.props.limits.timestampComputeAndGraphics && e && atoi(e)) { VkQueryPoolCreateInfo pq = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, NSLOT * PASSQ * 2}; if (vkCreateQueryPool(V.dev, &pq, NULL, &g_pq)) g_pq = VK_NULL_HANDLE; } }
     for (int i = 0; i < NSLOT; i++) {
         // not TRANSIENT, and reset by command buffer (see slot_recycle)
         VkCommandPoolCreateInfo ci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, V.qf};
@@ -3578,9 +3578,8 @@ static int frame_read_retired(const cpend *c,uint64_t *tend,uint64_t *ns) {
     if (vkGetQueryPoolResults(V.dev,g_tsq,2*(uint32_t)c->slot,2,sizeof t,t,8,VK_QUERY_RESULT_64_BIT)!=VK_SUCCESS)
         return 0;
     *tend=t[1];
-    if (t[1]<=t[0]) return 0;
-    *ns=(uint64_t)((double)(t[1]-t[0])*V.props.limits.timestampPeriod);
-    return 1;
+    const vk_replay_span span={0,1};
+    return vk_replay_spans_ns(t,2,&span,1,V.timestamp_bits,V.props.limits.timestampPeriod,ns)&&*ns>0;
 }
 static void *completion_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "dm-vk-complete"); crash_thread_init();
@@ -3712,8 +3711,9 @@ static void *completion_retire_main(void *a) {
                 if (vkGetQueryPoolResults(V.dev, g_pq, (uint32_t)(c->slot * PASSQ * 2), (uint32_t)np * 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
                     pthread_mutex_lock(&g_pass_stats_mu);
                     for (int i = 0; i < np; i++) {
-                        if (t[2*i+1] <= t[2*i]) { untimed=1; continue; }
-                        double ms=(double)(t[2*i+1]-t[2*i])*V.props.limits.timestampPeriod/1e6;
+                        const vk_replay_span span={0,1}; uint64_t ns=0;
+                        if (!vk_replay_spans_ns(&t[2*i],2,&span,1,V.timestamp_bits,V.props.limits.timestampPeriod,&ns) || !ns) { untimed=1; continue; }
+                        double ms=ns/1e6;
                         pass_spike_add(ms,&c->pmeta[i]); int f=(int)c->pmeta[i].fidx;
                         g_pacc[f]+=ms; g_pcnt[f]++; g_plast[f]=c->pmeta[i]; if(f+1>g_pmax)g_pmax=f+1;
                     }
