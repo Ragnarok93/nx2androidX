@@ -2489,6 +2489,15 @@ static VkComponentMapping sample_swizzle(const VkComponentMapping *format, const
         apply(swz_comp(sw[2]),format,VK_COMPONENT_SWIZZLE_B),
         apply(swz_comp(sw[3]),format,VK_COMPONENT_SWIZZLE_A)};
 }
+// NVN semantics verified upstream in seedds/nxnative 5143888493f4 (MIT; NOTICE.md).
+static inline VkComponentMapping sample_aspect_swizzle(const VkComponentMapping *format,const tex_t *t,const view_t *v,int role,VkImageAspectFlags aspect) {
+    if (role!=VK_VIEW_SAMPLE) return (VkComponentMapping){0};
+    // NVN stencil mode exposes stencil on every component. Vulkan samples
+    // the stencil plane as red; explicit ZERO/ONE selectors still win.
+    const VkComponentMapping stencil={VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_R,
+        VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_R};
+    return sample_swizzle(aspect==VK_IMAGE_ASPECT_STENCIL_BIT?&stencil:format,t,v,0);
+}
 __thread VkFormat vk_view_fmt; __thread uint32_t vk_view_layers;
 __thread VkImageSubresourceRange vk_view_range;
 __thread VkComponentMapping vk_view_swizzle;
@@ -2637,7 +2646,7 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
     VkImageAspectFlags aspect = im->aspect;
     if (aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) && !as_attachment)
         aspect = vk_view_selects_stencil(f, t, vw) ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;   // (STENCIL8 alone may be stored combined)
-    VkComponentMapping swz = sample_swizzle(&f->swz,t,vw,as_attachment);
+    VkComponentMapping swz = sample_aspect_swizzle(&f->swz,t,vw,role,aspect);
     // Storage descriptors require identity mapping even if no integer
     // format reinterpretation is requested (float or native integer images).
     if (role==VK_VIEW_STORAGE) swz=(VkComponentMapping){0};

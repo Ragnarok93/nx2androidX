@@ -20,6 +20,7 @@ class TextureSwizzle(unittest.TestCase):
 #include <stddef.h>
 typedef struct {int set_swz;uint16_t swz;} tex_t;
 typedef struct {int set_swizzle;uint8_t swz[4];} view_t;
+#include "gfx_vk_view_usage.h"
 ''' + helper + r'''
 static unsigned channel(VkComponentSwizzle sw,unsigned self) {
     const unsigned pixel[]={0,0,255,128,7,255,64};
@@ -47,10 +48,37 @@ int main(void) {
     assert(out.r==VK_COMPONENT_SWIZZLE_R && out.g==VK_COMPONENT_SWIZZLE_ZERO && out.b==VK_COMPONENT_SWIZZLE_ONE && out.a==VK_COMPONENT_SWIZZLE_ONE);
     out=sample_swizzle(&format,&t,&v,1);assert(!out.r&&!out.g&&!out.b&&!out.a);
     t.set_swz=0;out=sample_swizzle(&format,&t,NULL,0);assert(out.r==format.r && out.a==format.a);
+    format=(VkComponentMapping){0};
+    out=sample_aspect_swizzle(&format,&t,NULL,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_STENCIL_BIT);
+    assert(out.r==VK_COMPONENT_SWIZZLE_R&&out.g==VK_COMPONENT_SWIZZLE_R&&
+           out.b==VK_COMPONENT_SWIZZLE_R&&out.a==VK_COMPONENT_SWIZZLE_R);
+    for(unsigned k=0;k<1296;k++){
+        unsigned n=k;t.set_swz=1;t.swz=0;v.set_swizzle=1;
+        for(unsigned j=0;j<4;j++){v.swz[j]=n%6;n/=6;t.swz|=(uint16_t)(v.swz[j]<<(3*j));}
+        VkComponentMapping a=sample_aspect_swizzle(&format,&t,&v,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_STENCIL_BIT);
+        VkComponentMapping b=sample_aspect_swizzle(&format,&t,NULL,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_STENCIL_BIT);
+        VkComponentSwizzle x[]={a.r,a.g,a.b,a.a},y[]={b.r,b.g,b.b,b.a};
+        for(unsigned j=0;j<4;j++){
+            VkComponentSwizzle e=v.swz[j]==0?VK_COMPONENT_SWIZZLE_ZERO:v.swz[j]==1?VK_COMPONENT_SWIZZLE_ONE:VK_COMPONENT_SWIZZLE_R;
+            assert(x[j]==e&&y[j]==e);
+        }
+    }
+    // Explicit view override still takes precedence over a different parent.
+    t.swz=0;v=(view_t){.set_swizzle=1,.swz={4,0,5,1}};
+    out=sample_aspect_swizzle(&format,&t,&v,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_STENCIL_BIT);
+    assert(out.r==VK_COMPONENT_SWIZZLE_R&&out.g==VK_COMPONENT_SWIZZLE_ZERO&&
+           out.b==VK_COMPONENT_SWIZZLE_R&&out.a==VK_COMPONENT_SWIZZLE_ONE);
+    for(int role=VK_VIEW_ATTACHMENT;role<=VK_VIEW_STORAGE;role++){
+        out=sample_aspect_swizzle(&format,&t,&v,role,VK_IMAGE_ASPECT_STENCIL_BIT);
+        assert(!out.r&&!out.g&&!out.b&&!out.a);
+    }
+    t.set_swz=0;v.set_swizzle=0;
+    out=sample_aspect_swizzle(&format,&t,&v,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_DEPTH_BIT);
+    assert(!out.r&&!out.g&&!out.b&&!out.a);
 }
 '''
         with tempfile.TemporaryDirectory() as folder:
             src=Path(folder)/'test.c';src.write_text(code);exe=Path(folder)/'test'
-            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'nxnative/dm/third_party/vulkan-headers/include'),str(src),'-o',str(exe)],check=True)
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'nxnative/dm/android'),'-I',str(ROOT/'nxnative/dm/third_party/vulkan-headers/include'),str(src),'-o',str(exe)],check=True)
             result=subprocess.run([str(exe)],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stderr)
