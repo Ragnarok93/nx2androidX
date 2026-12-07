@@ -85,12 +85,13 @@ int main(void) {
 
     def test_publication_follows_copyback_and_counters_but_precedes_host_retirement(self):
         s=CORE.read_text().split('static void *completion_main(void *a) {',1)[1].split('static void completion_start',1)[0]
-        point=s.index('if (!event_only) guest_completion_publish(c->fence);')
+        point=s.index('guest_completion_publish(c->fence);',s.index('if (!event_only) {'))
         early=s.index('guest_completion_publish(c->fence);')
         self.assertLess(s.index('*o->val+=o->v'),early)
         self.assertLess(s.index('pools_copy_back('),early)
-        self.assertLess(early,s.index('vkGetQueryPoolResults('))
-        self.assertLess(point,s.index('vk_frame_timing_add('))
+        self.assertLess(early,s.index('frame_read_retired('))
+        self.assertLess(point,s.index('completion_transfer(c);'))
+        self.assertLess(s.index('completion_transfer(c);'),s.index('vk_frame_timing_add('))
         self.assertLess(s.index('pools_copy_back('),point)
         self.assertLess(s.index('memcpy((void *)(uintptr_t)o->addr'),point)
         self.assertLess(point,s.index('completion_transfer(c);'))
@@ -102,6 +103,10 @@ int main(void) {
         source=CORE.read_text()
         start=source.index('        if (c->copied_pools) pools_copy_back(&g_slot[c->rslot]);',source.index('static void *completion_main'))
         body=source[start:source.index('        // Replay workload timestamps',start)]
+        h=source.index('static int frame_read_retired(')
+        helper=source[h:source.index('\n}',h)+2]
+        r=source.index('        if (c->frame_timing_deferred) {',source.index('static void *completion_retire_main(void *a) {'))
+        retire=source[r:source.index('        uint64_t replay_ns=0;',r)]
         code=r'''
 #include <stdint.h>
 #include <stddef.h>
@@ -110,7 +115,7 @@ int main(void) {
 #include <stdio.h>
 enum {CQ=8,VK_SUCCESS=0,VK_QUERY_RESULT_64_BIT=1,DM_GAME_RENDER_COND=0,NVN_COUNTER_TYPE_SAMPLES_PASSED=3};
 typedef struct {int kind,mode,q,type;uint32_t *val,v;uintptr_t addr;} post_op;
-typedef struct {int copied_pools,rslot,slot,n;uint64_t fence,frame;post_op ops[2];} cpend;
+typedef struct {int copied_pools,rslot,slot,n;uint64_t fence,frame,frame_ns;int frame_timed,frame_timing_deferred;post_op ops[2];} cpend;
 typedef struct {uint64_t ticks,ready;} counter_query_result;
 static struct {int dev;struct {struct {double timestampPeriod;} limits;} props;} V={1,{{625}}};
 static int g_slot[1],g_tsq=1,g_frame_timing;
@@ -129,21 +134,29 @@ static void vk_frame_timing_add(int *p,uint64_t frame,uint64_t ns){assert(p==&g_
 static uint64_t gpu_ticks(void){return 1000;}
 static int counter_read_retired(cpend *c,uint64_t tend,counter_query_result *rows){assert(c->n&&!published);(void)tend;(void)rows;batches++;return 0;}
 static uint64_t counter_retired_ticks(cpend *c,int q,uint64_t tend,counter_query_result *rows,int batch){(void)c;(void)q;(void)tend;(void)rows;(void)batch;return 0;}
+'''+helper+r'''
 static void run(cpend *c){
 '''+body+r'''
 }
+static void retire(cpend *c){
+'''+retire+r'''
+}
 int main(void){
     cpend c={.copied_pools=1,.fence=1,.frame=5};
-    run(&c);assert(published==1&&queries==1&&aggregations==1&&guest_done==1&&!batches);
+    run(&c);assert(published==1&&!queries&&!aggregations&&guest_done==1&&!batches);
+    retire(&c);assert(queries==1&&aggregations==1);
     copied=published=0;expected_posts=1;c.n=2;c.fence=2;
     c.ops[0]=(post_op){.kind=1,.val=&event,.v=42};
     c.ops[1]=(post_op){.addr=(uintptr_t)record};
-    run(&c);assert(published==1&&queries==2&&aggregations==2&&guest_done==2&&batches==1);
+    run(&c);assert(published==1&&queries==2&&aggregations==1&&guest_done==2&&batches==1);
+    retire(&c);assert(queries==2&&aggregations==2);
     copied=published=0;expected_posts=2;c.fence=3;
     c.ops[1]=(post_op){.kind=1,.mode=1,.val=&event,.v=3};
-    run(&c);assert(published==1&&queries==3&&aggregations==3&&guest_done==3&&batches==1&&event==45);
+    run(&c);assert(published==1&&queries==2&&aggregations==2&&guest_done==3&&batches==1&&event==45);
+    retire(&c);assert(queries==3&&aggregations==3);
     copied=published=expected_posts=0;failed_query=1;c.n=0;c.fence=4;
-    run(&c);assert(published==1&&queries==4&&aggregations==3&&guest_done==4&&g_gpu_ns==18750&&batches==1);
+    run(&c);assert(published==1&&queries==3&&aggregations==3&&guest_done==4&&g_gpu_ns==18750&&batches==1);
+    retire(&c);assert(queries==4&&aggregations==3);
     return 0;
 }
 '''

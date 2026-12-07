@@ -143,15 +143,21 @@ static int overlay_upload_ready(int redraw) {
     unsigned slot=(unsigned)g_overlay_upload_slot;
     // Only paused redraws may wait for menu responsiveness. Gameplay and
     // generated outputs must not stall for an optional panel update.
-    if(vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,redraw?1000000000ull:0)!=VK_SUCCESS)
+    unsigned bit=1u<<slot;
+    if (!(g_present_fence_ready & bit) &&
+        vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,redraw?1000000000ull:0)!=VK_SUCCESS)
         return 0;
+    g_present_fence_ready |= bit;
     overlay_upload_retire(slot);return 1;
 }
 static int overlay_atlas_ready(int redraw) {
     if(g_overlay_use_slot<0)return 1;
     unsigned slot=(unsigned)g_overlay_use_slot;
-    if(vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,redraw?1000000000ull:0)!=VK_SUCCESS)
+    unsigned bit=1u<<slot;
+    if (!(g_present_fence_ready & bit) &&
+        vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,redraw?1000000000ull:0)!=VK_SUCCESS)
         return 0;
+    g_present_fence_ready |= bit;
     overlay_upload_retire(slot);return 1;
 }
 #ifdef __ANDROID__

@@ -3366,6 +3366,7 @@ void mtl_sub_index(const uint64_t *h, int n) { (void)h; (void)n; }
 // completion: a queue of committed submissions, each with its CPU-visible effects
 enum { CPEND_INLINE_POST = 64 };
 typedef struct cpend { uint64_t fence, frame, source_ticket; int source_timing_valid;
+    uint64_t frame_ns; int frame_timed, frame_timing_deferred;
     unsigned budget_mains,budget_uploads,budget_group_count; vk_replay_span budget_groups[MAIN_CBS]; post_op *ops; int n; int slot, rslot; int copied_pools; int ncq; int npass; pass_meta pmeta[PASSQ]; struct cpend *next;
     post_op inline_ops[CPEND_INLINE_POST];
 } cpend;
@@ -3563,6 +3564,18 @@ static int completion_reset_descriptors(const cpend *c) {
     }
     return 1;
 }
+// Query storage belongs to the completed slot until full retirement.
+static int frame_read_retired(const cpend *c,uint64_t *tend,uint64_t *ns) {
+    *tend=*ns=0;
+    if (!g_tsq || c->slot<0) return 0;
+    uint64_t t[2];
+    if (vkGetQueryPoolResults(V.dev,g_tsq,2*(uint32_t)c->slot,2,sizeof t,t,8,VK_QUERY_RESULT_64_BIT)!=VK_SUCCESS)
+        return 0;
+    *tend=t[1];
+    if (t[1]<=t[0]) return 0;
+    *ns=(uint64_t)((double)(t[1]-t[0])*V.props.limits.timestampPeriod);
+    return 1;
+}
 static void *completion_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "dm-vk-complete"); crash_thread_init();
 #ifdef __ANDROID__
@@ -3605,53 +3618,46 @@ static void *completion_main(void *a) {
             }
             guest_completion_publish(c->fence);
         }
-        // The completed slot's timestamp pair is immutable until g_done.
-        // Reuse it for both GPU duration and guest counter-clock anchoring.
-        uint64_t tend=0, frame_ns=0;
-        int frame_timed=0;
-        if (g_tsq && c->slot >= 0) {
-            uint64_t t[2];
-            if (vkGetQueryPoolResults(V.dev,g_tsq,2*(uint32_t)c->slot,2,sizeof t,t,8,VK_QUERY_RESULT_64_BIT)==VK_SUCCESS) {
-                tend=t[1];
-                if (t[1]>t[0]) {
-                    frame_ns=(uint64_t)((double)(t[1]-t[0])*V.props.limits.timestampPeriod);
-                    frame_timed=1;
-                }
+        // Event-only submissions have no guest clock consumer. Do not
+        // make subsequent guest completions wait for their timing queries.
+        // Counter-bearing submissions still use their own immutable pair
+        // and the ordered counter clock map before guest publication.
+        c->frame_timing_deferred=event_only;
+        c->frame_timed=0;c->frame_ns=0;
+        if (!event_only) {
+            uint64_t tend=0;
+            c->frame_timed=frame_read_retired(c,&tend,&c->frame_ns);
+            uint64_t now = gpu_ticks();
+            // Counter timestamps: one affine map of the GPU clock onto the guest's unit, anchored at the submission's end and at its completion.
+            // The guest clock freezes while the game is held (pause menu, background, the system keyboard: guest_clock_freeze_for) and the GPU
+            // counter keeps running, so the map is re-anchored when its end leads now. Now leading the map's end by 100 ms also catches a counter
+            // wrap (a driver with fewer valid timestamp bits) and slow drift; a report then never lands past the guest clock.
+            static uint64_t g_ts_o; static int g_ts_set; uint64_t ts_end = now;
+            if (tend) {
+                uint64_t qe = (uint64_t)((double)tend * V.props.limits.timestampPeriod * 12 / 625);   // GPU ticks → NVN ticks, the guest's 625/12 ns unit
+                if (!g_ts_set || g_ts_o + qe > now || now - (g_ts_o + qe) > 1920000ull) { g_ts_o = now - qe; g_ts_set = 1; }   // 100 ms in NVN ticks
+                ts_end = g_ts_o + qe;
             }
+            counter_query_result counter_rows[CQ];
+            int counter_batch = counter_read_retired(c, tend, counter_rows);
+            for (int i = 0; i < c->n; i++) {
+                post_op *o = &c->ops[i];
+                if (o->kind == 1) { if (o->mode == 1) *o->val += o->v; else *o->val = o->v; continue; }
+                // The guest measures frame time as the difference of two reports; back-dating each to its own submission's completion compressed
+                // that difference (the completion thread drains several submissions in one burst), so Unreal's automatic resolution read 17 ms of a
+                // frame that took 33 ms and raised the resolution. A report without a usable query takes the submission's end on the same map.
+                uint64_t ts = ts_end, tq = counter_retired_ticks(c, o->q, tend, counter_rows, counter_batch);
+                if (tq)
+                    ts = g_ts_o + (uint64_t)((double)tq * V.props.limits.timestampPeriod * 12 / 625);
+                // render_cond: a timestamp report's counter field is 0, as on the GPU (gfx_vk_exec.c render_cond evaluates conditions on it)
+                uint64_t rec[2] = {o->type == 0 || o->type == 0x10 ? (DM_GAME_RENDER_COND ? 0 : ts) : o->type == NVN_COUNTER_TYPE_SAMPLES_PASSED ? (1u << 20) : 0, ts}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
+            }
+            // The GPU, copied pool writes and guest-visible post operations are
+            // complete. NVN SyncWait need not wait for unrelated timing aggregation
+            // or host command-buffer recycling. Slot reuse still requires g_done.
+            guest_completion_publish(c->fence);
         }
-        uint64_t now = gpu_ticks();
-        // Counter timestamps: one affine map of the GPU clock onto the guest's unit, anchored at the submission's end and at its completion.
-        // The guest clock freezes while the game is held (pause menu, background, the system keyboard: guest_clock_freeze_for) and the GPU
-        // counter keeps running, so the map is re-anchored when its end leads now. Now leading the map's end by 100 ms also catches a counter
-        // wrap (a driver with fewer valid timestamp bits) and slow drift; a report then never lands past the guest clock.
-        static uint64_t g_ts_o; static int g_ts_set; uint64_t ts_end = now;
-        if (tend) {
-            uint64_t qe = (uint64_t)((double)tend * V.props.limits.timestampPeriod * 12 / 625);   // GPU ticks → NVN ticks, the guest's 625/12 ns unit
-            if (!g_ts_set || g_ts_o + qe > now || now - (g_ts_o + qe) > 1920000ull) { g_ts_o = now - qe; g_ts_set = 1; }   // 100 ms in NVN ticks
-            ts_end = g_ts_o + qe;
-        }
-        counter_query_result counter_rows[CQ];
-        int counter_batch = !event_only && counter_read_retired(c, tend, counter_rows);
-        for (int i = 0; !event_only && i < c->n; i++) {
-            post_op *o = &c->ops[i];
-            if (o->kind == 1) { if (o->mode == 1) *o->val += o->v; else *o->val = o->v; continue; }
-            // The guest measures frame time as the difference of two reports; back-dating each to its own submission's completion compressed
-            // that difference (the completion thread drains several submissions in one burst), so Unreal's automatic resolution read 17 ms of a
-            // frame that took 33 ms and raised the resolution. A report without a usable query takes the submission's end on the same map.
-            uint64_t ts = ts_end, tq = counter_retired_ticks(c, o->q, tend, counter_rows, counter_batch);
-            if (tq)
-                ts = g_ts_o + (uint64_t)((double)tq * V.props.limits.timestampPeriod * 12 / 625);
-            // render_cond: a timestamp report's counter field is 0, as on the GPU (gfx_vk_exec.c render_cond evaluates conditions on it)
-            uint64_t rec[2] = {o->type == 0 || o->type == 0x10 ? (DM_GAME_RENDER_COND ? 0 : ts) : o->type == NVN_COUNTER_TYPE_SAMPLES_PASSED ? (1u << 20) : 0, ts}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
-        }
-        // The GPU, copied pool writes and guest-visible post operations are
-        // complete. NVN SyncWait need not wait for unrelated timing aggregation
-        // or host command-buffer recycling. Slot reuse still requires g_done.
-        if (!event_only) guest_completion_publish(c->fence);
-        if (frame_timed) {
-            __atomic_fetch_add(&g_gpu_ns,frame_ns,__ATOMIC_RELAXED);
-            vk_frame_timing_add(&g_frame_timing,c->frame,frame_ns);
-        }
+        // Frame duration aggregation is ordered by the retirement owner.
         // Replay workload timestamps are not guest-visible post-ops.
         // Move them to the retirement owner so a slow query cannot
         // prevent the next record's guest-memory publication.
@@ -3677,6 +3683,14 @@ static void *completion_retire_main(void *a) {
         cpend *c=g_rh;
         pthread_mutex_unlock(&g_cmu);
         if (vk_replay_failure()) break;
+        if (c->frame_timing_deferred) {
+            uint64_t unused_end;
+            c->frame_timed=frame_read_retired(c,&unused_end,&c->frame_ns);
+        }
+        if (c->frame_timed) {
+            __atomic_fetch_add(&g_gpu_ns,c->frame_ns,__ATOMIC_RELAXED);
+            vk_frame_timing_add(&g_frame_timing,c->frame,c->frame_ns);
+        }
         uint64_t replay_ns=0;
         int replay_timed=budget_read_retired(c,&replay_ns);
         vk_replay_work_complete(&g_replay_work,c->source_ticket,replay_ns,replay_timed);

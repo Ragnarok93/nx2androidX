@@ -18,7 +18,7 @@ typedef int VkResult;
 #define VK_TIMEOUT 2
 static struct {int dev;} V;
 static VkFence g_pfence[8]={1,2,3,4,5,6,7,8};
-static unsigned calls;
+static unsigned calls,g_present_fence_ready;
 static uint64_t waited_timeout;
 static VkResult result;
 static VkFence waited;
@@ -53,6 +53,13 @@ int main(void) {
     g_overlay_upload_slot=3;g_overlay_use_slot=7;
     overlay_upload_retire(7);
     assert(overlay_atlas_ready(0)&&calls==6&&g_overlay_upload_slot==-1);
+    // Known completion avoids another driver call, even when a later
+    // overlay consumer independently asks about the same slot.
+    g_present_fence_ready|=1u<<4;g_overlay_use_slot=4;
+    result=VK_TIMEOUT;assert(overlay_atlas_ready(0)&&calls==6);
+    g_overlay_upload_slot=4;assert(overlay_upload_ready(1)&&calls==6);
+    g_present_fence_ready&=~(1u<<4);g_overlay_upload_slot=4;
+    assert(!overlay_upload_ready(0)&&calls==7);
     return 0;
 }
 '''
