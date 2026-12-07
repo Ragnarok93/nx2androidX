@@ -6360,21 +6360,23 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
 // Scaled copies of depth and stencil: Adreno blits no depth-stencil format (Pokémon Legends: Arceus copies its 1920x1080 D24S8 depth to a 480x270 one, which stayed unwritten), so each
 // aspect goes image → buffer, through dm/android/shaders/depthscale.comp (the nearest texel), buffer → image. Two device buffers kept from copy to copy, grown when a region needs more
 #include "depthscale_comp.spv.h"
-static struct { VkPipeline p; VkPipelineLayout pl; VkDescriptorSetLayout dl; VkDescriptorPool dp; VkBuffer b[2]; VkDeviceMemory m[2]; VkDeviceSize n[2]; VkDescriptorSet set; int bad; } g_dsc;
+static struct { VkPipeline p; VkPipelineLayout pl; VkDescriptorSetLayout dl; VkBuffer b[2]; VkDeviceMemory m[2]; VkDeviceSize n[2]; VkDescriptorSet set; uint64_t set_epoch; int bad; } g_dsc;
 static int dsc_init(void) {
     if (g_dsc.p || g_dsc.bad) return !g_dsc.bad;
     VkDescriptorSetLayoutBinding lb[2] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
     VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 2, lb};
     VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 24};
-    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128};
-    VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 64, 1, &ps};
     VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof depthscale_comp_spv, depthscale_comp_spv}; VkShaderModule sm = VK_NULL_HANDLE;
-    if (vkCreateDescriptorSetLayout(V.dev, &li, NULL, &g_dsc.dl) || vkCreateDescriptorPool(V.dev, &pi, NULL, &g_dsc.dp) || vkCreateShaderModule(V.dev, &mi, NULL, &sm)) { g_dsc.bad = 1; return 0; }
+    if (vkCreateDescriptorSetLayout(V.dev, &li, NULL, &g_dsc.dl) || vkCreateShaderModule(V.dev, &mi, NULL, &sm)) { g_dsc.bad = 1; return 0; }
     VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &g_dsc.dl, 1, &pr};
     VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_COMPUTE_BIT, sm, "main", NULL}};
     if (vkCreatePipelineLayout(V.dev, &pli, NULL, &g_dsc.pl) || (ci.layout = g_dsc.pl, vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, &g_dsc.p))) g_dsc.bad = 1;
     vkDestroyShaderModule(V.dev, sm, NULL);
     if (g_dsc.bad) VKLOG("[RED] the scaled depth copy's compute pipeline could not be made");
+    else {
+        void vk_dsl_register(VkDescriptorSetLayout,const VkDescriptorSetLayoutBinding *,uint32_t);
+        vk_dsl_register(g_dsc.dl,lb,2);
+    }
     return !g_dsc.bad;
 }
 static int dsc_buf(int i, VkDeviceSize n) {   // buffer i holds at least n bytes
@@ -6401,6 +6403,18 @@ static int dsc_buf(int i, VkDeviceSize n) {   // buffer i holds at least n bytes
 fail_buffer:
     vkDestroyBuffer(V.dev,b,NULL);
     return 0;
+}
+static int dsc_set_ready(uint64_t limit) {
+    if (g_dsc.set && g_dsc.set_epoch==g_set_epoch) return 1;
+    g_dsc.set=vk_alloc_set(g_dsc.dl);
+    if (!g_dsc.set) return 0;
+    VkDescriptorBufferInfo bi[2] = {{g_dsc.b[0], 0, g_dsc.n[0]<limit?g_dsc.n[0]:limit},
+                                      {g_dsc.b[1], 0, g_dsc.n[1]<limit?g_dsc.n[1]:limit}};
+    VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_dsc.set, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[0], NULL},
+                                 {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_dsc.set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[1], NULL}};
+    vkUpdateDescriptorSets(V.dev, 2, w, 0, NULL);
+    g_dsc.set_epoch=g_set_epoch;
+    return 1;
 }
 // Only private depthscale scratch is shared between these internal stages.
 // Retain the full barriers before entering and after each image write.
@@ -6431,19 +6445,13 @@ static int depth_scale(VkCommandBuffer cb, vkimg_t *s, vkimg_t *d, VkImageSubres
         (2ull*dw-1)*sw>UINT32_MAX || (2ull*dh-1)*sh>UINT32_MAX ||
         ((sn*maxbytes+3)&~3ull)>limit || ((dn*maxbytes+3)&~3ull)>limit ||
         !dsc_init()) return 0;
+    // Reserve the largest plane once, before any image writes. Both planes
+    // reuse the same descriptor and no later allocation can interrupt them.
+    if (!dsc_buf(0,(sn*maxbytes+3)&~3ull) || !dsc_buf(1,(dn*maxbytes+3)&~3ull) ||
+        !dsc_set_ready(limit)) return 0;
     for (int a = 0; a < 2; a++) {
         VkImageAspectFlags as = a ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT; if (!(aspects & as)) continue;
         uint32_t bytes = a ? 1 : maxbytes;
-        if (!dsc_buf(0, ((VkDeviceSize)sw * sh * bytes + 3) & ~3ull) || !dsc_buf(1, ((VkDeviceSize)dw * dh * bytes + 3) & ~3ull)) return 0;
-        if (!g_dsc.set) {
-            VkDescriptorSetAllocateInfo sa = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_dsc.dp, 1, &g_dsc.dl};
-            if (vkAllocateDescriptorSets(V.dev, &sa, &g_dsc.set)) { g_dsc.set = VK_NULL_HANDLE; VKRED_ONCE(76, "scaled depth copy: no descriptor set left"); return 0; }
-            VkDescriptorBufferInfo bi[2] = {{g_dsc.b[0], 0, g_dsc.n[0]<limit?g_dsc.n[0]:limit},
-                                              {g_dsc.b[1], 0, g_dsc.n[1]<limit?g_dsc.n[1]:limit}};
-            VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_dsc.set, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[0], NULL},
-                                         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_dsc.set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[1], NULL}};
-            vkUpdateDescriptorSets(V.dev, 2, w, 0, NULL);
-        }
         VkImageSubresourceLayers sl = ss, dl = ds; sl.aspectMask = as; dl.aspectMask = as;
         VkBufferImageCopy r = {0, 0, 0, sl, {k->sr.xoffset, k->sr.yoffset, 0}, {sw, sh, 1}};
         vkCmdCopyImageToBuffer(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, g_dsc.b[0], 1, &r); depth_scale_barrier(cb, g_dsc.b[0], 1);
