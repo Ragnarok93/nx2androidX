@@ -43,7 +43,7 @@ int main(void) {
         scratch=s.split('void *vk_scratch(',1)[1].split('// Deferred GPU object',1)[0]
         self.assertIn('scratch_span(b->used,b->size,n,align,&o)',scratch)
         self.assertIn('scratch_size(n,blk,&block_size)',scratch)
-        self.assertLess(scratch.index('if (!next) die('),scratch.index('s->blk=next'))
+        self.assertLess(scratch.index('if (!next) return NULL;'),scratch.index('s->blk=next'))
         post=s.split('static void post(post_op o)',1)[1].split('void mtl_init(',1)[0]
         self.assertLess(post.index('if (!next) die('),post.index('s->post=next'))
 

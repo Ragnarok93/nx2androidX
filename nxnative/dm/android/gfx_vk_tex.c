@@ -1159,7 +1159,8 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
             VkDeviceSize so;
             uint8_t *blocks = f->dec ? malloc(slab) : NULL;
             if (f->dec && !blocks) {im->pkg_upload_pending=1;goto finish;}
-            uint8_t *dst = blocks ? blocks : vk_scratch(slab, 16, &sb, &so);
+            uint8_t *dst = blocks ? blocks : vk_scratch_try(slab, 16, &sb, &so);
+            if (!dst) { im->pkg_upload_pending=1; goto finish; }
             if (linear) {   // linear storage: rows of the texture's stride, one level, one layer
                 pkg_copy_linear(dst,mem,pitch,stride,by*z);
             } else if (nvn_deswizzle(&t->d, lv, ly, mem, dst, pitch)) {
@@ -1168,11 +1169,16 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
                 VKRED_ONCE(13, "deswizzle refused texture format %#x target %d", t->d.format, t->d.target);
                 goto finish;
             }
-            if (blocks) { dst = vk_scratch((size_t)w * h * z * f->dbpp, 16, &sb, &so); bc_decode(f, blocks, pitch, w, h, z, dst); free(blocks); }   // (BC the device lacks)
+            if (blocks) {
+                dst = vk_scratch_try((size_t)w * h * z * f->dbpp, 16, &sb, &so);
+                if (!dst) { free(blocks); im->pkg_upload_pending=1; goto finish; }
+                bc_decode(f, blocks, pitch, w, h, z, dst); free(blocks);
+            }   // (BC the device lacks)
             VkBufferImageCopy r = {so, 0, 0, {im->aspect & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : t->d.format==0x31 ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, lv, ly, 1}, {0, 0, 0}, {w, h, z}};
             if (t->d.format == 0x35 && im->fmt == VK_FORMAT_D32_SFLOAT_S8_UINT) {
                 VkBuffer stencil_buffer; VkDeviceSize stencil_offset;
-                uint8_t *stencil = vk_scratch(slab / 4, 16, &stencil_buffer, &stencil_offset);
+                uint8_t *stencil = vk_scratch_try(slab / 4, 16, &stencil_buffer, &stencil_offset);
+                if (!stencil) { im->pkg_upload_pending=1; goto finish; }
                 vk_d24s8_unpack_upload(dst, stencil, slab / 4);
                 VkBufferImageCopy sr = r;
                 sr.bufferOffset = stencil_offset;
@@ -1182,7 +1188,8 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
                        (t->d.format==0x36 && im->fmt==VK_FORMAT_D32_SFLOAT_S8_UINT)) {
                 size_t n=slab/(t->d.format==0x36?8:4);
                 VkBuffer stencil_buffer;VkDeviceSize stencil_offset;
-                uint8_t *stencil=vk_scratch(n,16,&stencil_buffer,&stencil_offset);
+                uint8_t *stencil=vk_scratch_try(n,16,&stencil_buffer,&stencil_offset);
+                if (!stencil) { im->pkg_upload_pending=1; goto finish; }
                 if (t->d.format==0x36) vk_d32s8_unpack_upload(dst,stencil,n);
                 else vk_d24s8_unpack_native(dst,stencil,n);
                 VkBufferImageCopy sr=r;sr.bufferOffset=stencil_offset;
@@ -1204,6 +1211,7 @@ finish:
     // order. Multi-subresource images follow the existing initialization
     // path, including its clear of untouched native color subresources.
     pkg_copy_flush(cb, im->img, &batch);
+    if (defer_init && !recorded_upload) vk_tex_prepare(cb,im);
     if (recorded_upload) vk_tex_note_content_write(im, VK_CONTENT_CPU);
     free(copy);
 }

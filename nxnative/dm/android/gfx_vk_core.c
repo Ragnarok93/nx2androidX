@@ -2485,6 +2485,11 @@ static int scratch_size(VkDeviceSize n,VkDeviceSize block,VkDeviceSize *size) {
     *size=rounded;return 1;
 }
 void *vk_scratch(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSize *off) {
+    void *p=vk_scratch_try(n,align,buf,off);
+    if (!p) die("[vk] mandatory scratch allocation failed");
+    return p;
+}
+void *vk_scratch_try(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSize *off) {
     vksub_t *s = cur(); if (!align) align = 16;
     if ((align&(align-1)) || n>SIZE_MAX) die("[vk] invalid scratch size/alignment");
     for (int i = 0; i < s->nblk; i++) {
@@ -2499,20 +2504,38 @@ void *vk_scratch(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSize
         int cap=s->capblk?2*s->capblk:8;
         if ((size_t)cap>SIZE_MAX/sizeof *s->blk) die("[vk] scratch metadata size overflow");
         scratch_blk *next=realloc(s->blk,(size_t)cap*sizeof *next);
-        if (!next) die("[vk] scratch metadata allocation failed");
+        if (!next) return NULL;
         s->blk=next;s->capblk=cap;
     }
-    scratch_blk *b = &s->blk[s->nblk++]; memset(b, 0, sizeof *b);
-    b->size=block_size;
-    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, b->size, POOL_USAGE, VK_SHARING_MODE_EXCLUSIVE};
-    VKCHK(vkCreateBuffer(V.dev, &bi, NULL, &b->b));
-    VkMemoryRequirements req; vkGetBufferMemoryRequirements(V.dev, b->b, &req);
-    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, vk_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0)};
-    VKCHK(vkAllocateMemory(V.dev, &ai, NULL, &b->m)); VKCHK(vkBindBufferMemory(V.dev, b->b, b->m, 0));
-    void *m; VKCHK(vkMapMemory(V.dev, b->m, 0, VK_WHOLE_SIZE, 0, &m)); b->p = m;
-    b->allocation = req.size;
+    // Publish the block and charge its allocation only after mapping succeeds.
+    scratch_blk b = {.size=block_size};
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, b.size, POOL_USAGE, VK_SHARING_MODE_EXCLUSIVE};
+    VkResult r=vkCreateBuffer(V.dev, &bi, NULL, &b.b);
+    if (r!=VK_SUCCESS) goto fail;
+    VkMemoryRequirements req; vkGetBufferMemoryRequirements(V.dev, b.b, &req);
+    uint32_t type=vk_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+    if (type==UINT32_MAX) { r=VK_ERROR_OUT_OF_DEVICE_MEMORY; goto fail_buffer; }
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, type};
+    r=vkAllocateMemory(V.dev, &ai, NULL, &b.m);
+    if (r!=VK_SUCCESS) goto fail_buffer;
+    r=vkBindBufferMemory(V.dev, b.b, b.m, 0);
+    if (r!=VK_SUCCESS) goto fail_memory;
+    void *m; r=vkMapMemory(V.dev, b.m, 0, VK_WHOLE_SIZE, 0, &m);
+    if (r!=VK_SUCCESS) goto fail_memory;
+    b.p=m; b.allocation=req.size; b.used=n;
+    s->blk[s->nblk++]=b;
     if (!V.has_bc || V.bc_cpu_mask) atomic_fetch_add_explicit(&g_bc_scratch_bytes, req.size, memory_order_relaxed);
-    b->used = n; *buf = b->b; *off = 0; return b->p;
+    *buf=b.b; *off=0; return b.p;
+fail_memory:
+    vkDestroyBuffer(V.dev,b.b,NULL);
+    vkFreeMemory(V.dev,b.m,NULL);
+    goto fail;
+fail_buffer:
+    vkDestroyBuffer(V.dev,b.b,NULL);
+fail:
+    if (r!=VK_ERROR_OUT_OF_HOST_MEMORY && r!=VK_ERROR_OUT_OF_DEVICE_MEMORY && r!=VK_ERROR_MEMORY_MAP_FAILED)
+        VKCHK(r);
+    return NULL;
 }
 // Deferred GPU object destruction never waits on a game/replay thread.
 // All frees share one ordered queue, so dependent views remain ordered
