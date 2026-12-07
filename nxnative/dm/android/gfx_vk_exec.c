@@ -3045,6 +3045,8 @@ static void uniform_ready(int stage, int reg, int64_t off, uint32_t count) {
 }
 static void shader_cpu_ready(vkshader_t *s, int stage) {
     if (!s || !g_vk_cpu_ready || !(vk_descriptor_traits_get(&s->desc_traits,s->b,s->nbind)&VK_DESC_CPU_READY)) return;
+    if (!(S.pass_open && g_lin_back && (g_pass_draws || P_cleared || P_color_cleared)) &&
+        !vk_cpu_has_pending_writes()) return;
     for (int i = 0; i < s->nbind; i++) {
         const dmsv_bind *b = &s->b[i];
         if (b->kind == RK_TEX_UBO || b->kind == RK_TBUF_UBO || b->kind == RK_IMG_UBO)

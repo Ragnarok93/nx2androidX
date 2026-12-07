@@ -17,6 +17,7 @@ class Readiness(unittest.TestCase):
         decl=core[i:core.index('static void sub_gpu_wrote',i)]
         ready=function(core,'void vk_cpu_ready(') if 'void vk_cpu_ready(' in core else 'void vk_cpu_ready(uint64_t a,uint64_t n) {}'
         if 'static int cpu_wait_writer(' in core: ready=function(core,'static int cpu_wait_writer(')+ready
+        if 'int vk_cpu_has_pending_writes(' in core: ready+=function(core,'int vk_cpu_has_pending_writes(')
         if 'g_vk_cpu_ready' not in decl: decl+='int g_vk_cpu_ready=1;\n'
         config=function(replay, 'static void cpu_ready_config(') if 'static void cpu_ready_config(' in replay else 'static void cpu_ready_config(void){}'
         wrapper=function(replay, 'static void cpu_ready(').replace('static void cpu_ready(', 'static void replay_ready(')
@@ -100,6 +101,8 @@ int main(void){
  replay_ready(100,8);assert(!ended&&!waits&&!cuts);
  ready_env="1";cpu_ready_config();replay_ready(100,8);assert(ended==1&&waits==1&&cuts==1);
  reset();g_vk_cpu_ready=0;ready_env=NULL;cpu_ready_config();vk_gpu_wrote(100,8);vk_cpu_ready(100,8);assert(waits==1&&cuts==1);
+ // Exercise reflected dependency bounds with a live producer; empty history is tested separately.
+ vk_gpu_wrote(0x10000,65536);
  dmsv_bind b={.kind=RK_TEX_UBO,.reg=7,.count=32,.off=352};vkshader_t s={.nbind=1,.b=&b};
  S.ubo[1][7]=(p_bind_buf){0x10000,65536};shader_cpu_ready(&s,1);assert(reads==1&&word_reads==1&&address==0x10160&&length==252);
  S.ubo[1][7].size=356;shader_cpu_ready(&s,1);assert(length==4);int before=reads;

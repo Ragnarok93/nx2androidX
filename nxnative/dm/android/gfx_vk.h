@@ -364,6 +364,7 @@ void vk_dq_wait_stats(uint64_t *full, uint64_t *ns, uint64_t *drains);
 void vk_exec_reset(void);
 void vk_exec_resume(void);   // new internal segment, retaining conditional state
 extern int g_vk_cpu_ready;   // live diagnostic switch; default on
+int vk_cpu_has_pending_writes(void);
 void vk_cpu_ready(uint64_t addr, uint64_t size);
 void vk_cpu_ready_words(uint64_t addr, uint32_t count);
 int vk_gpu_pending(uint64_t addr, uint64_t size);

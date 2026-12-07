@@ -3172,6 +3172,12 @@ int vk_gpu_pending(uint64_t a, uint64_t n) {
     for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence > done;) if (g_gw[i].lo < a + n && a < g_gw[i].hi) return 1;
     return 0;
 }
+// Replay owns the write history; completion only advances the visibility watermark.
+int vk_cpu_has_pending_writes(void) {
+    if (!g_ngw && !g_infl_racy_fence) return 0;
+    uint64_t done = guest_memory_done();
+    return g_infl_racy_fence > done || (g_ngw && g_gw[g_ngw-1].fence > done);
+}
 extern int nvn_host_readable(uint64_t addr, uint64_t size);
 int vk_rc_operand(uint64_t a, uint64_t *v) {
     if (!a || a > UINT64_MAX - 8) return 0;
