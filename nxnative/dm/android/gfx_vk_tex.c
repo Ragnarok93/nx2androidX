@@ -5,6 +5,7 @@
 //   dirty-page tracker saw a write to its pages; any other texture is the GPU's (render targets, images), filled only by GPU work.
 //   Version 1 keeps every image in VK_IMAGE_LAYOUT_GENERAL after its first use, ordered by whole-pipeline barriers.
 #include "gfx_vk.h"
+#include "gfx_vk_linear_span.h"
 #include "gfx_vk_format_properties.h"
 #include "radv_test_flags.h"
 #include "gfx_vk_bc4_view_policy.h"
@@ -1143,6 +1144,16 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
     for (unsigned lv = 0; lv < im->levels; lv++) {
         uint32_t w = im->w >> lv ? im->w >> lv : 1, h = im->h >> lv ? im->h >> lv : 1, z = im->d >> lv ? im->d >> lv : 1;
         uint32_t bx = (w + bw - 1) / bw, by = (h + bh - 1) / bh; size_t pitch = (size_t)bx * bpb, slab = pitch * by * z;
+        size_t stride=0, span=0;
+        if (linear && (im->levels!=1 || im->layers!=1 || z!=1 ||
+                !vk_linear_span(pitch,t->d.stride,(t->d.flags&NVN_TEXTURE_FLAGS_LINEAR)?t->L.align:1,
+                                by,t->L.size,&stride,&span))) {
+            // A linear storage description covers one level/layer. Never
+            // copy overlapping or out-of-range rows from invalid metadata.
+            if (defer_init) vk_tex_prepare(cb,im);
+            VKRED_ONCE(13,"invalid linear packaged texture stride or extent");
+            goto finish;
+        }
         for (unsigned ly = 0; ly < im->layers; ly++) {
             VkBuffer sb;
             VkDeviceSize so;
@@ -1150,7 +1161,6 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
             if (f->dec && !blocks) {im->pkg_upload_pending=1;goto finish;}
             uint8_t *dst = blocks ? blocks : vk_scratch(slab, 16, &sb, &so);
             if (linear) {   // linear storage: rows of the texture's stride, one level, one layer
-                size_t stride = t->d.stride ? t->d.stride : pitch;
                 pkg_copy_linear(dst,mem,pitch,stride,by*z);
             } else if (nvn_deswizzle(&t->d, lv, ly, mem, dst, pitch)) {
                 if (defer_init) vk_tex_prepare(cb,im);
@@ -2375,10 +2385,12 @@ static int linear_storage(const tex_t *t) { return t->pool && (t->d.flags & (NVN
 extern uint64_t g_up_gen;
 static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {   // 1 = the image holds its storage as of this upload buffer
     if (!linear_storage(t) || im->levels != 1 || im->d != 1 || im->layers != 1 || f->bw > 1 || f->bh > 1 || !f->bpb || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return 0;
-    size_t stride = t->d.stride ? t->d.stride : (size_t)im->w * f->bpb; VkBuffer b; VkDeviceSize o;
-    if (stride % f->bpb || stride < (size_t)im->w * f->bpb || !vk_buf_at((uint64_t)(uintptr_t)t->mem, (uint64_t)stride * (im->h - 1) + (uint64_t)im->w * f->bpb, &b, &o) || o % f->bpb) return 0;
+    size_t stride,len; VkBuffer b; VkDeviceSize o;
+    if (!vk_linear_span((uint64_t)im->w*f->bpb,t->d.stride,
+                        (t->d.flags&NVN_TEXTURE_FLAGS_LINEAR)?t->L.align:1,im->h,t->L.size,&stride,&len) ||
+        stride % f->bpb || stride/f->bpb>UINT32_MAX ||
+        !vk_buf_at((uint64_t)(uintptr_t)t->mem,len,&b,&o) || o % f->bpb) return 0;
     // the GPU wrote it (a clear, a copy, a storage write): it holds that until the CPU writes its storage again, which its pages, set read-only, tell
-    size_t len = stride * (im->h - 1) + (size_t)im->w * f->bpb;
     if (im->gpu_w && !im->lin_mem) { nvn_dirty_protect(t->mem, len); im->lin_stamp = nvn_dirty_now(); im->lin_span = nvn_dirty_span(t->mem, len); im->lin_mem = t->mem; im->lin_len = len; return 1; }
     if (im->gpu_w) { if (!nvn_dirty_since_span(im->lin_span, t->mem, len, im->lin_stamp)) return 1; nvn_dirty_release(im->lin_mem, im->lin_len); im->lin_mem = NULL; im->gpu_w = 0; im->lin_gen = 0; }
     VkCommandBuffer cb = vk_upload_cmd();
