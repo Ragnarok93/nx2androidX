@@ -25,35 +25,49 @@ int main(void){
     a.ticket=11;a.start+=16666667;a.wall=10000000;a.cpu=6000000;
     assert(dm_adpf_report_push(&q,a));
     dm_adpf_gpu_publish(&h,11,2,9000000);
-    assert(!dm_adpf_report_next(&q,&h,12,2,16666667,&out)); // don't reorder reports
+    assert(!dm_adpf_report_next(&q,&h,12,2,16666667,0,&out)); // don't reorder reports
     dm_adpf_gpu_publish(&h,10,4,1000000); // wrong epoch
-    assert(!dm_adpf_report_next(&q,&h,13,2,16666667,&out));
-    assert(!dm_adpf_report_next(&q,&h,14,2,16666667,&out));
-    assert(dm_adpf_report_next(&q,&h,18,2,16666667,&out)&&out.ticket==10&&!out.gpu_known&&out.wall==12000000);
-    assert(dm_adpf_report_next(&q,&h,18,2,16666667,&out)&&out.ticket==11&&out.gpu_known&&out.gpu==9000000&&out.cpu==6000000);
-    assert(!dm_adpf_report_next(&q,&h,14,2,16666667,&out));
+    assert(!dm_adpf_report_next(&q,&h,13,2,16666667,0,&out));
+    assert(!dm_adpf_report_next(&q,&h,14,2,16666667,0,&out));
+    assert(dm_adpf_report_next(&q,&h,18,2,16666667,0,&out)&&out.ticket==10&&!out.gpu_known&&out.wall==12000000);
+    assert(dm_adpf_report_next(&q,&h,18,2,16666667,0,&out)&&out.ticket==11&&out.gpu_known&&out.gpu==9000000&&out.cpu==6000000);
+    assert(!dm_adpf_report_next(&q,&h,14,2,16666667,0,&out));
     a.ticket=15;a.epoch=2;assert(dm_adpf_report_push(&q,a));
     dm_adpf_gpu_publish(&h,15,2,0); // known zero is not missing
-    assert(dm_adpf_report_next(&q,&h,16,2,16666667,&out)&&out.gpu_known&&!out.gpu);
+    assert(dm_adpf_report_next(&q,&h,16,2,16666667,0,&out)&&out.gpu_known&&!out.gpu);
     a.ticket=17;assert(dm_adpf_report_push(&q,a));
     dm_adpf_gpu_publish(&h,17,2,18000000);
-    assert(dm_adpf_report_next(&q,&h,18,2,16666667,&out)&&out.gpu_known&&!dm_adpf_report_structured(&out)); // spans exceed wall
+    assert(dm_adpf_report_next(&q,&h,18,2,16666667,0,&out)&&out.gpu_known&&!dm_adpf_report_structured(&out)); // spans exceed wall
     a.ticket=19;assert(dm_adpf_report_push(&q,a));
-    assert(!dm_adpf_report_next(&q,&h,20,4,16666667,&out)); // lifecycle changes discard
+    assert(!dm_adpf_report_next(&q,&h,20,4,16666667,0,&out)); // lifecycle changes discard
     a.ticket=20;a.epoch=4;assert(dm_adpf_report_push(&q,a));
-    assert(!dm_adpf_report_next(&q,&h,21,4,33333333,&out)); // old target not reported against new session target
+    assert(!dm_adpf_report_next(&q,&h,21,4,33333333,0,&out)); // old target not reported against new session target
     a.ticket=22;a.target=33333333;assert(dm_adpf_report_push(&q,a));
     dm_adpf_gpu_publish(&h,22,4,7000000);dm_adpf_gpu_publish(&h,22,4,9000000);
-    assert(dm_adpf_report_next(&q,&h,23,4,33333333,&out)&&out.gpu==7000000&&dm_adpf_report_structured(&out));
+    assert(dm_adpf_report_next(&q,&h,23,4,33333333,0,&out)&&out.gpu==7000000&&dm_adpf_report_structured(&out));
     a.ticket=24;assert(dm_adpf_report_push(&q,a));
     dm_adpf_gpu_publish(&h,24,4,1000000);dm_adpf_gpu_publish(&h,24+DM_ADPF_GPU_SLOTS,4,1000000);
-    assert(dm_adpf_report_next(&q,&h,32,4,33333333,&out)&&!out.gpu_known);
+    assert(dm_adpf_report_next(&q,&h,32,4,33333333,0,&out)&&!out.gpu_known);
     a.ticket=33;assert(dm_adpf_report_push(&q,a));
-    assert(!dm_adpf_report_next(&q,&h,39,4,33333333,&out));
+    assert(!dm_adpf_report_next(&q,&h,39,4,33333333,0,&out));
     dm_adpf_gpu_publish(&h,33,4,8000000);
-    assert(dm_adpf_report_next(&q,&h,40,4,33333333,&out)&&dm_adpf_report_structured(&out));
+    assert(dm_adpf_report_next(&q,&h,40,4,33333333,0,&out)&&dm_adpf_report_structured(&out));
     out.cpu_complete=0;
     assert(dm_adpf_report_structured(&out)&&dm_adpf_report_cpu_ns(&out)==0);
+    // Obsolete membership must not wait eight source frames before newer
+    // reports with already-completed GPU work can reach the hint session.
+    a.ticket=41;a.thread_revision=1;assert(dm_adpf_report_push(&q,a));
+    a.ticket=42;assert(dm_adpf_report_push(&q,a));
+    a.ticket=43;a.thread_revision=2;assert(dm_adpf_report_push(&q,a));
+    dm_adpf_gpu_publish(&h,43,4,7000000);
+    assert(dm_adpf_report_next(&q,&h,43,4,33333333,2,&out)&&out.ticket==43&&out.gpu_known&&!q.count);
+    // Current membership still preserves order and its bounded timeout.
+    a.ticket=44;assert(dm_adpf_report_push(&q,a));
+    a.ticket=45;assert(dm_adpf_report_push(&q,a));
+    dm_adpf_gpu_publish(&h,45,4,7000000);
+    assert(!dm_adpf_report_next(&q,&h,45,4,33333333,2,&out)&&q.count==2);
+    assert(dm_adpf_report_next(&q,&h,52,4,33333333,2,&out)&&out.ticket==44&&!out.gpu_known);
+    assert(dm_adpf_report_next(&q,&h,52,4,33333333,2,&out)&&out.ticket==45&&out.gpu_known&&!q.count);
     // Missing CPU measurements are not invented or replaced with a
     // partial thread maximum. Require a positive measured GPU component.
     dm_adpf_report partial={.start=1000000000,.wall=73000000,.cpu=13450000,.gpu=22610000,.gpu_known=1};

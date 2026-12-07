@@ -600,8 +600,7 @@ static void hint_source_drain(uint64_t ticket,uint64_t epoch) {
     if(!g_hint)return;
     dm_adpf_report r;
     int64_t now=perf_now();
-    while(dm_adpf_report_next(&g_adpf_reports,&g_adpf_gpu,ticket,epoch,g_hint_target,&r)){
-        if(r.thread_revision!=g_hint_thread_revision)continue;
+    while(dm_adpf_report_next(&g_adpf_reports,&g_adpf_gpu,ticket,epoch,g_hint_target,g_hint_thread_revision,&r)){
         int structured=H.report2&&dm_adpf_report_structured(&r);
         if(structured){
             AWorkDuration *d=g_wd;

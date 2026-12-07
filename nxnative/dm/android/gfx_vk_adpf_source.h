@@ -57,10 +57,12 @@ static inline int dm_adpf_report_push(dm_adpf_report_queue *q,dm_adpf_report r) 
     q->rows[(q->head+q->count)%DM_ADPF_REPORT_SLOTS]=r;++q->count;q->last=r.ticket;return 1;
 }
 static inline int dm_adpf_report_next(dm_adpf_report_queue *q,dm_adpf_gpu_history *h,uint64_t now,
-        uint64_t epoch,int64_t target,dm_adpf_report *out) {
+        uint64_t epoch,int64_t target,uint64_t revision,dm_adpf_report *out) {
     while(q->count){
         dm_adpf_report r=q->rows[q->head];
-        int current=r.epoch==epoch&&!(epoch&1u)&&r.target==target;
+        // Reject reports from obsolete thread membership before waiting
+        // for GPU evidence. They must not block current source reports.
+        int current=r.epoch==epoch&&!(epoch&1u)&&r.target==target&&r.thread_revision==revision;
         if(current){
             if(now<r.ticket)return 0;
             r.gpu_known=dm_adpf_gpu_read(h,r.ticket,epoch,&r.gpu);
