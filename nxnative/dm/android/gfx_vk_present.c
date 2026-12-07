@@ -254,14 +254,29 @@ static void present_cost_retire(unsigned slot) {
     present_cost_publish(dm_present_gpu_retire(&g_pres_cost,slot,ns,valid));
 }
 static void present_cost_collect(void) {
-    if(!g_pres_cost_queries)return;
-    for(unsigned slot=0;slot<DM_PRESENT_GPU_SLOTS;slot++)
+    if(g_pres_cost_queries) for(unsigned slot=0;slot<DM_PRESENT_GPU_SLOTS;slot++)
         if(g_pres_cost.slot_ticket[slot]&&((g_present_fence_ready & (1u<<slot)) ||
             vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,0)==VK_SUCCESS)) {
             g_present_fence_ready |= 1u << slot;
             vk_native_present_retire(&g_native_consumers,g_pfence[slot]);
             present_cost_retire(slot);
         }
+    // Native leases are independent of timestamp availability. Poll only
+    // untimed presentation consumers; FG owns its separate fence ring.
+    for(unsigned i=0;i<VK_NATIVE_PRESENT_CONSUMERS;i++) {
+        VkFence fence=g_native_consumers.slots[i].fence;
+        if(!fence)continue;
+        for(unsigned slot=0;slot<sizeof g_pfence/sizeof g_pfence[0];slot++) {
+            if(g_pfence[slot]!=fence)continue;
+            if(g_pres_cost_queries && slot<DM_PRESENT_GPU_SLOTS && g_pres_cost.slot_ticket[slot])break;
+            unsigned bit=1u<<slot;
+            if((g_present_fence_ready&bit)||vkWaitForFences(V.dev,1,&fence,VK_TRUE,0)==VK_SUCCESS) {
+                g_present_fence_ready|=bit;
+                vk_native_present_retire(&g_native_consumers,fence);
+            }
+            break;
+        }
+    }
 }
 static uint64_t present_fg_compose_cost(int cw,int ch,VkExtent2D picture) {
     const uint32_t geometry[]={cw,ch,picture.width,picture.height,g_sext.width,g_sext.height};
