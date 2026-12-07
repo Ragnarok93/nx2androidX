@@ -40,11 +40,11 @@ int main(void){
 
     def test_real_reservation_precedes_optional_recording(self):
         s=(A/'gfx_vk_present.c').read_text()
-        body=s[s.index('struct dm_present_slot_plan slots='):s.index('g_pace_source_recovery = !accepted_real;')]
-        self.assertLess(body.index('dm_present_reserve_real('),body.index('present_one(NULL, gen[g]'))
-        self.assertIn('g < slots.optional_limit',body)
-        self.assertLess(body.index('g_pi=slots.real_cursor;'),body.index('present_one(source, source->img'))
-        self.assertIn('(unsigned)accepted_generated',body)
+        body=s[s.index('    // Generation has already committed'):s.index('g_pace_source_recovery = !accepted_real;')]
+        self.assertIn('g<(unsigned)ng',body)
+        self.assertNotIn('slots.optional_limit',body)
+        self.assertLess(body.index('if (accepted_generated==ng)'),body.index('present_one(source,source->img'))
+        self.assertIn('DM_PRESENT_COMMITTED_BATCH',body)
 
     def test_preflight_caps_before_generation_recording(self):
         s=(A/'gfx_vk_present.c').read_text()

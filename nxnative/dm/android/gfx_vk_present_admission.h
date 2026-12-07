@@ -68,3 +68,18 @@ static inline int dm_present_generation_fits_composed(uint64_t now,uint64_t dead
     if(!isfinite(cost_ms)||cost_ms<0)cost_ms=0;
     return dm_present_generation_fits(now,deadline,cost_ms+generated*(compose_ns/1e6));
 }
+
+// A generated image is committed once its GPU batch has been submitted.
+// The sentinel distinguishes committed outputs from pre-generation budget
+// calculations and from ordinary, non-FG presentation.
+#define DM_PRESENT_COMMITTED_BATCH UINT64_MAX
+static inline int dm_present_committed_retry(int transient,unsigned attempts,uint64_t elapsed) {
+    return transient && attempts<4 && elapsed<UINT64_C(200000000);
+}
+static inline uint64_t dm_present_committed_due(uint64_t last,uint64_t now,double hold) {
+    if (!last || !isfinite(hold) || hold<=0 || hold>.1) return now;
+    uint64_t interval=(uint64_t)(hold*1e9+.5);
+    if (last>UINT64_MAX-interval) return now;
+    uint64_t due=last+interval;
+    return due>now?due:now;
+}

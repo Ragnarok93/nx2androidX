@@ -73,6 +73,7 @@ static int vk_native_present_submit(int *registry,VkFence fence,void *backing) {
     return 1;
 }
 #define die(...) abort()
+#define VKLOG(...) ((void)0)
 static uint64_t mono_ns(void){return 100000000;}
 static _Atomic int g_fg_images;
 static int configured=2160,mode=SP_SGSR2,force_fail,fail_resolve,fg_on=1,native_rcas;
@@ -249,14 +250,12 @@ int main(void){
     assert(fg_encoding!=prior_encoding);
     dm_recon_menu_label(&g_menu_recon,0,status,sizeof status);
     assert(!strcmp(status,"Last: GSR 2 + Bilinear"));
-    // A rejected first optional output must skip the remaining two and
-    // leave the original real output next, with the whole batch interval.
+    // An exceptional failure of a committed output must never allow
+    // the real image to overtake it.
     gen_count=3;reject_generated=1;configured=2160;real(22,1);
-    assert(present_calls==2&&observed[0].image==33&&observed[0].deadline);
-    assert(observed[1].meta&&observed[1].ticket==22&&observed[1].period>.0399&&observed[1].period<.0401);
-    assert(!cap.generated_accepted&&cap.present_accepted&&!g_pace_source_recovery&&!strcmp(cap.fg_present_reason,"generated acquire deadline"));
-    dm_recon_cost_row *cost=&g_recon_headroom.rows[22%DM_RECON_COST_SLOTS];
-    assert(cost->ticket==22&&cost->serial==123&&cost->generated==3&&!cost->known&&!cost->prospective_full);
+    assert(present_calls==1&&observed[0].image==33&&observed[0].deadline==DM_PRESENT_COMMITTED_BATCH);
+    assert(!cap.generated_accepted&&!cap.present_accepted&&g_pace_source_recovery);
+    dm_recon_cost_row *cost;
     // A seed-only submit has no optional present but retains its query identity.
     reject_generated=0;gen_count=0;real(23,1);
     cost=&g_recon_headroom.rows[23%DM_RECON_COST_SLOTS];
@@ -282,16 +281,15 @@ int main(void){
     assert(!g_present_cpu[0].calls&&!g_present_cpu[1].calls);
     assert(!g_present_reject[0][1].calls&&!g_present_reject[1][0].calls);
     assert(poll_calls==rec_calls && polled_ticket==602);
-    // A real slot is reserved before optional output attempts, even when
-    // the first optional acquire fails or only a shorter prefix fits.
-    suppress_fg=0;fg_on=1;gen_count=3;configured=2160;reject_generated=1;
+    // Model a successfully submitted full batch even if presentation
+    // fences become busy after generation. No post-generation truncation.
+    suppress_fg=0;fg_on=1;gen_count=3;configured=2160;reject_generated=0;
     g_pi=7;slot_mask=(1u<<2);real(604,1);
-    assert(present_calls==2&&observed[0].slot==7&&observed[1].slot==2&&observed[1].ticket==604);
-    assert(!cap.generated_accepted&&cap.present_accepted&&fg_capacity_seen==0);
-    reject_generated=0;g_pi=7;slot_mask=1u<<0;real(605,1);
-    assert(present_calls==2&&observed[0].slot==7&&observed[1].slot==0);
-    assert(cap.generated_accepted==1&&cap.present_accepted);
-    assert(!strcmp(cap.fg_present_reason,"generated real slot unavailable"));
+    assert(present_calls==4&&observed[0].slot==7&&observed[1].slot==0&&observed[2].slot==1&&observed[3].slot==2);
+    assert(cap.generated_accepted==3&&cap.present_accepted&&observed[3].ticket==604&&fg_capacity_seen==0);
+    for(unsigned i=0;i<4;i++)assert(observed[i].deadline==DM_PRESENT_COMMITTED_BATCH);
+    g_pi=7;slot_mask=1u<<0;gen_count=0;real(605,1);
+    assert(present_calls==1&&observed[0].slot==0&&observed[0].ticket==605);
     g_pi=7;slot_mask=0;real(606,1);
     assert(present_calls==1&&observed[0].slot==7&&observed[0].ticket==606);
     assert(!cap.generated_accepted&&cap.present_accepted);

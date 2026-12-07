@@ -67,7 +67,7 @@ static int g_present_failed,g_swap=1,g_pfence[8],g_acq[8];
 static unsigned g_pi, g_present_fence_ready;
 static VkExtent2D g_sext={1920,1080};
 static uint64_t now=1000000000, fence_timeout, fence_delay, acquire_timeout, acquire_delay, retire_delay;
-static unsigned acquire_calls, fence_calls, recreates, retired;
+static unsigned acquire_calls, fence_calls, recreates, retired, transient_acquires;
 static int g_native_consumers;
 static int wait_result, acquire_result, last_rejection;
 static unsigned rejected_attempts, fence_rejects;
@@ -108,6 +108,7 @@ static void present_acquire_rejected(uint64_t source, int real, uint64_t start,
 }
 static int vkAcquireNextImageKHR(int d,int sw,uint64_t timeout,int s,int f,uint32_t *idx){
     (void)d;(void)sw;(void)s;(void)f;acquire_calls++;acquire_timeout=timeout;now+=acquire_delay;
+    if(transient_acquires){--transient_acquires;return VK_NOT_READY;}
     if(acquire_result==VK_SUCCESS||acquire_result==VK_SUBOPTIMAL_KHR)*idx=0;
     return acquire_result;
 }
@@ -225,6 +226,14 @@ int main(void){
     assert(!strcmp(why,"generated deadline after fence"));
     retire_delay=0;
     assert(attempt(0,0,NULL) && acquire_timeout>=50000000);
+    // Committed images ignore the legacy optional cooldown and wait on
+    // the same slot until transient acquisition pressure clears.
+    acquire_result=VK_SUCCESS;transient_acquires=2;called=acquire_calls;
+    assert(attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&acquire_calls==called+3&&acquire_timeout>=50000000);
+    acquire_result=VK_TIMEOUT;called=acquire_calls;
+    assert(!attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&g_present_failed&&acquire_calls==called+4);
+    assert(!strcmp(why,"committed acquire safety timeout"));
+    g_present_failed=0;
     acquire_result=VK_ERROR_DEVICE_LOST;called=acquire_calls;
     assert(!attempt(1,now+5000000,&why)&&g_present_failed&&acquire_calls==called+1);
     assert(!attempt(0,0,NULL)&&acquire_calls==called+1);

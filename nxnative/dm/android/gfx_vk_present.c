@@ -1449,6 +1449,7 @@ static uint32_t g_pace_anchor_first, g_pace_anchor_id;
 static uint64_t g_pace_real_slip;
 static uint64_t g_pace_horizon, g_pace_ready;
 static vk_native_fifo_guard g_native_fifo;
+static uint64_t g_committed_last_present_ns;
 static uint64_t g_native_fifo_outputs;
 // Present-owner one-shot; cleared only after accepted real output or lifecycle reset.
 static int g_pace_source_recovery;
@@ -1517,6 +1518,7 @@ void dm_present_sample(uint64_t out[5]) {
 static uint64_t g_refresh_query_at, g_feedback_query_at, g_pace_poll_n;
 static uint64_t g_refresh_next_source, g_refresh_fast_until;
 static void pace_reset(void) {
+    g_committed_last_present_ns=0;
     memset(&g_native_fifo, 0, sizeof g_native_fifo);
     g_pace_target = g_pace_ideal = g_pace_anchor = g_refresh_ns = 0;
     // Rebuilding the swapchain changes the source counter, not the vote's age.
@@ -1801,7 +1803,9 @@ static void present_cpu_report(void) {
 static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D picture,
                         int flip_y, double period, uint64_t ticket, int with_meta,
                         uint64_t source_ticket,uint64_t optional_deadline_ns, const char **optional_reason, VkFence source_dependency) {
-    int optional = optional_reason != NULL;
+    int committed = optional_deadline_ns==DM_PRESENT_COMMITTED_BATCH;
+    int optional = optional_reason != NULL && !committed;
+    if (committed && optional_reason) *optional_reason="committed output failed";
     const char *native_fifo = V.driver_id == VK_DRIVER_ID_MESA_RADV ? getenv("DM_VK_NATIVE_FIFO_RECOVERY") : NULL;
     int radv_acquire = native_fifo && !strcmp(native_fifo,"1");
     static uint64_t radv_optional_backoff;
@@ -1883,7 +1887,15 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         ++acquire_attempts;
         r = vkAcquireNextImageKHR(V.dev, g_swap, acquire_wait, g_acq[k], VK_NULL_HANDLE, &idx);
     }
-    if (radv_acquire && source_ticket && period > 0) {
+    // Keep the same acquired-image transaction and source ownership.
+    // A transient lack of a WSI image is backpressure, not permission to
+    // abandon a GPU-generated output. Bound exceptional driver failure.
+    while (committed && dm_present_committed_retry(r==VK_TIMEOUT || r==VK_NOT_READY,
+                acquire_attempts,mono_ns()-acquire_start)) {
+        ++acquire_attempts;
+        r=vkAcquireNextImageKHR(V.dev,g_swap,acquire_wait,g_acq[k],VK_NULL_HANDLE,&idx);
+    }
+    if (!committed && radv_acquire && source_ticket && period > 0) {
         uint64_t backoff = dm_present_radv_backoff_until(acquire_start, mono_ns(), optional, vk_refresh_cycle_ns());
         if (backoff) {
             radv_optional_backoff = backoff;
@@ -1909,6 +1921,10 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     }
     if (r == VK_TIMEOUT || r == VK_NOT_READY) {
         if (optional) *optional_reason = "generated acquire deadline";
+        if (committed) {
+            if (optional_reason) *optional_reason="committed acquire safety timeout";
+            present_fence_failure("committed output acquire",r);
+        }
         return 0;
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { VKRED_ONCE(90, "vkAcquireNextImageKHR: %d", r); return 0; }
@@ -2009,13 +2025,13 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     uint64_t stall_record = mono_ns();
     // Both generated and real outputs use the same compositor. Do not
     // discard accumulated mismatch evidence at each interpolation batch.
-    int fifo_candidate = vk_native_fifo_candidate(radv_acquire, source_ticket, period);
+    int fifo_candidate = !committed && vk_native_fifo_candidate(radv_acquire, source_ticket, period);
     if (source_ticket && period > 0)
         vk_native_fifo_mode(&g_native_fifo, fifo_candidate, g_pace_id + 1);
     int fifo_recovery = fifo_candidate && g_pace_on &&
         vk_native_fifo_recover(&g_native_fifo, g_pace_id + 1, stall_record);
     uint64_t remaining_ns = 0;
-    int dependency_timed = period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery;
+    int dependency_timed = !committed && period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery;
     vk_replay_dependency dependency = {0};
     // Source-work history takes its own CPU mutex. Snapshot it outside the
     // queue lock, then refresh only retirement evidence after submission.
@@ -2034,7 +2050,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         (unsigned)initialize_image
     }};
     int compose_measured = 0;
-    uint64_t compose_ns = period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery ?
+    uint64_t compose_ns = !committed && period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery ?
         vk_pace_compose_ns(&g_compose_cost, &compose_key, g_pace_id + 1, g_refresh_ns, &compose_measured) : 0;
     // The presentation owner already waited for this slot and serializes
     // access to its fence. Keep the device call off the shared queue lock.
@@ -2042,6 +2058,17 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     if (vkResetFences(V.dev,1,&g_pfence[k]) != VK_SUCCESS) {
         g_present_failed=1; VKLOG("[RED] presentation fence reset failed"); return 0;
     }
+    // Committed FG batches use one monotonic host cadence on the existing
+    // FIFO swapchain, not alternating desired-time and untimed recovery.
+    // Never hold the replay queue lock during the cadence wait. If late,
+    // present as soon as possible without attempting a catch-up burst.
+    if (committed) {
+        uint64_t now=mono_ns(),due=dm_present_committed_due(g_committed_last_present_ns,now,period);
+        if (due>now) {
+            struct timespec at={(time_t)(due/1000000000ull),(long)(due%1000000000ull)};
+            while (clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&at,NULL)==EINTR) {}
+        }
+    } else g_committed_last_present_ns=0;
     uint64_t stall_poll=mono_ns();
     pthread_mutex_lock(&g_vk_queue_mu);
     uint64_t stall_lock = mono_ns();
@@ -2073,12 +2100,12 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // An incomplete generated batch carries its existing cutoff to the real
     // output. If it has expired by submission, do not reserve another
     // future display slot. WSI still owns FIFO ordering and GPU readiness.
-    int release_optional = optional_deadline_ns && stall_submit >= optional_deadline_ns;
+    int release_optional = !committed && optional_deadline_ns && stall_submit >= optional_deadline_ns;
     int release_phase = !optional && with_meta && ticket &&
         (release_optional || g_pace_source_recovery) && period > 0 && period <= 1.0 &&
         V.has_dtiming && g_swap && g_pace_on && g_refresh_ns && g_pace_anchor;
     VkPresentTimeGOOGLE ptm = {++g_pace_id, period >= 0 ?
-        pace_desired(release_phase || fifo_recovery ? 0.0 : period, remaining_ns, compose_ns, &decision) : 0};
+        pace_desired(committed || release_phase || fifo_recovery ? 0.0 : period, remaining_ns, compose_ns, &decision) : 0};
     if (release_phase) decision.action = release_optional ?
         VK_PACE_OPTIONAL_REBASE : VK_PACE_SOURCE_REBASE;
     VkPresentTimesInfoGOOGLE pti = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, NULL, 1, &ptm};
@@ -2098,6 +2125,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     uint64_t stall_present = mono_ns();
     pthread_mutex_unlock(&g_vk_queue_mu);
     if (r >= 0) {
+        if (committed) g_committed_last_present_ns=stall_pace;
         if (V.has_dtiming)
             present_time_map(ptm.presentID,ticket,source_ticket,stall_pace,stall_present,ptm.desiredPresentTime);
         else
@@ -2565,33 +2593,34 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     int generated_rect[4] = {0, 0, rect[2], rect[3]};
     int accepted_generated = 0;
     const char *optional_reason = NULL;
-    uint64_t optional_deadline = dm_present_optional_deadline(source_ns, hold, (unsigned)ng);
     present_cost_begin(ticket);
-    struct dm_present_slot_plan slots=dm_present_reserve_real(g_pi,(unsigned)ng,present_slot_ready);
-    // A zero-capacity decision must not force the real output to wait on
-    // the occupied cursor when a later distinct slot is already retired.
-    if (!ng && fg_capacity_check && !fg_capacity && !present_slot_ready(g_pi%8))
-        slots=dm_present_reserve_real(g_pi,3,present_slot_ready);
-    if (!ng) slots.optional_limit=0;
-    if (slots.optional_limit<(unsigned)ng)
-        optional_reason="generated real slot unavailable";
-    for (unsigned g = 0; g < slots.optional_limit; g++) {
-        if (!present_one(NULL, gen[g], generated_rect, picture, 0, hold, 0, 0,
-                         ticket,optional_deadline, &optional_reason, source_dependency)) break;
+    // Generation has already committed these images. The present owner
+    // retains them in this transaction until all are accepted, or a
+    // reported exceptional WSI/device failure terminates the batch.
+    // Preflight may limit work BEFORE generation, never afterward.
+    for (unsigned g=0;g<(unsigned)ng;g++) {
+        if (!present_one(NULL,gen[g],generated_rect,picture,0,hold,0,0,
+                ticket,DM_PRESENT_COMMITTED_BATCH,&optional_reason,source_dependency)) {
+            VKLOG("[RED] committed LSFG batch interrupted source=%llu accepted=%d generated=%d reason=%s",
+                  (unsigned long long)ticket,accepted_generated,ng,optional_reason?optional_reason:"WSI failure");
+            break;
+        }
         ++accepted_generated;
-        if ((unsigned)accepted_generated< (unsigned)ng &&
-            (unsigned)accepted_generated==slots.optional_limit)
-            optional_reason="generated real slot unavailable";
     }
-    // A rejected optional prefix may have used fewer slots than planned.
-    // Skip unused slots, not the reserved real one. Only this present
-    // owner advances g_pi or resets these fences.
-    if (slots.reserved) g_pi=slots.real_cursor;
-    double real_period = dm_present_recovery_period(period, hold, (unsigned)ng,
-        (unsigned)accepted_generated, optional_deadline ? mono_ns() : 0, optional_deadline);
-    int accepted_real = present_one(source, source->img, rect, picture, flip_y,
-                                    real_period, ticket, 1, ticket,
-                                    accepted_generated < ng ? optional_deadline : 0, NULL, source_dependency);
+    // Real-only sources can still use a later ready slot. Do not allow
+    // the real image to overtake a committed generated prefix.
+    if (!ng && fg_capacity_check && !fg_capacity && !present_slot_ready(g_pi%8)) {
+        struct dm_present_slot_plan slots=dm_present_reserve_real(g_pi,3,present_slot_ready);
+        if (slots.reserved) g_pi=slots.real_cursor;
+    }
+    int accepted_real=0;
+    if (accepted_generated==ng) {
+        accepted_real=present_one(source,source->img,rect,picture,flip_y,
+            ng?hold:period,ticket,1,ticket,ng?DM_PRESENT_COMMITTED_BATCH:0,NULL,source_dependency);
+        if (ng && !accepted_real)
+            VKLOG("[RED] committed LSFG real output failed source=%llu generated=%d",
+                  (unsigned long long)ticket,ng);
+    }
     g_pace_source_recovery = !accepted_real;
     // Retired FG cost belongs to its original serial, even if this source
     // changed settings or did not generate. Seed/transition intervals with
