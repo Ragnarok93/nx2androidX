@@ -14,7 +14,7 @@ CODE = r'''
 #include "gfx_vk_bc4_view_policy.h"
 static int calls;
 static VkResult original = VK_ERROR_FORMAT_NOT_SUPPORTED, plain = VK_SUCCESS;
-static uint32_t limit = 4096;
+static uint32_t limit = 4096, block_limit=4096;
 static VKAPI_ATTR VkResult VKAPI_CALL query(VkPhysicalDevice pd, VkFormat f,
         VkImageType t, VkImageTiling til, VkImageUsageFlags usage,
         VkImageCreateFlags flags, VkImageFormatProperties *p) {
@@ -22,7 +22,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL query(VkPhysicalDevice pd, VkFormat f,
     ++calls;
     *p = (VkImageFormatProperties){.maxExtent={limit,limit,limit},
         .maxMipLevels=16,.maxArrayLayers=256,.sampleCounts=VK_SAMPLE_COUNT_1_BIT};
-    if (flags & VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT) return original;
+    if (flags & VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT) {
+        p->maxExtent=(VkExtent3D){block_limit,block_limit,block_limit};return original;
+    }
     assert(!(flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT));
     assert(!(usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT));
     assert(flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT);
@@ -57,7 +59,21 @@ int main(void) {
     assert(vk_bc4_standin_mode(2,1)==2);
     c=saved; calls=0; original=VK_SUCCESS;
     assert(vk_bc4_plain_image(&c,VK_NULL_HANDLE,query)==0 && calls==1 && c.flags==saved.flags);
-    c=saved; calls=0; original=plain=VK_ERROR_FORMAT_NOT_SUPPORTED;
+    // Query success alone is not sufficient. Prefer a legal plain image
+    // when the original combination's returned geometry is too small.
+    c=saved;calls=0;block_limit=16;
+    assert(vk_bc4_plain_image(&c,VK_NULL_HANDLE,query)==1&&calls==2);
+    assert(c.flags==VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT);
+    c=saved;calls=0;limit=16;
+    assert(vk_bc4_plain_image(&c,VK_NULL_HANDLE,query)==-1&&calls==2&&c.flags==saved.flags&&c.usage==saved.usage);
+    block_limit=limit=4096;
+    c=saved;c.mipLevels=17;calls=0;
+    assert(vk_bc4_plain_image(&c,VK_NULL_HANDLE,query)==-1&&calls==2&&c.flags==saved.flags);
+    c=saved;c.arrayLayers=257;calls=0;
+    assert(vk_bc4_plain_image(&c,VK_NULL_HANDLE,query)==-1&&calls==2);
+    c=saved;c.samples=VK_SAMPLE_COUNT_2_BIT;calls=0;
+    assert(vk_bc4_plain_image(&c,VK_NULL_HANDLE,query)==-1&&calls==2);
+    c=saved;calls=0;original=plain=VK_ERROR_FORMAT_NOT_SUPPORTED;
     assert(vk_bc4_plain_image(&c,VK_NULL_HANDLE,query)==-1 && calls==2 && c.flags==saved.flags);
     plain=VK_SUCCESS; limit=16; calls=0;
     assert(vk_bc4_plain_image(&c,VK_NULL_HANDLE,query)==-1 && calls==2 && c.flags==saved.flags);
