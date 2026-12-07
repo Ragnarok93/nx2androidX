@@ -3633,7 +3633,7 @@ static int cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescript
     if (vk_ubd_shadow(u->addr, n, &buf, &off)) { *bi = (VkDescriptorBufferInfo){buf, off, n}; return 1; }   // deferred updates in it: their shadow
     VkDeviceSize al = V.props.limits.minUniformBufferOffsetAlignment; if (off % al) VKRED_ONCE(40, "uniform buffer at an offset not aligned to %llu", (unsigned long long)al);
     *bi = (VkDescriptorBufferInfo){buf, p->boff + off - off % al, n + off % al};   // (off is from the pool's start, its buffer starts boff before it)
-    return 1;
+    return 2; // original pool binding, not a materialized shadow
 }
 // The set a stage's last draw got, and what it was built from. Between two draws most stages change no texture, sampler, image or storage buffer, only
 // the offsets of their constant buffers, which go to the bind (dynamic uniform buffers). Then nothing is collected or hashed: the constant buffers alone are
@@ -3644,7 +3644,7 @@ static int cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescript
 // buffers are marked written), nor for a shader that reads handles or addresses from uniform buffer memory (that memory changes under the same bindings).
 // DM_VK_X_NOSETMEMO=1 (live): always collected. DM_VK_X_SETVERIFY=1 (live): one hit in 64 is collected anyway and compared, [RED] on a difference
 enum { MEMO_CB = VK_DESC_MEMO_CB };
-typedef struct { vkshader_t *s; uint64_t epoch, bind, ubo, ubd, tex, samp, h, um, im, clear_revision; uint32_t pool, binst, dofs[96]; int ncb; uint8_t ci[MEMO_CB], cpos[MEMO_CB]; VkDescriptorBufferInfo cd[MEMO_CB]; uint64_t crev[MEMO_CB]; VkDescriptorSet set; } set_memo_t;
+typedef struct { vkshader_t *s; uint64_t epoch, bind, ubo, ubd, tex, samp, h, um, im, clear_revision; uint32_t pool, binst, dofs[96]; int ncb; uint8_t ci[MEMO_CB], cpos[MEMO_CB], direct[MEMO_CB]; VkDescriptorBufferInfo cd[MEMO_CB]; uint64_t crev[MEMO_CB]; VkDescriptorSet set; } set_memo_t;
 static set_memo_t g_smemo[3]; static uint64_t g_ubo_reg_gen[6][16];
 static uint64_t g_ubo_gen[6];   // a stage's handles or storage buffers changed (bind_handles_rec, OP_BIND_SSBO), its uniform buffers (OP_BIND_UBO)
 uint64_t g_set_memo, g_set_memo_bad;   // memo hits, and differences the verify mode found
@@ -3653,6 +3653,7 @@ static int set_memo_ok(vkshader_t *s) {
     if(!s->setmemo)s->setmemo=(vk_descriptor_traits_get(&s->desc_traits,s->b,s->nbind)&VK_DESC_MEMO)?1:2;
     return s->setmemo == 1;
 }
+int vk_ubd_range_unchanged(uint64_t prior,uint64_t a,uint64_t n);
 static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs) {
     set_memo_t *m = &g_smemo[st];
     // Revisit storage bindings after a new clear could have certified one
@@ -3660,17 +3661,27 @@ static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs) {
     if (m->clear_revision && m->clear_revision != g_guest_clear_revision) return 0;
     if (m->s != s || m->epoch != g_set_epoch || m->bind != g_bind_gen[st] || m->tex != g_tex_gen || m->samp != __atomic_load_n(&g_samp_gen, __ATOMIC_ACQUIRE) || m->pool != vk_pool_gen() || m->binst != g_draw_binst) return 0;
     if (m->ubo != g_ubo_gen[st] || m->ubd != g_ubd_gen) {   // the constant buffers again: most draws move only their offsets
+        // Publish direct-binding certificates only if every descriptor
+        // still matches. A failed memo probe must not change its old proof.
+        uint8_t direct[MEMO_CB]; memcpy(direct,m->direct,(size_t)m->ncb);
         for (int c = 0; c < m->ncb; c++) {
             const dmsv_bind *b = &s->b[m->ci[c]];
             unsigned reg = (unsigned)b->reg;
-            if (m->ubd == g_ubd_gen && reg < 16 && m->crev[c] == g_ubo_reg_gen[st][reg]) continue;
-            VkDescriptorBufferInfo d; cbuf_desc(st, s, b, &d);
+            if (reg < 16 && m->crev[c] == g_ubo_reg_gen[st][reg]) {
+                if (m->ubd == g_ubd_gen) continue;
+                const p_bind_buf *u=&S.ubo[st][reg];
+                uint64_t n=u->size ? (u->size>65536?65536:u->size) : 65536;
+                if (direct[c] && vk_ubd_range_unchanged(m->ubd,u->addr,n)) continue;
+            }
+            VkDescriptorBufferInfo d; int bound=cbuf_desc(st, s, b, &d);
+            direct[c]=bound==2;
             if (d.buffer != m->cd[c].buffer || d.range != m->cd[c].range || (m->cpos[c] == 0xff && d.offset != m->cd[c].offset)) return 0;
             if (m->cpos[c] != 0xff) m->dofs[m->cpos[c]] = (uint32_t)d.offset; }
         for (int c = 0; c < m->ncb; c++) {
             unsigned reg = (unsigned)s->b[m->ci[c]].reg;
             m->crev[c] = reg < 16 ? g_ubo_reg_gen[st][reg] : 0;
         }
+        memcpy(m->direct,direct,(size_t)m->ncb);
         m->ubo = g_ubo_gen[st]; m->ubd = g_ubd_gen; }
     memcpy(dofs, m->dofs, sizeof *dofs * (size_t)s->ndyn); g_num_um = m->um; g_num_im = m->im; g_num_r32 = 0;
     return 1;
@@ -3705,7 +3716,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     VkWriteDescriptorSet w[96]; VkDescriptorBufferInfo bi[96]; VkDescriptorImageInfo ii[96 * 4]; VkBufferView bv[128]; uint32_t nw = 0, nii = 0, nbv = 0;
     rs_stage_collect rs; int rs_support=-1;
     if (g_rs_replay && vk_rs_cache_has_scaled()) { memset(&rs,0,sizeof rs); g_rs_collect=&rs; }
-    int ncb = 0; uint8_t mci[MEMO_CB]; VkDescriptorBufferInfo mcd[MEMO_CB];   // the constant buffers, for the memo
+    int ncb = 0; uint8_t mci[MEMO_CB], mdirect[MEMO_CB]; VkDescriptorBufferInfo mcd[MEMO_CB];   // the constant buffers, for the memo
     g_num_um = g_num_im = g_num_r32 = 0;
     int dynslots=DM_GAME_TEX_DYN_SLOTS&&(traits&VK_DESC_DYNAMIC);
     for (int i = 0; i < s->nbind; i++) {
@@ -3731,7 +3742,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                 surface_uniform_queue(s->key, b->binding, b->reg, bi[nw]);
             if (bound && st < 3 && g_input_collect_descriptors)
                 input_capture_descriptor("graphics-ubo", st, b->binding, 0, bi[nw], NULL);
-            if (ncb < MEMO_CB) { mci[ncb] = (uint8_t)i; mcd[ncb++] = bi[nw]; }
+            if (ncb < MEMO_CB) { mci[ncb] = (uint8_t)i; mdirect[ncb]=bound==2; mcd[ncb++] = bi[nw]; }
             break;
         }
         case RK_DRV: {
@@ -3935,7 +3946,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     if (memo) { set_memo_t *m = &g_smemo[st];   // (set_memo_ok: at most MEMO_CB constant buffers)
         m->s = s; m->epoch = g_set_epoch; m->bind = g_bind_gen[st]; m->ubo = g_ubo_gen[st]; m->ubd = g_ubd_gen; m->tex = gtex; m->samp = gsamp; m->pool = gpool; m->binst = g_draw_binst;
         m->clear_revision = clear_revision;
-        m->h = h; m->um = g_num_um; m->im = g_num_im; m->set = set; memcpy(m->dofs, dofs, sizeof *dofs * (size_t)s->ndyn); m->ncb = ncb; memcpy(m->ci, mci, (size_t)ncb); memcpy(m->cd, mcd, sizeof *mcd * (size_t)ncb);
+        m->h = h; m->um = g_num_um; m->im = g_num_im; m->set = set; memcpy(m->dofs, dofs, sizeof *dofs * (size_t)s->ndyn); m->ncb = ncb; memcpy(m->ci, mci, (size_t)ncb); memcpy(m->direct,mdirect,(size_t)ncb); memcpy(m->cd, mcd, sizeof *mcd * (size_t)ncb);
         for (int c = 0; c < ncb; c++) {
             unsigned reg = (unsigned)s->b[mci[c]].reg;
             m->crev[c] = reg < 16 ? g_ubo_reg_gen[st][reg] : 0;

@@ -2854,6 +2854,9 @@ typedef struct { uint64_t lo, hi; VkBuffer sb; VkDeviceSize so; const uint8_t *p
 enum { UBD_MAX = 512 };
 static ubd_t g_ubd[UBD_MAX]; static int g_nubd; extern int g_ubd_heap; uint64_t g_ubd_gen = 1, g_ubd_landed, g_ubd_shadows, g_ubd_bytes, g_ns_submit, g_ubd_superseded;
 static vk_ubd_changes g_ubd_changes;
+int vk_ubd_range_unchanged(uint64_t prior,uint64_t a,uint64_t n) {
+    return vk_ubd_changes_disjoint(&g_ubd_changes,prior,g_ubd_gen,a,n);
+}
 void vk_end_pass_land(void);
 void vk_sub_update(uint64_t dst, const void *data, uint64_t n) {
     VkBuffer db, sb; VkDeviceSize dof, so;
