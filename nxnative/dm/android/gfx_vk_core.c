@@ -16,6 +16,7 @@
 #include "gfx_vk_bc_pressure.h"
 #include "gfx_vk_bc4_view_policy.h"
 #include "gfx_vk_sgpu_freq.h"
+#include "gfx_vk_ubd_changes.h"
 #include "crash_trace.h"
 #include "gfx_vk_img_alloc_plan.h"
 #include "nvn_hmap.h"
@@ -2852,6 +2853,7 @@ void mtl_sub_fill(uint64_t dst, uint64_t n, uint32_t value) {
 typedef struct { uint64_t lo, hi; VkBuffer sb; VkDeviceSize so; const uint8_t *p; uint8_t *own; } ubd_t;   // p: the bytes for CPU readers (own, or the scratch copy); own: their heap copy, freed with the entry
 enum { UBD_MAX = 512 };
 static ubd_t g_ubd[UBD_MAX]; static int g_nubd; extern int g_ubd_heap; uint64_t g_ubd_gen = 1, g_ubd_landed, g_ubd_shadows, g_ubd_bytes, g_ns_submit, g_ubd_superseded;
+static vk_ubd_changes g_ubd_changes;
 void vk_end_pass_land(void);
 void vk_sub_update(uint64_t dst, const void *data, uint64_t n) {
     VkBuffer db, sb; VkDeviceSize dof, so;
@@ -2876,6 +2878,7 @@ void vk_sub_update(uint64_t dst, const void *data, uint64_t n) {
     else { free(own); own = NULL; }
     if (own) memcpy(own, data, n);
     g_ubd[g_nubd++] = (ubd_t){dst, dst + n, sb, so, own ? own : p, own}; g_ubd_gen++;
+    vk_ubd_change_record(&g_ubd_changes,g_ubd_gen,dst,n);
 }
 // the draw bisection (gfx_vk_exec.c draw_allowed): the outcome of this submission
 extern int g_bis_on, g_bis_lo, g_bis_hi, g_bis_trace, g_bis_var; void vk_bisect_reset_count(void);
@@ -3308,18 +3311,23 @@ static int vk_ubd_newest_overlap(uint64_t a, uint64_t n) {
 // a uniform binding [a, a + n) that deferred updates overlap: its shadow (0 when none overlaps). Shadows are kept per (address, size) until the next update.
 int vk_ubd_shadow(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) {
     if (!g_nubd) return 0;
-    // The deferred-update list changes only with g_ubd_gen. Reuse both
-    // positive and negative exact-range results before scanning the list.
-    enum { NC = 64 }; static struct { uint64_t a, n, gen; VkBuffer b; VkDeviceSize o; int overlaps; } c[NC];
+    // Reuse exact-range results within one revision. Across revisions only
+    // negative or immutable direct-scratch results can survive a proven
+    // disjoint update; a landing/drop leaves a missing revision.
+    enum { NC = 64 }; static struct { uint64_t a, n, gen; VkBuffer b; VkDeviceSize o; int overlaps, immutable; } c[NC];
     unsigned k = (unsigned)((a ^ n * 0x9E3779B97F4A7C15ull) >> 6) % NC;
     extern int g_x_noshc;
-    if (!g_x_noshc && c[k].gen == g_ubd_gen && c[k].a == a && c[k].n == n) {
+    if (!g_x_noshc && c[k].a == a && c[k].n == n &&
+        (c[k].gen == g_ubd_gen ||
+         ((!c[k].overlaps || c[k].immutable) &&
+          vk_ubd_changes_disjoint(&g_ubd_changes,c[k].gen,g_ubd_gen,a,n)))) {
+        c[k].gen=g_ubd_gen;
         if (!c[k].overlaps) return 0;
         *buf = c[k].b; *off = c[k].o; return 1;
     }
     int latest = vk_ubd_newest_overlap(a, n);
     if (latest < 0) {
-        c[k].a = a; c[k].n = n; c[k].gen = g_ubd_gen; c[k].overlaps = 0;
+        c[k].a = a; c[k].n = n; c[k].gen = g_ubd_gen; c[k].overlaps = 0; c[k].immutable=0;
         return 0;
     }
     const ubd_t *u = &g_ubd[latest];
@@ -3331,7 +3339,11 @@ int vk_ubd_shadow(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) {
     if (!g_x_noshc && u->sb && a >= u->lo && n <= u->hi-a &&
         a-u->lo <= UINT64_MAX-u->so && al && (u->so+(a-u->lo))%al == 0) {
         *buf = u->sb; *off = u->so+(a-u->lo);
+        c[k].immutable=1;
     } else {
+        // A materialized shadow includes mutable guest memory; never
+        // extend its lifetime across an unrelated update.
+        c[k].immutable=0;
         uint8_t *d = vk_scratch(n, V.props.limits.minUniformBufferOffsetAlignment, buf, off);
         // The overlap lookup already proved that all later entries are disjoint.
         ubd_read_pending(a, n, d, latest + 1); g_ubd_bytes += n; g_ubd_shadows++;

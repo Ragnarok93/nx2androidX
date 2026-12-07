@@ -17,6 +17,8 @@ class UniformOverlapMemo(unittest.TestCase):
 #include <stdint.h>
 #include <assert.h>
 #include <string.h>
+#include "gfx_vk_ubd_changes.h"
+static vk_ubd_changes g_ubd_changes;
 typedef uint64_t VkBuffer, VkDeviceSize;
 typedef struct {uint64_t lo,hi; VkBuffer sb; VkDeviceSize so; const uint8_t *p; uint8_t *own;} ubd_t;
 static ubd_t g_ubd[4]; static int g_nubd=1; int g_x_noshc;
@@ -58,6 +60,25 @@ int main(void){VkBuffer b=99;VkDeviceSize o=99;
     assert(!vk_ubd_shadow(100+4096,8,&b,&o));
     assert(vk_ubd_shadow(100,8,&b,&o));assert(b==77&&copies==5);
     assert(g_ubd_bytes==40&&g_ubd_shadows==5);
+    // Unrelated writes do not force a full scan for negative and direct
+    // results. Materialized copies must still be regenerated.
+    assert(!vk_ubd_shadow(200,8,&b,&o));
+    assert(vk_ubd_shadow(100,8,&b,&o)&&b==77);
+    unsigned before=scans;
+    g_ubd[1]=(ubd_t){.lo=500,.hi=508,.sb=90,.so=64};g_nubd=2;
+    vk_ubd_change_record(&g_ubd_changes,++g_ubd_gen,500,8);
+    assert(!vk_ubd_shadow(200,8,&b,&o));
+    assert(vk_ubd_shadow(100,8,&b,&o)&&b==77&&scans==before);
+    g_ubd[1]=(ubd_t){.lo=100,.hi=108,.sb=91,.so=96};
+    vk_ubd_change_record(&g_ubd_changes,++g_ubd_gen,100,8);
+    assert(vk_ubd_shadow(100,8,&b,&o)&&b==91&&scans==before+1);
+    // Missing generation means landing/reset, not an unrelated write.
+    ++g_ubd_gen;g_nubd=1;
+    assert(vk_ubd_shadow(100,8,&b,&o)&&b==77&&scans==before+2);
+    assert(vk_ubd_shadow(104,8,&b,&o)&&b==42);
+    unsigned prior_copies=copies;
+    vk_ubd_change_record(&g_ubd_changes,++g_ubd_gen,500,8);
+    assert(vk_ubd_shadow(104,8,&b,&o)&&b==42&&copies==prior_copies+1);
     assert(actual_overlap(100,0)==-1&&actual_overlap(UINT64_MAX-3,8)==-1);
     return 0;
 }
@@ -66,5 +87,5 @@ int main(void){VkBuffer b=99;VkDeviceSize o=99;
             p=Path(tmp)/'case.c';p.write_text(fixture+search+middle+fn+cases)
             exe=p.with_suffix('')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
-                            str(p),'-o',str(exe)],check=True)
+                            '-I',str(ROOT/'nxnative/dm/android'),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)

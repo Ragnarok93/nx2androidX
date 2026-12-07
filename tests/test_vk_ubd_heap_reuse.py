@@ -11,6 +11,8 @@ FIXTURE = r'''
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "gfx_vk_ubd_changes.h"
+static vk_ubd_changes g_ubd_changes;
 typedef uint64_t VkBuffer, VkDeviceSize;
 typedef struct {uint64_t lo,hi;VkBuffer sb;VkDeviceSize so;const uint8_t *p;uint8_t *own;} ubd_t;
 enum {UBD_MAX=4};
@@ -38,6 +40,8 @@ int main(void){
     assert(g_ubd[1].own==owner&&allocations==2&&frees==0);
     assert(g_ubd[1].p[0]==0x22&&scratch[0][0]==0x11&&scratch[2][0]==0x22);
     assert(g_ubd[1].so==2*8192&&g_ubd_superseded==1&&g_ubd_gen==4);
+    assert(!vk_ubd_changes_disjoint(&g_ubd_changes,1,4,100,64));
+    assert(vk_ubd_changes_disjoint(&g_ubd_changes,1,4,200,8));
     g_ubd_heap=0;vk_sub_update(100,a,64);
     assert(!g_ubd[1].own&&g_ubd[1].p==scratch[3]&&frees==1);
     g_ubd_heap=1;vk_sub_update(100,b,64);
@@ -59,5 +63,5 @@ class UbdHeapReuse(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'case.c';p.write_text(FIXTURE+fn+CASES)
             exe=p.with_suffix('')
-            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',str(p),'-o',str(exe)],check=True)
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-I',str(ROOT/'nxnative/dm/android'),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=5)
