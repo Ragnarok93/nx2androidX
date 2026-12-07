@@ -464,6 +464,13 @@ static _Atomic int g_fps_pin = -1;
 __attribute__((weak)) uint64_t dm_nvn_interval_changes(void) { return 0; }
 typedef struct { uint64_t count; int64_t start; int step, guest_controls; } dm_rate_conflict;
 static dm_rate_conflict g_rate_conflict;
+static inline void adapt_epoch_reset(void) {
+    g_nwork=g_nshown=g_ok_frames=0;
+    g_last_change=g_last_up=0;g_up_hold=2000000000ll;
+    // Preserve the selected step and established guest controller ownership,
+    // but never judge recovery using pre-pause samples or timing windows.
+    g_rate_conflict=(dm_rate_conflict){.guest_controls=g_rate_conflict.guest_controls};
+}
 static inline int dm_rate_conflict_update(dm_rate_conflict *s, int step, int ceiling,
         uint64_t changes, int64_t now) {
     if (s->guest_controls) return 1;
@@ -507,8 +514,23 @@ int64_t dm_perf_pq_pace(int64_t pq) { return (g_step > 0 || vk_fg_images() > 1) 
 static int64_t work_pct(int q) {   // the q-th percentile of the last 64 frames' work
     int n = g_nwork < 64 ? g_nwork : 64; if (n < 16) return 0;
     int64_t v[64]; memcpy(v, g_work_hist, sizeof(int64_t) * (size_t)n);
-    for (int i = 1; i < n; i++) { int64_t x = v[i]; int j = i - 1; while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j--; } v[j + 1] = x; }
-    return v[(n * q) / 100];
+    int rank=(n*q)/100, lo=0, hi=n-1;
+    // Exact order statistic; partition equal values together so repeated
+    // frame periods finish in one pass. Do not sort unused ranks.
+    while (lo<hi) {
+        int64_t pivot=v[lo+(hi-lo)/2];
+        int lt=lo, i=lo, gt=hi;
+        while (i<=gt) {
+            int64_t x=v[i];
+            if (x<pivot) { v[i++]=v[lt];v[lt++]=x; }
+            else if (x>pivot) { v[i]=v[gt];v[gt--]=x; }
+            else ++i;
+        }
+        if (rank<lt) hi=lt-1;
+        else if (rank>gt) lo=gt+1;
+        else return pivot;
+    }
+    return v[lo];
 }
 static int64_t work_p95(void) { return work_pct(95); }
 // The ceiling of the steps (gfx_vk_present.c dm_fps_ceiling: the profile's fps_ceiling, 30 or 0 for none) holds presentation at 30 fps whatever interval the game asks for.
@@ -793,8 +815,8 @@ void dm_perf_frame(double period) {
     dm_perf_work_sample work;
     if(g_bound_frame_set){work=g_bound_frame_work;g_bound_frame_set=0;}
     else work=dm_perf_frame_take();
+    if (g_prev_epoch != epoch) { g_prev_present=0; adapt_epoch_reset(); }
     if (epoch & 1u) { g_prev_present = 0; g_prev_epoch = epoch; return; }
-    if (g_prev_epoch != epoch) g_prev_present = 0;
     game_mode_sync();   // reset the step before deciding which part of the previous wait was adaptive pacing
     int64_t p = period > 0 && period < 1 ? (int64_t)(period * 1e9) : 16666667, t = perf_now();
     // the CPU hint's target is the game's own period, not the adaptive one: with the longer target the CPU clocks drop until the work fills it,

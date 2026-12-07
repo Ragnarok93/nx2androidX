@@ -35,6 +35,7 @@ static int64_t perf_now(void){return clock_ns;}
 static int64_t perf_thread_cpu(void){return clock_ns;}
 uint64_t dm_front_lifecycle_epoch(void){return lifecycle_epoch;}
 static void game_mode_sync(void){}
+static void adapt_epoch_reset(void){}
 static void hint_init(int64_t p){(void)p;}
 static void gpu_turbo(void){}
 static int64_t dm_perf_pq_pace(int64_t pq){(void)pq;return 0;}

@@ -28,6 +28,7 @@ static int64_t perf_thread_cpu(void){return -1;}
 static uint64_t dm_front_lifecycle_epoch(void){return 2;}
 static int dm_lifecycle_source_current(uint64_t a,uint64_t b){return a==b&&!(b&1u);}
 static void game_mode_sync(void){}
+static void adapt_epoch_reset(void){}
 static void hint_init(int64_t p){(void)p;}
 static void gpu_turbo(void){}
 static int64_t dm_perf_pq_pace(int64_t pq){(void)pq;return 0;}
