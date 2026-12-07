@@ -6368,16 +6368,29 @@ static int dsc_init(void) {
     return !g_dsc.bad;
 }
 static int dsc_buf(int i, VkDeviceSize n) {   // buffer i holds at least n bytes
+    if (!n) return 0;
     if (g_dsc.n[i] >= n) return 1;
-    if (g_dsc.b[i]) vk_defer_free_buffer(g_dsc.b[i], g_dsc.m[i]);
-    g_dsc.b[i] = VK_NULL_HANDLE; g_dsc.n[i] = 0; g_dsc.set = VK_NULL_HANDLE; n = n < (1u << 20) ? 1u << 20 : n + n / 2;
+    if (n>UINT64_MAX-n/2) return 0;
+    n = n < (1u << 20) ? 1u << 20 : n + n / 2;
+    VkBuffer b=VK_NULL_HANDLE; VkDeviceMemory m=VK_NULL_HANDLE;
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, n, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE};
-    if (vkCreateBuffer(V.dev, &bi, NULL, &g_dsc.b[i])) return 0;
-    VkMemoryRequirements rq; vkGetBufferMemoryRequirements(V.dev, g_dsc.b[i], &rq);
-    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, rq.size, vk_mem_type(rq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
-    if (vkAllocateMemory(V.dev, &ai, NULL, &g_dsc.m[i])) { vkDestroyBuffer(V.dev, g_dsc.b[i], NULL); g_dsc.b[i] = VK_NULL_HANDLE; return 0; }
-    vkBindBufferMemory(V.dev, g_dsc.b[i], g_dsc.m[i], 0); g_dsc.n[i] = n;
+    if (vkCreateBuffer(V.dev, &bi, NULL, &b)!=VK_SUCCESS) return 0;
+    VkMemoryRequirements rq; vkGetBufferMemoryRequirements(V.dev, b, &rq);
+    uint32_t type=vk_mem_type(rq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+    if (type==UINT32_MAX) goto fail_buffer;
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, rq.size, type};
+    if (vkAllocateMemory(V.dev, &ai, NULL, &m)!=VK_SUCCESS) goto fail_buffer;
+    if (vkBindBufferMemory(V.dev,b,m,0)!=VK_SUCCESS) {
+        vkDestroyBuffer(V.dev,b,NULL); vkFreeMemory(V.dev,m,NULL); return 0;
+    }
+    // Only a successfully bound replacement can supersede the previous
+    // buffer and descriptor. Its prior GPU users retain deferred ownership.
+    if (g_dsc.b[i]) vk_defer_free_buffer(g_dsc.b[i], g_dsc.m[i]);
+    g_dsc.b[i]=b; g_dsc.m[i]=m; g_dsc.n[i]=n; g_dsc.set=VK_NULL_HANDLE;
     return 1;
+fail_buffer:
+    vkDestroyBuffer(V.dev,b,NULL);
+    return 0;
 }
 // Only private depthscale scratch is shared between these internal stages.
 // Retain the full barriers before entering and after each image write.
