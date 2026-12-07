@@ -6272,6 +6272,28 @@ static void track_texture_readback(const vkimg_t *im,const vkfmt_t *f,
     vk_readback_unknown();
 }
 
+// Actual Vulkan transfer element size, independent of a combined guest
+// format's packed word size or a color family's logical view encoding.
+static unsigned transfer_block_bytes(VkFormat host,VkFormat guest,VkImageAspectFlags aspect,unsigned bpb) {
+    if (aspect==VK_IMAGE_ASPECT_COLOR_BIT) {
+        if (host==guest ||
+            (host==VK_FORMAT_R8G8B8A8_UNORM && guest==VK_FORMAT_R8G8B8A8_SRGB) ||
+            (host==VK_FORMAT_B8G8R8A8_UNORM && guest==VK_FORMAT_B8G8R8A8_SRGB)) return bpb;
+        return 0;
+    }
+    if (aspect==VK_IMAGE_ASPECT_DEPTH_BIT) {
+        switch(host) {
+        case VK_FORMAT_D16_UNORM: return 2;
+        case VK_FORMAT_X8_D24_UNORM_PACK32: case VK_FORMAT_D32_SFLOAT:
+        case VK_FORMAT_D24_UNORM_S8_UINT: case VK_FORMAT_D32_SFLOAT_S8_UINT: return 4;
+        default: return 0;
+        }
+    }
+    if (aspect==VK_IMAGE_ASPECT_STENCIL_BIT &&
+        (host==VK_FORMAT_S8_UINT || host==VK_FORMAT_D24_UNORM_S8_UINT || host==VK_FORMAT_D32_SFLOAT_S8_UINT)) return 1;
+    return 0;
+}
+
 static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     vk_end_pass_land();
     const vkfmt_t *f = vk_fmt(c->tex->d.format);
@@ -6284,7 +6306,8 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
             VKRED_ONCE(71, "copy of a BC texture decoded on the CPU into a buffer: skipped");
             return;
         }
-        if (c->r.width <= 0 || c->r.height < 0 || c->r.depth < 0) return;
+        if (!f->bpb || !f->dbpp || S.row_stride<0 || S.image_stride<0 ||
+            (uint64_t)S.row_stride>SIZE_MAX || (uint64_t)S.image_stride>SIZE_MAX) return;
         // Use the last block of the last slice for validation, leaving any
         // row and slice padding out of the actual CPU read.
         size_t row_bytes = ((width + 3u) / 4) * (size_t)f->bpb;
@@ -6318,10 +6341,8 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
         return;
     }
     unsigned bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1;
-    uint32_t rowlen = S.row_stride > 0 && f->bpb ? (uint32_t)(S.row_stride / f->bpb) * bw : 0;
-    uint32_t imgh = S.image_stride > 0 && S.row_stride > 0 ? (uint32_t)(S.image_stride / S.row_stride) * bh : 0;
     int layered = im->layers > 1;
-    VkBufferImageCopy r = {0, rowlen, imgh, sub_of(im, &c->view, c->has_view, c->r.zoffset), {c->r.xoffset, c->r.yoffset, layered ? 0 : c->r.zoffset},
+    VkBufferImageCopy r = {0, 0, 0, sub_of(im, &c->view, c->has_view, c->r.zoffset), {c->r.xoffset, c->r.yoffset, layered ? 0 : c->r.zoffset},
                            {width,height,layered ? 1 : depth}};
     if (layered) r.imageSubresource.layerCount=depth;
     VkImageSubresourceLayers l=r.imageSubresource;
@@ -6334,24 +6355,30 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
         !dm_transfer_axis(md,r.imageOffset.z,r.imageExtent.depth)) {
         VKRED_ONCE(70, "buffer texture copy outside image"); return;
     }
-    // Use the exact native block footprint to validate the entire guest
-    // buffer before recording either a GPU read or write. Converted and
-    // depth/stencil paths retain their separate format handling.
+    // Validate the actual GPU footprint even when the logical format is
+    // sRGB over UNORM storage or a single plane of a combined depth image.
+    // Preserve the existing guest-stride interpretation for packed depth
+    // formats; this is bounds validation, not packed depth conversion.
     uint64_t bytes=1;
-    int native_color=!f->dec && !f->depth && !f->stencil && im->fmt==f->vk &&
-        im->aspect==VK_IMAGE_ASPECT_COLOR_BIT && f->bpb;
-    if (native_color) {
-        if (!dm_transfer_pitch(width,bw,bh,f->bpb,S.row_stride,S.image_stride,&r.bufferRowLength,&r.bufferImageHeight) ||
+    unsigned alignment=1;
+    if (!f->dec) {
+        unsigned block=transfer_block_bytes(im->fmt,f->vk,l.aspectMask,f->bpb);
+        int color=l.aspectMask==VK_IMAGE_ASPECT_COLOR_BIT;
+        if (!color) bw=bh=1;
+        unsigned stride_bytes=f->bpb>block?f->bpb:block;
+        if (!block || !dm_transfer_pitch(width,bw,bh,stride_bytes,S.row_stride,S.image_stride,&r.bufferRowLength,&r.bufferImageHeight) ||
             (uint32_t)r.imageOffset.x%bw || (uint32_t)r.imageOffset.y%bh ||
             (width%bw && width!=mw-(uint32_t)r.imageOffset.x) ||
-            (height%bh && height!=mh-(uint32_t)r.imageOffset.y)) {
-            VKRED_ONCE(70, "invalid native texture block geometry or buffer pitch"); return;
+            (height%bh && height!=mh-(uint32_t)r.imageOffset.y) ||
+            (r.bufferRowLength && (uint64_t)(r.bufferRowLength/bw)*block>INT32_MAX)) {
+            VKRED_ONCE(70, "invalid texture block geometry, format or buffer pitch"); return;
         }
-        bytes=dm_readback_span(width,height,r.imageExtent.depth,l.layerCount,r.bufferRowLength,r.bufferImageHeight,bw,bh,f->bpb);
-        if (!bytes) { VKRED_ONCE(70, "invalid native texture buffer footprint"); return; }
+        bytes=dm_readback_span(width,height,r.imageExtent.depth,l.layerCount,r.bufferRowLength,r.bufferImageHeight,bw,bh,block);
+        if (!bytes) { VKRED_ONCE(70, "invalid texture buffer footprint"); return; }
+        alignment=color?block:4;
     }
     VkBuffer b; VkDeviceSize o;
-    if (!vk_buf_at(c->src,bytes,&b,&o) || (native_color && o%f->bpb)) {
+    if (!vk_buf_at(c->src,bytes,&b,&o) || o%alignment) {
         VKRED_ONCE(70, "buffer of a buffer ↔ texture copy outside the memory pools or misaligned"); return;
     }
     r.bufferOffset=o;
@@ -6361,7 +6388,8 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     if (f->dec) {
         uint8_t *blocks = malloc(packed);
         if (!blocks) { VKRED_ONCE(179, "cannot allocate compressed buffer copy staging"); return; }
-        uint8_t *pixels = vk_scratch(decoded * depth, 16, &b, &r.bufferOffset);
+        uint8_t *pixels = vk_scratch_try(decoded * depth, 16, &b, &r.bufferOffset);
+        if (!pixels) { free(blocks); VKRED_ONCE(179, "cannot allocate decoded buffer copy scratch"); return; }
         for (uint32_t z = 0; z < depth; z++) {
             vk_ubd_read(c->src + z * slice, span, blocks);
             vk_bc_decode(f, blocks, pitch, width, height, 1, pixels + z * decoded);
