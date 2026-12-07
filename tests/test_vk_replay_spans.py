@@ -33,6 +33,17 @@ int main(void){
     assert(!vk_replay_spans_ns(stamp,6,spans,3,0,1.,&ns));
     assert(!vk_replay_spans_ns(stamp,6,spans,3,64,0.,&ns));
     stamp[1]=99;assert(!vk_replay_spans_ns(stamp,6,spans,3,64,1.,&ns));
+    // Guest counters also use the modular queue clock.
+    assert(vk_replay_counter_age(250,4,8,&ns)&&ns==10);
+    assert(vk_replay_counter_age(0,4,8,&ns)&&ns==4);
+    assert(vk_replay_counter_age(0x1fa,0x204,8,&ns)&&ns==10);
+    assert(!vk_replay_counter_age(5,4,8,&ns));
+    assert(!vk_replay_counter_age(132,4,8,&ns));
+    assert(!vk_replay_counter_age(1,2,0,&ns));
+    assert(!vk_replay_counter_age(1,2,65,&ns));
+    assert(vk_replay_nvn_ticks(10,625,&ns)&&ns==120);
+    assert(!vk_replay_nvn_ticks(UINT64_MAX,625,&ns));
+    assert(!vk_replay_nvn_ticks(1,NAN,&ns));
     // A valid zero-duration group is distinct from an absent query.
     stamp[1]=100;assert(vk_replay_spans_ns(stamp,6,spans,1,64,1.,&ns)&&ns==0);
 #endif

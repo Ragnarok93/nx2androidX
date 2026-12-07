@@ -3506,8 +3506,8 @@ typedef struct { uint64_t ticks, ready; } counter_query_result;
 // The slot has retired on the GPU but is still CPU-owned until g_done.
 // Read the exact recorded query prefix once; unavailable timestamp values
 // are undefined, even when another query in the same batch is available.
-static int counter_read_retired(const cpend *c, uint64_t tend, counter_query_result rows[CQ]) {
-    if (!tend || !g_cq || c->slot < 0 || c->ncq <= 0 || c->ncq > CQ) return 0;
+static int counter_read_retired(const cpend *c, int end_valid, counter_query_result rows[CQ]) {
+    if (!end_valid || !g_cq || c->slot < 0 || c->ncq <= 0 || c->ncq > CQ) return 0;
     uint32_t count = (uint32_t)c->ncq;
     memset(rows, 0, count * sizeof rows[0]);
     VkResult result = vkGetQueryPoolResults(V.dev, g_cq, (uint32_t)c->slot * CQ,
@@ -3515,18 +3515,19 @@ static int counter_read_retired(const cpend *c, uint64_t tend, counter_query_res
         VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
     return result == VK_SUCCESS || result == VK_NOT_READY;
 }
-static uint64_t counter_retired_ticks(const cpend *c, int q, uint64_t tend,
-        const counter_query_result rows[CQ], int have_batch) {
-    if (q < 0 || !tend || !g_cq || c->slot < 0 || c->ncq <= 0 || c->ncq > CQ) return 0;
+static int counter_retired_age(const cpend *c, int q, uint64_t tend, int end_valid,
+        const counter_query_result rows[CQ], int have_batch,uint64_t *age) {
+    if (q < 0 || !end_valid || !g_cq || c->slot < 0 || c->ncq <= 0 || c->ncq > CQ) return 0;
     uint32_t base = (uint32_t)c->slot * CQ;
     if ((uint32_t)q < base || (uint32_t)q - base >= (uint32_t)c->ncq) return 0;
     unsigned i = (uint32_t)q - base;
     uint64_t tq = 0;
     if (have_batch) {
-        if (rows[i].ready) tq = rows[i].ticks;
+        if (!rows[i].ready) return 0;
+        tq = rows[i].ticks;
     } else if (vkGetQueryPoolResults(V.dev, g_cq, (uint32_t)q, 1, sizeof tq,
             &tq, sizeof tq, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return 0;
-    return tq && tq <= tend ? tq : 0;
+    return vk_replay_counter_age(tq,tend,V.timestamp_bits,age);
 }
 static void guest_completion_publish(uint64_t fence) {
     pthread_mutex_lock(&g_done_mu);
@@ -3637,23 +3638,31 @@ static void *completion_main(void *a) {
             // The guest clock freezes while the game is held (pause menu, background, the system keyboard: guest_clock_freeze_for) and the GPU
             // counter keeps running, so the map is re-anchored when its end leads now. Now leading the map's end by 100 ms also catches a counter
             // wrap (a driver with fewer valid timestamp bits) and slow drift; a report then never lands past the guest clock.
-            static uint64_t g_ts_o; static int g_ts_set; uint64_t ts_end = now;
-            if (tend) {
-                uint64_t qe = (uint64_t)((double)tend * V.props.limits.timestampPeriod * 12 / 625);   // GPU ticks → NVN ticks, the guest's 625/12 ns unit
-                if (!g_ts_set || g_ts_o + qe > now || now - (g_ts_o + qe) > 1920000ull) { g_ts_o = now - qe; g_ts_set = 1; }   // 100 ms in NVN ticks
+            static uint64_t g_ts_o,g_ts_last; static int g_ts_set; uint64_t ts_end = now,qe=0;
+            int end_valid=c->frame_timed;
+            if (end_valid) {
+                if (V.timestamp_bits<64) tend &= (UINT64_C(1)<<V.timestamp_bits)-1;
+                end_valid=vk_replay_nvn_ticks(tend,V.props.limits.timestampPeriod,&qe);
+            }
+            if (end_valid) {
+                // A wrapped endpoint must re-anchor even on a short counter
+                // period. Upper invalid bits cannot affect guest time.
+                if (!g_ts_set || qe<g_ts_last || g_ts_o + qe > now || now - (g_ts_o + qe) > 1920000ull) { g_ts_o = now - qe; g_ts_set = 1; }
+                g_ts_last=qe;
                 ts_end = g_ts_o + qe;
             }
             counter_query_result counter_rows[CQ];
-            int counter_batch = counter_read_retired(c, tend, counter_rows);
+            int counter_batch = counter_read_retired(c, end_valid, counter_rows);
             for (int i = 0; i < c->n; i++) {
                 post_op *o = &c->ops[i];
                 if (o->kind == 1) { if (o->mode == 1) *o->val += o->v; else *o->val = o->v; continue; }
                 // The guest measures frame time as the difference of two reports; back-dating each to its own submission's completion compressed
                 // that difference (the completion thread drains several submissions in one burst), so Unreal's automatic resolution read 17 ms of a
                 // frame that took 33 ms and raised the resolution. A report without a usable query takes the submission's end on the same map.
-                uint64_t ts = ts_end, tq = counter_retired_ticks(c, o->q, tend, counter_rows, counter_batch);
-                if (tq)
-                    ts = g_ts_o + (uint64_t)((double)tq * V.props.limits.timestampPeriod * 12 / 625);
+                uint64_t ts=ts_end,age=0,guest_age=0;
+                if (counter_retired_age(c,o->q,tend,end_valid,counter_rows,counter_batch,&age) &&
+                    vk_replay_nvn_ticks(age,V.props.limits.timestampPeriod,&guest_age) && guest_age<=ts_end)
+                    ts=ts_end-guest_age;
                 // render_cond: a timestamp report's counter field is 0, as on the GPU (gfx_vk_exec.c render_cond evaluates conditions on it)
                 uint64_t rec[2] = {o->type == 0 || o->type == 0x10 ? (DM_GAME_RENDER_COND ? 0 : ts) : o->type == NVN_COUNTER_TYPE_SAMPLES_PASSED ? (1u << 20) : 0, ts}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
             }

@@ -137,8 +137,8 @@ static int vkGetQueryPoolResults(int dev,int pool,uint32_t first,uint32_t count,
 }
 static void vk_frame_timing_add(int *p,uint64_t frame,uint64_t ns){assert(p==&g_frame_timing&&frame==5&&ns==6250&&published);aggregations++;}
 static uint64_t gpu_ticks(void){return 1000;}
-static int counter_read_retired(cpend *c,uint64_t tend,counter_query_result *rows){assert(c->n&&!published);(void)tend;(void)rows;batches++;return 0;}
-static uint64_t counter_retired_ticks(cpend *c,int q,uint64_t tend,counter_query_result *rows,int batch){(void)c;(void)q;(void)tend;(void)rows;(void)batch;return 0;}
+static int counter_read_retired(cpend *c,int valid,counter_query_result *rows){assert(c->n&&!published);(void)valid;(void)rows;batches++;return 0;}
+static int counter_retired_age(cpend *c,int q,uint64_t tend,int valid,counter_query_result *rows,int batch,uint64_t *age){(void)c;(void)q;(void)tend;(void)valid;(void)rows;(void)batch;(void)age;return 0;}
 '''+helper+r'''
 static void run(cpend *c){
 '''+body+r'''
