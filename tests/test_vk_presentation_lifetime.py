@@ -28,7 +28,7 @@ static int vk_rs_preflight_view(const tex_t *t,void *v,int s,nx_rs_draw_extent *
 static int vk_sub_open(void) { return 1; }
 void mtl_sub_begin(void) {}
 uint64_t mtl_sub_commit(void) { return 1; }
-int mtl_wait(uint64_t a,uint64_t b) { (void)a;(void)b;return 1; }
+int mtl_wait_guest(uint64_t a,uint64_t b) { (void)a;(void)b;return 1; }
 static int vk_rs_cache_restore_all(void) { return 1; }
 static void die(const char *why) { (void)why;assert(0); }
 static vkimg_t *vk_tex_get(const tex_t *t,int s) { (void)s;return t?&image:NULL; }
