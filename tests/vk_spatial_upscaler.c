@@ -326,6 +326,22 @@ static void run_spatial(void) {
     // retirement check independently of the driver's scheduling.
     readback(no_sharpness->texture.img, 24, OUT);
     assert(!memcmp(easu_only, mapped, sizeof easu_only));
+    // Force the next command slot's zero-timeout check to fail, even
+    // though the real Vulkan fixture has drained the queue for readback.
+    unsigned cursor=g_spatial.slot;
+    unsigned busy_slot=cursor%SP_SLOTS;
+    uint64_t old_completion=g_spatial.completion_ticket[busy_slot];
+    busy_spatial_fence=g_spatial.fence[busy_slot];
+    VkImage preserved=no_sharpness->texture.img;
+    assert(busy_spatial_fence);
+    assert(!spatial_reconstruct(&src.texture,crop,1,24,OUT,++ticket,NULL));
+    assert(spatial_active==SP_NATIVE&&!strcmp(spatial_reason,"reconstruction GPU slot busy"));
+    assert(g_spatial.slot==cursor && g_spatial.completion_ticket[busy_slot]==old_completion);
+    assert(g_spatial.image[SP_OUTPUT].texture.img==preserved && !g_spatial.submit_failed && !g_spatial.retry_after);
+    busy_spatial_fence=VK_NULL_HANDLE;
+    no_sharpness=spatial_reconstruct(&src.texture,crop,1,24,OUT,++ticket,NULL);
+    assert(no_sharpness&&g_spatial.slot==cursor+1&&spatial_active==SP_FSR1);
+    readback(no_sharpness->texture.img,24,OUT);
     selected_mode = SP_SGSR2;
     V.has_dynrender = 0;
     busy_spatial_fence = no_sharpness->last_use;

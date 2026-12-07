@@ -282,15 +282,6 @@ static int spatial_image_ready(int index, uint32_t w, uint32_t h, VkImageUsageFl
     spatial_image *s = &g_spatial.image[index];
     if (spatial_image_matches(s, w, h, usage, view_fmt)) return 1;
     if (!spatial_extent_ok(w, h, (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0)) return 0;
-    VkImageCreateFlags flags = view_fmt != g_sfmt ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
-    VkImageFormatProperties props;
-    if (vkGetPhysicalDeviceImageFormatProperties(V.pd, g_sfmt, VK_IMAGE_TYPE_2D,
-            VK_IMAGE_TILING_OPTIMAL, usage, flags, &props) ||
-        !dm_recon_extent_ok(w, h, props.maxExtent.width, props.maxExtent.height)) return 0;
-    uint64_t used = 0;
-    for (unsigned i = 0; i < SP_IMAGE_COUNT; ++i)
-        if (i != (unsigned)index) used += g_spatial.image[i].bytes;
-
     // A resize may replace this image only after its last user retires.
     // Keep the old image and try again on the next frame if it is busy.
     if (s->last_use) {
@@ -301,6 +292,15 @@ static int spatial_image_ready(int index, uint32_t w, uint32_t h, VkImageUsageFl
             return 0;
         }
     }
+    VkImageCreateFlags flags = view_fmt != g_sfmt ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
+    VkImageFormatProperties props;
+    if (vkGetPhysicalDeviceImageFormatProperties(V.pd, g_sfmt, VK_IMAGE_TYPE_2D,
+            VK_IMAGE_TILING_OPTIMAL, usage, flags, &props) ||
+        !dm_recon_extent_ok(w, h, props.maxExtent.width, props.maxExtent.height)) return 0;
+    uint64_t used = 0;
+    for (unsigned i = 0; i < SP_IMAGE_COUNT; ++i)
+        if (i != (unsigned)index) used += g_spatial.image[i].bytes;
+
     g_spatial.report_alloc_attempts++;
     spatial_image_drop(s);
     vkimg_t *t = &s->texture;
@@ -897,8 +897,22 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
         }
     }
 #endif
-    // Retire and consume timing before deciding which backend records this frame.
-    if (spatial_wait(fence, &g_spatial.report_slot_wait_ns, 1)) goto submit_error;
+    // Reconstruction is optional. Never make a real source wait for an
+    // occupied command slot. Its fence still owns the previous descriptors,
+    // images and query records, and the cursor stays on that slot.
+    VkResult slot_result=spatial_wait(fence, &g_spatial.report_slot_wait_ns, 0);
+    if (slot_result==VK_TIMEOUT) {
+#if SP_TEMPORAL
+        g_flow.ticket=0;
+        g_flow.resource_streak=0;
+#ifndef SPATIAL_HOST_PROBE
+        if (wants_flow) vk_quality_recovery_temporal_cancel();
+#endif
+#endif
+        spatial_report(requested, SP_NATIVE, "reconstruction GPU slot busy", ticket);
+        goto recovery_failed;
+    }
+    if (slot_result!=VK_SUCCESS) goto submit_error;
     spatial_forget_fence(fence);
     spatial_release_source(slot);
     g_spatial.report_completed_ticket = g_spatial.completion_ticket[slot];
