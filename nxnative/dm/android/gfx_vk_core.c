@@ -1005,10 +1005,12 @@ static void *zcf_pressure_main(void *unused) {
                       (unsigned long long)min,(unsigned long long)max,cur!=0);
             }
         }
+        // All devices allocate upload scratch; keep the same pressure
+        // sample available to native and CPU-decoded BC paths.
+        uint64_t now = mem_diag_ns();
+        atomic_store_explicit(&g_bc_available_kb, total ? available : 0, memory_order_relaxed);
+        atomic_store_explicit(&g_bc_available_ns, now, memory_order_release);
         if (!V.has_bc || V.bc_cpu_mask) {
-            uint64_t now = mem_diag_ns();
-            atomic_store_explicit(&g_bc_available_kb, total ? available : 0, memory_order_relaxed);
-            atomic_store_explicit(&g_bc_available_ns, now, memory_order_release);
             bc_img_blocks_pressure(nx_bc_pressure_low(total ? available : 0, now, now),1);
         } else if (trim && valid && !vk_pool_reuse_budget_bytes(available,total)) {
             // Native BC still uses these general Vulkan image slabs. Under
@@ -2197,7 +2199,8 @@ static VkSemaphore g_timeline;   // submission f signals the value f (V.has_time
 static VkFence g_fring[NFRING];
 static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_done_cv, g_guest_done_cv;
-static uint64_t g_done, g_guest_done, g_gpu_done;
+static uint64_t g_done, g_guest_done, g_gpu_done, g_slot_ready;
+static unsigned g_slot_waiters; // protected by g_done_mu
 
 static int completion_wait_init(void) {
     pthread_condattr_t attr;
@@ -2331,32 +2334,50 @@ static int slot_reset_descriptors(vksub_t *s) {
     return 1;
 }
 
+// Only the replay-slot owner uses this boundary. All external waiters
+// continue to consume the full retirement watermark through mtl_wait.
+static int slot_wait_ready(uint64_t fence) {
+    if (__atomic_load_n(&g_slot_ready,__ATOMIC_ACQUIRE)>=fence) return 1;
+    if (vk_replay_failure()) return 0;
+    struct timespec dl; clock_gettime(CLOCK_MONOTONIC,&dl); dl.tv_sec+=3600;
+    pthread_mutex_lock(&g_done_mu); ++g_slot_waiters;
+    while (g_slot_ready<fence&&!vk_replay_failure())
+        if (pthread_cond_timedwait(&g_done_cv,&g_done_mu,&dl)) break;
+    int ok=g_slot_ready>=fence; --g_slot_waiters;
+    pthread_mutex_unlock(&g_done_mu); return ok;
+}
+static void slot_publish_ready(uint64_t fence) {
+    pthread_mutex_lock(&g_done_mu);
+    if(fence>g_slot_ready)__atomic_store_n(&g_slot_ready,fence,__ATOMIC_RELEASE);
+    if(g_slot_waiters)pthread_cond_broadcast(&g_done_cv);
+    pthread_mutex_unlock(&g_done_mu);
+}
 static int slot_recycle(vksub_t *s, uint64_t *wait_end) {   // the GPU has passed this slot's last submission: free what it held, rewind its allocators
     if (g_prereset < 0) { const char *e = getenv("DM_VK_X_NOPRERESET"); g_prereset = !(e && atoi(e)); }
-    if (!(slot_requires_retirement(s) ? mtl_wait(s->fence, ~0ull) : wait_fence(s->fence)))
+    if (!(slot_requires_retirement(s) ? slot_wait_ready(s->fence) : wait_fence(s->fence)))
         return 0;
     if (wait_end) *wait_end = mem_diag_ns();
-    // CPU-decoded images can leave large upload slabs in every ring slot.
-    // Reclaim only after this slot's existing completion wait; normal native
-    // BC playback retains the original scratch allocator behavior.
-    if ((!V.has_bc || V.bc_cpu_mask) && s->nblk && vk_fence_done() >= s->fence) {
-        // The alternate GPU-only wait is insufficient to free CPU-visible
-        // memory if the completion worker has not published this fence.
-        uint64_t stamp = atomic_load_explicit(&g_bc_available_ns, memory_order_acquire);
-        uint64_t available = atomic_load_explicit(&g_bc_available_kb, memory_order_relaxed);
-        int pressure = nx_bc_pressure_low(available, stamp, mem_diag_ns());
+    // A burst of uploads can leave unused slabs in any driver path.
+    // Native BC keeps the recently used working set, trimming only idle
+    // capacity under fresh pressure. Preserve the existing CPU-BC policy.
+    int cpu_bc=!V.has_bc || V.bc_cpu_mask;
+    uint64_t stamp = atomic_load_explicit(&g_bc_available_ns, memory_order_acquire);
+    uint64_t available = atomic_load_explicit(&g_bc_available_kb, memory_order_relaxed);
+    int pressure = nx_bc_pressure_low(available, stamp, mem_diag_ns());
+    if ((cpu_bc || pressure) && s->nblk &&
+        __atomic_load_n(&g_slot_ready,__ATOMIC_ACQUIRE) >= s->fence) {
         VkDeviceSize kept = 0, freed = 0;
         int n = 0;
         for (int i = 0; i < s->nblk; ++i) {
             scratch_blk b = s->blk[i];
             // Large slabs unused by the last submission have no immediate
             // reuse value. Under pressure keep at most 16 MiB per slot.
-            if (nx_bc_scratch_trim(b.allocation, b.used, kept, SCRATCH_BLOCK, pressure)) {
+            if (nx_vk_scratch_trim(b.allocation, b.used, kept, SCRATCH_BLOCK, pressure,cpu_bc)) {
                 vkUnmapMemory(V.dev, b.m);
                 vkDestroyBuffer(V.dev, b.b, NULL);
                 vkFreeMemory(V.dev, b.m, NULL);
                 freed += b.allocation;
-                atomic_fetch_sub_explicit(&g_bc_scratch_bytes, b.allocation, memory_order_relaxed);
+                if(cpu_bc)atomic_fetch_sub_explicit(&g_bc_scratch_bytes, b.allocation, memory_order_relaxed);
             } else {
                 kept += b.allocation;
                 b.used = 0;
@@ -2365,7 +2386,7 @@ static int slot_recycle(vksub_t *s, uint64_t *wait_end) {   // the GPU has passe
         }
         s->nblk = n;
         if (freed >= (8ull << 20))
-            VKLOG("BC scratch trim: freed=%llu kept=%llu pressure=%d available=%llu",
+            VKLOG("Vulkan scratch trim: freed=%llu kept=%llu pressure=%d available=%llu",
                   (unsigned long long)freed, (unsigned long long)kept,
                   pressure, (unsigned long long)(available * 1024));
     } else for (int i = 0; i < s->nblk; i++) s->blk[i].used = 0;
@@ -3701,42 +3722,45 @@ static void *completion_retire_main(void *a) {
             uint64_t unused_end;
             c->frame_timed=frame_read_retired(c,&unused_end,&c->frame_ns);
         }
+        uint64_t replay_ns=0;
+        int replay_timed=budget_read_retired(c,&replay_ns);
+        int pass_enabled=g_pq && pass_times_on();
+        int np=c->npass,untimed=c->slot<0 || np<0 || np>PASSQ;
+        uint64_t t[PASSQ*2];
+        if(pass_enabled && !untimed && np)
+            untimed=vkGetQueryPoolResults(V.dev,g_pq,(uint32_t)(c->slot*PASSQ*2),(uint32_t)np*2,
+                sizeof t,t,8,VK_QUERY_RESULT_64_BIT)!=VK_SUCCESS;
+        // No query pool or slot-owned resource is touched after the reset.
+        // Failure must not make the slot reusable.
+        if (!completion_reset_commands(c)) break;
+        if (!completion_reset_descriptors(c)) break;
+        slot_publish_ready(c->fence);
+        // The completion record remains owned by this worker. Its CPU-only
+        // aggregates must stay ordered, but need not hold the replay slot.
         if (c->frame_timed) {
             __atomic_fetch_add(&g_gpu_ns,c->frame_ns,__ATOMIC_RELAXED);
             vk_frame_timing_add(&g_frame_timing,c->frame,c->frame_ns);
         }
-        uint64_t replay_ns=0;
-        int replay_timed=budget_read_retired(c,&replay_ns);
         vk_replay_work_complete(&g_replay_work,c->source_ticket,replay_ns,replay_timed);
-        if (g_pq && pass_times_on()) {   // this submission's passes
-            int np = c->npass; uint64_t t[PASSQ * 2];
+        if (pass_enabled) {
             if (c->source_ticket != g_sf_source) {
                 pass_spike_flush(); g_sf_source = c->source_ticket; g_sf_guest_first = c->frame;
             }
             g_sf_guest_last=c->frame; g_sf_submits++;
             if (np >= PASSQ) g_sf_limit++;
-            int untimed = c->slot < 0 || np < 0 || np > PASSQ;
             if (!untimed && np) {
-                if (vkGetQueryPoolResults(V.dev, g_pq, (uint32_t)(c->slot * PASSQ * 2), (uint32_t)np * 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-                    pthread_mutex_lock(&g_pass_stats_mu);
-                    for (int i = 0; i < np; i++) {
-                        const vk_replay_span span={0,1}; uint64_t ns=0;
-                        if (!vk_replay_spans_ns(&t[2*i],2,&span,1,V.timestamp_bits,V.props.limits.timestampPeriod,&ns) || !ns) { untimed=1; continue; }
-                        double ms=ns/1e6;
-                        pass_spike_add(ms,&c->pmeta[i]); int f=(int)c->pmeta[i].fidx;
-                        g_pacc[f]+=ms; g_pcnt[f]++; g_plast[f]=c->pmeta[i]; if(f+1>g_pmax)g_pmax=f+1;
-                    }
-                    pthread_mutex_unlock(&g_pass_stats_mu);
-                } else untimed=1;
+                pthread_mutex_lock(&g_pass_stats_mu);
+                for (int i = 0; i < np; i++) {
+                    const vk_replay_span span={0,1}; uint64_t ns=0;
+                    if (!vk_replay_spans_ns(&t[2*i],2,&span,1,V.timestamp_bits,V.props.limits.timestampPeriod,&ns) || !ns) { untimed=1; continue; }
+                    double ms=ns/1e6;
+                    pass_spike_add(ms,&c->pmeta[i]); int f=(int)c->pmeta[i].fidx;
+                    g_pacc[f]+=ms; g_pcnt[f]++; g_plast[f]=c->pmeta[i]; if(f+1>g_pmax)g_pmax=f+1;
+                }
+                pthread_mutex_unlock(&g_pass_stats_mu);
             }
             g_sf_untimed += !!untimed;
         }
-        // Do not unlink or publish full retirement if driver reset fails.
-        // Guest publication, already proven above, remains valid.
-        if (!completion_reset_commands(c)) break;
-        // Command buffers have been reset and no pending descriptor use
-        // remains. Reclaim their pools here, not on the replay producer.
-        if (!completion_reset_descriptors(c)) break;
         pthread_mutex_lock(&g_cmu);
         g_rh=c->next;
         if (!g_rh) g_rt=NULL;

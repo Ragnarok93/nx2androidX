@@ -110,6 +110,8 @@ int main(void) {
         helper=source[h:source.index('\n}',h)+2]
         r=source.index('        if (c->frame_timing_deferred) {',source.index('static void *completion_retire_main(void *a) {'))
         retire=source[r:source.index('        uint64_t replay_ns=0;',r)]
+        r=source.index('        if (c->frame_timed) {',r)
+        retire+=source[r:source.index('        vk_replay_work_complete(',r)]
         code=r'''
 #include <stdint.h>
 #include <stddef.h>

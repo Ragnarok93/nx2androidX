@@ -14,6 +14,13 @@ static inline int nx_bc_scratch_trim(uint64_t capacity, uint64_t used,
     return pressure && (capacity > NX_BC_SCRATCH_KEEP ||
         retained > NX_BC_SCRATCH_KEEP - capacity);
 }
+// Do not evict recently used native-BC scratch under pressure: that
+// would recreate the same allocations on every ring turn.
+static inline int nx_vk_scratch_trim(uint64_t capacity,uint64_t used,
+    uint64_t retained,uint64_t regular,int pressure,int cpu_bc) {
+    if(cpu_bc)return nx_bc_scratch_trim(capacity,used,retained,regular,pressure);
+    return !used && pressure && nx_bc_scratch_trim(capacity,used,retained,regular,1);
+}
 static inline int nx_bc_image_block_empty(unsigned slots, unsigned free_slots) {
     return slots && slots == free_slots;
 }
