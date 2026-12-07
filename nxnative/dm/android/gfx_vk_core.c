@@ -3667,7 +3667,15 @@ uint64_t mtl_sub_commit(void) {
         if (s->nmain_sent) {   // parts already sent may still run: nothing more is submitted (the submission below only signals its fence)
             s->nmain_sent = s->nmain_used; s->up_used = 0; s->cb_err = 0; s->no_ts = 1; vk_ubd_land_drop();
         } else {
-            vkResetCommandPool(V.dev, s->pool, 0); VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+            VkResult reset = vkResetCommandPool(V.dev, s->pool, 0);
+            if (reset != VK_SUCCESS) {
+                replay_fail("Vulkan rejected submission pool reset", reset);
+                vk_ubd_land_drop();
+                g_cur = -1;
+                pthread_mutex_unlock(&g_sub_lock);
+                return g_fence + 1;
+            }
+            VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
             s->main = s->mains[0]; s->nmain_used = 1; s->cb_err = 0; s->no_ts = 1;   // no timestamps: the slot's queries still hold an older submission's
             if (s->nup_used > 1) { s->up = s->ups[0]; s->nup_used = 1; }
             VKCHK(vkBeginCommandBuffer(s->main, &bi)); g_cmd_gen++; s->up_used = 0; vk_ubd_land_drop();
