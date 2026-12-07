@@ -181,7 +181,7 @@ static VkBool32 *featx(featx_t *x, uint32_t n, VkStructureType s) { static VkBoo
 static void completion_start(void);
 static void memlog_start(void);
 static void zcf_pressure_start(void);
-static void bc_img_blocks_pressure(int pressure);
+static void bc_img_blocks_pressure(int pressure,int report_bc);
 static _Atomic uint64_t g_bc_available_kb, g_bc_available_ns;
 static _Atomic uint64_t g_bc_scratch_bytes;
 static void slots_init(void);
@@ -1006,7 +1006,11 @@ static void *zcf_pressure_main(void *unused) {
             uint64_t now = mem_diag_ns();
             atomic_store_explicit(&g_bc_available_kb, total ? available : 0, memory_order_relaxed);
             atomic_store_explicit(&g_bc_available_ns, now, memory_order_release);
-            bc_img_blocks_pressure(nx_bc_pressure_low(total ? available : 0, now, now));
+            bc_img_blocks_pressure(nx_bc_pressure_low(total ? available : 0, now, now),1);
+        } else if (trim && valid && !vk_pool_reuse_budget_bytes(available,total)) {
+            // Native BC still uses these general Vulkan image slabs. Under
+            // critical pressure reclaim completely empty blocks as well.
+            bc_img_blocks_pressure(1,0);
         }
         // Invalid observations break the consecutive recovery window; a
         // valid zero-available sample must immediately tighten the idle budget.
@@ -2534,7 +2538,7 @@ typedef struct { imgblk *b; uint32_t slot; } imgsub;
 static imgblk *g_imgblk[IMG_CLASSES]; static pthread_mutex_t g_imgblk_mu = PTHREAD_MUTEX_INITIALIZER;
 // Suballocations are returned only after image destruction by retirement.
 // Detach exclusively empty blocks under the allocator lock and free outside.
-static void bc_img_blocks_pressure(int pressure) {
+static void bc_img_blocks_pressure(int pressure,int report_bc) {
     uint64_t reserved = 0, occupied = 0, freed = 0;
     imgblk *retired = NULL;
     if (pthread_mutex_trylock(&g_imgblk_mu)) return;
@@ -2561,6 +2565,10 @@ static void bc_img_blocks_pressure(int pressure) {
         retired = b->next;
         vkFreeMemory(V.dev, b->m, NULL);
         free(b);
+    }
+    if (!report_bc) {
+        if (freed) VKLOG("[mem] Vulkan empty image slabs released %.1f MB under critical pressure",freed/1048576.0);
+        return;
     }
     // These are different ownership layers: cache requirements overlap slabs.
     uint64_t live[7], peak[7];
