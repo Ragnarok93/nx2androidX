@@ -3168,9 +3168,19 @@ void vk_gpu_wrote(uint64_t a, uint64_t n) {
     // Swapping with the tail is safe: both records have the same fence,
     // and the tail has already been inspected in this reverse scan.
     uint64_t lo = a, hi = a + n, end = hi;
+    // Replay frequently revisits the same storage ranges. Hints hold an
+    // index, never a pointer or an ownership certificate. Validate against
+    // the live entry so swaps, compaction and fence changes are safe misses.
+    static size_t hint[256];
+    unsigned hk=(unsigned)(((a>>6) ^ (a>>14) ^ (n>>2))&255u);
+    size_t idx=hint[hk];
+    if (idx && idx<=g_ngw) {
+        const gpuw_t *w=&g_gw[idx-1];
+        if (w->fence==f && w->lo<=a && hi<=w->hi) return;
+    }
     for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence == f;) {
         gpuw_t w = g_gw[i];
-        if (w.lo <= a && hi <= w.hi) return; // already fully tracked
+        if (w.lo <= a && hi <= w.hi) { hint[hk]=i+1; return; } // already fully tracked
         if (w.lo <= hi && a <= w.hi) {
             if (w.lo < lo) lo = w.lo;
             if (w.hi > end) end = w.hi;
@@ -3213,6 +3223,7 @@ void vk_gpu_wrote(uint64_t a, uint64_t n) {
         g_gw = next; g_cgw = capacity;
     }
     g_gw[g_ngw++] = (gpuw_t){lo, end, f};
+    hint[hk]=g_ngw;
     sub_gpu_wrote(a, n);
 }
 int vk_gpu_pending(uint64_t a, uint64_t n) {
