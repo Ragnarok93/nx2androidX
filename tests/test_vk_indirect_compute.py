@@ -51,7 +51,10 @@ def production():
     for sig in ['vkpool_t *vk_pool_of(', 'uint32_t vk_pool_gen(', 'static vksub_t *cur(']:
         functions = functions.replace(function(core, sig), next(x for x in core.splitlines() if x.startswith(sig)) + '\n')
     # Dynamic sampler arrays now use the production generation-validated memo.
-    driver = (function(replay, 'static uint64_t c2_handle(') + drvs
+    # stage_set now uses the real cached shader memory-write classifier.
+    wmem = function(replay, 'static int spv_wmem(') + next(
+        x for x in replay.splitlines() if x.startswith('static int shader_wmem(vkshader_t *s) {')) + '\n'
+    driver = (wmem + function(replay, 'static uint64_t c2_handle(') + drvs
               + function(replay, 'static VkSampler samp_cached(') + cache + memo + indirect)
     lifecycle = (function(core, 'static int slot_requires_retirement(')
                  + function(core, 'static int slot_reset_descriptors(')
