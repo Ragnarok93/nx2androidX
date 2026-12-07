@@ -55,6 +55,12 @@ class TextureTransfers(unittest.TestCase):
     def test_resolve_uses_equal_image_formats(self):
         self.check_case('resolve')
 
+    def test_resolve_and_copy_sample_admission(self):
+        self.check_case('sample_admission')
+
+    def test_failed_second_staging_allocation_releases_cache(self):
+        self.check_case('failed_stage_reuse')
+
     def test_unsupported_resolve_formats_are_rejected(self):
         self.check_case('resolve_invalid')
 

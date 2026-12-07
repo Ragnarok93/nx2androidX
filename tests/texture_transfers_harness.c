@@ -335,6 +335,36 @@ int main(int argc,char **argv) {
     }
     const int fmt[]={NVN_FORMAT_RGBA8_SRGB,NVN_FORMAT_RGBX8_SRGB,NVN_FORMAT_BGRA8_SRGB,NVN_FORMAT_BGRX8_SRGB};
     const VkFormat srgb[]={VK_FORMAT_R8G8B8A8_SRGB,VK_FORMAT_B8G8R8A8_SRGB}, unorm[]={VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_B8G8R8A8_UNORM};
+    if(!strcmp(argv[1],"sample_admission")) {
+        for(int i=0;i<6;i++) {
+            p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+            images[0].samples=4;c.sv.base_level=0;c.flags=DM_COPY_RESOLVE;
+            switch(i) {
+                case 0:images[0].samples=1;break;
+                case 1:images[1].samples=4;break;
+                case 2:images[0].aspect=images[1].aspect=VK_IMAGE_ASPECT_DEPTH_BIT;break;
+                case 3:c.sv.base_level=1;break;
+                case 4:c.flags|=4;break;
+                case 5:c.dr.width=3;break;
+            }
+            copy_t2t(&c);assert(!copies&&!blits&&!resolves&&red_calls==1&&nimages==2);
+        }
+        p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        images[0].samples=4;copy_t2t(&c);assert(!copies&&!blits&&red_calls==1);
+        images[1].samples=4;c.flags=4;copy_t2t(&c);assert(!copies&&!blits&&red_calls==2);
+        c.flags=0;c.sv.base_level=c.dv.base_level=0;copy_t2t(&c);assert(copies==1&&!blits);
+    }
+    if(!strcmp(argv[1],"failed_stage_reuse")) {
+        p_copy_t2t c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        dedicated=1;pressure=(dm_fg_pressure_report){1,16ull<<20};c.flags=4;
+        fail_alloc=1;fail_n=2;copy_t2t(&c);
+        assert(copies==1&&!blits&&create_calls==2&&red_calls==1);
+        VkImage cached=transfer_cache[0].image;
+        assert(cached&&transfer_cache[0].released);
+        fail_alloc=0;copy_t2t(&c);
+        assert(blits==1&&create_calls==3&&reused_barriers==1);
+        assert(transfer_cache[0].image==cached&&transfer_cache[0].released&&transfer_cache[1].released);
+    }
     if(!strcmp(argv[1],"resolve_invalid")) for(int invalid=0;invalid<3;invalid++) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_SRGB,VK_FORMAT_B8G8R8A8_UNORM);
         images[0].samples=4;c.flags=DM_COPY_RESOLVE;c.sv.base_level=0;

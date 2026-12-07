@@ -6786,7 +6786,19 @@ static void copy_t2t(const p_copy_t2t *c) {
     if (k.dr.width > dw - k.dr.xoffset) { VKRED_ONCE(74, "texture copy destination region clipped to its image"); k.dr.width = dw - k.dr.xoffset; if (same) k.sr.width = k.dr.width; }
     if (k.dr.height > dh - k.dr.yoffset) { VKRED_ONCE(74, "texture copy destination region clipped to its image"); k.dr.height = dh - k.dr.yoffset; if (same) k.sr.height = k.dr.height; }
     if (k.sr.width <= 0 || k.sr.height <= 0 || k.dr.width <= 0 || k.dr.height <= 0) { return; }
-    if (!(c->flags & DM_COPY_RESOLVE) && (mir || !(k.sr.width == k.dr.width && k.sr.height == k.dr.height && sf->vk == df->vk))) {   // a blit: both formats must allow it (and linear filtering)
+    int blit=mir || !(k.sr.width == k.dr.width && k.sr.height == k.dr.height && sf->vk == df->vk);
+    // Resolve admission applies to equal-format images too. Raw copies
+    // require equal sample counts; blits must be single-sampled.
+    if (k.flags & DM_COPY_RESOLVE) {
+        if (transfer_aspects(s) != VK_IMAGE_ASPECT_COLOR_BIT || s->samples <= 1 || d->samples != 1 ||
+            ss.mipLevel || mir || k.sr.width != k.dr.width || k.sr.height != k.dr.height) {
+            VKRED_ONCE(107, "invalid resolve geometry, aspects or samples: skipped"); return;
+        }
+    } else if (s->samples != d->samples || (blit && s->samples != 1) ||
+               (transfer_aspects(s) != VK_IMAGE_ASPECT_COLOR_BIT && s->fmt != d->fmt)) {
+        VKRED_ONCE(75, "texture transfer incompatible samples or depth/stencil formats: skipped"); return;
+    }
+    if (!(c->flags & DM_COPY_RESOLVE) && blit) {   // a blit: both formats must allow it (and linear filtering)
         VkFormatProperties sp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, sf->vk);
         VkFormatProperties dp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, df->vk);
         if (!(sp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) || !(dp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) || (s->aspect != d->aspect)) {
@@ -6852,7 +6864,16 @@ static void copy_t2t(const p_copy_t2t *c) {
             r.srcSubresource = cp.dstSubresource; r.srcOffsets[0] = cp.dstOffset; r.srcOffsets[1] = (VkOffset3D){c->sr.width, c->sr.height, 1};
         }
         if (d->fmt != df->vk) {
-            di = transfer_image(cb, df->vk, (uint32_t)c->dr.width, (uint32_t)c->dr.height); if (!di) return;
+            di = transfer_image(cb, df->vk, (uint32_t)c->dr.width, (uint32_t)c->dr.height);
+            if (!di) {
+                // The source staging copy was already recorded. Order it
+                // before releasing its same-submission cache reservation.
+                if (release_src) {
+                    vk_img_barrier_all(cb);
+                    transfer_cache_release(release_src,mtl_last_fence()+1);
+                }
+                return;
+            }
             release_dst=di;
             r.dstSubresource = back.srcSubresource; r.dstOffsets[0] = back.srcOffset; r.dstOffsets[1] = (VkOffset3D){c->dr.width, c->dr.height, 1};
         }
