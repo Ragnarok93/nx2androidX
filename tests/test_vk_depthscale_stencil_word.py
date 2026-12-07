@@ -18,7 +18,7 @@ class DepthscaleStencilWord(unittest.TestCase):
 #include <stdio.h>
 #include <stdlib.h>
 typedef uint32_t uint;
-static struct {uint sw,sh,dw,dh,bytes;} p;
+static struct {uint sw,sh,dw,dh,bytes,mirror;} p;
 static struct {uint x,y;} gl_GlobalInvocationID,gl_NumWorkGroups;
 static uint s[262144],d[262144],loads;
 static uint min(uint a,uint b){return a<b?a:b;}

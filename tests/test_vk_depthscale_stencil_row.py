@@ -16,7 +16,7 @@ class DepthscaleStencilRow(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 typedef uint32_t uint;
-static struct {uint sw,sh,dw,dh,bytes;} p;
+static struct {uint sw,sh,dw,dh,bytes,mirror;} p;
 static struct {uint x,y;} gl_GlobalInvocationID,gl_NumWorkGroups;
 static uint s[65536],d[65536],full_coords;
 static uint min(uint a,uint b){return a<b?a:b;}

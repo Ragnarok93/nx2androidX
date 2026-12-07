@@ -5,21 +5,35 @@
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0) readonly buffer Src { uint s[]; };
 layout(set = 0, binding = 1) writeonly buffer Dst { uint d[]; };
-layout(push_constant) uniform P { uint sw, sh, dw, dh, bytes; } p;
+layout(push_constant) uniform P { uint sw, sh, dw, dh, bytes, mirror; } p;
 uint src_of(uint t) {   // the source texel for destination texel t
     uint x = t % p.dw, y = t / p.dw;
+    if ((p.mirror & 4u) != 0u) x = p.dw - 1u - x;
+    if ((p.mirror & 8u) != 0u) y = p.dh - 1u - y;
     uint sx = min((2u * x + 1u) * p.sw / (2u * p.dw), p.sw - 1u), sy = min((2u * y + 1u) * p.sh / (2u * p.dh), p.sh - 1u);
     return sy * p.sw + sx;
 }
 void main() {
     uint i = gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 64u + gl_GlobalInvocationID.x, n = p.dw * p.dh;   // rows of groups past 65,535
     if (p.bytes == 4u) { if (i < n) d[i] = s[src_of(i)]; return; }
-    if (i * 4u >= n) return;
+    // D16 stores two independent depth samples in each uint word.
+    if (p.bytes == 2u) {
+        if (i >= n / 2u + n % 2u) return;
+        uint w16 = 0u;
+        for (uint k = 0u; k < 2u; k++) {
+            uint t = i * 2u + k; if (t >= n) break;
+            uint st = src_of(t);
+            w16 |= ((s[st >> 1] >> (16u * (st & 1u))) & 0xffffu) << (16u * k);
+        }
+        d[i] = w16;
+        return;
+    }
+    if (i >= n / 4u + (n % 4u != 0u ? 1u : 0u)) return;
     uint w = 0u;
     uint first = i * 4u, x = first % p.dw;
     // A packed stencil word usually stays in one destination row.
     // Reuse its exact integer source-row mapping for all four bytes.
-    if (p.dw - x >= 4u && n - first >= 4u) {
+    if (p.mirror == 0u && p.dw - x >= 4u && n - first >= 4u) {
         uint y = first / p.dw;
         uint row = min((2u * y + 1u) * p.sh / (2u * p.dh), p.sh - 1u) * p.sw;
         // Equal word-aligned widths preserve the four source byte lanes.

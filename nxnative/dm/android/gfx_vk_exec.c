@@ -6365,7 +6365,7 @@ static int dsc_init(void) {
     if (g_dsc.p || g_dsc.bad) return !g_dsc.bad;
     VkDescriptorSetLayoutBinding lb[2] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
     VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 2, lb};
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 20};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 24};
     VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128};
     VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 64, 1, &ps};
     VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof depthscale_comp_spv, depthscale_comp_spv}; VkShaderModule sm = VK_NULL_HANDLE;
@@ -6417,16 +6417,29 @@ static void depth_scale_barrier(VkCommandBuffer cb, VkBuffer buffer, int to_comp
 static int depth_scale(VkCommandBuffer cb, vkimg_t *s, vkimg_t *d, VkImageSubresourceLayers ss, VkImageSubresourceLayers ds, const p_copy_t2t *k) {   // 1: copied
     VkImageAspectFlags aspects=transfer_aspects(s);
     if (s->fmt != d->fmt || !(aspects & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) ||
-        aspects != transfer_aspects(d) || !dsc_init()) return 0;
+        aspects != transfer_aspects(d) || s->samples != 1 || d->samples != 1 ||
+        s->d != 1 || d->d != 1 || ss.layerCount != 1 || ds.layerCount != 1 ||
+        k->sr.depth > 1 || k->dr.depth > 1 ||
+        k->sr.width <= 0 || k->sr.height <= 0 || k->dr.width <= 0 || k->dr.height <= 0) return 0;
     uint32_t sw = (uint32_t)k->sr.width, sh = (uint32_t)k->sr.height, dw = (uint32_t)k->dr.width, dh = (uint32_t)k->dr.height;
+    // The shader uses 32-bit pixel indices and exact integer center mapping.
+    // Bound products before any recording, including rounded dispatch lanes.
+    uint64_t sn=(uint64_t)sw*sh,dn=(uint64_t)dw*dh;
+    uint32_t maxbytes=(aspects&VK_IMAGE_ASPECT_DEPTH_BIT)?(s->fmt==VK_FORMAT_D16_UNORM?2:4):1;
+    uint64_t limit=V.props.limits.maxStorageBufferRange;
+    if (sn>UINT32_MAX/4u || dn>UINT32_MAX/4u ||
+        (2ull*dw-1)*sw>UINT32_MAX || (2ull*dh-1)*sh>UINT32_MAX ||
+        ((sn*maxbytes+3)&~3ull)>limit || ((dn*maxbytes+3)&~3ull)>limit ||
+        !dsc_init()) return 0;
     for (int a = 0; a < 2; a++) {
         VkImageAspectFlags as = a ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT; if (!(aspects & as)) continue;
-        uint32_t bytes = a ? 1 : s->fmt == VK_FORMAT_D16_UNORM ? 0 : 4; if (!bytes) return 0;   // (16-bit depth: two texels a word, not handled)
+        uint32_t bytes = a ? 1 : maxbytes;
         if (!dsc_buf(0, ((VkDeviceSize)sw * sh * bytes + 3) & ~3ull) || !dsc_buf(1, ((VkDeviceSize)dw * dh * bytes + 3) & ~3ull)) return 0;
         if (!g_dsc.set) {
             VkDescriptorSetAllocateInfo sa = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_dsc.dp, 1, &g_dsc.dl};
             if (vkAllocateDescriptorSets(V.dev, &sa, &g_dsc.set)) { g_dsc.set = VK_NULL_HANDLE; VKRED_ONCE(76, "scaled depth copy: no descriptor set left"); return 0; }
-            VkDescriptorBufferInfo bi[2] = {{g_dsc.b[0], 0, VK_WHOLE_SIZE}, {g_dsc.b[1], 0, VK_WHOLE_SIZE}};
+            VkDescriptorBufferInfo bi[2] = {{g_dsc.b[0], 0, g_dsc.n[0]<limit?g_dsc.n[0]:limit},
+                                              {g_dsc.b[1], 0, g_dsc.n[1]<limit?g_dsc.n[1]:limit}};
             VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_dsc.set, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[0], NULL},
                                          {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_dsc.set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[1], NULL}};
             vkUpdateDescriptorSets(V.dev, 2, w, 0, NULL);
@@ -6434,7 +6447,10 @@ static int depth_scale(VkCommandBuffer cb, vkimg_t *s, vkimg_t *d, VkImageSubres
         VkImageSubresourceLayers sl = ss, dl = ds; sl.aspectMask = as; dl.aspectMask = as;
         VkBufferImageCopy r = {0, 0, 0, sl, {k->sr.xoffset, k->sr.yoffset, 0}, {sw, sh, 1}};
         vkCmdCopyImageToBuffer(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, g_dsc.b[0], 1, &r); depth_scale_barrier(cb, g_dsc.b[0], 1);
-        uint32_t pc[5] = {sw, sh, dw, dh, bytes}, n = bytes == 4 ? dw * dh : (dw * dh + 3) / 4, groups = (n + 63) / 64, gx = groups < 65535 ? groups : 65535, gy = (groups + gx - 1) / gx;
+        // NVN copy flags 4/8 mirror destination X/Y, matching native blits.
+        uint32_t pc[6] = {sw, sh, dw, dh, bytes, k->flags&12u};
+        uint32_t n=(uint32_t)((dn*bytes+3)/4), groups=(n+63)/64;
+        uint32_t gx=groups<65535?groups:65535,gy=(groups+gx-1)/gx;
         compute_bind_invalidate();
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dsc.p);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dsc.pl, 0, 1, &g_dsc.set, 0, NULL);
