@@ -12,7 +12,7 @@ class DependencyRetirement(unittest.TestCase):
         end = present.index('static void present_acquire_rejected', start)
         # Extract only the function under test; diagnostics may follow it.
         helper_start = present.rfind('static int present_dependency_ready(', 0, start)
-        helper = present[(helper_start if helper_start != -1 else start):present.index('\n}', start)+2]
+        helper = present[helper_start:present.index('\n}', helper_start)+2] + '\n' + present[start:present.index('\n}', start)+2]
         start = present.index('    uint64_t remaining_ns =', end)
         end = present.index('    const unsigned path', start)
         before = present[start:end]

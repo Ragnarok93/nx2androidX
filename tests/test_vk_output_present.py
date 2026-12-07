@@ -20,6 +20,10 @@ class OutputPresent(unittest.TestCase):
 #include "gfx_vk_flow_budget.h"
 #include "gfx_vk_capture_scale.h"
 #include "gfx_vk_present_admission.h"
+#include "gfx_vk_present_slot.h"
+static uint32_t g_pi;
+static unsigned slot_mask=255;
+static int present_slot_ready(unsigned slot){assert(slot<8);return !!(slot_mask&(1u<<slot));}
 #include "gfx_vk_present_cpu_timing.h"
 #include "gfx_vk_source_budget.h"
 #include "gfx_vk_recon_headroom.h"
@@ -80,7 +84,7 @@ static VkImage fg_image;
 static int reject_generated, gen_count=1, suppress_fg;
 static unsigned fg_encoding;
 static VkExtent2D g_sext={1920,1080},g_next={1920,1080};
-static struct {VkImage image;int w,h,meta,flip;VkExtent2D display;uint64_t ticket,deadline;double period;} observed[4];
+static struct {VkImage image;unsigned slot;int w,h,meta,flip;VkExtent2D display;uint64_t ticket,deadline;double period;} observed[4];
 static vk_capture_scale_present_sample cap;
 int dm_recon_output_height(void){return configured;}
 int dm_spatial_mode(void){return mode;}
@@ -157,7 +161,7 @@ int vk_pass_dump_user_active(void){return capture_enabled;}
 void vk_capture_scale_present(uint64_t ticket,vk_capture_scale_present_sample sample){assert(ticket);cap=sample;capture_calls++;}
 static int present_one(vkimg_t *im,VkImage src,const int *crop,VkExtent2D picture,int flip,double period,uint64_t ticket,int meta,
                        uint64_t source_ticket,uint64_t deadline,const char **reason,VkFence source_dependency){
-    (void)im;(void)source_dependency;assert(present_calls<4);unsigned i=present_calls++;
+    (void)im;(void)source_dependency;assert(present_calls<4);unsigned i=present_calls++;observed[i].slot=g_pi++%8;
     assert(period<0?!source_ticket:source_ticket!=0);
     if(period>=0)assert(polled_ticket==source_ticket);
     if(ticket)assert(source_ticket==ticket);
@@ -275,13 +279,27 @@ int main(void){
     assert(!g_present_cpu[0].calls&&!g_present_cpu[1].calls);
     assert(!g_present_reject[0][1].calls&&!g_present_reject[1][0].calls);
     assert(poll_calls==rec_calls && polled_ticket==602);
+    // A real slot is reserved before optional output attempts, even when
+    // the first optional acquire fails or only a shorter prefix fits.
+    suppress_fg=0;fg_on=1;gen_count=3;configured=2160;reject_generated=1;
+    g_pi=7;slot_mask=(1u<<2);real(604,1);
+    assert(present_calls==2&&observed[0].slot==7&&observed[1].slot==2&&observed[1].ticket==604);
+    assert(!cap.generated_accepted&&cap.present_accepted);
+    reject_generated=0;g_pi=7;slot_mask=1u<<0;real(605,1);
+    assert(present_calls==2&&observed[0].slot==7&&observed[1].slot==0);
+    assert(cap.generated_accepted==1&&cap.present_accepted);
+    assert(!strcmp(cap.fg_present_reason,"generated real slot unavailable"));
+    g_pi=7;slot_mask=0;real(606,1);
+    assert(present_calls==1&&observed[0].slot==7&&observed[0].ticket==606);
+    assert(!cap.generated_accepted&&cap.present_accepted);
+    slot_mask=255;gen_count=1;
     // Native-size RCAS can render below the drawable size. The measured
     // query extent must join the real submission, not the display target.
     mode=SP_NATIVE;native_rcas=1;fg_on=0;src.w=1280;src.h=720;display=(VkExtent2D){1920,1080};
-    real(603,0);
+    real(607,0);
     assert(cap.reconstruction_submitted&&cap.actual_w==1280&&cap.actual_h==720);
     assert(rec_target.width==1920&&rec_target.height==1080);
-    assert(dm_source_budget_recon(&g_source_budget,603,SP_NATIVE,1280,720,.7));
+    assert(dm_source_budget_recon(&g_source_budget,607,SP_NATIVE,1280,720,.7));
     return 0;
 }
 '''
