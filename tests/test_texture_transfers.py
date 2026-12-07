@@ -73,5 +73,8 @@ class TextureTransfers(unittest.TestCase):
     def test_temporary_allocation_failures_skip_transfers(self):
         self.check_case('memory_failure')
 
+    def test_direct_format_blit_admission(self):
+        self.check_case('direct_format_admission')
+
     def test_direct_physical_display_transfer(self):
         self.check_case('physical_display')

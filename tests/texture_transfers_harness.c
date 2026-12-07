@@ -150,6 +150,14 @@ static void surface_clear(const vkimg_t *im, VkImageSubresourceRange range, cons
     (void)im; (void)range; (void)clear;
     abort();
 }
+#include "nxnative/dm/android/gfx_vk_direct_blit.h"
+static int direct_draw_enabled,direct_draw_calls;
+static int direct_format_blit(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,const vkfmt_t *sf,const vkfmt_t *df,const p_copy_t2t *c) {
+    (void)cb;
+    if (!direct_draw_enabled || !vk_direct_blit_admit(s,d,sf,df,c)) return 0;
+    direct_draw_calls++;
+    return 1;
+}
 /* FUNCTIONS */
 static p_copy_t2t setup(int fmt,VkFormat sf,VkFormat df) {
     src=(tex_t){.d={.format=fmt}};dst=src;nimages=2;copies=blits=resolves=retired=barriers=same_image=red_calls=0;fail_alloc=dedicated=direct_allocs=pool_calls=pooled_retired=direct_retired=destroyed=0;bound_offset=0;create_calls=0;fail_n=1;
@@ -160,6 +168,40 @@ static p_copy_t2t setup(int fmt,VkFormat sf,VkFormat df) {
 }
 int main(int argc,char **argv) {
     assert(argc==2);
+    if (!strcmp(argv[1],"direct_format_admission")) {
+        p_copy_t2t c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        c.has_sv=c.has_dv=0;
+        c.sr=(NVNcopyRegion){0,0,0,32,32,1};
+        c.dr=(NVNcopyRegion){0,0,0,16,16,1};
+        images[1].w=images[1].h=16;
+        for (int i=0;i<2;i++) {
+            images[i].levels=images[i].layers=1;
+            images[i].vtype=VK_IMAGE_VIEW_TYPE_2D;
+            images[i].cflags=VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+            images[i].usage=i?VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT:VK_IMAGE_USAGE_SAMPLED_BIT;
+        }
+        const vkfmt_t *f=vk_fmt(NVN_FORMAT_RGBA8_SRGB);
+        assert(vk_direct_blit_admit(&images[0],&images[1],f,f,&c));
+        images[1].fixed_fmt=1;
+        assert(!vk_direct_blit_admit(&images[0],&images[1],f,f,&c));
+        images[1].fmt2=f->vk;
+        assert(vk_direct_blit_admit(&images[0],&images[1],f,f,&c));
+        images[0].novl=1;
+        assert(!vk_direct_blit_admit(&images[0],&images[1],f,f,&c));
+        images[0].novl=0;
+        c.sr.width=31;
+        assert(!vk_direct_blit_admit(&images[0],&images[1],f,f,&c));
+        c.sr.width=32;
+        images[0].pool=images[1].pool=1;
+        images[0].size=images[1].size=4096;
+        images[1].off=2048;
+        assert(!vk_direct_blit_admit(&images[0],&images[1],f,f,&c));
+        images[1].off=4096;
+        direct_draw_enabled=1;
+        copy_t2t(&c);
+        assert(direct_draw_calls==1 && !copies && !blits && !create_calls && images[1].gpu_w);
+        assert(barriers==2);
+    }
     if (!strcmp(argv[1],"physical_display")) {
         for (unsigned scale=50;scale<=75;scale+=25) for(int linear=0;linear<2;linear++) {
             p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);

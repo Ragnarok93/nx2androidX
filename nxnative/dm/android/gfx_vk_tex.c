@@ -2699,6 +2699,42 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
     return view;
 }
 
+// Private whole-image transfer view. No guest swizzle, no silent format
+// fallback and no changes to the guest's current view metadata.
+VkImageView vk_img_exact_color_view(vkimg_t *im,VkFormat fmt,int attach) {
+    if (!im || !im->img || im->vtype!=VK_IMAGE_VIEW_TYPE_2D ||
+        im->aspect!=VK_IMAGE_ASPECT_COLOR_BIT || im->layers!=1 || im->levels!=1 ||
+        (fmt!=im->fmt && (!(im->cflags&VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) ||
+            fmt!=srgb_twin(im->fmt) || (im->fixed_fmt && fmt!=im->fmt2)))) return VK_NULL_HANDLE;
+    int role=attach?VK_VIEW_ATTACHMENT:VK_VIEW_SAMPLE;
+    VkFormatProperties fp=format_properties_cached(vkGetPhysicalDeviceFormatProperties,V.pd,fmt);
+    VkImageUsageFlags usage=vk_view_usage(role,im->usage,fp.optimalTilingFeatures);
+    if (!(usage&(attach?VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT:VK_IMAGE_USAGE_SAMPLED_BIT))) return VK_NULL_HANDLE;
+    VkComponentMapping swz={0};
+    pthread_mutex_lock(&g_view_mu);
+    vview *head=nvn_hm_get(&g_views,&im);
+    for (vview *v=head;v;v=v->next)
+        if (v->type==VK_IMAGE_VIEW_TYPE_2D && v->fmt==fmt && !v->lv0 && v->nlv==1 &&
+            !v->ly0 && v->nly==1 && v->aspect==VK_IMAGE_ASPECT_COLOR_BIT &&
+            v->attach==role && !memcmp(&v->swz,&swz,sizeof swz)) {
+            pthread_mutex_unlock(&g_view_mu);
+            return v->v;
+        }
+    vview *nv=calloc(1,sizeof *nv);
+    if (!nv) { pthread_mutex_unlock(&g_view_mu); return VK_NULL_HANDLE; }
+    VkImageViewUsageCreateInfo uci={VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,NULL,usage};
+    VkImageViewCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,&uci,0,im->img,
+        VK_IMAGE_VIEW_TYPE_2D,fmt,swz,{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+    VkImageView view=VK_NULL_HANDLE;
+    if (vkCreateImageView(V.dev,&ci,NULL,&view)!=VK_SUCCESS) {
+        free(nv);pthread_mutex_unlock(&g_view_mu);return VK_NULL_HANDLE;
+    }
+    *nv=(vview){view,VK_IMAGE_VIEW_TYPE_2D,fmt,0,1,0,1,swz,VK_IMAGE_ASPECT_COLOR_BIT,role,head};
+    nvn_hm_put(&g_views,&im,nv);
+    pthread_mutex_unlock(&g_view_mu);
+    return view;
+}
+
 // ---------------- texture / sampler ID tables ----------------
 // A registration as the replay of each submission sees it. NVN's texture pool is memory the GPU reads as it runs, and a game rewrites an ID once the work
 // that used it is done; with the replay on its own thread (DM_NVN_ASYNC) a submission is replayed after the game has gone on, and Xenoblade Chronicles 3

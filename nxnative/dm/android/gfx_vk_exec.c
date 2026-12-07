@@ -6364,6 +6364,113 @@ static int depth_scale(VkCommandBuffer cb, vkimg_t *s, vkimg_t *d, VkImageSubres
     vk_tex_mark_written(d);
     return 1;
 }
+// Whole-image logical-format blits; adapted from shirai91/nx2android
+// 76c3d247b737 (MIT; NOTICE.md). Reuse the existing rotated-copy shaders
+// with an identity or mirrored UV transform. Opt-in until device A/B
+// confirms the same pixels as the staged transfer path.
+#include "gfx_vk_direct_blit.h"
+#include "rot_vert.spv.h"
+#include "rot_frag.spv.h"
+static struct {
+    VkDescriptorSetLayout dsl;
+    VkPipelineLayout layout;
+    VkShaderModule vs,fs;
+    VkSampler sampler[2];
+    VkFormat fmt[4]; VkPipeline pipeline[4];
+    unsigned n;
+    int bad;
+} g_direct_blit;
+static VkPipeline direct_blit_pipeline(VkFormat fmt) {
+    for (unsigned i=0;i<g_direct_blit.n;i++)
+        if (g_direct_blit.fmt[i]==fmt) return g_direct_blit.pipeline[i];
+    if (g_direct_blit.bad || g_direct_blit.n>=4 || !V.has_dynrender) return VK_NULL_HANDLE;
+    if (!g_direct_blit.layout) {
+        VkDescriptorSetLayoutBinding b={0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,NULL};
+        VkDescriptorSetLayoutCreateInfo di={VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,NULL,0,1,&b};
+        VkResult r=vkCreateDescriptorSetLayout(V.dev,&di,NULL,&g_direct_blit.dsl);
+        VkPushConstantRange push={VK_SHADER_STAGE_VERTEX_BIT,0,6*sizeof(float)};
+        VkPipelineLayoutCreateInfo li={VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,NULL,0,1,&g_direct_blit.dsl,1,&push};
+        if (!r) {
+            void vk_dsl_register(VkDescriptorSetLayout,const VkDescriptorSetLayoutBinding *,uint32_t);
+            vk_dsl_register(g_direct_blit.dsl,&b,1);
+            r=vkCreatePipelineLayout(V.dev,&li,NULL,&g_direct_blit.layout);
+        }
+        VkShaderModuleCreateInfo vi={VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,NULL,0,sizeof rot_vert_spv,rot_vert_spv};
+        VkShaderModuleCreateInfo fi={VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,NULL,0,sizeof rot_frag_spv,rot_frag_spv};
+        if (!r) r=vkCreateShaderModule(V.dev,&vi,NULL,&g_direct_blit.vs);
+        if (!r) r=vkCreateShaderModule(V.dev,&fi,NULL,&g_direct_blit.fs);
+        for (unsigned i=0;i<2&&!r;i++) {
+            VkFilter filter=i?VK_FILTER_LINEAR:VK_FILTER_NEAREST;
+            VkSamplerCreateInfo si={.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+                .magFilter=filter,.minFilter=filter,.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST,
+                .addressModeU=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                .addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                .addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+            r=vkCreateSampler(V.dev,&si,NULL,&g_direct_blit.sampler[i]);
+        }
+        if (r) {g_direct_blit.bad=1;return VK_NULL_HANDLE;}
+    }
+    VkPipelineShaderStageCreateInfo ss[2]={{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,NULL,0,VK_SHADER_STAGE_VERTEX_BIT,g_direct_blit.vs,"main",NULL},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,NULL,0,VK_SHADER_STAGE_FRAGMENT_BIT,g_direct_blit.fs,"main",NULL}};
+    VkPipelineVertexInputStateCreateInfo vin={VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia={VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,NULL,0,VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,0};
+    VkPipelineViewportStateCreateInfo vs={VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,NULL,0,1,NULL,1,NULL};
+    VkPipelineRasterizationStateCreateInfo rs={VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,NULL,0,0,0,VK_POLYGON_MODE_FILL,VK_CULL_MODE_NONE,VK_FRONT_FACE_COUNTER_CLOCKWISE,0,0,0,0,1.0f};
+    VkPipelineMultisampleStateCreateInfo ms={VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,NULL,0,VK_SAMPLE_COUNT_1_BIT};
+    VkPipelineDepthStencilStateCreateInfo ds={VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    VkPipelineColorBlendAttachmentState ca={.colorWriteMask=15};
+    VkPipelineColorBlendStateCreateInfo cb={VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,NULL,0,0,0,1,&ca,{0,0,0,0}};
+    VkDynamicState dyn[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dy={VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,NULL,0,2,dyn};
+    VkPipelineRenderingCreateInfo ri={VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,NULL,0,1,&fmt};
+    VkGraphicsPipelineCreateInfo ci={VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,&ri,0,2,ss,&vin,&ia,NULL,&vs,&rs,&ms,&ds,&cb,&dy,g_direct_blit.layout,VK_NULL_HANDLE,0,VK_NULL_HANDLE,-1};
+    VkPipeline p=VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(V.dev,V.pcache,1,&ci,NULL,&p)!=VK_SUCCESS) {
+        if (p) vkDestroyPipeline(V.dev,p,NULL);
+        p=VK_NULL_HANDLE;
+    }
+    vk_pipeline_cache_changed();
+    unsigned i=g_direct_blit.n++;
+    g_direct_blit.fmt[i]=fmt;g_direct_blit.pipeline[i]=p;
+    return p;
+}
+static int direct_format_blit(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,
+        const vkfmt_t *sf,const vkfmt_t *df,const p_copy_t2t *c) {
+    static int enabled=-1;
+    if (enabled<0) {const char *e=getenv("DM_VK_BLIT_DRAW");enabled=e&&atoi(e)==1;}
+    if (!enabled || !V.has_dynrender || !vk_direct_blit_admit(s,d,sf,df,c)) return 0;
+    VkFormatProperties sp=format_properties_cached(vkGetPhysicalDeviceFormatProperties,V.pd,sf->vk);
+    VkFormatProperties dp=format_properties_cached(vkGetPhysicalDeviceFormatProperties,V.pd,df->vk);
+    VkFormatFeatureFlags need=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    int linear=!!(c->flags&1);
+    if (linear) need|=VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if ((sp.optimalTilingFeatures&need)!=need ||
+        !(dp.optimalTilingFeatures&VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return 0;
+    VkImageView sv=vk_img_exact_color_view(s,sf->vk,0),dv=vk_img_exact_color_view(d,df->vk,1);
+    if (!sv || !dv) return 0;
+    VkPipeline p=direct_blit_pipeline(df->vk);
+    if (!p) return 0;
+    VkDescriptorSet set=vk_alloc_set(g_direct_blit.dsl);
+    if (!set) return 0;
+    VkDescriptorImageInfo image={g_direct_blit.sampler[linear],sv,VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet write={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,NULL,set,0,0,1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,&image};
+    vkUpdateDescriptorSets(V.dev,1,&write,0,NULL);
+    VkRect2D area={{0,0},{d->w,d->h}};
+    VkRenderingAttachmentInfo ca={VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,NULL,dv,VK_IMAGE_LAYOUT_GENERAL,
+        VK_RESOLVE_MODE_NONE,VK_NULL_HANDLE,VK_IMAGE_LAYOUT_UNDEFINED,VK_ATTACHMENT_LOAD_OP_DONT_CARE,VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri={VK_STRUCTURE_TYPE_RENDERING_INFO,NULL,0,area,1,0,1,&ca,NULL,NULL};
+    const int mx=!!(c->flags&4),my=!!(c->flags&8);
+    float transform[6]={mx?-1.f:1.f,0,0,my?-1.f:1.f,(float)mx,(float)my};
+    VkViewport vp={0,0,(float)d->w,(float)d->h,0,1};
+    vkCmdBeginRendering(cb,&ri);
+    vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,p);
+    vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,g_direct_blit.layout,0,1,&set,0,NULL);
+    vkCmdSetViewport(cb,0,1,&vp);vkCmdSetScissor(cb,0,1,&area);
+    vkCmdPushConstants(cb,g_direct_blit.layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof transform,transform);
+    vkCmdDraw(cb,3,1,0,0);vkCmdEndRendering(cb);
+    S.bound_pipe=VK_NULL_HANDLE;g_bc_stale=1;
+    return 1;
+}
 enum { CF_MIRROR_X = 4, CF_MIRROR_Y = 8 };   // NVNcopyFlags (copy_t2t)
 // Transfer commands interpret image formats, not views. Family images are UNORM,
 // so an sRGB resolve/blit needs a temporary image in the texture's logical format.
@@ -6606,6 +6713,8 @@ static void copy_t2t(const p_copy_t2t *c) {
             copy[1].srcSubresource.aspectMask = copy[1].dstSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
             vkCmdCopyImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 2, copy);
         } else vkCmdCopyImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+    } else if (direct_format_blit(cb,s,d,sf,df,c)) {
+        // Same destination publication and guest barriers as the transfer path.
     } else {
         VkImageBlit r = {ss, {{c->sr.xoffset, c->sr.yoffset, 0}, {c->sr.xoffset + c->sr.width, c->sr.yoffset + (c->sr.height ? c->sr.height : 1), 1}},
                          ds, {{c->dr.xoffset, c->dr.yoffset, 0}, {c->dr.xoffset + c->dr.width, c->dr.yoffset + (c->dr.height ? c->dr.height : 1), 1}}};
