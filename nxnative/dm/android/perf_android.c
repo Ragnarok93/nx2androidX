@@ -49,6 +49,8 @@ static struct {
     int (*increase)(APerformanceHintSession *, bool cpu, bool gpu, const char *name);
 } H;
 static APerformanceHintSession *g_hint; static int64_t g_hint_target; static int32_t g_hint_tids[8]; static int g_hint_n;
+// Session configuration revision: both accepted target and membership changes
+// invalidate pending source samples, even if a later configuration matches.
 static uint64_t g_hint_thread_revision;
 // Worker-owned publication; the hint session itself remains replay-owned.
 static _Atomic int32_t g_hint_critical[DM_ADPF_WORKER_COUNT];
@@ -768,6 +770,7 @@ void dm_perf_frame(double period) {
         if(!rc){
             LOG("[perf] ADPF_TARGET accepted_ns=%lld previous_ns=%lld",(long long)p,(long long)g_hint_target);
             g_hint_target=p;failed_target=retry_at=0;
+            ++g_hint_thread_revision;
         } else {
             if (p!=failed_target) LOG("[perf] ADPF_TARGET rejected_ns=%lld retained_ns=%lld result=%d",(long long)p,(long long)g_hint_target,rc);
             failed_target=p;retry_at=t+500000000ll;

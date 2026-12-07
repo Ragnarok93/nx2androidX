@@ -24,6 +24,7 @@ static int tid=1;
 static unsigned reports;
 static int g_hint=1;
 static int64_t g_hint_target=16666667;
+static uint64_t g_hint_thread_revision;
 static struct {int (*update)(int,int64_t);} H;
 static int64_t perf_now(void){return clock_ns;}
 #ifdef WORK_HANDOFF
