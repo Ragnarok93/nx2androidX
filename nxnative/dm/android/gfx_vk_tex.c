@@ -99,13 +99,12 @@ static void bc_target(vkfmt_t *o) {
 }
 // Scene depth images are sampled, attached and transferred. RADV Xclipse
 // cc87fdf reports no D24S8 support but can accept vkCreateImage requests.
-static VkFormat vk_d24s8_attachment_format(void) {
-    const VkFormat candidates[] = {VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT};
+static VkFormat vk_depth_attachment_format(const VkFormat *candidates,unsigned count) {
     VkImageUsageFlags usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-    for (unsigned i = 0; i < sizeof candidates / sizeof candidates[0]; i++) {
+    for (unsigned i = 0; i < count; i++) {
         VkFormatProperties features;
         vkGetPhysicalDeviceFormatProperties(V.pd, candidates[i], &features);
         if ((features.optimalTilingFeatures & required) != required) continue;
@@ -114,6 +113,14 @@ static VkFormat vk_d24s8_attachment_format(void) {
                 VK_IMAGE_TILING_OPTIMAL, usage, 0, &props) == VK_SUCCESS) return candidates[i];
     }
     return VK_FORMAT_UNDEFINED;
+}
+static VkFormat vk_d24s8_attachment_format(void) {
+    const VkFormat candidates[]={VK_FORMAT_D24_UNORM_S8_UINT,VK_FORMAT_D32_SFLOAT_S8_UINT};
+    return vk_depth_attachment_format(candidates,sizeof candidates/sizeof candidates[0]);
+}
+static VkFormat vk_d24_attachment_format(void) {
+    const VkFormat candidates[]={VK_FORMAT_X8_D24_UNORM_PACK32,VK_FORMAT_D32_SFLOAT};
+    return vk_depth_attachment_format(candidates,sizeof candidates/sizeof candidates[0]);
 }
 // Stencil-only textures use the same sampled/attachment/transfer contract.
 // Prefer native S8, otherwise negotiate the existing combined backing.
@@ -170,9 +177,10 @@ const vkfmt_t *vk_fmt(int f) {
         if (e.vk) {
             int bw, bh; o->bpb = (uint8_t)nvn_fmt_bpb(f, &bw, &bh); o->bw = (uint8_t)bw; o->bh = (uint8_t)bh;
             o->vk = e.vk;
-            if (f == 0x33) {   // DEPTH24: X8_D24 where the device renders to it, else D32
-                VkFormatProperties fp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, VK_FORMAT_X8_D24_UNORM_PACK32);
-                if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) o->vk = VK_FORMAT_D32_SFLOAT;
+            if (f == 0x33) {   // DEPTH24: negotiate sampled/attachment/transfer support
+                o->vk=vk_d24_attachment_format();
+                if(o->vk==VK_FORMAT_UNDEFINED)
+                    VKLOG("[RED] device has no usable Vulkan backing for NVN D24");
             }
             if (f == 0x31) {   // STENCIL8: negotiate native or combined backing
                 o->vk = vk_s8_attachment_format();
