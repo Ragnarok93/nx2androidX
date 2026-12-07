@@ -1064,7 +1064,10 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     int cx = 0, cy = 0, cw = (int)im->w, ch = (int)im->h;
     if (crop && crop[2] > 0 && crop[3] > 0) { cx = crop[0]; cy = crop[1]; cw = crop[2]; ch = crop[3]; }
     VkFormatProperties fp = format_properties_cached(vk.vkGetPhysicalDeviceFormatProperties, V.pd, im->fmt);
-    if (!im->img || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) || cw <= 0 || ch <= 0) {
+    if (!im->img || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
+        im->samples != 1 || cx < 0 || cy < 0 || cw <= 0 || ch <= 0 ||
+        cx > INT32_MAX - cw || cy > INT32_MAX - ch ||
+        (uint64_t)cx + (uint32_t)cw > im->w || (uint64_t)cy + (uint32_t)ch > im->h) {
         VKRED_ONCE(96, "frame generation: the window texture (format %d) cannot be copied into the chain: not generating", im->fmt);
         fg_cancel_request();
         F.warm_streak = 0; atomic_store(&g_state, 2); return fg_skip("source format or crop unsupported");
@@ -1284,8 +1287,12 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     if(seed_only_generation)ng=0; // reserve optional generation budget for pending history
     lsfg_chain *record_chain=switching?F.graph.extra:F.chain;
     uint64_t record_count=switching?F.graph.history.next_index:count;
-    fg_timing_read(slot_index); // existing begin_slot fence already retired
-    if (F.timing_latest.valid) fg_decision.timing=F.timing_latest;
+    // A previously collected slot has no new sample. Preserve the last
+    // measured admission cost, but do not report it as a new completion.
+    if (F.timing_pending[slot_index].serial) {
+        fg_timing_read(slot_index); // existing begin_slot fence already retired
+        if (F.timing_latest.valid) fg_decision.timing=F.timing_latest;
+    }
     uint32_t qb=slot_index*FG_QUERY_STRIDE;
     if (F.timing_queries) vkCmdResetQueryPool(cb,F.timing_queries,qb,FG_QUERY_STRIDE);
     fg_timing_stamp(cb,qb+FG_EXECUTION_QUERY);
