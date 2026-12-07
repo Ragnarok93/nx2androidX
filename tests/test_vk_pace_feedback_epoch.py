@@ -124,6 +124,7 @@ int main(void) {
 static uint64_t g_pace_target,g_pace_ideal,g_pace_anchor;
 static uint32_t g_pace_id,g_pace_anchor_first;
 static _Atomic uint64_t g_hud_last_ns;
+static uint64_t g_committed_last_present_ns;
 static int g_pace_source_recovery;
 static vk_native_fifo_guard g_native_fifo;
 static void resume(unsigned source_reset){
@@ -134,9 +135,11 @@ int main(void){
     g_pace_id=wrap?UINT32_MAX:100;g_pace_anchor_first=g_pace_id-30;
     g_pace_target=1200;g_pace_ideal=1190;g_pace_anchor=1000;
     g_hud_last_ns=1000;g_pace_source_recovery=1;
+    g_committed_last_present_ns=1000;
     g_native_fifo=(vk_native_fifo_guard){.first=g_pace_anchor_first,.last=g_pace_id,.count=16,.enabled=1,.active=1,.have_last=1,.late_mask=65535};
     resume(DM_RECON_SOURCE_PAUSE);
     assert(!g_pace_target&&!g_pace_ideal&&!g_pace_anchor&&!g_hud_last_ns&&!g_pace_source_recovery);
+    assert(!g_committed_last_present_ns);
     assert(g_pace_anchor_first==g_pace_id+1u&&g_native_fifo.first==g_pace_anchor_first&&g_native_fifo.enabled&&!g_native_fifo.active&&!g_native_fifo.count);
     assert(!vk_pace_anchor_update(&g_pace_anchor,g_pace_anchor_first,g_pace_id,1100,1300));
     assert(!vk_native_fifo_feedback(&g_native_fifo,g_pace_id,100000000,110000000,110000000,20000000,8333333));
