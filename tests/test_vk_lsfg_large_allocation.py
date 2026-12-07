@@ -7,7 +7,7 @@ class LSFGAllocation(unittest.TestCase):
         code = (ROOT / 'nxnative/dm/android/dm_framegen.c').read_text()
         slot_type = next(line for line in code.splitlines() if line.endswith('} fg_slot;'))
         start = code.index('static VkResult begin_slot(')
-        end = code.index('\nint dm_fg_frame(', start)
+        end = code.index('\n}', code.index('static VkResult submit_slot(', start)) + 2
         commands = code[start:end]
         source = r'''
 #include <assert.h>

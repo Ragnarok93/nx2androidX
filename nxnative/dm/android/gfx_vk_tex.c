@@ -1390,7 +1390,10 @@ static int bc_alias_match(const vkimg_t *src, const vkimg_t *dst) {
     return 1;
 }
 static int bc_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
-    return src && dst && src->gpu_w && src->wseq > dst->wseq &&
+    // The attachment marker can survive a later CPU upload. Only newer
+    // recorded GPU content may authorize a raw block-alias copy.
+    return src && dst && src->gpu_w && src->content_kind == VK_CONTENT_GPU &&
+        src->content_seq > dst->content_seq && src->wseq > dst->wseq &&
         src->layout == VK_IMAGE_LAYOUT_GENERAL && dst->layout == VK_IMAGE_LAYOUT_GENERAL &&
         bc_alias_match(src, dst);
 }
