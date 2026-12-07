@@ -52,6 +52,7 @@ int main(void) {
         self.assertEqual(s.count('vkGetQueryPoolResults(V.dev,g_tsq,'),1)
         self.assertNotIn('vkGetQueryPoolResults(V.dev, g_tsq,',s)
         self.assertIn('tend=t[1];',s)
-        self.assertIn('vk_frame_timing_add(&g_frame_timing,c->frame,ns);',s)
+        self.assertIn('vk_frame_timing_add(&g_frame_timing,c->frame,frame_ns);',s)
+        self.assertLess(s.index('if (c->n) guest_completion_publish(c->fence);'),s.index('vk_frame_timing_add(&g_frame_timing,c->frame,frame_ns);'))
         self.assertIn('if (tend) {',s)
         self.assertLess(s.index('tend=t[1];'),s.index('uint64_t now = gpu_ticks();'))

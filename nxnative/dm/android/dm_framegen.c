@@ -169,7 +169,7 @@ static struct {
     dm_fg_shadow_row shadow_rows[DM_FG_SHADOW_ROWS];
     double command_retry_at;
     unsigned fi;
-    lsfg_pacer pacer; uint64_t count; uint32_t warm_streak;
+    lsfg_pacer pacer; uint64_t count, active_history_ticket; uint32_t warm_streak;
     double out_period, longer_since;   // the output period the window's frame rate is set for, and since when a longer one is wanted
 } F;
 
@@ -954,6 +954,11 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     fg_decision.requested_flow=flow;
     if (atomic_load(&g_retirement_failed)) return fg_skip("GPU retirement unproven; restart required");
     uint64_t graph_ticket=++F.graph_ticket;
+    // A deferred rebuild, cooldown, or other early return can skip a
+    // real input without touching count. Only actual contiguous submitted
+    // sources may contribute to the active graph's warm history.
+    if (!lsfg_active_history_contiguous(F.active_history_ticket,graph_ticket))
+        F.count=F.warm_streak=0;
     if (source_reset & DM_RECON_SOURCE_PAUSE) {
         // Do this even if a cold transition or allocation retry defers work.
         lsfg_pacer_resume(&F.pacer, (double)F.source_ns / 1e9);
@@ -1268,6 +1273,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     fg_timing_stamp(cb,qb+FG_EXECUTION_QUERY+1);
     result = submit_slot(slot);
     if (result) goto command_error;
+    F.active_history_ticket=graph_ticket;
     F.cold_init=0;
     F.output_init=0;
     if (switching) {

@@ -5,6 +5,12 @@
 // the epoch on discontinuity and records init on the first successful submit.
 typedef struct {uint64_t epoch,last_ticket,next_index;unsigned filled,initialized;} lsfg_graph_history;
 enum { LSFG_GRAPH_HISTORY_COUNT=3 };
+// The active graph's count includes input-only submissions before alpha
+// warmup. Any missing real source breaks both the input and alpha sequence.
+static inline int lsfg_active_history_contiguous(uint64_t last,uint64_t ticket) {
+    return last && ticket>last && ticket-last==1;
+}
+
 static inline void lsfg_graph_history_reset(lsfg_graph_history *h,uint64_t epoch) {
     // Layout initialization persists across a source discontinuity.
     h->epoch=epoch;h->last_ticket=0;h->next_index=0;h->filled=0;

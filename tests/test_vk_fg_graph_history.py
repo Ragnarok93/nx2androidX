@@ -94,3 +94,49 @@ int main(void){
         dispatch=source[source.index('    fg_timing_stamp(cb,qb+1);'):source.index('    if (seeded) {')]
         self.assertIn('if (ng) lsfg_chain_shared_timed',dispatch)
         self.assertIn('if(warm)lsfg_chain_seed',dispatch)
+
+    def test_active_history_requires_contiguous_accepted_inputs(self):
+        source=(ROOT/'nxnative/dm/android/dm_framegen.c').read_text()
+        start=source.index('    uint64_t graph_ticket=++F.graph_ticket;')
+        guard=source[start:source.index('    if (source_reset & DM_RECON_SOURCE_PAUSE)',start)]
+        start=source.index('    uint64_t count = F.count++')
+        end=source.index('    if (ng > LSFG_MAX_GENERATIONS)',start)
+        warm=source[start:source.index('\n',end)]
+        code=r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stddef.h>
+#include "lsfg/lsfg_graph_history.h"
+enum { LSFG_MAX_GENERATIONS=3 };
+static struct { uint64_t graph_ticket,active_history_ticket,count; unsigned warm_streak; } F;
+static size_t frame(int submit,int ready){
+'''+guard+r'''
+    if(!submit)return 0; // early deferral before recording
+    struct {int warm;size_t generations;} plan={ready,1};
+'''+warm+r'''
+    F.active_history_ticket=graph_ticket;
+    return ng;
+}
+int main(void){
+    assert(!frame(1,0));assert(!frame(1,1));assert(!frame(1,1));assert(frame(1,1)==1);
+    // Ordinary accepted source cadence keeps history warm.
+    for(int i=0;i<32;i++)assert(frame(1,1)==1);
+    assert(!frame(0,1));
+    // The next real source has no immediate predecessor in the input ring.
+    assert(!frame(1,1));assert(!frame(1,1));assert(!frame(1,1));assert(frame(1,1)==1);
+    assert(!frame(0,1));assert(!frame(0,1));
+    assert(!frame(1,1));assert(!frame(1,1));assert(!frame(1,1));assert(frame(1,1)==1);
+    assert(!lsfg_active_history_contiguous(0,1));
+    assert(!lsfg_active_history_contiguous(UINT64_MAX,0));
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'active_gap.c';p.write_text(code);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',
+                            '-fsanitize=undefined','-fno-sanitize-recover=all',
+                            '-I',str(ROOT/'nxnative/dm/android'),str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=5)
+        submit=source.index('    result = submit_slot(slot);')
+        self.assertLess(source.index('    if (result) goto command_error;',submit),
+                        source.index('    F.active_history_ticket=graph_ticket;',submit))
