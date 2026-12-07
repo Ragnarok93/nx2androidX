@@ -1,6 +1,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 #include "nxnative/dm/android/gfx_vk_format_properties.h"
+#include "nxnative/dm/android/gfx_vk_transfer_bounds.h"
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -173,6 +174,16 @@ static p_copy_t2t setup(int fmt,VkFormat sf,VkFormat df) {
 }
 int main(int argc,char **argv) {
     assert(argc==2);
+    if (!strcmp(argv[1],"clear_bounds")) {
+        setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        p_clear_tex c={.tex=&dst,.r={0,0,0,16,16,1},.c.f={0.5f,0.25f,1.0f,1.0f},.has_view=1,
+            .view={.set_levels=1,.base_level=32}};
+        clear_tex(&c);assert(!barriers&&red_calls==1);
+        c.view.base_level=1;c.view.set_layers=1;c.view.min_layer=1;c.r.zoffset=-1;
+        clear_tex(&c);assert(!barriers&&red_calls==2);
+        c.r.zoffset=2;c.r.depth=2;clear_tex(&c);assert(!barriers&&red_calls==3);
+        c.r.zoffset=0;c.r.depth=2;clear_tex(&c);assert(barriers==2&&red_calls==3&&last_clear.float32[0]==0.5f);
+    }
     if (!strcmp(argv[1],"direct_format_admission")) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
         c.has_sv=c.has_dv=0;

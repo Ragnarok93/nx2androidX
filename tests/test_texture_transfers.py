@@ -64,6 +64,9 @@ class TextureTransfers(unittest.TestCase):
     def test_unsupported_resolve_formats_are_rejected(self):
         self.check_case('resolve_invalid')
 
+    def test_invalid_clear_subresources_record_no_commands(self):
+        self.check_case('clear_bounds')
+
     def test_clear_view_overrides_texture_encoding(self):
         self.check_case('clear_view')
 

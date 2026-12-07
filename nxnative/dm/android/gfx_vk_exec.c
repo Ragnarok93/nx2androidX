@@ -18,6 +18,7 @@
 #include "gfx_vk_easu_policy.h"
 #include "gfx_vk_easu_headroom.h"
 #include "gfx_vk_readback_span.h"
+#include "gfx_vk_transfer_bounds.h"
 #include "gfx_vk_graphics_history.h"
 #include "gfx_vk_history_index.h"
 #include "gfx_vk_pipeline_claim.h"
@@ -6211,7 +6212,7 @@ static VkImageSubresourceLayers sub_of(vkimg_t *im, const view_t *v, int has_v, 
     uint32_t lv = has_v && v->set_levels ? v->base_level : 0, ly = has_v && v->set_layers ? v->min_layer : 0;
     int layered = im->layers > 1;
     VkImageAspectFlags aspects = im->nvn_format == 0x31 ? VK_IMAGE_ASPECT_STENCIL_BIT : im->aspect;
-    return (VkImageSubresourceLayers){aspects & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : (aspects & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_STENCIL_BIT), lv, ly + (layered ? (uint32_t)z : 0), 1};
+    return (VkImageSubresourceLayers){aspects & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : (aspects & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_STENCIL_BIT), lv, dm_transfer_layer(ly,z,layered), 1};
 }
 // A stencil-only NVN texture may use a combined Vulkan backing. Transfers
 // must operate on the logical planes, not the extra backing depth plane.
@@ -6274,7 +6275,7 @@ static void track_texture_readback(const vkimg_t *im,const vkfmt_t *f,
 static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     vk_end_pass_land();
     const vkfmt_t *f = vk_fmt(c->tex->d.format);
-    if (!f) return;
+    if (!f || c->r.width<=0 || c->r.height<0 || c->r.depth<0 || c->r.zoffset<0) return;
     uint32_t width = (uint32_t)c->r.width, height = c->r.height ? (uint32_t)c->r.height : 1;
     uint32_t depth = c->r.depth ? (uint32_t)c->r.depth : 1;
     size_t pitch = 0, slice = 0, span = 0, packed = 0, decoded = 0;
@@ -6316,18 +6317,47 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
         VKRED_ONCE(127, "packed NVN D24S8 GPU buffer transfer needs format conversion: skipped");
         return;
     }
-    VkBuffer b; VkDeviceSize o;
-    if (!vk_buf_at(c->src, 1, &b, &o)) { VKRED_ONCE(70, "buffer of a buffer ↔ texture copy outside the memory pools"); return; }
-    VkCommandBuffer cb = vk_cmd(); vk_tex_prepare(cb, im); vk_img_barrier_all(cb);
     unsigned bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1;
     uint32_t rowlen = S.row_stride > 0 && f->bpb ? (uint32_t)(S.row_stride / f->bpb) * bw : 0;
     uint32_t imgh = S.image_stride > 0 && S.row_stride > 0 ? (uint32_t)(S.image_stride / S.row_stride) * bh : 0;
     int layered = im->layers > 1;
-    VkBufferImageCopy r = {o, rowlen, imgh, sub_of(im, &c->view, c->has_view, c->r.zoffset), {c->r.xoffset, c->r.yoffset, layered ? 0 : c->r.zoffset},
-                           {(uint32_t)c->r.width, (uint32_t)(c->r.height ? c->r.height : 1), layered ? 1 : (uint32_t)depth}};
+    VkBufferImageCopy r = {0, rowlen, imgh, sub_of(im, &c->view, c->has_view, c->r.zoffset), {c->r.xoffset, c->r.yoffset, layered ? 0 : c->r.zoffset},
+                           {width,height,layered ? 1 : depth}};
+    if (layered) r.imageSubresource.layerCount=depth;
+    VkImageSubresourceLayers l=r.imageSubresource;
+    if (im->samples!=1 || !dm_transfer_subresource(im->levels,im->layers,l.mipLevel,l.baseArrayLayer,l.layerCount)) {
+        VKRED_ONCE(70, "invalid buffer texture copy subresource or samples"); return;
+    }
+    uint32_t mw=vk_view_mip_extent(im->w,l.mipLevel),mh=vk_view_mip_extent(im->h,l.mipLevel);
+    uint32_t md=vk_view_mip_extent(im->d,l.mipLevel);
+    if (!dm_transfer_axis(mw,r.imageOffset.x,width) || !dm_transfer_axis(mh,r.imageOffset.y,height) ||
+        !dm_transfer_axis(md,r.imageOffset.z,r.imageExtent.depth)) {
+        VKRED_ONCE(70, "buffer texture copy outside image"); return;
+    }
+    // Use the exact native block footprint to validate the entire guest
+    // buffer before recording either a GPU read or write. Converted and
+    // depth/stencil paths retain their separate format handling.
+    uint64_t bytes=1;
+    int native_color=!f->dec && !f->depth && !f->stencil && im->fmt==f->vk &&
+        im->aspect==VK_IMAGE_ASPECT_COLOR_BIT && f->bpb;
+    if (native_color) {
+        if (!dm_transfer_pitch(width,bw,bh,f->bpb,S.row_stride,S.image_stride,&r.bufferRowLength,&r.bufferImageHeight) ||
+            (uint32_t)r.imageOffset.x%bw || (uint32_t)r.imageOffset.y%bh ||
+            (width%bw && width!=mw-(uint32_t)r.imageOffset.x) ||
+            (height%bh && height!=mh-(uint32_t)r.imageOffset.y)) {
+            VKRED_ONCE(70, "invalid native texture block geometry or buffer pitch"); return;
+        }
+        bytes=dm_readback_span(width,height,r.imageExtent.depth,l.layerCount,r.bufferRowLength,r.bufferImageHeight,bw,bh,f->bpb);
+        if (!bytes) { VKRED_ONCE(70, "invalid native texture buffer footprint"); return; }
+    }
+    VkBuffer b; VkDeviceSize o;
+    if (!vk_buf_at(c->src,bytes,&b,&o) || (native_color && o%f->bpb)) {
+        VKRED_ONCE(70, "buffer of a buffer ↔ texture copy outside the memory pools or misaligned"); return;
+    }
+    r.bufferOffset=o;
+    VkCommandBuffer cb = vk_cmd(); vk_tex_prepare(cb, im); vk_img_barrier_all(cb);
     if (g_pd_state == 1 && g_pd_full)
         surface_transfer(im, r.imageSubresource, to_texture ? "buffer-copy-destination" : "buffer-copy-source", "requested");
-    if (layered) r.imageSubresource.layerCount = (uint32_t)depth;
     if (f->dec) {
         uint8_t *blocks = malloc(packed);
         if (!blocks) { VKRED_ONCE(179, "cannot allocate compressed buffer copy staging"); return; }
@@ -6918,9 +6948,13 @@ static void clear_tex(const p_clear_tex *c) {
     if (g_rs_replay && vk_rs_cache_has_scaled()) im=vk_rs_native_for_full_clear(c);
     if (!im) im=vk_tex(c->tex);
     if (!im) return;
-    VkCommandBuffer cb = vk_cmd(); vk_tex_prepare(cb, im); vk_img_barrier_all(cb);
     VkImageSubresourceLayers l = sub_of(im, &c->view, c->has_view, c->r.zoffset);
     VkImageSubresourceRange rg = {l.aspectMask, l.mipLevel, 1, l.baseArrayLayer, im->layers > 1 ? (uint32_t)(c->r.depth ? c->r.depth : 1) : 1};
+    if (c->r.width<=0 || c->r.height<0 || c->r.depth<0 || c->r.zoffset<0 ||
+        !dm_transfer_subresource(im->levels,im->layers,l.mipLevel,l.baseArrayLayer,rg.layerCount)) {
+        VKRED_ONCE(71, "invalid texture clear subresource"); return;
+    }
+    VkCommandBuffer cb = vk_cmd(); vk_tex_prepare(cb, im); vk_img_barrier_all(cb);
     if (c->r.xoffset || c->r.yoffset || (uint32_t)c->r.width < (im->w >> l.mipLevel) || (uint32_t)c->r.height < (im->h >> l.mipLevel)) VKRED_ONCE(71, "partial texture clear: the whole level is cleared");
     if (im->aspect & VK_IMAGE_ASPECT_COLOR_BIT) {
         VkClearColorValue v; memcpy(&v, c->c.u, 16);
