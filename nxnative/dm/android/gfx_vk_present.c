@@ -2058,17 +2058,6 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     if (vkResetFences(V.dev,1,&g_pfence[k]) != VK_SUCCESS) {
         g_present_failed=1; VKLOG("[RED] presentation fence reset failed"); return 0;
     }
-    // Committed FG batches use one monotonic host cadence on the existing
-    // FIFO swapchain, not alternating desired-time and untimed recovery.
-    // Never hold the replay queue lock during the cadence wait. If late,
-    // present as soon as possible without attempting a catch-up burst.
-    if (committed) {
-        uint64_t now=mono_ns(),due=dm_present_committed_due(g_committed_last_present_ns,now,period);
-        if (due>now) {
-            struct timespec at={(time_t)(due/1000000000ull),(long)(due%1000000000ull)};
-            while (clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&at,NULL)==EINTR) {}
-        }
-    } else g_committed_last_present_ns=0;
     uint64_t stall_poll=mono_ns();
     pthread_mutex_lock(&g_vk_queue_mu);
     uint64_t stall_lock = mono_ns();
@@ -2095,6 +2084,20 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         g_spatial.image[SP_OUTPUT].last_use = g_pfence[k];
     if (src == g_spatial.image[SP_RESOLVE].texture.img)
         g_spatial.image[SP_RESOLVE].last_use = g_pfence[k];
+    // Submit composition immediately. The present owner still holds
+    // g_present_mu, so no other presenter can replace this swapchain or
+    // reuse its slot. The submitted semaphore preserves GPU readiness.
+    // Release the shared queue mutex during a committed cadence wait so
+    // replay can submit while composition runs. Reacquire before WSI.
+    if (committed) {
+        uint64_t now=mono_ns(),due=dm_present_committed_due(g_committed_last_present_ns,now,period);
+        if (due>now) {
+            pthread_mutex_unlock(&g_vk_queue_mu);
+            struct timespec at={(time_t)(due/1000000000ull),(long)(due%1000000000ull)};
+            while (clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&at,NULL)==EINTR) {}
+            pthread_mutex_lock(&g_vk_queue_mu);
+        }
+    } else g_committed_last_present_ns=0;
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &g_done_sem[idx], 1, &g_swap, &idx, NULL};
     vk_pace_decision decision = {0};
     // An incomplete generated batch carries its existing cutoff to the real
