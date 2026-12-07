@@ -22,7 +22,8 @@ class OutputPresent(unittest.TestCase):
 #include "gfx_vk_present_admission.h"
 #include "gfx_vk_present_slot.h"
 static uint32_t g_pi;
-static unsigned slot_mask=255;
+static unsigned slot_mask=255, fg_capacity_seen;
+static void dm_fg_set_present_capacity(unsigned n){assert(n<=3);fg_capacity_seen=n;}
 static int present_slot_ready(unsigned slot){assert(slot<8);return !!(slot_mask&(1u<<slot));}
 #include "gfx_vk_present_cpu_timing.h"
 #include "gfx_vk_source_budget.h"
@@ -284,7 +285,7 @@ int main(void){
     suppress_fg=0;fg_on=1;gen_count=3;configured=2160;reject_generated=1;
     g_pi=7;slot_mask=(1u<<2);real(604,1);
     assert(present_calls==2&&observed[0].slot==7&&observed[1].slot==2&&observed[1].ticket==604);
-    assert(!cap.generated_accepted&&cap.present_accepted);
+    assert(!cap.generated_accepted&&cap.present_accepted&&fg_capacity_seen==0);
     reject_generated=0;g_pi=7;slot_mask=1u<<0;real(605,1);
     assert(present_calls==2&&observed[0].slot==7&&observed[1].slot==0);
     assert(cap.generated_accepted==1&&cap.present_accepted);

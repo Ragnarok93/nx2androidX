@@ -2467,6 +2467,9 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         dm_fg_temporal_blocked(temporal_fallback,coordination_only,ticket,
             g_spatial.temporal_inapplicable_ticket,fg_source!=NULL));
     int integrated=(replay_flags&SP_REPLAY_TEMPORAL)!=0;
+    int fg_capacity_check=dm_fg_wants_input();
+    unsigned fg_capacity=fg_capacity_check?dm_present_preflight_capacity(g_pi,present_slot_ready):3;
+    dm_fg_set_present_capacity(fg_capacity);
     int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence);
     vk_quality_recovery_fg_busy(dm_fg_quality_busy());
     if (fg_fence && fg_source &&
@@ -2541,6 +2544,11 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     uint64_t optional_deadline = dm_present_optional_deadline(source_ns, hold, (unsigned)ng);
     present_cost_begin(ticket);
     struct dm_present_slot_plan slots=dm_present_reserve_real(g_pi,(unsigned)ng,present_slot_ready);
+    // A zero-capacity decision must not force the real output to wait on
+    // the occupied cursor when a later distinct slot is already retired.
+    if (!ng && fg_capacity_check && !fg_capacity && !present_slot_ready(g_pi%8))
+        slots=dm_present_reserve_real(g_pi,3,present_slot_ready);
+    if (!ng) slots.optional_limit=0;
     if (slots.optional_limit<(unsigned)ng)
         optional_reason="generated real slot unavailable";
     for (unsigned g = 0; g < slots.optional_limit; g++) {

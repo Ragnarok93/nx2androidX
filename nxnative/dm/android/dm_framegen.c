@@ -35,6 +35,16 @@ static _Atomic int g_retirement_failed;
 #endif
 static char g_reason[256] = "off";
 static _Thread_local dm_fg_decision fg_decision;
+#ifdef NX_LSFG
+static _Thread_local unsigned fg_present_capacity=3;
+#endif
+void dm_fg_set_present_capacity(unsigned capacity) {
+#ifdef NX_LSFG
+    fg_present_capacity=capacity>3?3:capacity;
+#else
+    (void)capacity;
+#endif
+}
 dm_fg_decision dm_fg_last_decision(void) { return fg_decision; }
 static int fg_skip(const char *why) { fg_decision.reason=why; return 0; }
 static pthread_mutex_t g_rmu = PTHREAD_MUTEX_INITIALIZER;
@@ -949,6 +959,8 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
                 double period, VkImage gen[3], double *hold, double *out_period, VkFence *consumer) {
     settings_init();
     *hold = 0; *out_period = 0; *consumer = VK_NULL_HANDLE;
+    const unsigned present_capacity=fg_present_capacity;
+    fg_present_capacity=3;
     fg_decision=(dm_fg_decision){.period_ms=period*1000.0};
     int on = atomic_load(&g_on) > 0, mult = atomic_load(&g_mult), target = atomic_load(&g_target), flow = atomic_load(&g_flow);
     fg_decision.requested_flow=flow;
@@ -1184,6 +1196,15 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         if (ng > fit) { ng = fit; capped = 1; F.pacer.issued = ng; }
     }
 
+    // No point recording refinement/output work that cannot obtain
+    // distinct presentation command slots. Preserve the warm input seed
+    // when zero output slots fit; the existing GPU slot/deadline guards
+    // still control all actual recording.
+    if (ng>present_capacity) {
+        ng=present_capacity;
+        F.pacer.issued=ng;
+        admission_reason="generated presentation capacity";
+    }
     // Only a recent stable matching batch predicts the active graph's
     // execution. Age evidence by real-source sequence as well as FG serial:
     // skipped submissions cannot keep an old cost estimate alive indefinitely.

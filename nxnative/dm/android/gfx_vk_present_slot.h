@@ -17,3 +17,13 @@ static inline struct dm_present_slot_plan dm_present_reserve_real(uint32_t curso
     }
     return p;
 }
+
+// Before dispatch, count the contiguous ready prefix, keeping one slot
+// for the required real output. A later ready slot alone is not proof
+// that the preceding optional commands can be recorded without waiting.
+static inline unsigned dm_present_preflight_capacity(uint32_t cursor,int (*ready)(unsigned)) {
+    if(!ready)return 0;
+    unsigned n=0;
+    while(n<4 && ready((cursor+n)%8)) ++n;
+    return n?n-1:0;
+}

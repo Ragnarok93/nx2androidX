@@ -40,6 +40,8 @@ typedef struct {
 dm_fg_decision dm_fg_last_decision(void);
 // Present-thread workload check before any FG recording.
 void dm_fg_prepare_workload(uint64_t workload,uint64_t source_ns,int recovery_blocked);
+// One-shot present-owner capacity hint before the next real source.
+void dm_fg_set_present_capacity(unsigned capacity);
 // Called after real/generated presentation attempts. Shadow unless explicit adaptive opt-in.
 void dm_fg_shadow_present(int accepted_real,int accepted_generated,uint64_t ticket,uint64_t workload);
 

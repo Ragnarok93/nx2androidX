@@ -23,7 +23,13 @@ int main(void){
             for(unsigned i=p.optional_limit+1;i<=n;i++)assert(!(mask&(1u<<((cur+i)%8))));
         }else{assert(!p.optional_limit&&p.real_cursor==cur);for(unsigned i=0;i<=n;i++)assert(!(mask&(1u<<((cur+i)%8))));}
     }
-    puts("16384 slot masks/cursors/batches PASS");
+    for(unsigned m=0;m<256;m++)for(unsigned off=0;off<16;off++){
+        uint32_t cur=UINT32_MAX-7+off;mask=m;polls=0;
+        unsigned n=0;while(n<4&&(mask&(1u<<((cur+n)%8))))n++;
+        assert(dm_present_preflight_capacity(cur,ready)==(n?n-1:0));
+        assert(polls<=4);
+    }
+    puts("16384 reservation and 4096 preflight slot cases PASS");
 }
 '''
         with tempfile.TemporaryDirectory() as d:
@@ -39,3 +45,13 @@ int main(void){
         self.assertIn('g < slots.optional_limit',body)
         self.assertLess(body.index('g_pi=slots.real_cursor;'),body.index('present_one(source, source->img'))
         self.assertIn('(unsigned)accepted_generated',body)
+
+    def test_preflight_caps_before_generation_recording(self):
+        s=(A/'gfx_vk_present.c').read_text()
+        i=s.index('unsigned fg_capacity=fg_capacity_check?')
+        self.assertLess(i,s.index('int ng = dm_fg_frame',i))
+        fg=(A/'dm_framegen.c').read_text()
+        i=fg.index('if (ng>present_capacity)')
+        self.assertLess(i,fg.index('VkResult result = begin_slot(slot);',i))
+        self.assertLess(i,fg.index('lsfg_chain_generate_timed(',i))
+        self.assertIn('F.pacer.issued=ng;',fg[i:fg.index('// Only a recent stable',i)])
