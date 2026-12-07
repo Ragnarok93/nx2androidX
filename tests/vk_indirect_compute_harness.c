@@ -354,6 +354,7 @@ static void setup(int dynamic) {
     vkUpdateDescriptorSets=update_sets; vkCmdPipelineBarrier=pipeline_barrier; vkCmdCopyBuffer=copy_buffer;
     vkCmdBindPipeline=bind_pipeline; vkCmdBindDescriptorSets=bind_sets; vkCmdDispatch=direct_dispatch; vkCmdDispatchIndirect=indirect_dispatch;
     V.props.limits.minUniformBufferOffsetAlignment=256; V.props.limits.minStorageBufferOffsetAlignment=256;
+    V.props.limits.maxStorageBufferRange=128u<<20;
     g_cur=0; S.sh[5]=&shader; S.tex[5][0]=0x5678; S.tex[0][0]=0x1234;
     if (dynamic) { memset(shader.dyn,1,3); shader.ndyn=3; noc0.dyn[0]=1; noc0.ndyn=1; }
 }

@@ -19,7 +19,7 @@ class StorageRange(unittest.TestCase):
 typedef uint64_t VkBuffer,VkDeviceSize;
 typedef struct {uint64_t lo,hi,end,boff; VkBuffer buf;} vkpool_t;
 typedef struct {VkBuffer buffer; VkDeviceSize offset,range;} VkDescriptorBufferInfo;
-static struct {struct {struct {uint64_t minStorageBufferOffsetAlignment;} limits;} props;} V;
+static struct {struct {struct {uint64_t minStorageBufferOffsetAlignment,maxStorageBufferRange;} limits;} props;} V={{{256,128ull<<20}}};
 enum {SB_ALIGN=256,RK_UBO_PTR=2};
 #define VKRED_ONCE(...) ((void)0)
 static uint64_t wrote_addr,wrote_size;
@@ -53,11 +53,23 @@ int main(void){
         writes=0;
         d=bind(&p,4353,16,stage,kind);
         assert(d.buffer==42&&d.range==17);
-        unsigned expected=kind!=RK_UBO_PTR&&(stage==5||(write_flag&4)||spv_writes);
+        unsigned expected=!!(write_flag&4)||(kind!=RK_UBO_PTR&&(stage==5||spv_writes));
         assert(writes==expected);
         if(expected)assert(wrote_addr==4353&&wrote_size==16);
     }
     puts("storage range and 288 graphics/compute writer combinations PASS");
+    uint64_t lim=V.props.limits.maxStorageBufferRange;
+    p=(vkpool_t){4096,4096+(256ull<<20),4096+(256ull<<20),512,42};
+    d=bind(&p,4353,0,5,0);
+    assert(d.range==lim&&d.offset==768&&wrote_addr==4353&&wrote_size==lim-1);
+    for(unsigned off=0;off<256;off++)for(unsigned k=0;k<4;k++){
+        uint64_t a=4096+off,n=k==0?0:k==1?lim:k==2?lim-off:64;
+        uint64_t avail=p.hi-a,want=n&&n<avail?n:avail;
+        if(want>lim-off)want=lim-off;
+        d=bind(&p,a,n,5,0);assert(d.range==want+off&&wrote_size==want&&wrote_addr==a);
+    }
+    d=bind(&p,p.hi-1,0,5,0);assert(d.range==256&&wrote_size==1);
+    puts("1024 device range and alignment cases PASS");
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:

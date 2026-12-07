@@ -3778,13 +3778,19 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                 if (!n || n > remaining) n = remaining;
                 // bound from the 256-byte boundary below it, the boundary the translator offsets every access from (shader_vk.py SB_ALIGN; a multiple of any device's minimum alignment)
                 const VkDeviceSize al = SB_ALIGN; if (V.props.limits.minStorageBufferOffsetAlignment > al) VKRED_ONCE(41, "storage buffer alignment %llu above %llu", (unsigned long long)V.props.limits.minStorageBufferOffsetAlignment, (unsigned long long)al);
-                bi[nw] = (VkDescriptorBufferInfo){buf, p->boff + off - off % al, n + off % al};
-                // A graphics shader can write guest storage too. Keep the
-                // compute policy and conservatively cover legacy reflection
+                // The aligned prefix is part of the Vulkan descriptor range.
+                // The core minimum maxStorageBufferRange is 128 MiB, larger
+                // than any SB_ALIGN prefix. Clamp before tracking writes.
+                VkDeviceSize prefix=off%al, limit=V.props.limits.maxStorageBufferRange;
+                if (n>limit-prefix) n=limit-prefix;
+                bi[nw] = (VkDescriptorBufferInfo){buf, p->boff + off - prefix, n + prefix};
+                // Honor explicit write reflection even on UBO-pointer
+                // bindings. Keep the legacy compute policy and conservatively
+                // cover graphics storage writers with incomplete reflection
                 // using the cached SPIR-V write classifier. A memo hit keeps
                 // the dependency registered by the original collection in
                 // the same submission epoch.
-                if (b->kind != RK_UBO_PTR && (st == 5 || (b->flags & 4) || shader_wmem(s))) { void vk_gpu_wrote(uint64_t a, uint64_t n); vk_gpu_wrote(a, n); }
+                if ((b->flags & 4) || (b->kind != RK_UBO_PTR && (st == 5 || shader_wmem(s)))) { void vk_gpu_wrote(uint64_t a, uint64_t n); vk_gpu_wrote(a, n); }
             } else bi[nw] = (VkDescriptorBufferInfo){vk_zero_buffer(), 0, 65536};
             break; }
         case RK_TEX: case RK_TEX_UBO: case RK_TEX_C2A: {
