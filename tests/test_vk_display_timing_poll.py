@@ -72,6 +72,7 @@ static _Atomic uint64_t g_refresh_published;
 static uint64_t g_feedback_query_at,g_native_fifo,g_pace_target,g_pace_ideal,g_pace_anchor;
 static unsigned g_pace_anchor_first,g_pace_id,g_pace_last_fence,g_pace_source_recovery;
 static unsigned refresh_calls;
+static uint64_t g_committed_last_present_ns;
 static uint64_t now=1000000000;
 static uint64_t mono_ns(void){return now;}
 static int vk_fg_images(void){return 2;}

@@ -74,7 +74,6 @@ static int vk_native_present_submit(int *registry,VkFence fence,void *backing) {
 }
 #define die(...) abort()
 #define VKLOG(...) ((void)0)
-static uint64_t mono_ns(void){return 100000000;}
 static _Atomic int g_fg_images;
 static int configured=2160,mode=SP_SGSR2,force_fail,fail_resolve,fg_on=1,native_rcas;
 static spatial_image resolve;

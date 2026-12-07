@@ -25,7 +25,7 @@ static int g_swap=1,g_pace_on=1;
 static uint64_t g_refresh_ns=10000000,g_pace_anchor=1000000000;
 static uint64_t g_pace_target,g_pace_ideal,g_pace_n,g_pace_resync,g_pace_slip,g_pace_ready,g_pace_horizon;
 static uint32_t g_pace_id,g_pace_anchor_id;
-static int g_pace_source_recovery, fifo_recovery;
+static int g_pace_source_recovery, fifo_recovery, committed;
 static uint64_t now=1000000000;
 static uint64_t mono_ns(void) { return now; }
 static int vk_pass_dump_user_active(void) { return 0; }
@@ -64,6 +64,8 @@ int main(void) {
     fifo_recovery=1;
     seed();assert(!output(1,0,48,0,now,1./60.)&&!g_pace_target&&!g_pace_ideal);
     fifo_recovery=0;assert(output(1,0,49,0,now,1./60.)>now);
+    committed=1; seed(); assert(!output(1,0,50,0,now,.01)&&!g_pace_target&&!g_pace_ideal);
+    committed=0;
     const unsigned rates[]={30,40,60}, panels[]={60,90,120};
     for(unsigned i=0;i<3;i++) for(unsigned j=0;j<3;j++) {
         double period=1.0/rates[i];
@@ -93,42 +95,44 @@ int main(void) {
 '''
         self.compile_run(code)
 
-    def test_real_batch_forwards_only_incomplete_cutoff(self):
+    def test_committed_batch_never_overtakes_generated_output(self):
         present = (ANDROID/'gfx_vk_present.c').read_text()
-        start = present.index('    double real_period = dm_present_recovery_period(')
+        start = present.index('    int accepted_real=0;',present.index('    // Generation has already committed'))
         end = present.index('    // Retired FG cost',start)
         block = present[start:end]
         code = r'''
 #include <assert.h>
 #include <stddef.h>
 #include "gfx_vk_present_admission.h"
-static uint64_t now=1000,seen_cutoff;
-static int g_pace_source_recovery, accept=1;
+#define VKLOG(...) ((void)0)
+static uint64_t seen_cutoff;
+static int g_pace_source_recovery, accept=1, calls;
 static double seen_period;
-static uint64_t mono_ns(void) { return now; }
 typedef struct { int img; } Image;
 static int present_one(Image *source,int img,const int *rect,int picture,int flip_y,
                        double period,uint64_t ticket,int with_meta,uint64_t source_ticket,
                        uint64_t cutoff,const char **reason,int dependency) {
     (void)source;(void)img;(void)rect;(void)picture;(void)flip_y;(void)dependency;
     assert(ticket && with_meta && source_ticket==ticket && !reason);
-    seen_cutoff=cutoff;seen_period=period;return accept;
+    ++calls;seen_cutoff=cutoff;seen_period=period;return accept;
 }
-static void batch(int ng,int accepted_generated,uint64_t optional_deadline) {
+static void batch(int ng,int accepted_generated) {
     Image im={1},*source=&im;
     int rect[4]={0},picture=0,flip_y=0,source_dependency=0;
     double period=.025,hold=.0125;
     uint64_t ticket=42;
+    calls=0;
 '''+block+r'''
-    assert(accepted_real==accept);
+    assert(accepted_real==(ng==accepted_generated && accept));
+    assert(calls==(ng==accepted_generated));
 }
 int main(void) {
-    batch(1,0,1000); assert(seen_cutoff==1000 && seen_period==.0125);
-    batch(1,0,1001); assert(seen_cutoff==1001 && seen_period==.025);
-    batch(1,1,1000); assert(!seen_cutoff && seen_period==.0125);
-    batch(0,0,0); assert(!seen_cutoff && seen_period==.025);
-    accept=0; batch(0,0,0); assert(g_pace_source_recovery);
-    accept=1; batch(0,0,0); assert(!g_pace_source_recovery);
+    batch(1,0); assert(!calls && g_pace_source_recovery);
+    batch(3,2); assert(!calls && g_pace_source_recovery);
+    batch(1,1); assert(seen_cutoff==DM_PRESENT_COMMITTED_BATCH && seen_period==.0125);
+    batch(0,0); assert(!seen_cutoff && seen_period==.025);
+    accept=0; batch(0,0); assert(g_pace_source_recovery);
+    accept=1; batch(0,0); assert(!g_pace_source_recovery);
     return 0;
 }
 '''

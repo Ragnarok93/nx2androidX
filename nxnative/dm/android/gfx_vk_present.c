@@ -2599,7 +2599,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     // reported exceptional WSI/device failure terminates the batch.
     // Preflight may limit work BEFORE generation, never afterward.
     for (unsigned g=0;g<(unsigned)ng;g++) {
-        if (!present_one(NULL,gen[g],generated_rect,picture,0,hold,0,0,
+        if (!present_one(NULL, gen[g],generated_rect,picture,0,hold,0,0,
                 ticket,DM_PRESENT_COMMITTED_BATCH,&optional_reason,source_dependency)) {
             VKLOG("[RED] committed LSFG batch interrupted source=%llu accepted=%d generated=%d reason=%s",
                   (unsigned long long)ticket,accepted_generated,ng,optional_reason?optional_reason:"WSI failure");
