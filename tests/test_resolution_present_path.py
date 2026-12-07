@@ -87,7 +87,7 @@ int main(void){
         helper=src[probe_start:src.index('\n}',estimate_start)+2]
         self.assertNotIn('vk_replay_source_dependency(',helper)
         self.assertNotIn('pthread_mutex_lock(',helper)
-        self.assertIn('vk_fence_done()',helper)
+        self.assertIn('vk_gpu_execution_done()',helper)
         self.assertIn('present_dependency_ready(source_chain)',helper)
         self.assertIn('VK_TRUE, 0)',helper)
         self.assertIn('if (vkBeginCommandBuffer(cb,&bi) != VK_SUCCESS)',body)
