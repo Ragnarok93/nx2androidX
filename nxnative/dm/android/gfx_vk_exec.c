@@ -5290,6 +5290,7 @@ static vkshader_t *xfb_shader(void) { return S.sh[2] && S.sh[2]->xfb ? S.sh[2] :
 // until after its transform-feedback or linear-target writeback. Land those
 // overlapping bytes before the draw, while no per-draw allocation exists.
 static void graphics_updates_ready(void) {
+    if (!vk_ubd_has_pending()) return;
     if (g_lin_back) for (int i = 0; i < S.rt_n && i < 8; i++) {
         const tex_t *t = S.rt_has_col[i] ? &S.rt_col[i] : NULL;
         if (t && t->mem && (t->d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET) &&

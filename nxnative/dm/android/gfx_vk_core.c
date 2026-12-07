@@ -3081,7 +3081,14 @@ void vk_ubd_land(VkCommandBuffer cb) {   // outside a render pass
     vk_img_barrier_all(cb);
     g_ubd_landed += (uint64_t)g_nubd; g_nubd = 0; g_ubd_gen++;
 }
-int vk_ubd_overlaps(uint64_t a, uint64_t n) { for (int i = 0; i < g_nubd; i++) if (g_ubd[i].lo < a + n && a < g_ubd[i].hi) return 1; return 0; }
+int vk_ubd_has_pending(void) { return g_nubd != 0; }
+int vk_ubd_overlaps(uint64_t a, uint64_t n) {
+    if (!n || !g_nubd) return 0;
+    // A malformed wrapping span cannot prove disjointness from pending writes.
+    if (n > UINT64_MAX - a) return 1;
+    for (int i = 0; i < g_nubd; i++) if (g_ubd[i].lo < a + n && a < g_ubd[i].hi) return 1;
+    return 0;
+}
 // GPU writes to pool memory (buffer copies and fills, texture → buffer copies, storage buffers of dispatches) whose submission may not have completed:
 // until it has, a CPU read of that memory (vk_ubd_read: a shadow, a handle in a uniform buffer) may see the bytes from before them or after them
 typedef struct { uint64_t lo, hi, fence; } gpuw_t;
