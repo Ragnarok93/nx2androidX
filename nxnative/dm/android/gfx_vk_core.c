@@ -3402,8 +3402,8 @@ static cpend *g_ch, *g_ct; static pthread_mutex_t g_cmu = PTHREAD_MUTEX_INITIALI
 static cpend *g_rh,*g_rt;
 static pthread_cond_t g_rcv=PTHREAD_COND_INITIALIZER;
 // Both queues share the same completion records. Move ownership only
-// after guest copyback, post-ops and required budget queries. The second
-// worker retains the slot until its pass queries and resets are finished.
+// after guest copyback and post-ops. The second worker retains the
+// slot until its workload/pass queries and resets are finished.
 static void completion_transfer(cpend *c) {
     pthread_mutex_lock(&g_cmu);
     g_ch=c->next;
@@ -3644,9 +3644,9 @@ static void *completion_main(void *a) {
             __atomic_fetch_add(&g_gpu_ns,frame_ns,__ATOMIC_RELAXED);
             vk_frame_timing_add(&g_frame_timing,c->frame,frame_ns);
         }
-        uint64_t replay_ns=0;
-        int replay_timed=budget_read_retired(c,&replay_ns);
-        vk_replay_work_complete(&g_replay_work,c->source_ticket,replay_ns,replay_timed);
+        // Replay workload timestamps are not guest-visible post-ops.
+        // Move them to the retirement owner so a slow query cannot
+        // prevent the next record's guest-memory publication.
         completion_transfer(c);
         // Do not touch c after transfer; the retirement worker can free it.
         if (vk_replay_failure()) break;
@@ -3667,6 +3667,9 @@ static void *completion_retire_main(void *a) {
         cpend *c=g_rh;
         pthread_mutex_unlock(&g_cmu);
         if (vk_replay_failure()) break;
+        uint64_t replay_ns=0;
+        int replay_timed=budget_read_retired(c,&replay_ns);
+        vk_replay_work_complete(&g_replay_work,c->source_ticket,replay_ns,replay_timed);
         if (g_pq && pass_times_on()) {   // this submission's passes
             int np = c->npass; uint64_t t[PASSQ * 2];
             if (c->source_ticket != g_sf_source) {

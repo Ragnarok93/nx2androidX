@@ -93,15 +93,15 @@ int main(void) {
         self.assertLess(point,s.index('vk_frame_timing_add('))
         self.assertLess(s.index('pools_copy_back('),point)
         self.assertLess(s.index('memcpy((void *)(uintptr_t)o->addr'),point)
-        self.assertLess(point,s.index('budget_read_retired('))
         self.assertLess(point,s.index('completion_transfer(c);'))
+        self.assertLess(s.index('completion_transfer(c);'),s.index('budget_read_retired('))
         self.assertLess(s.index('completion_transfer(c);'),s.index('completion_reset_commands(c)'))
         self.assertLess(point,s.index('__atomic_store_n(&g_done'))
 
     def test_no_post_ops_publish_before_driver_query_and_all_timing_is_after_publication(self):
         source=CORE.read_text()
         start=source.index('        if (c->copied_pools) pools_copy_back(&g_slot[c->rslot]);',source.index('static void *completion_main'))
-        body=source[start:source.index('        uint64_t replay_ns=0;',start)]
+        body=source[start:source.index('        // Replay workload timestamps',start)]
         code=r'''
 #include <stdint.h>
 #include <stddef.h>

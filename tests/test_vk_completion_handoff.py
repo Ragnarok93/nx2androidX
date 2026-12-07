@@ -7,6 +7,9 @@ class CompletionHandoff(unittest.TestCase):
         s=(A/'gfx_vk_core.c').read_text()
         a=s.index('static cpend *g_ch, *g_ct;')
         q=s[a:s.index('uint64_t guest_ns(void);',a)]
+        guest,retire=s.split('static void *completion_main(void *a) {',1)[1].split('static void *completion_retire_main(void *a) {',1)
+        self.assertNotIn('budget_read_retired(',guest)
+        self.assertLess(retire.index('budget_read_retired('),retire.index('completion_reset_commands(c)'))
         code=r'''
 #include <assert.h>
 #include <pthread.h>

@@ -141,7 +141,10 @@ int main(void) {
         guest,retire=main.split('static void *completion_retire_main(void *a) {',1)
         self.assertNotIn('completion_record_release(c);',guest)
         self.assertNotIn('completion_reset_commands(c)',guest)
-        self.assertLess(guest.index('vk_replay_work_complete('),guest.index('completion_transfer(c);'))
+        self.assertNotIn('budget_read_retired(',guest)
+        self.assertNotIn('vk_replay_work_complete(',guest)
+        self.assertLess(retire.index('budget_read_retired('),retire.index('vk_replay_work_complete('))
+        self.assertLess(retire.index('vk_replay_work_complete('),retire.index('completion_reset_commands(c)'))
         self.assertLess(retire.index('if (!completion_reset_commands(c)) break;'),retire.index('g_rh=c->next'))
         self.assertLess(retire.index('g_rh=c->next'),retire.index('completion_record_release(c);'))
         after=main.split('completion_record_release(c);',1)[1]
