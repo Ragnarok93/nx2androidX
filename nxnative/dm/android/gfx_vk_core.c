@@ -2042,7 +2042,23 @@ static uint64_t pool_merge_back(vkpool_t *p, uint64_t lo, uint64_t hi) {
                     if (before == current) { i += sizeof before; continue; }
                 }
                 if (base[i] == src[i]) { i++; continue; }
-                size_t a = i++; while (i < n && base[i] != src[i]) i++;
+                size_t a = i++;
+                while (i < n) {
+                    // Only accelerate an established changed run. A zero
+                    // byte in the XOR must end the run before that byte.
+                    if (i-a>=4 && n-i >= sizeof(uint64_t)) {
+                        uint64_t before,current;
+                        memcpy(&before,base+i,sizeof before);
+                        memcpy(&current,src+i,sizeof current);
+                        uint64_t diff=before^current;
+                        if (!((diff-0x0101010101010101ull)&~diff&0x8080808080808080ull)) {
+                            i+=sizeof diff;
+                            continue;
+                        }
+                    }
+                    if (base[i]==src[i]) break;
+                    i++;
+                }
                 memcpy(dst + a, src + a, i - a); memcpy(base + a, src + a, i - a); bytes += i - a;
             }
         }
