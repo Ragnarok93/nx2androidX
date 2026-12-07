@@ -80,6 +80,8 @@ static int configured=2160,mode=SP_SGSR2,force_fail,fail_resolve,fg_on=1,native_
 static spatial_image resolve;
 static uint64_t resolved_ticket;
 static unsigned rec_calls,fg_calls,present_calls,capture_calls,reset_flags,poll_calls;
+static uint64_t early_source;
+static void present_source_submitted(uint64_t ticket){assert(ticket && !present_calls);early_source=ticket;}
 static uint64_t polled_ticket;
 static void pace_poll(uint64_t ticket){assert(ticket && ticket!=polled_ticket);++poll_calls;polled_ticket=ticket;}
 static VkExtent2D rec_target,fg_input,display={1920,1080};
@@ -176,7 +178,7 @@ static int present_one(vkimg_t *im,VkImage src,const int *crop,VkExtent2D pictur
 }
 '''+code[start:end]+r'''
 static vkimg_t src={1920,1080,37,11,NULL};
-static void real(uint64_t ticket,int docked){present_calls=0;present_window(&src,NULL,1.0/30,ticket,0,ticket*33333333,docked,1,0,0,NULL);}
+static void real(uint64_t ticket,int docked){present_calls=0;early_source=0;present_window(&src,NULL,1.0/30,ticket,0,ticket*33333333,docked,1,0,0,NULL);}
 int main(void){
     real(1,1);
     assert(fg_cancelled==1&&temporal_cancelled==1&&!g_pace_source_recovery);
@@ -303,6 +305,16 @@ int main(void){
     assert(cap.reconstruction_submitted&&cap.actual_w==1280&&cap.actual_h==720);
     assert(rec_target.width==1920&&rec_target.height==1080);
     assert(dm_source_budget_recon(&g_source_budget,607,SP_NATIVE,1280,720,.7));
+    // Native leased input can retire its source access before WSI when
+    // reconstruction produces a distinct image, even with strict FG.
+    src.present_backing=(void*)1;mode=SP_FSR1;configured=1440;fg_on=1;
+    real(608,0);assert(early_source==608&&present_calls==2&&cap.generated_accepted==1);
+    force_fail=1;fg_on=0;real(609,0);assert(!early_source&&present_calls==1&&observed[0].image==11);
+    force_fail=0;src.present_backing=NULL;real(610,0);assert(!early_source&&present_calls==1);
+    src.present_backing=(void*)1;real(611,0);assert(early_source==611&&present_calls==1);
+    early_source=0;present_calls=0;
+    present_window(&src,NULL,-1,611,1,611*33333333ull,0,1,0,0,NULL);
+    assert(!early_source&&present_calls==1);
     return 0;
 }
 '''

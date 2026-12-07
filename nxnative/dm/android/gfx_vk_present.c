@@ -2571,6 +2571,13 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         !vk_native_present_submit(&g_native_consumers,fg_fence,fg_source->present_backing))
         die("[vk] native FG consumer fence invariant");
     if (real_image && fg_fence) real_image->last_use = fg_fence;
+    // Successful reconstruction owns a separate output. Its submission
+    // and any FG input reads are already queued, with the source leases
+    // retained. The following WSI batch only consumes the separate
+    // reconstruction/FG images, not the original native texture.
+    if (im->present_backing && real_image && source->img &&
+        source->img!=im->img && g_spatial.ticket==ticket)
+        present_source_submitted(ticket);
     atomic_store(&g_fg_out_ns, out_period > 0 ? (uint64_t)(out_period * 1e9) : 0);
     atomic_store(&g_fg_images, ng > 0 ? ng + 1 : 1);
     const int capture = vk_pass_dump_user_active();
