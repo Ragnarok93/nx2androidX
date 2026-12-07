@@ -30,9 +30,9 @@ static size_t g_ngw; static ubd_t g_ubd[512];static int g_nubd,g_vk_cpu_ready=1;
 static uint64_t done,g_fence,g_infl_racy_fence,racy_lo,racy_hi;
 static unsigned waits,cuts,resumes;static uint64_t visits,probes;
 static int pool_cpu_view_racy(uint64_t a,uint64_t n){(void)a;(void)n;return 0;}
-static uint64_t vk_fence_done(void){return done;}
+static uint64_t guest_memory_done(void){return done;}
 static int infl_racy_overlaps(uint64_t a,uint64_t n,uint64_t d){return g_infl_racy_fence>d&&a<racy_hi&&racy_lo<a+n;}
-static void mtl_wait(uint64_t f,uint64_t timeout){assert(timeout==UINT64_MAX&&f<=g_fence);done=f;waits++;}
+static void mtl_wait_guest(uint64_t f,uint64_t timeout){assert(timeout==UINT64_MAX&&f<=g_fence);done=f;waits++;}
 static uint64_t mtl_sub_commit(void){cuts++;g_nubd=0;return ++g_fence;}
 static void vk_sub_resume(void){resumes++;}
 ''' + instrument(original,"old_ready") + "\n" + instrument(fn,"new_ready") + r'''

@@ -2233,6 +2233,11 @@ static void slots_init(void) {
     }
 }
 uint64_t vk_fence_done(void) { return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE); }   // written under g_done_mu (for the waiters) with a release store
+// Guest bytes are visible after GPU execution, copied-pool readback and
+// guest post-operations. Command and descriptor reuse still uses g_done.
+static uint64_t guest_memory_done(void) {
+    return __atomic_load_n(&g_guest_done, __ATOMIC_ACQUIRE);
+}
 int mtl_wait(uint64_t fence, uint64_t timeout_ns);
 int mtl_wait_guest(uint64_t fence, uint64_t timeout_ns);
 // Without timeline semaphores only the completion thread waits on the ring's fences, in submission order (a fence tells nothing of the submissions before
@@ -3084,7 +3089,7 @@ void vk_gpu_wrote(uint64_t a, uint64_t n) {
 int vk_gpu_pending(uint64_t a, uint64_t n) {
     if (pool_cpu_view_racy(a, n)) return 1;
     if (!g_ngw && !g_infl_racy_fence) return 0;
-    uint64_t done = vk_fence_done();
+    uint64_t done = guest_memory_done();
     if (infl_racy_overlaps(a, n, done)) return 1;
     for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence > done;) if (g_gw[i].lo < a + n && a < g_gw[i].hi) return 1;
     return 0;
@@ -3114,7 +3119,7 @@ int vk_rc_operand(uint64_t a, uint64_t *v) {
         // other GPU producer. Leave such operands unknown rather than wait.
         if (vk_gpu_pending(a, 8)) return 0;
         if (g_ninfl) {
-            uint64_t done = vk_fence_done();
+            uint64_t done = guest_memory_done();
             // Landed writes are in nondecreasing fence order. Retired
             // entries cannot veto a read, so stop at the live suffix boundary.
             for (int i = g_ninfl - 1; i >= 0 && g_infl[i].fence > done; --i)
@@ -3135,11 +3140,11 @@ int vk_rc_operand(uint64_t a, uint64_t *v) {
 // already-landed updates conservatively retain the GPU wait on this backend.
 void vk_cpu_ready(uint64_t a, uint64_t n) {
     if (!g_vk_cpu_ready || !n || a > UINT64_MAX - n || pool_cpu_view_racy(a, n)) return;
-    uint64_t done = vk_fence_done();
+    uint64_t done = guest_memory_done();
     if (infl_racy_overlaps(a, n, done)) {
-        if (g_infl_racy_fence <= g_fence) mtl_wait(g_infl_racy_fence, UINT64_MAX);
-        else { mtl_wait(mtl_sub_commit(), UINT64_MAX); vk_sub_resume(); }
-        done = vk_fence_done();
+        if (g_infl_racy_fence <= g_fence) mtl_wait_guest(g_infl_racy_fence, UINT64_MAX);
+        else { mtl_wait_guest(mtl_sub_commit(), UINT64_MAX); vk_sub_resume(); }
+        done = guest_memory_done();
     }
     if (!g_ngw || g_gw[g_ngw-1].fence <= done) return;
     // Deferred updates are newer than every recorded GPU writer. A recent
@@ -3166,8 +3171,8 @@ void vk_cpu_ready(uint64_t a, uint64_t n) {
             at = covered < end ? covered : end;
         }
         if (at == end) continue;   // deferred bytes cover prior and open producers alike
-        if (w->fence <= g_fence) mtl_wait(w->fence, UINT64_MAX);
-        else { mtl_wait(mtl_sub_commit(), UINT64_MAX); vk_sub_resume(); }
+        if (w->fence <= g_fence) mtl_wait_guest(w->fence, UINT64_MAX);
+        else { mtl_wait_guest(mtl_sub_commit(), UINT64_MAX); vk_sub_resume(); }
         return;
     }
 }
@@ -3182,7 +3187,7 @@ void vk_cpu_ready_words(uint64_t a, uint32_t count) {
         vk_cpu_ready(a,n);
         return;
     }
-    uint64_t done = vk_fence_done();
+    uint64_t done = guest_memory_done();
     if (infl_racy_overlaps(a,n,done)) {
         vk_cpu_ready(a,n);
         return;
@@ -3212,8 +3217,8 @@ void vk_cpu_ready_words(uint64_t a, uint32_t count) {
                 at = covered < end ? covered : end;
             }
             if (at == end) continue;
-            if (w->fence <= g_fence) mtl_wait(w->fence, UINT64_MAX);
-            else { mtl_wait(mtl_sub_commit(), UINT64_MAX); vk_sub_resume(); }
+            if (w->fence <= g_fence) mtl_wait_guest(w->fence, UINT64_MAX);
+            else { mtl_wait_guest(mtl_sub_commit(), UINT64_MAX); vk_sub_resume(); }
             return;
         }
     }
@@ -3239,7 +3244,7 @@ static void ubd_read_pending(uint64_t a, uint64_t n, uint8_t *dst, int pending) 
     }
     // Snapshot completion before reading guest bytes: a fence completing
     // during memcpy must not suppress an overlay on stale pre-completion data.
-    uint64_t done = !first && g_ninfl ? vk_fence_done() : 0;
+    uint64_t done = !first && g_ninfl ? guest_memory_done() : 0;
     int infl_first = 0;
     if (!first) {
         // A pending covering landed write supersedes guest bytes and all

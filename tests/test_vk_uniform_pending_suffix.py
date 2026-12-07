@@ -28,7 +28,7 @@ static int g_ninfl;
 static struct {uint64_t lo,hi,fence;const uint8_t *data;} g_infl[64];
 static struct {uint64_t lo,hi;const uint8_t *p;} g_ubd[512];
 static uint8_t guest[2048],data[512][2048],actual[2048],expect[2048];
-static uint64_t vk_fence_done(void){snapshots++;return done;}
+static uint64_t guest_memory_done(void){snapshots++;return done;}
 static int vk_gpu_pending(uint64_t a,uint64_t n){(void)a;(void)n;return 0;}
 ''' + body + r'''
 static unsigned rnd_state=19283;

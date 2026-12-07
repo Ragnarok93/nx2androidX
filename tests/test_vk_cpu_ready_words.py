@@ -26,9 +26,9 @@ static ubd_t g_ubd[64];static int g_nubd,g_vk_cpu_ready=1;
 static uint64_t done,g_fence,g_infl_racy_fence,rlo,rhi;
 static int racy,waits,cuts,resumes;
 static int pool_cpu_view_racy(uint64_t a,uint64_t n){(void)a;(void)n;return racy;}
-static uint64_t vk_fence_done(void){return done;}
+static uint64_t guest_memory_done(void){return done;}
 static int infl_racy_overlaps(uint64_t a,uint64_t n,uint64_t d){return g_infl_racy_fence>d&&a<rhi&&rlo<a+n;}
-static void mtl_wait(uint64_t f,uint64_t t){assert(f<=g_fence&&t==UINT64_MAX);done=f;waits++;}
+static void mtl_wait_guest(uint64_t f,uint64_t t){assert(f<=g_fence&&t==UINT64_MAX);done=f;waits++;}
 static uint64_t mtl_sub_commit(void){cuts++;return ++g_fence;}
 static void vk_sub_resume(void){resumes++;}
 static uint64_t need(uint64_t a,uint64_t n,int strided){

@@ -25,7 +25,7 @@ static struct {uint64_t lo,hi,fence;const uint8_t *data;} g_infl[16];
 static struct {uint64_t lo,hi;const uint8_t *p;} g_ubd[8];
 static uint8_t guest[65536], data[16][65536], actual[65536], expect[65536];
 static size_t copied;
-static uint64_t vk_fence_done(void){snapshots++;return done;}
+static uint64_t guest_memory_done(void){snapshots++;return done;}
 static int vk_gpu_pending(uint64_t a,uint64_t n){(void)a;(void)n;return 0;}
 static void *copy_hook(void *d,const void *s,size_t n){copied+=n;return memcpy(d,s,n);}
 #define memcpy copy_hook

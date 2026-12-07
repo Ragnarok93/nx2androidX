@@ -25,7 +25,7 @@ static int pending,readable=1,g_nubd,g_ninfl;
 static struct {uint64_t lo,hi;const uint8_t *p;} g_ubd[3];
 static struct {uint64_t lo,hi,fence;} g_infl[3];
 static int vk_gpu_pending(uint64_t a,uint64_t n){(void)a;(void)n;return pending;}
-static uint64_t vk_fence_done(void){return completed;}
+static uint64_t guest_memory_done(void){return completed;}
 static int nvn_host_readable(uint64_t a,uint64_t n){(void)a;(void)n;return readable;}
 static int rc_occ_has(uint64_t a){(void)a;return 0;}
 static int g_rc_npend;
@@ -71,7 +71,7 @@ static entry infl[4096];
 static entry *counted(void){++probes;return infl;}
 #define g_infl counted()
 static int vk_gpu_pending(uint64_t a,uint64_t n){(void)a;(void)n;return pending;}
-static uint64_t vk_fence_done(void){return completed;}
+static uint64_t guest_memory_done(void){return completed;}
 static int nvn_host_readable(uint64_t a,uint64_t n){(void)a;(void)n;return readable;}
 '''
         cases=r'''
@@ -116,7 +116,7 @@ static struct {uint64_t lo,hi,fence;} g_infl[32];
 static uint8_t guest[128],data[32][128];
 static int vk_gpu_pending(uint64_t a,uint64_t n){(void)a;(void)n;pending_checks++;return pending;}
 static int nvn_host_readable(uint64_t a,uint64_t n){(void)a;(void)n;readable_checks++;return readable;}
-static uint64_t vk_fence_done(void){fence_checks++;return done;}
+static uint64_t guest_memory_done(void){fence_checks++;return done;}
 '''
         reference=r'''
 static int baseline(uint64_t a, uint64_t *v) {
@@ -136,7 +136,7 @@ static int baseline(uint64_t a, uint64_t *v) {
         // other GPU producer. Leave such operands unknown rather than wait.
         if (vk_gpu_pending(a, 8)) return 0;
         if (g_ninfl) {
-            uint64_t done = vk_fence_done();
+            uint64_t done = guest_memory_done();
             // Landed writes are in nondecreasing fence order. Retired
             // entries cannot veto a read, so stop at the live suffix boundary.
             for (int i = g_ninfl - 1; i >= 0 && g_infl[i].fence > done; --i)

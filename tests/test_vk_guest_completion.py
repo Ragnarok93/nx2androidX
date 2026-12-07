@@ -12,6 +12,10 @@ class GuestCompletion(unittest.TestCase):
         source=CORE.read_text()
         start=source.index('static void guest_completion_publish(')
         publish=source[start:source.index('\n}',start)+2]
+        start=source.index('static uint64_t guest_memory_done(')
+        snapshot=source[start:source.index('\n}',start)+2]
+        start=source.index('int vk_gpu_pending(')
+        pending=source[start:source.index('\n}',start)+2]
         start=source.index('int mtl_wait_guest(uint64_t fence, uint64_t timeout_ns) {')
         waits=source[start:source.index('\nvoid mtl_finish',start)]
         code=r'''
@@ -27,7 +31,14 @@ static uint64_t g_done, g_guest_done;
 static _Atomic int failure;
 static int vk_replay_failure(void) { return atomic_load(&failure); }
 static int guest_bytes;
-'''+publish+'\n'+waits+r'''
+static struct { uint64_t lo,hi,fence; } g_gw[]={{100,104,1},{104,108,2}};
+static size_t g_ngw=2;
+static uint64_t g_infl_racy_fence;
+static int pool_cpu_view_racy(uint64_t a,uint64_t n) { (void)a; (void)n; return 0; }
+static int infl_racy_overlaps(uint64_t a,uint64_t n,uint64_t done) {
+    (void)a; (void)n; return g_infl_racy_fence>done;
+}
+'''+publish+'\n'+waits+'\n'+snapshot+'\n'+pending+r'''
 static void *work(void *unused) {
     (void)unused;
     guest_bytes=42;
@@ -42,11 +53,13 @@ int main(void) {
     assert(!pthread_cond_init(&g_guest_done_cv,&attr));
     pthread_condattr_destroy(&attr);
     assert(!mtl_wait_guest(1,0));
+    assert(vk_gpu_pending(100,4) && vk_gpu_pending(104,4));
     pthread_t worker;
     assert(!pthread_create(&worker,NULL,work,NULL));
     assert(mtl_wait_guest(1,1000000000));
     assert(guest_bytes==42);
     assert(!mtl_wait(1,0));
+    assert(!vk_gpu_pending(100,4) && vk_gpu_pending(104,4));
     assert(!pthread_join(worker,NULL));
     guest_completion_publish(0);
     assert(mtl_wait_guest(1,0));
