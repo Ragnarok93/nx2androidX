@@ -47,9 +47,12 @@ int main(void) {
     def test_production_scan(self):
         source=(ANDROID/"perf_android.c").read_text()
         scan=source.split("static void hint_threads_scan(int32_t self) {",1)[1].split("\n}",1)[0]
-        self.assertIn("tid > 0 && task_ticks(tid, &ticks)",scan)
+        snapshot=source.split("static int hint_task_snapshot(",1)[1].split("\n}",1)[0]
+        self.assertIn("tid > 0 && task_ticks(tid, &ticks)",snapshot)
+        self.assertNotIn("opendir(",scan)
+        self.assertIn("if (!dm_adpf_scan_request(&g_adpf_scan))",scan)
         self.assertIn("dm_adpf_pick_tasks(prev, np, cur, nc, self, need, sampled)",scan)
-        self.assertLess(scan.index("if (nc) {"),scan.index("last=now;"))
+        self.assertLess(scan.index("if (have && sample.epoch==epoch && sample.at>last)"),scan.index("last=sample.at;"))
         self.assertIn("frames++ % 300",scan)
         self.assertIn("hint_critical_pick(self,critical)",scan)
         self.assertIn("if (now<retry_at) return;",scan)

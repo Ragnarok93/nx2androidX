@@ -66,4 +66,4 @@ int main(int argc,char **argv){
             for args in ([],['disabled'],['missing']):
                 subprocess.run([str(exe),*args],check=True,timeout=5)
         scan=source.split('static void hint_threads_scan(int32_t self) {',1)[1]
-        self.assertLess(scan.index('if (!g_hint || !H.set_threads) return;'),scan.index('opendir("/proc/self/task")'))
+        self.assertLess(scan.index('if (!g_hint || !H.set_threads) return;'),scan.index('dm_adpf_scan_request(&g_adpf_scan)'))

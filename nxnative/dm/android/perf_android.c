@@ -25,6 +25,7 @@
 #include "gfx_vk_perf_work.h"
 #include "gfx_vk_adpf_source.h"
 #include "gfx_vk_adpf_threads.h"
+#include "gfx_vk_adpf_scan.h"
 #include "gfx_vk_turbo_need.h"
 #include "gfx_vk_replay_need.h"
 #include "gfx_vk_perf_vendor.h"
@@ -268,6 +269,31 @@ static int task_ticks(int tid, uint64_t *ticks) {
     *ticks = ut + st;
     return 1;
 }
+static dm_adpf_scan_mailbox g_adpf_scan=DM_ADPF_SCAN_INIT;
+static int hint_task_snapshot(dm_adpf_scan_sample *s,uint64_t epoch) {
+    if (epoch&1u) return 0;
+    DIR *d=opendir("/proc/self/task");
+    if (!d) return 0;
+    s->count=0;
+    struct dirent *e;uint64_t ticks;
+    while ((e=readdir(d)) && s->count<DM_ADPF_SCAN_TASKS) {
+        int tid=atoi(e->d_name);
+        if (tid > 0 && task_ticks(tid, &ticks))
+            s->rows[s->count++]=(dm_adpf_task){tid,ticks};
+    }
+    closedir(d);
+    s->at=perf_now();s->epoch=epoch;
+    return s->count && dm_lifecycle_source_current(epoch,dm_front_lifecycle_epoch());
+}
+// The existing pressure worker services one coalesced request at a time.
+// Never hold the mailbox lock while walking procfs.
+void dm_perf_task_sample(void) {
+    dm_adpf_scan_online(&g_adpf_scan);
+    if (!dm_adpf_scan_claim(&g_adpf_scan)) return;
+    dm_adpf_scan_sample s;
+    if (hint_task_snapshot(&s,dm_front_lifecycle_epoch())) dm_adpf_scan_publish(&g_adpf_scan,&s);
+}
+
 // A utilization sample may outlive its thread. Prune such entries only
 // on a rejected membership update, without polling owned worker roles.
 static void hint_prune_sampled(int32_t *sampled,int nsampled,const int32_t *critical,int ncritical) {
@@ -281,36 +307,37 @@ static void hint_prune_sampled(int32_t *sampled,int nsampled,const int32_t *crit
 }
 static void hint_threads_scan(int32_t self) {
     if (!g_hint || !H.set_threads) return; // no /proc scan when hints cannot use it
-    static dm_adpf_task prev[512]; static int np; static int64_t last;
+    static dm_adpf_task prev[DM_ADPF_SCAN_TASKS]; static int np; static int64_t last;
     static int32_t sampled[DM_ADPF_MAX_THREADS], prior[DM_ADPF_MAX_THREADS];
     static int nsampled, nprior;
     static int64_t retry_at;
     static unsigned frames;
+    static uint64_t scan_epoch=UINT64_MAX;
     int64_t now = perf_now();
-    // Only this bounded periodic path reads all task counters. A newly
-    // registered role changes membership on the next source without a scan.
+    uint64_t epoch=dm_front_lifecycle_epoch();
+    if (scan_epoch!=epoch) {
+        scan_epoch=epoch;np=nsampled=0;last=0;frames=0;
+    }
+    dm_adpf_scan_sample sample;
+    int have=dm_adpf_scan_take(&g_adpf_scan,&sample);
     if (frames++ % 300 == 0) {
         uint64_t ticks;
         if (g_hint_producer && !task_ticks(g_hint_producer,&ticks)) g_hint_producer=0;
-        double secs = last && now > last ? (now - last) / 1e9 : 0;
-        DIR *d = opendir("/proc/self/task");
-        if (d) {
-            dm_adpf_task cur[512]; int nc = 0; struct dirent *e;
-            while ((e = readdir(d)) && nc < 512) {
-                int tid = atoi(e->d_name);
-                if (tid > 0 && task_ticks(tid, &ticks)) cur[nc++] = (dm_adpf_task){tid, ticks};
-            }
-            closedir(d);
-            if (nc) {
-                nsampled=0;
-                if (secs > 0) {
-                    long hz = sysconf(_SC_CLK_TCK);
-                    double need = 0.15 * secs * (double)(hz > 0 ? hz : 100);
-                    nsampled = dm_adpf_pick_tasks(prev, np, cur, nc, self, need, sampled);
-                }
-                memcpy(prev, cur, (size_t)nc * sizeof *prev); np=nc; last=now;
-            }
+        // Legacy frontends and a failed pressure-worker startup retain
+        // the original synchronous sampling path.
+        if (!dm_adpf_scan_request(&g_adpf_scan))
+            have=hint_task_snapshot(&sample,epoch);
+    }
+    if (have && sample.epoch==epoch && sample.at>last) {
+        double secs=last?(sample.at-last)/1e9:0;
+        int nc=sample.count;dm_adpf_task *cur=sample.rows;
+        nsampled=0;
+        if (secs>0) {
+            long hz=sysconf(_SC_CLK_TCK);
+            double need = 0.15 * secs * (double)(hz > 0 ? hz : 100);
+            nsampled = dm_adpf_pick_tasks(prev, np, cur, nc, self, need, sampled);
         }
+        memcpy(prev,cur,(size_t)nc*sizeof *prev);np=nc;last=sample.at;
     }
     int32_t critical[DM_ADPF_MAX_THREADS],pick[DM_ADPF_MAX_THREADS];
     int ncritical=hint_critical_pick(self,critical);

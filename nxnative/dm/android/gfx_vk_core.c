@@ -972,10 +972,13 @@ static void *zcf_pressure_main(void *unused) {
     char sgpu_path[1024]={0}; int sgpu_probed=0;
     extern int vk_pass_dump_user_active(void);
     extern void dm_perf_thermal_sample(int status, int64_t now_ns);
+    extern void dm_perf_task_sample(void);
+    dm_perf_task_sample();
     for (;;) {
         sleep(2);
         int thermal = fg_thermal_status();
         dm_perf_thermal_sample(thermal, (int64_t)mem_diag_ns());
+        dm_perf_task_sample();
         FILE *f = fopen("/proc/meminfo", "r");
         if (!f) { recovery=(vk_pool_recovery){0}; if (trim) slab_pressure_trim(0); continue; }
         char line[192]; vk_pool_meminfo mem={0};
