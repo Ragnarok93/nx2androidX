@@ -47,4 +47,10 @@ int main(void){S.smask[0]=S.smask[1]=255;S.swmask[0]=S.swmask[1]=255;apply(1);ch
         # depth_scale may record commands; its fallback keeps the barrier.
         self.assertIn("if (depth_scale(cb, s, d, ss, ds, &k)) return;",copy)
         self.assertIn("vk_img_barrier_all(cb); return; }",copy)
-        self.assertTrue(copy.rstrip().endswith("vk_img_barrier_all(cb);\n}"))
+        # Publication must precede scratch reuse; host-only release records
+        # may follow the barrier, but no further GPU commands may do so.
+        tail = copy[copy.rindex("vk_img_barrier_all(cb);"):]
+        self.assertIn("transfer_cache_release(release_src,fence);",tail)
+        self.assertIn("transfer_cache_release(release_dst,fence);",tail)
+        self.assertNotIn("vkCmd",tail)
+        self.assertLess(copy.index("vk_tex_mark_written(d);"),copy.rindex("vk_img_barrier_all(cb);"))
