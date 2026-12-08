@@ -262,6 +262,27 @@ int main(int argc,char **argv) {
         c.dr.width=2;copy_t2t(&c);
         assert(blits==1&&last_blit.srcSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT);
     }
+    if (!strcmp(argv[1], "copy_z_geometry")) {
+        p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        c.sr.depth=c.dr.depth=2;
+        copy_t2t(&c);assert(copies==1&&last_copy.srcSubresource.layerCount==2&&last_copy.dstSubresource.layerCount==2);
+        assert(last_copy.srcSubresource.baseArrayLayer==1&&last_copy.dstSubresource.baseArrayLayer==2&&last_copy.extent.depth==1);
+        c.dr.depth=3;copy_t2t(&c);assert(copies==1&&!blits);
+        c.dr.depth=1;copy_t2t(&c);assert(copies==1&&!blits);
+        c.dr.depth=2;c.flags=4;copy_t2t(&c);
+        assert(blits==1&&last_blit.srcSubresource.layerCount==2&&last_blit.dstSubresource.layerCount==2);
+        c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        for(int i=0;i<2;i++){images[i].layers=1;images[i].d=8;images[i].vtype=VK_IMAGE_VIEW_TYPE_3D;}
+        c.sr.depth=c.dr.depth=2;
+        copy_t2t(&c);assert(copies==1&&last_copy.srcOffset.z==1&&last_copy.dstOffset.z==2&&last_copy.extent.depth==2);
+        c.dr.zoffset=3;copy_t2t(&c);assert(copies==1&&!blits);
+        c.dr.zoffset=2;c.flags=8;copy_t2t(&c);assert(blits==1&&last_blit.srcOffsets[0].z==1&&last_blit.srcOffsets[1].z==3&&last_blit.dstOffsets[0].z==2&&last_blit.dstOffsets[1].z==4);
+        c.sr.zoffset=-1;copy_t2t(&c);assert(blits==1&&copies==1);
+        c.sr.zoffset=1;c.sr.depth=c.dr.depth=-1;copy_t2t(&c);assert(blits==1&&copies==1);
+        c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        c.sr.depth=c.dr.depth=2;c.flags=4;
+        copy_t2t(&c);assert(!copies&&!blits&&!create_calls);
+    }
     if (!strcmp(argv[1], "copy_region_bounds")) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
         c.sv.base_level=32;copy_t2t(&c);assert(!copies&&!blits);

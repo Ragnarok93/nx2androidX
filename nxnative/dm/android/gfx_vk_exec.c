@@ -6857,7 +6857,24 @@ static void copy_t2t(const p_copy_t2t *c) {
     if (k.dr.width > dw - k.dr.xoffset) { VKRED_ONCE(74, "texture copy destination region clipped to its image"); k.dr.width = dw - k.dr.xoffset; if (same) k.sr.width = k.dr.width; }
     if (k.dr.height > dh - k.dr.yoffset) { VKRED_ONCE(74, "texture copy destination region clipped to its image"); k.dr.height = dh - k.dr.yoffset; if (same) k.sr.height = k.dr.height; }
     if (k.sr.width <= 0 || k.sr.height <= 0 || k.dr.width <= 0 || k.dr.height <= 0) { return; }
+    int32_t sz,dz;
+    uint32_t sd,dd;
+    uint32_t smd=s->d>>ss.mipLevel, dmd=d->d>>ds.mipLevel;
+    if (!dm_transfer_z(s->layers,smd?smd:1,ss.baseArrayLayer,k.sr.zoffset,k.sr.depth,&ss.layerCount,&sz,&sd) ||
+        !dm_transfer_z(d->layers,dmd?dmd:1,ds.baseArrayLayer,k.dr.zoffset,k.dr.depth,&ds.layerCount,&dz,&dd) ||
+        ss.layerCount!=ds.layerCount || sd!=dd) {
+        VKRED_ONCE(72, "texture copy layer or volume range mismatch: skipped"); return;
+    }
     int blit=mir || !(k.sr.width == k.dr.width && k.sr.height == k.dr.height && sf->vk == df->vk);
+    // Temporary conversion images are single-layer 2D. Native copies
+    // can carry every selected layer/slice; do not truncate staging.
+    int multi=ss.layerCount>1 || sd>1 || sz || dz ||
+        s->vtype==VK_IMAGE_VIEW_TYPE_3D || d->vtype==VK_IMAGE_VIEW_TYPE_3D;
+    if (multi && ((k.flags&DM_COPY_RESOLVE) || blit) &&
+        (s->fmt!=sf->vk || d->fmt!=df->vk || (k.flags&DM_COPY_RESOLVE && (sd!=1 || sz || dz ||
+        s->vtype==VK_IMAGE_VIEW_TYPE_3D || d->vtype==VK_IMAGE_VIEW_TYPE_3D || s->fmt!=d->fmt)))) {
+        VKRED_ONCE(75, "multi-slice transfer requires unsupported staging: skipped"); return;
+    }
     // Resolve admission applies to equal-format images too. Raw copies
     // require equal sample counts; blits must be single-sampled.
     if (k.flags & DM_COPY_RESOLVE) {
@@ -6913,18 +6930,18 @@ static void copy_t2t(const p_copy_t2t *c) {
             vkCmdCopyImage(cb, tmp, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
         }
     } else if (!mir && c->sr.width == c->dr.width && c->sr.height == c->dr.height && sf->vk == df->vk) {
-        VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, s->layers > 1 ? 0 : c->sr.zoffset}, ds, {c->dr.xoffset, c->dr.yoffset, d->layers > 1 ? 0 : c->dr.zoffset},
-                         {(uint32_t)c->sr.width, (uint32_t)(c->sr.height ? c->sr.height : 1), s->layers > 1 ? 1 : (uint32_t)(c->sr.depth ? c->sr.depth : 1)}};
+        VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, sz}, ds, {c->dr.xoffset, c->dr.yoffset, dz},
+                         {(uint32_t)c->sr.width, (uint32_t)c->sr.height, sd}};
         if (copy_both_depth_stencil(s,d)) {
             VkImageCopy copy[2] = {r, r};
             copy[1].srcSubresource.aspectMask = copy[1].dstSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
             vkCmdCopyImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 2, copy);
         } else vkCmdCopyImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
-    } else if (direct_format_blit(cb,s,d,sf,df,c)) {
+    } else if (!multi && direct_format_blit(cb,s,d,sf,df,c)) {
         // Same destination publication and guest barriers as the transfer path.
     } else {
-        VkImageBlit r = {ss, {{c->sr.xoffset, c->sr.yoffset, 0}, {c->sr.xoffset + c->sr.width, c->sr.yoffset + (c->sr.height ? c->sr.height : 1), 1}},
-                         ds, {{c->dr.xoffset, c->dr.yoffset, 0}, {c->dr.xoffset + c->dr.width, c->dr.yoffset + (c->dr.height ? c->dr.height : 1), 1}}};
+        VkImageBlit r = {ss, {{c->sr.xoffset, c->sr.yoffset, sz}, {c->sr.xoffset + c->sr.width, c->sr.yoffset + c->sr.height, sz+(int32_t)sd}},
+                         ds, {{c->dr.xoffset, c->dr.yoffset, dz}, {c->dr.xoffset + c->dr.width, c->dr.yoffset + c->dr.height, dz+(int32_t)dd}}};
         VkImage si = s->img, di = d->img;
         VkImageCopy back = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, ds, r.dstOffsets[0], {(uint32_t)c->dr.width, (uint32_t)c->dr.height, 1}};
         if (s->fmt != sf->vk) {

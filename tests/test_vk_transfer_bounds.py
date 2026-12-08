@@ -40,6 +40,30 @@ int main(void){
             p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(A),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=5)
+    def test_z_geometry(self):
+        code=r'''
+#include <assert.h>
+#include <stdio.h>
+#include "gfx_vk_transfer_bounds.h"
+int main(void){
+ unsigned checks=0;
+ for(unsigned layers=1;layers<=8;layers++)for(unsigned dim=1;dim<=8;dim++)for(int z=-1;z<=9;z++)for(int n=-1;n<=9;n++)for(unsigned base=0;base<=layers;base++){
+   unsigned count=99,depth=99;int32_t off=99;
+   int expected=n>=0&&z>=0&&base<layers;
+   unsigned extent=n?n:1;
+   if(expected)expected=layers>1?extent<=layers-base:(unsigned)z<dim&&extent<=dim-(unsigned)z;
+   int actual=dm_transfer_z(layers,dim,base,z,n,&count,&off,&depth);
+   assert(actual==expected);
+   if(actual){assert(count==(layers>1?extent:1));assert(depth==(layers>1?1:extent));assert(off==(layers>1?0:z));}
+   checks++;
+ }
+ printf("%u Z geometry cases PASS\n",checks);
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(A),str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=5)
     def test_native_buffer_check_precedes_recording(self):
         src=(A/'gfx_vk_exec.c').read_text().split('static void copy_b2t(',1)[1].split('\n}',1)[0]
         check=src.index('vk_buf_at(c->src,bytes,&b,&o)')

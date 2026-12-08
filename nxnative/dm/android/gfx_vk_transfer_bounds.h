@@ -14,6 +14,16 @@ static inline int dm_transfer_subresource(uint32_t levels,uint32_t layers,uint32
 static inline int dm_transfer_axis(uint32_t dim,int32_t off,uint32_t n) {
     return off>=0 && (uint32_t)off<dim && n && n<=dim-(uint32_t)off;
 }
+// The guest's third coordinate selects array layers or volume slices.
+static inline int dm_transfer_z(uint32_t layers,uint32_t mip_depth,uint32_t base,int32_t z,int32_t n,
+        uint32_t *count,int32_t *offset,uint32_t *depth) {
+    if (n<0 || z<0 || base>=layers) return 0;
+    uint32_t extent=n?(uint32_t)n:1;
+    *count=layers>1?extent:1;
+    *offset=layers>1?0:z;
+    *depth=layers>1?1:extent;
+    return *count<=layers-base && dm_transfer_axis(mip_depth,*offset,*depth);
+}
 // Convert byte strides to Vulkan texel strides without truncating block
 // fractions or overflowing the uint32_t row/image-height fields.
 static inline int dm_transfer_pitch(uint32_t width,unsigned bw,unsigned bh,unsigned bytes,
