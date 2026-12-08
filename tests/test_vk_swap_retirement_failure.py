@@ -29,6 +29,7 @@ typedef int VkResult;
 typedef int ANativeWindow;
 static struct { unsigned dev,inst; } V={1,1};
 static int g_present_failed,idle_result;
+static unsigned g_pfence[8]={1,2,3,4,5,6,7,8},g_present_fence_ready;
 static int g_overlay_upload_slot,g_overlay_use_slot;
 static unsigned g_swap,g_surf,g_pre,g_nsimg,g_sview[2],g_done_sem[2];
 static unsigned waits,destroyed,resets,collects,creates;
@@ -62,6 +63,7 @@ static int ANativeWindow_getHeight(ANativeWindow *w) { (void)w;return 1080; }
     ++creates;return 1;
 }
 static void setup(void) {
+    g_present_fence_ready=0;
     g_win=&window1;front=&window2;g_swap=10;g_surf=11;g_nsimg=1;g_sview[0]=12;g_done_sem[0]=13;
     g_spatial.ticket=42;g_flow.ticket=42;g_present_failed=0;g_overlay_upload_slot=3;g_overlay_use_slot=4;waits=destroyed=resets=collects=creates=0;
 }
@@ -74,9 +76,10 @@ int main(int argc,char **argv) {
         return 0;
     }
     assert(!swap_make());assert(waits==1&&!destroyed&&!creates&&g_win==&window1&&g_present_failed);
-    assert(!swap_make()&&waits==1&&!creates);
+    assert(!swap_make()&&waits==1&&!creates&&!g_present_fence_ready);
     setup();idle_result=VK_SUCCESS;
     assert(swap_make());assert(waits==1&&destroyed==6&&collects==1&&resets==1&&creates==1&&g_win==&window2&&!g_present_failed&&g_overlay_upload_slot==-1&&g_overlay_use_slot==-1);
+    assert(g_present_fence_ready==255);
     return 0;
 }
 '''
