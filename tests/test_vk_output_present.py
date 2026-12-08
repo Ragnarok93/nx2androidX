@@ -298,7 +298,11 @@ int main(void){
     g_pi=7;slot_mask=0;real(606,1);
     assert(present_calls==1&&observed[0].slot==7&&observed[0].ticket==606);
     assert(!cap.generated_accepted&&cap.present_accepted);
-    slot_mask=255;gen_count=1;
+    // A proven later contiguous group can admit a full batch before dispatch.
+    g_pi=0;slot_mask=g_present_fence_ready=0x3c;gen_count=3;real(612,1);
+    assert(fg_capacity_seen==3&&present_calls==4&&observed[0].slot==2&&observed[3].slot==5);
+    assert(cap.generated_accepted==3&&cap.present_accepted);
+    g_present_fence_ready=0;slot_mask=255;gen_count=1;
     // Native-size RCAS can render below the drawable size. The measured
     // query extent must join the real submission, not the display target.
     mode=SP_NATIVE;native_rcas=1;fg_on=0;src.w=1280;src.h=720;display=(VkExtent2D){1920,1080};

@@ -28,6 +28,24 @@ static inline uint32_t dm_present_ready_cursor(uint32_t cursor,unsigned ready_ma
     return cursor;
 }
 
+// Before generation only, prefer a contiguous group of already-proven
+// ready slots. Keep the cursor on ties or when no group holds both a
+// generated and a real output. No fence query or ownership change here.
+static inline uint32_t dm_present_batch_cursor(uint32_t cursor,unsigned ready_mask) {
+    ready_mask &= 255u;
+    if (!ready_mask || ready_mask==255u) return cursor;
+    unsigned best=0;
+    uint32_t selected=cursor;
+    for (unsigned i=0;i<8;++i) {
+        unsigned n=0;
+        while(n<4 && (ready_mask&(1u<<((cursor+i+n)%8)))) ++n;
+        if (!i) best=n;
+        else if (n>=2 && n>best) {best=n;selected=cursor+i;}
+        if (best==4) break;
+    }
+    return selected;
+}
+
 // Before dispatch, count the contiguous ready prefix, keeping one slot
 // for the required real output. A later ready slot alone is not proof
 // that the preceding optional commands can be recorded without waiting.

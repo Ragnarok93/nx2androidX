@@ -2579,6 +2579,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
             g_spatial.temporal_inapplicable_ticket,fg_source!=NULL));
     int integrated=(replay_flags&SP_REPLAY_TEMPORAL)!=0;
     int fg_capacity_check=dm_fg_wants_input();
+    if (fg_capacity_check) g_pi=dm_present_batch_cursor(g_pi,g_present_fence_ready);
     unsigned fg_capacity=fg_capacity_check?dm_present_preflight_capacity(g_pi,present_slot_ready):3;
     dm_fg_set_present_capacity(fg_capacity);
     dm_fg_set_present_compose_ns(fg_capacity_check?present_fg_compose_cost(rect[2],rect[3],picture):0);
