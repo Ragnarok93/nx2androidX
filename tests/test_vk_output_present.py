@@ -213,6 +213,7 @@ int main(void){
     test_flow=40;force_fail=1;real(4,1);assert(fg_image==11&&fg_input.width==1920&&fg_input.height==1080&&observed[1].image==11&&observed[1].flip);
     assert(!cap.reconstruction_submitted&&!cap.actual_w&&!cap.actual_h&&cap.final_source_w==1920);
     assert(!cap.present_accepted&&cap.generated_accepted==1&&g_pace_source_recovery);
+    assert(atomic_load(&g_fg_images)==1);
     assert(g_menu_recon.w==2560&&g_menu_recon.h==1440); // failed real present cannot publish
     assert(g_menu_fg.scale==50);
     force_fail=0;configured=1080;real(5,1);assert(rec_target.width==1920&&observed[1].image==11);
@@ -258,6 +259,7 @@ int main(void){
     gen_count=3;reject_generated=1;configured=2160;real(22,1);
     assert(present_calls==1&&observed[0].image==33&&observed[0].deadline==DM_PRESENT_COMMITTED_BATCH);
     assert(!cap.generated_accepted&&!cap.present_accepted&&g_pace_source_recovery);
+    assert(atomic_load(&g_fg_images)==1);
     dm_recon_cost_row *cost;
     // A seed-only submit has no optional present but retains its query identity.
     reject_generated=0;gen_count=0;real(23,1);
@@ -322,6 +324,7 @@ int main(void){
     g_pi=0;slot_mask=g_present_fence_ready=0x3c;gen_count=3;real(612,1);
     assert(fg_capacity_seen==3&&present_calls==4&&observed[0].slot==2&&observed[3].slot==5);
     assert(cap.generated_accepted==3&&cap.present_accepted);
+    assert(atomic_load(&g_fg_images)==4);
     return 0;
 }
 '''

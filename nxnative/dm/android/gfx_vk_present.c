@@ -1963,7 +1963,9 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         if (optional) *optional_reason = "generated acquire deadline";
         if (committed) {
             if (optional_reason) *optional_reason="committed acquire safety timeout";
-            present_fence_failure("committed output acquire",r);
+            // No image was acquired and the acquire semaphore is unchanged.
+            // End this exceptional batch, not the presentation runtime.
+            // Actual device/fence failures still retain in-flight resources.
         }
         return 0;
     }
@@ -2696,6 +2698,10 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
                   (unsigned long long)ticket,ng);
     }
     g_pace_source_recovery = !accepted_real;
+    // Keep the in-flight count while composing the batch, but do not let
+    // an interrupted source classify the next source's queue wait as FG
+    // pacing. Refresh voting uses its separate, hysteretic out_period.
+    if (!accepted_real) atomic_store(&g_fg_images,1);
     // Retired FG cost belongs to its original serial, even if this source
     // changed settings or did not generate. Seed/transition intervals with
     // unmeasured work cannot become optimistic headroom evidence.

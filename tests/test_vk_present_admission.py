@@ -239,10 +239,16 @@ int main(void){
     assert(attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&acquire_calls==called+7&&acquire_timeout>=50000000);
     assert(now-begin==6000000);
     acquire_result=VK_TIMEOUT;called=acquire_calls;begin=now;
-    assert(!attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&g_present_failed&&acquire_calls==called+200);
+    assert(!attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&!g_present_failed&&acquire_calls==called+200);
     assert(now-begin==DM_PRESENT_COMMITTED_BUDGET);
     assert(!strcmp(why,"committed acquire safety timeout"));
-    g_present_failed=0;
+    acquire_result=VK_SUCCESS;called=acquire_calls;
+    assert(attempt(0,DM_PRESENT_COMMITTED_BATCH,NULL)&&acquire_calls==called+1);
+    acquire_result=VK_NOT_READY;called=acquire_calls;begin=now;
+    assert(!attempt(0,DM_PRESENT_COMMITTED_BATCH,NULL)&&!g_present_failed&&acquire_calls==called+200);
+    assert(now-begin==DM_PRESENT_COMMITTED_BUDGET);
+    acquire_result=VK_SUCCESS;called=acquire_calls;
+    assert(attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&acquire_calls==called+1);
     acquire_result=VK_ERROR_DEVICE_LOST;called=acquire_calls;
     assert(!attempt(1,now+5000000,&why)&&g_present_failed&&acquire_calls==called+1);
     assert(!attempt(0,0,NULL)&&acquire_calls==called+1);
