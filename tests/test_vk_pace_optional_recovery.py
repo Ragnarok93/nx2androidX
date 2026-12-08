@@ -103,10 +103,13 @@ int main(void) {
         code = r'''
 #include <assert.h>
 #include <stddef.h>
+#include <stdatomic.h>
 #include "gfx_vk_present_admission.h"
 #define VKLOG(...) ((void)0)
 static uint64_t seen_cutoff;
 static int g_pace_source_recovery, accept=1, calls;
+static _Atomic int g_fg_images;
+static uint64_t g_committed_last_present_ns;
 static double seen_period;
 typedef struct { int img; } Image;
 static int present_one(Image *source,int img,const int *rect,int picture,int flip_y,
@@ -121,10 +124,12 @@ static void batch(int ng,int accepted_generated,int fg_capacity_check) {
     int rect[4]={0},picture=0,flip_y=0,source_dependency=0;
     double period=.025,hold=.0125;
     uint64_t ticket=42;
-    calls=0;
+    calls=0;atomic_store(&g_fg_images,ng+1);g_committed_last_present_ns=123;
 '''+block+r'''
     assert(accepted_real==(ng==accepted_generated && accept));
     assert(calls==(ng==accepted_generated));
+    assert(atomic_load(&g_fg_images)==(accepted_real?ng+1:1));
+    assert(g_committed_last_present_ns==(accepted_real?123:0));
 }
 int main(void) {
     batch(1,0,1); assert(!calls && g_pace_source_recovery);

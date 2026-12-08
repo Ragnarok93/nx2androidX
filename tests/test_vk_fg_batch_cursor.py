@@ -31,7 +31,7 @@ int main(void){
             subprocess.run([str(exe)],check=True,timeout=5)
     def test_selection_precedes_generation(self):
         s=(A/'gfx_vk_present.c').read_text()
-        a=s.index('if (fg_capacity_check) g_pi=dm_present_batch_cursor(')
+        a=s.index('if (fg_capacity_check && !g_pace_source_recovery) g_pi=dm_present_batch_cursor(')
         self.assertLess(a,s.index('unsigned fg_capacity=',a))
         self.assertLess(a,s.index('int ng = dm_fg_frame',a))
         self.assertEqual(s.count('dm_present_batch_cursor('),1)

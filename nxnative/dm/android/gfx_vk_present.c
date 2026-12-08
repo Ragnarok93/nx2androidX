@@ -229,6 +229,11 @@ static int present_wait_idle(void) {
         VKLOG("[RED] presentation device idle failed (%d); retaining resources",idle);
         return 0;
     }
+    // On a healthy present owner every allocated fence is either born
+    // signaled or belongs to a successful queue submission. Device idle
+    // proves their completion; never infer this after a fatal reset/submit.
+    if (!g_present_failed) for (unsigned i=0;i<sizeof g_pfence/sizeof g_pfence[0];++i)
+        if (g_pfence[i]) g_present_fence_ready|=1u<<i;
     g_overlay_upload_slot=-1;g_overlay_use_slot=-1;
     return 1;
 }
@@ -2581,8 +2586,11 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
             g_spatial.temporal_inapplicable_ticket,fg_source!=NULL));
     int integrated=(replay_flags&SP_REPLAY_TEMPORAL)!=0;
     int fg_capacity_check=dm_fg_wants_input();
-    if (fg_capacity_check) g_pi=dm_present_batch_cursor(g_pi,g_present_fence_ready);
-    unsigned fg_capacity=fg_capacity_check?dm_present_preflight_capacity(g_pi,present_slot_ready):3;
+    // After rejected real output or source discontinuity, first prove
+    // that WSI accepts a real image again. Zero capacity retains FG seed
+    // history without committing optional work ahead of recovery.
+    if (fg_capacity_check && !g_pace_source_recovery) g_pi=dm_present_batch_cursor(g_pi,g_present_fence_ready);
+    unsigned fg_capacity=fg_capacity_check?(g_pace_source_recovery?0:dm_present_preflight_capacity(g_pi,present_slot_ready)):3;
     dm_fg_set_present_capacity(fg_capacity);
     dm_fg_set_present_compose_ns(fg_capacity_check?present_fg_compose_cost(rect[2],rect[3],picture):0);
     int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence);
@@ -2701,7 +2709,10 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     // Keep the in-flight count while composing the batch, but do not let
     // an interrupted source classify the next source's queue wait as FG
     // pacing. Refresh voting uses its separate, hysteretic out_period.
-    if (!accepted_real) atomic_store(&g_fg_images,1);
+    if (!accepted_real) {
+        atomic_store(&g_fg_images,1);
+        g_committed_last_present_ns=0;
+    }
     // Retired FG cost belongs to its original serial, even if this source
     // changed settings or did not generate. Seed/transition intervals with
     // unmeasured work cannot become optimistic headroom evidence.
