@@ -104,8 +104,11 @@ int main(void){
     atomic_store(&g_refresh_voted,1);
     sample();assert(g_refresh_next_source==550 && g_refresh_fast_until==847);
     g_swap=0;sample();assert(refresh_calls==14);
-    // New swapchain probes immediately using the remaining vote window.
+    // New swapchain retains the vote window and monotonic driver cooldown.
+    g_feedback_query_at=now+100;
+    uint64_t saved_refresh=g_refresh_query_at;
     pace_reset();
+    assert(g_feedback_query_at==now+100 && g_refresh_query_at==saved_refresh);
     assert(g_refresh_fast_until==299 && !g_refresh_ns && !g_pace_poll_n);
     g_swap=1;sample();assert(refresh_calls==15 && g_refresh_next_source==30);
 }

@@ -22,6 +22,7 @@ class OutputPresent(unittest.TestCase):
 #include "gfx_vk_present_admission.h"
 #include "gfx_vk_present_slot.h"
 static uint32_t g_pi;
+static unsigned g_present_fence_ready;
 static unsigned slot_mask=255, fg_capacity_seen;
 static void dm_fg_set_present_capacity(unsigned n){assert(n<=3);fg_capacity_seen=n;}
 static void dm_fg_set_present_compose_ns(uint64_t n){(void)n;}
