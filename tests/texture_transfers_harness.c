@@ -262,6 +262,27 @@ int main(int argc,char **argv) {
         c.dr.width=2;copy_t2t(&c);
         assert(blits==1&&last_blit.srcSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT);
     }
+    if (!strcmp(argv[1], "overlap_and_mirror_z")) {
+        p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        same_image=1;c.dr=c.sr;c.dr.xoffset++;
+        copy_t2t(&c);assert(copies==2&&!blits&&last_copy_src!=last_copy_dst&&last_copy_dst==images[0].img);
+        c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        same_image=1;c.dr=c.sr;c.dr.xoffset+=8;
+        copy_t2t(&c);assert(copies==1&&!create_calls&&last_copy_src==last_copy_dst);
+        c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        same_image=1;c.dr=c.sr;c.flags=4;
+        copy_t2t(&c);assert(copies==1&&blits==1&&create_calls==1);
+        c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        same_image=1;c.dr=c.sr;c.dr.xoffset++;c.sr.depth=c.dr.depth=2;
+        copy_t2t(&c);assert(!copies&&!blits&&!create_calls&&red_calls==1);
+        c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        for(int i=0;i<2;i++){images[i].layers=1;images[i].d=8;images[i].vtype=VK_IMAGE_VIEW_TYPE_3D;}
+        c.sr.depth=c.dr.depth=2;c.flags=16;
+        copy_t2t(&c);assert(!copies&&blits==1&&last_blit.srcOffsets[0].z==1&&last_blit.srcOffsets[1].z==3&&last_blit.dstOffsets[0].z==4&&last_blit.dstOffsets[1].z==2);
+        c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        c.sr.depth=c.dr.depth=2;c.flags=16;
+        copy_t2t(&c);assert(!copies&&!blits&&red_calls==1);
+    }
     if (!strcmp(argv[1], "copy_z_geometry")) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
         c.sr.depth=c.dr.depth=2;

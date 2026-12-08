@@ -40,6 +40,29 @@ int main(void){
             p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(A),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=5)
+    def test_overlap(self):
+        code=r'''
+#include <stdint.h>
+#include <assert.h>
+#include <stdio.h>
+#include "gfx_vk_transfer_bounds.h"
+int main(void){
+ unsigned checks=0;
+ for(unsigned a=0;a<12;a++)for(unsigned b=0;b<12;b++)for(unsigned an=1;an<=12;an++)for(unsigned bn=1;bn<=12;bn++){
+   int expected=0;
+   for(unsigned i=a;i<a+an;i++)for(unsigned j=b;j<b+bn;j++)expected|=i==j;
+   assert(dm_transfer_overlap(a,an,b,bn)==expected);++checks;
+ }
+ assert(dm_transfer_overlap(UINT32_MAX-1,2,UINT32_MAX,1));
+ assert(!dm_transfer_overlap(UINT32_MAX,1,0,1));
+ assert(!dm_transfer_overlap(3,0,2,4));
+ printf("%u interval overlap combinations PASS\n",checks);
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(A),str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=5)
     def test_z_geometry(self):
         code=r'''
 #include <assert.h>

@@ -6649,7 +6649,7 @@ static int direct_format_blit(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,
     S.bound_pipe=VK_NULL_HANDLE;g_bc_stale=1;
     return 1;
 }
-enum { CF_MIRROR_X = 4, CF_MIRROR_Y = 8 };   // NVNcopyFlags (copy_t2t)
+enum { CF_MIRROR_X = 4, CF_MIRROR_Y = 8, CF_MIRROR_Z = 16 };   // NVNcopyFlags (copy_t2t)
 // Transfer commands interpret image formats, not views. Family images are UNORM,
 // so an sRGB resolve/blit needs a temporary image in the texture's logical format.
 // Copying bytes into/out of it preserves encoding; reuse only retired images.
@@ -6845,8 +6845,8 @@ static void copy_t2t(const p_copy_t2t *c) {
     // NVNcopyFlags: LINEAR_FILTER 1, ENGINE_2D 2 (nothing to do here), MIRROR_X 4, MIRROR_Y 8, MIRROR_Z 0x10: a mirrored copy is a blit with the destination's offsets
     // swapped. Pokémon Sword 1.3.2 captures its picture for a door's fade with MIRROR_Y (its lower-left origin image turned over) and draws it back; copied
     // unmirrored, the fade showed the room upside down for 7 frames (Odin 2, 2026-11-13)
-    int mir = (int)(k.flags & (CF_MIRROR_X | CF_MIRROR_Y));
-    if (k.flags & ~(DM_COPY_RESOLVE | 1u | 2u | CF_MIRROR_X | CF_MIRROR_Y)) VKRED_ONCE(77, "texture copy flags %#x: mirror Z (or an unknown bit) not done", k.flags & ~DM_COPY_RESOLVE);
+    int mir = (int)(k.flags & (CF_MIRROR_X | CF_MIRROR_Y | CF_MIRROR_Z));
+    if (k.flags & ~(DM_COPY_RESOLVE | 1u | 2u | CF_MIRROR_X | CF_MIRROR_Y | CF_MIRROR_Z)) VKRED_ONCE(77, "texture copy flags %#x: unknown bit not done", k.flags & ~DM_COPY_RESOLVE);
     if (k.sr.height <= 0) k.sr.height = 1; if (k.dr.height <= 0) k.dr.height = 1;
     if (ss.mipLevel >= s->levels || ds.mipLevel >= d->levels || k.sr.xoffset < 0 || k.sr.yoffset < 0 || k.dr.xoffset < 0 || k.dr.yoffset < 0 || k.sr.xoffset >= sw || k.sr.yoffset >= sh || k.dr.xoffset >= dw || k.dr.yoffset >= dh) {
         VKRED_ONCE(72, "texture copy outside its images (src %dx%d @%d,%d of %dx%d level %u, dst %dx%d @%d,%d of %dx%d level %u): skipped", c->sr.width, c->sr.height, c->sr.xoffset, c->sr.yoffset, sw, sh, ss.mipLevel,
@@ -6864,6 +6864,11 @@ static void copy_t2t(const p_copy_t2t *c) {
         !dm_transfer_z(d->layers,dmd?dmd:1,ds.baseArrayLayer,k.dr.zoffset,k.dr.depth,&ds.layerCount,&dz,&dd) ||
         ss.layerCount!=ds.layerCount || sd!=dd) {
         VKRED_ONCE(72, "texture copy layer or volume range mismatch: skipped"); return;
+    }
+    // Array layer order cannot be reversed by VkImageBlit Z offsets.
+    if (mir&CF_MIRROR_Z) {
+        if (ss.layerCount>1) { VKRED_ONCE(77,"array-layer mirror Z unsupported: skipped"); return; }
+        if (sd==1) mir&=~CF_MIRROR_Z;
     }
     int blit=mir || !(k.sr.width == k.dr.width && k.sr.height == k.dr.height && sf->vk == df->vk);
     // Temporary conversion images are single-layer 2D. Native copies
@@ -6896,6 +6901,22 @@ static void copy_t2t(const p_copy_t2t *c) {
     }
     if (!mir && s == d && sf->vk == df->vk && !memcmp(&ss, &ds, sizeof ss) && k.sr.xoffset == k.dr.xoffset && k.sr.yoffset == k.dr.yoffset && k.sr.width == k.dr.width && k.sr.height == k.dr.height && k.sr.zoffset == k.dr.zoffset) {
         return; }   // a copy of a region onto itself (two textures over the same storage): nothing to do, and Vulkan forbids overlapping copies
+    // Vulkan disallows overlapping source/destination memory. For a blit,
+    // conservatively protect the whole overlapping subresource when using
+    // linear filtering, which can sample beyond the nominal source box.
+    int overlap=s->img==d->img && ss.mipLevel==ds.mipLevel &&
+        dm_transfer_overlap(ss.baseArrayLayer,ss.layerCount,ds.baseArrayLayer,ds.layerCount) &&
+        ((blit && (k.flags&1)) ||
+        (dm_transfer_overlap((uint32_t)sz,sd,(uint32_t)dz,dd) &&
+         dm_transfer_overlap((uint32_t)k.sr.xoffset,(uint32_t)k.sr.width,(uint32_t)k.dr.xoffset,(uint32_t)k.dr.width) &&
+         dm_transfer_overlap((uint32_t)k.sr.yoffset,(uint32_t)k.sr.height,(uint32_t)k.dr.yoffset,(uint32_t)k.dr.height)));
+    // Single-slice color transfers can snapshot their source with the
+    // existing cache. Multi-slice/depth/MSAA staging needs another path.
+    // Existing format-conversion temporaries already separate the images.
+    int stage_overlap=overlap && (!blit || (s->fmt==sf->vk && d->fmt==df->vk));
+    if (stage_overlap && (multi || s->samples!=1 || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT)) {
+        VKRED_ONCE(75,"overlapping texture transfer requires unsupported staging: skipped"); return;
+    }
     // Consume the current aliased contents before a raw copy, and preserve
     // unwritten destination texels for a partial transfer.
     vk_tex_plain_alias_sync(cb, s);
@@ -6932,19 +6953,29 @@ static void copy_t2t(const p_copy_t2t *c) {
     } else if (!mir && c->sr.width == c->dr.width && c->sr.height == c->dr.height && sf->vk == df->vk) {
         VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, sz}, ds, {c->dr.xoffset, c->dr.yoffset, dz},
                          {(uint32_t)c->sr.width, (uint32_t)c->sr.height, sd}};
-        if (copy_both_depth_stencil(s,d)) {
+        if (stage_overlap) {
+            VkImage tmp=transfer_image(cb,s->fmt,r.extent.width,r.extent.height);
+            if (!tmp) return;
+            release_src=tmp;
+            VkImageSubresourceLayers tl={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+            VkImageCopy first={ss,r.srcOffset,tl,{0,0,0},r.extent};
+            vkCmdCopyImage(cb,s->img,VK_IMAGE_LAYOUT_GENERAL,tmp,VK_IMAGE_LAYOUT_GENERAL,1,&first);
+            transfer_image_read_barrier(cb,tmp);
+            r.srcSubresource=tl;r.srcOffset=(VkOffset3D){0,0,0};
+            vkCmdCopyImage(cb,tmp,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,1,&r);
+        } else if (copy_both_depth_stencil(s,d)) {
             VkImageCopy copy[2] = {r, r};
             copy[1].srcSubresource.aspectMask = copy[1].dstSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
             vkCmdCopyImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 2, copy);
         } else vkCmdCopyImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
-    } else if (!multi && direct_format_blit(cb,s,d,sf,df,c)) {
+    } else if (!multi && !overlap && direct_format_blit(cb,s,d,sf,df,c)) {
         // Same destination publication and guest barriers as the transfer path.
     } else {
         VkImageBlit r = {ss, {{c->sr.xoffset, c->sr.yoffset, sz}, {c->sr.xoffset + c->sr.width, c->sr.yoffset + c->sr.height, sz+(int32_t)sd}},
                          ds, {{c->dr.xoffset, c->dr.yoffset, dz}, {c->dr.xoffset + c->dr.width, c->dr.yoffset + c->dr.height, dz+(int32_t)dd}}};
         VkImage si = s->img, di = d->img;
         VkImageCopy back = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, ds, r.dstOffsets[0], {(uint32_t)c->dr.width, (uint32_t)c->dr.height, 1}};
-        if (s->fmt != sf->vk) {
+        if (s->fmt != sf->vk || stage_overlap) {
             si = transfer_image(cb, sf->vk, (uint32_t)c->sr.width, (uint32_t)c->sr.height); if (!si) return;
             release_src=si;
             VkImageCopy cp = {ss, r.srcOffsets[0], {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
@@ -6967,6 +6998,7 @@ static void copy_t2t(const p_copy_t2t *c) {
         }
         if (mir & CF_MIRROR_X) { int32_t x = r.dstOffsets[0].x; r.dstOffsets[0].x = r.dstOffsets[1].x; r.dstOffsets[1].x = x; }
         if (mir & CF_MIRROR_Y) { int32_t y = r.dstOffsets[0].y; r.dstOffsets[0].y = r.dstOffsets[1].y; r.dstOffsets[1].y = y; }
+        if (mir & CF_MIRROR_Z) { int32_t z = r.dstOffsets[0].z; r.dstOffsets[0].z = r.dstOffsets[1].z; r.dstOffsets[1].z = z; }
         vkCmdBlitImage(cb, si, VK_IMAGE_LAYOUT_GENERAL, di, VK_IMAGE_LAYOUT_GENERAL, 1, &r, (c->flags & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
         if (copy_both_depth_stencil(s,d) && si == s->img && di == d->img) {
             r.srcSubresource.aspectMask = r.dstSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;

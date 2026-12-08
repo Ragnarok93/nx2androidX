@@ -14,6 +14,10 @@ static inline int dm_transfer_subresource(uint32_t levels,uint32_t layers,uint32
 static inline int dm_transfer_axis(uint32_t dim,int32_t off,uint32_t n) {
     return off>=0 && (uint32_t)off<dim && n && n<=dim-(uint32_t)off;
 }
+// Compare half-open intervals without 32-bit endpoint wrap.
+static inline int dm_transfer_overlap(uint32_t a,uint32_t an,uint32_t b,uint32_t bn) {
+    return an && bn && (uint64_t)a+an>b && (uint64_t)b+bn>a;
+}
 // The guest's third coordinate selects array layers or volume slices.
 static inline int dm_transfer_z(uint32_t layers,uint32_t mip_depth,uint32_t base,int32_t z,int32_t n,
         uint32_t *count,int32_t *offset,uint32_t *depth) {
