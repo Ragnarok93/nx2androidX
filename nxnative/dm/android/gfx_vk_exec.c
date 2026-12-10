@@ -3390,7 +3390,10 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
     if (tid && g_var_now != 3 && !g_tracing && !logfs && !trace_alias && !trace_surface && !guest && g_tvc[ck].epoch == g_set_epoch && g_tvc[ck].gen == g_tex_gen && g_tvc[ck].tid == tid && g_tvc[ck].dim == b->dim && g_tvc[ck].arr == (b->flags & 1) && g_tvc[ck].ms == (b->flags & 2) && g_tvc[ck].sc == cache_class) {
         ii->imageView = g_tvc[ck].v; if (g_tvc[ck].im) g_tvc[ck].im->last_use = mtl_last_fence() + 1; vk_texdump_note(g_tvc[ck].im);
         if (storage) note_storage_image(st, g_tvc[ck].im);
-        else vk_tex_plain_alias_sample(g_tvc[ck].im);
+        else {
+            vk_tex_plain_alias_sample(g_tvc[ck].im);
+            vk_tex_bc_alias_sample(g_tvc[ck].im);
+        }
         if (!storage) plain_alias_pending_sample(g_tvc[ck].im);
         if (vk_rs_tracking()) resolution_note_binding(st,b,g_tvc[ck].im,storage);
         if (g_rs_collect) resolution_collect_sample(st,b,g_tvc[ck].im,storage);

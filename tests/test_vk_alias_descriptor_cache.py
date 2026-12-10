@@ -18,9 +18,10 @@ class AliasDescriptorCache(unittest.TestCase):
 #include <assert.h>
 static struct {int im;} g_tvc[1]={{42}};
 static uint64_t g_guest_clear_revision=7;
-static int enabled, writes, samples;
+static int enabled, writes, samples,bc_samples;
 static int vk_tex_plain_alias_enabled(void){return enabled;}
 static void vk_tex_plain_alias_sample(int im){assert(im==42);if(enabled)samples++;}
+static void vk_tex_bc_alias_sample(int im){assert(im==42);bc_samples++;}
 static void plain_alias_pending_sample(int im){assert(im==42);}
 static void note_storage_image(int st,int im){assert(st==1 && im==42);writes++;}
 static void cache_hit(int storage){int st=1,ck=0;
@@ -34,7 +35,7 @@ static uint64_t memo_revision(void){
 int main(void){
     cache_hit(0);assert(!samples && !writes && !memo_revision());
     enabled=1;cache_hit(0);assert(samples==1 && !writes && memo_revision()==7);
-    cache_hit(1);assert(samples==1 && writes==1);
+    cache_hit(1);assert(samples==1 && writes==1 && bc_samples==2);
     g_guest_clear_revision++;assert(memo_revision()==8);
     return 0;
 }'''

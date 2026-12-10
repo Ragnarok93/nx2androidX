@@ -1663,6 +1663,18 @@ int vk_tex_bc_alias_flush(VkCommandBuffer cb) {
     pthread_mutex_unlock(&g_img_mu);
     return ok;
 }
+// The cached-view path bypasses vk_tex_view_as/alias_check. Re-register
+// native compressed consumers using the same stale-pair predicate.
+void vk_tex_bc_alias_sample(vkimg_t *im) {
+    if (!im || !im->novl) return;
+    const vkfmt_t *f=vk_fmt(im->nvn_format);
+    if (!f || !f->compressed || f->dec) return;
+    pthread_mutex_lock(&g_img_mu);
+    for (int i=0;i<im->novl;++i) {
+        if (bc_alias_stale(im->ovl[i],im)) {g_bc_alias_pending=1;break;}
+    }
+    pthread_mutex_unlock(&g_img_mu);
+}
 // Revisit eligible sampled bindings even on a texture-view cache hit.
 void vk_tex_plain_alias_sample(vkimg_t *im) {
     if (!im || !im->plain_alias_layout.bpb) return;
