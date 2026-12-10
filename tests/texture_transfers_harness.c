@@ -37,7 +37,7 @@ static vkimg_t images[16];
 static int nimages, copies, blits, resolves, retired, barriers, same_image, reused_barriers;
 static unsigned char initial_transition[16];
 static VkImageCopy last_copy, last_stencil_copy, last_copy_regions[16];
-static uint32_t last_copy_region_count;
+static uint32_t last_copy_region_count, dst_layer_mask;
 static VkImageResolve last_resolve;
 static VkImageBlit last_blit;
 static VkFilter last_filter;
@@ -143,6 +143,7 @@ static int depth_scale(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,VkImageSubresour
 static void vkCmdCopyImage(VkCommandBuffer cb,VkImage s,VkImageLayout sl,VkImage d,VkImageLayout dl,uint32_t n,const VkImageCopy *r) {
     (void)cb;(void)sl;(void)dl;assert(n>=1 && n<=16);copies+=(int)n;last_copy=*r;if(n==2) last_stencil_copy=r[1];last_copy_src=s;last_copy_dst=d;
     last_copy_region_count=n;memcpy(last_copy_regions,r,n*sizeof *r);
+    if (d==images[1].img) for(uint32_t i=0;i<n;++i) if(r[i].dstSubresource.layerCount==1&&r[i].dstSubresource.baseArrayLayer<32) dst_layer_mask|=1u<<r[i].dstSubresource.baseArrayLayer;
 }
 static void vkCmdResolveImage(VkCommandBuffer cb,VkImage s,VkImageLayout sl,VkImage d,VkImageLayout dl,uint32_t n,const VkImageResolve *r) {
     (void)cb;(void)sl;(void)dl;assert(n==1);assert(by_handle(s)->fmt==by_handle(d)->fmt);assert(by_handle(s)->samples>1 && by_handle(d)->samples==1);
@@ -150,6 +151,7 @@ static void vkCmdResolveImage(VkCommandBuffer cb,VkImage s,VkImageLayout sl,VkIm
 }
 static void vkCmdBlitImage(VkCommandBuffer cb,VkImage s,VkImageLayout sl,VkImage d,VkImageLayout dl,uint32_t n,const VkImageBlit *r,VkFilter filter) {
     (void)cb;(void)sl;(void)dl;assert(n==1);blits++;last_blit=*r;last_filter=filter;blit_src_fmt=by_handle(s)->fmt;blit_dst_fmt=by_handle(d)->fmt;
+    if(d==images[1].img&&r->dstSubresource.layerCount==1&&r->dstSubresource.baseArrayLayer<32) dst_layer_mask|=1u<<r->dstSubresource.baseArrayLayer;
 }
 static void vkCmdClearColorImage(VkCommandBuffer cb,VkImage im,VkImageLayout l,const VkClearColorValue *v,uint32_t n,const VkImageSubresourceRange *r) {(void)cb;(void)im;(void)l;(void)r;assert(n==1);last_clear=*v;}
 static void vkCmdClearDepthStencilImage(VkCommandBuffer cb,VkImage im,VkImageLayout l,const VkClearDepthStencilValue *v,uint32_t n,const VkImageSubresourceRange *r) {(void)cb;(void)im;(void)l;(void)v;(void)n;(void)r;abort();}
@@ -174,7 +176,7 @@ static int direct_format_blit(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,const vkf
 /* FUNCTIONS */
 static p_copy_t2t setup(int fmt,VkFormat sf,VkFormat df) {
     src=(tex_t){.d={.format=fmt}};dst=src;nimages=2;copies=blits=resolves=retired=barriers=same_image=red_calls=0;fail_alloc=dedicated=direct_allocs=pool_calls=pooled_retired=direct_retired=destroyed=0;bound_offset=0;create_calls=0;fail_n=1;
-    memset(initial_transition,0,sizeof initial_transition);reused_barriers=0;
+    memset(initial_transition,0,sizeof initial_transition);reused_barriers=0;dst_layer_mask=0;
     images[0]=(vkimg_t){.img=(VkImage)(uintptr_t)1,.fmt=sf,.w=32,.h=32,.d=1,.levels=2,.layers=4,.samples=1,.aspect=VK_IMAGE_ASPECT_COLOR_BIT};
     images[1]=images[0];images[1].img=(VkImage)(uintptr_t)2;images[1].fmt=df;
     return (p_copy_t2t){.src=&src,.dst=&dst,.sr={1,2,1,4,4,1},.dr={3,4,2,4,4,1},.has_sv=1,.has_dv=1,.sv={.set_levels=1,.base_level=1},.dv={.set_levels=1,.base_level=1}};
@@ -313,6 +315,32 @@ int main(int argc,char **argv) {
         c.sr.xoffset=4;copy_t2t(&c);assert(copies==1&&red_calls==1);
         c=setup(NVN_FORMAT_RGBA_DXT5,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
         copy_t2t(&c);assert(copies==1&&!red_calls);
+    }
+    if (!strcmp(argv[1], "array_staging")) {
+        for (int mode=1;mode<=3;++mode) {
+            p_copy_t2t c=setup(NVN_FORMAT_RGBA8_SRGB,
+                mode&1?VK_FORMAT_R8G8B8A8_UNORM:VK_FORMAT_R8G8B8A8_SRGB,
+                mode&2?VK_FORMAT_R8G8B8A8_UNORM:VK_FORMAT_R8G8B8A8_SRGB);
+            images[0].vtype=images[1].vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+            c.sr.depth=c.dr.depth=2;c.flags=13;c.dr.width=8;
+            copy_t2t(&c);
+            unsigned need=!!(mode&1)+!!(mode&2);
+            assert(blits==2&&copies==(int)(need*2)&&create_calls==(int)need&&retired==(int)need);
+            assert(dst_layer_mask==12&&images[1].gpu_w&&last_filter==VK_FILTER_LINEAR);
+            assert(last_blit.dstOffsets[0].x>last_blit.dstOffsets[1].x&&last_blit.dstOffsets[0].y>last_blit.dstOffsets[1].y);
+        }
+        p_copy_t2t c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_SRGB,VK_FORMAT_R8G8B8A8_UNORM);
+        images[0].vtype=images[1].vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY;images[0].samples=4;c.sv.base_level=0;c.flags=DM_COPY_RESOLVE;
+        c.sr.depth=c.dr.depth=2;
+        copy_t2t(&c);assert(resolves==2&&copies==2&&!blits&&create_calls==1&&retired==1&&dst_layer_mask==12&&images[1].gpu_w);
+        c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        images[0].vtype=images[1].vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        c.sr.depth=c.dr.depth=2;c.flags=4;fail_alloc=1;fail_n=2;
+        copy_t2t(&c);assert(!copies&&!blits&&!resolves&&create_calls==2&&!dst_layer_mask&&!images[1].gpu_w);
+        c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        images[0].vtype=images[1].vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        same_image=1;c.dr=c.sr;c.sr.depth=c.dr.depth=2;c.flags=4;
+        copy_t2t(&c);assert(!copies&&!blits&&!create_calls);
     }
     if (!strcmp(argv[1], "copy_z_geometry")) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);

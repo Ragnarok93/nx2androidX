@@ -6819,6 +6819,68 @@ static int resolution_copy_to_display(const p_copy_t2t *c) {
         vk_present_offer_physical(s, d);
     return 1;
 }
+// Reuse at most two single-layer temporaries across an array conversion.
+// All required allocations precede destination writes; the caller rejects
+// overlapping regions and unsupported volume or compressed conversions.
+static int array_transfer_staged(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,
+        const vkfmt_t *sf,const vkfmt_t *df,VkImageSubresourceLayers ss,VkImageSubresourceLayers ds,
+        const p_copy_t2t *c,int mir,VkImage *release_src,VkImage *release_dst) {
+    int resolve=!!(c->flags&DM_COPY_RESOLVE);
+    VkImage si=s->img,di=d->img;
+    uint32_t sw=c->sr.width,sh=c->sr.height,dw=c->dr.width,dh=c->dr.height;
+    if (!resolve && s->fmt!=sf->vk) {
+        si=transfer_image(cb,sf->vk,sw,sh);
+        if (!si) return 0;
+        *release_src=si;
+    }
+    if (resolve || d->fmt!=df->vk) {
+        di=transfer_image(cb,resolve?s->fmt:df->vk,dw,dh);
+        if (!di) {
+            if (*release_src) {
+                vk_img_barrier_all(cb);
+                transfer_cache_release(*release_src,mtl_last_fence()+1);
+                *release_src=VK_NULL_HANDLE;
+            }
+            return 0;
+        }
+        *release_dst=di;
+    }
+    VkImageSubresourceLayers tl={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+    VkOffset3D so={c->sr.xoffset,c->sr.yoffset,0},doff={c->dr.xoffset,c->dr.yoffset,0};
+    for (uint32_t i=0;i<ss.layerCount;++i) {
+        VkImageSubresourceLayers sl=ss,dl=ds;
+        sl.baseArrayLayer+=i;dl.baseArrayLayer+=i;sl.layerCount=dl.layerCount=1;
+        if (resolve) {
+            VkImageResolve r={sl,so,tl,{0,0,0},{sw,sh,1}};
+            vkCmdResolveImage(cb,si,VK_IMAGE_LAYOUT_GENERAL,di,VK_IMAGE_LAYOUT_GENERAL,1,&r);
+        } else {
+            VkImageBlit r={sl,{so,{so.x+(int32_t)sw,so.y+(int32_t)sh,1}},
+                           dl,{doff,{doff.x+(int32_t)dw,doff.y+(int32_t)dh,1}}};
+            if (si!=s->img) {
+                VkImageCopy cp={sl,so,tl,{0,0,0},{sw,sh,1}};
+                vkCmdCopyImage(cb,s->img,VK_IMAGE_LAYOUT_GENERAL,si,VK_IMAGE_LAYOUT_GENERAL,1,&cp);
+                transfer_image_read_barrier(cb,si);
+                r.srcSubresource=tl;r.srcOffsets[0]=(VkOffset3D){0,0,0};r.srcOffsets[1]=(VkOffset3D){sw,sh,1};
+            }
+            if (di!=d->img) {
+                r.dstSubresource=tl;r.dstOffsets[0]=(VkOffset3D){0,0,0};r.dstOffsets[1]=(VkOffset3D){dw,dh,1};
+            }
+            if (mir&CF_MIRROR_X) {int32_t x=r.dstOffsets[0].x;r.dstOffsets[0].x=r.dstOffsets[1].x;r.dstOffsets[1].x=x;}
+            if (mir&CF_MIRROR_Y) {int32_t y=r.dstOffsets[0].y;r.dstOffsets[0].y=r.dstOffsets[1].y;r.dstOffsets[1].y=y;}
+            vkCmdBlitImage(cb,si,VK_IMAGE_LAYOUT_GENERAL,di,VK_IMAGE_LAYOUT_GENERAL,1,&r,(c->flags&1)?VK_FILTER_LINEAR:VK_FILTER_NEAREST);
+        }
+        if (di!=d->img) {
+            transfer_image_read_barrier(cb,di);
+            VkImageCopy back={tl,{0,0,0},dl,doff,{dw,dh,1}};
+            vkCmdCopyImage(cb,di,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,1,&back);
+        }
+        // The next layer overwrites private staging storage. Order prior
+        // reads and writes, including the copy back, before reusing it.
+        if (i+1<ss.layerCount) vk_img_barrier_all(cb);
+    }
+    return 1;
+}
+
 static void copy_t2t(const p_copy_t2t *c) {
     vk_end_pass();
     if (resolution_copy_to_display(c)) return;
@@ -6895,7 +6957,15 @@ static void copy_t2t(const p_copy_t2t *c) {
     // can carry every selected layer/slice; do not truncate staging.
     int multi=ss.layerCount>1 || sd>1 || sz || dz ||
         s->vtype==VK_IMAGE_VIEW_TYPE_3D || d->vtype==VK_IMAGE_VIEW_TYPE_3D;
-    if (multi && ((k.flags&DM_COPY_RESOLVE) || blit) &&
+    int resolve_twin=sf->vk==s->fmt && sf->vk==df->vk &&
+        ((s->fmt==VK_FORMAT_R8G8B8A8_SRGB && d->fmt==VK_FORMAT_R8G8B8A8_UNORM) ||
+         (s->fmt==VK_FORMAT_B8G8R8A8_SRGB && d->fmt==VK_FORMAT_B8G8R8A8_UNORM));
+    int array_staged=ss.layerCount>1 && sd==1 && !sz && !dz && s->d==1 && d->d==1 &&
+        s->vtype!=VK_IMAGE_VIEW_TYPE_1D && s->vtype!=VK_IMAGE_VIEW_TYPE_1D_ARRAY && s->vtype!=VK_IMAGE_VIEW_TYPE_3D &&
+        d->vtype!=VK_IMAGE_VIEW_TYPE_1D && d->vtype!=VK_IMAGE_VIEW_TYPE_1D_ARRAY && d->vtype!=VK_IMAGE_VIEW_TYPE_3D &&
+        transfer_aspects(s)==VK_IMAGE_ASPECT_COLOR_BIT && !sf->compressed && !df->compressed &&
+        ((k.flags&DM_COPY_RESOLVE)?resolve_twin:(blit && (s->fmt!=sf->vk || d->fmt!=df->vk)));
+    if (!array_staged && multi && ((k.flags&DM_COPY_RESOLVE) || blit) &&
         (s->fmt!=sf->vk || d->fmt!=df->vk || (k.flags&DM_COPY_RESOLVE && (sd!=1 || sz || dz ||
         s->vtype==VK_IMAGE_VIEW_TYPE_3D || d->vtype==VK_IMAGE_VIEW_TYPE_3D || s->fmt!=d->fmt)))) {
         VKRED_ONCE(75, "multi-slice transfer requires unsupported staging: skipped"); return;
@@ -6934,7 +7004,8 @@ static void copy_t2t(const p_copy_t2t *c) {
     // existing cache. Multi-slice/depth/MSAA staging needs another path.
     // Existing format-conversion temporaries already separate the images.
     int stage_overlap=overlap && (!blit || (s->fmt==sf->vk && d->fmt==df->vk));
-    if (stage_overlap && (multi || s->samples!=1 || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT)) {
+    if ((array_staged && overlap) ||
+        (stage_overlap && (multi || s->samples!=1 || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT))) {
         VKRED_ONCE(75,"overlapping texture transfer requires unsupported staging: skipped"); return;
     }
     // Consume the current aliased contents before a raw copy, and preserve
@@ -6952,7 +7023,9 @@ static void copy_t2t(const p_copy_t2t *c) {
                                                    (uint64_t)(d->off-s->off) >= (uint64_t)s->size)) &&
         vk_tex_plain_alias_compute_base(s) && (alias_dst == 2 || vk_tex_plain_alias_compute_base(d));
     VkImage release_src=VK_NULL_HANDLE, release_dst=VK_NULL_HANDLE;
-    if (c->flags & DM_COPY_RESOLVE) {
+    if (array_staged) {
+        if (!array_transfer_staged(cb,s,d,sf,df,ss,ds,c,mir,&release_src,&release_dst)) return;
+    } else if (c->flags & DM_COPY_RESOLVE) {
         VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
         if (s->fmt == d->fmt) vkCmdResolveImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
         else {   // MSAA sRGB is not a family image; its single-sample target can be UNORM.
