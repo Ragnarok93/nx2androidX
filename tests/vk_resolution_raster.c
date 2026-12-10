@@ -378,6 +378,12 @@ static VkImageView vk_img_exact_color_view_range(vkimg_t *im,VkFormat fmt,int at
     VkImageView view;CHECK(vkCreateImageView(V.dev,&ci,NULL,&view));
     direct_views[direct_nviews++]=view;return view;
 }
+static VkImageView vk_img_exact_depth_view_range(vkimg_t *im,uint32_t mip,uint32_t base,uint32_t count) {
+    assert(direct_nviews<2);
+    VkImageViewCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,NULL,0,im->img,
+        count>1?VK_IMAGE_VIEW_TYPE_2D_ARRAY:VK_IMAGE_VIEW_TYPE_2D,im->fmt,{0},{im->aspect,mip,1,base,count}};
+    VkImageView view;CHECK(vkCreateImageView(V.dev,&ci,NULL,&view));direct_views[direct_nviews++]=view;return view;
+}
 #include "rs_scoped_clear.inc"
 #undef VKRED_ONCE
 static void scoped_clear_compare(void) {
@@ -478,6 +484,48 @@ static void scoped_clear_compare(void) {
     vkDestroyPipelineLayout(V.dev,g_mc.pl,NULL);
     printf("scoped UNORM/sRGB rectangle and channel masks: %u byte checks PASS\n",checks);
 }
+// Use actual production scoped depth/stencil clear recording on a combined
+// image. Read both planes independently after every aspect combination.
+static void scoped_depth_compare(void) {
+    const VkImageAspectFlags both=VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT;
+    unsigned checks=0;
+    for(unsigned mode=1;mode<=3;mode++){
+        vkimg_t im={.fmt=VK_FORMAT_D32_SFLOAT_S8_UINT,.aspect=both,.w=6,.h=6,.d=1,.levels=1,.layers=2,.samples=1,
+            .vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY,.usage=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+        VkImageCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,NULL,0,VK_IMAGE_TYPE_2D,im.fmt,{6,6,1},1,2,VK_SAMPLE_COUNT_1_BIT,
+            VK_IMAGE_TILING_OPTIMAL,im.usage,VK_SHARING_MODE_EXCLUSIVE,0,NULL,VK_IMAGE_LAYOUT_UNDEFINED};
+        CHECK(vkCreateImage(V.dev,&ci,NULL,&im.img));VkMemoryRequirements req;vkGetImageMemoryRequirements(V.dev,im.img,&req);
+        VkMemoryAllocateInfo ma={VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,NULL,req.size,vk_mem_type(req.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0)};
+        CHECK(vkAllocateMemory(V.dev,&ma,NULL,&im.mem));CHECK(vkBindImageMemory(V.dev,im.img,im.mem,0));
+        CHECK(vkResetCommandBuffer(cb,0));direct_nviews=0;
+        VkCommandBufferBeginInfo begin={VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,NULL,VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        CHECK(vkBeginCommandBuffer(cb,&begin));
+        VkImageSubresourceRange all={both,0,1,0,2};
+        VkImageMemoryBarrier b={VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,NULL,0,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,im.img,all};
+        vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,NULL,0,NULL,1,&b);
+        VkClearDepthStencilValue original={.25f,17},value={.75f,83};
+        vkCmdClearDepthStencilImage(cb,im.img,VK_IMAGE_LAYOUT_GENERAL,&original,1,&all);memory_barrier();
+        VkImageSubresourceRange region={mode<<1,0,1,1,1};VkRect2D rect={{1,2},{3,2}};
+        assert(clear_tex_depth_region(cb,&im,region,rect,value));memory_barrier();
+        VkBufferImageCopy cp={0,0,0,{VK_IMAGE_ASPECT_DEPTH_BIT,0,0,2},{0,0,0},{6,6,1}};
+        vkCmdCopyImageToBuffer(cb,im.img,VK_IMAGE_LAYOUT_GENERAL,host,1,&cp);
+        cp.bufferOffset=512;cp.imageSubresource.aspectMask=VK_IMAGE_ASPECT_STENCIL_BIT;
+        vkCmdCopyImageToBuffer(cb,im.img,VK_IMAGE_LAYOUT_GENERAL,host,1,&cp);
+        memory_barrier();CHECK(vkEndCommandBuffer(cb));
+        VkSubmitInfo submit={VK_STRUCTURE_TYPE_SUBMIT_INFO,NULL,0,NULL,NULL,1,&cb};
+        CHECK(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));CHECK(vkQueueWaitIdle(queue));
+        for(unsigned z=0;z<2;z++)for(unsigned y=0;y<6;y++)for(unsigned x=0;x<6;x++){
+            unsigned idx=z*36+y*6+x;float d;memcpy(&d,mapped+idx*4,4);
+            int inside=z==1&&x>=1&&x<4&&y>=2&&y<4;
+            assert(d==(inside&&(mode&1)?value.depth:original.depth));
+            assert(mapped[512+idx]==(inside&&(mode&2)?value.stencil:original.stencil));checks+=2;
+        }
+        for(unsigned i=0;i<direct_nviews;i++)vkDestroyImageView(V.dev,direct_views[i],NULL);
+        direct_drop(&im);
+    }
+    printf("scoped depth/stencil plane and rectangle preservation: %u checks PASS\n",checks);
+}
 // Actual Vulkan sampled stencil plane, with the production component mapping.
 // Dedicated probe images avoid Android cache and guest pool dependencies.
 static void stencil_compare(void) {
@@ -571,7 +619,7 @@ int main(void) {
     VkDeviceCreateInfo dev={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&dr,0,1,&qi};
     dev.pEnabledFeatures=&enabled;
     CHECK(vkCreateDevice(V.pd,&dev,NULL,&V.dev));vkGetDeviceQueue(V.dev,qf,0,&queue);
-    setup(qf);run(100);run(75);run(50);direct_compare();scoped_clear_compare();stencil_compare();
+    setup(qf);run(100);run(75);run(50);direct_compare();scoped_clear_compare();scoped_depth_compare();stencil_compare();
     vkDestroyPipeline(V.dev,depth_prepass,NULL);vkDestroyPipeline(V.dev,producer,NULL);vkDestroyPipeline(V.dev,consumer,NULL);vkDestroyPipelineLayout(V.dev,layout,NULL);
     vkDestroyDescriptorPool(V.dev,pool,NULL);vkDestroyDescriptorSetLayout(V.dev,dsl,NULL);vkDestroySampler(V.dev,sampler,NULL);
     vkUnmapMemory(V.dev,hostmem);vkDestroyBuffer(V.dev,host,NULL);vkFreeMemory(V.dev,hostmem,NULL);vkDestroyCommandPool(V.dev,cmdpool,NULL);

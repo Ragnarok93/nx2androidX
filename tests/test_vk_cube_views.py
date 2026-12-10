@@ -34,6 +34,7 @@ class CubeViews(unittest.TestCase):
 #include "nxnative/dm/gfx/nvn/nvn_obj.h"
 #include "nxnative/dm/android/gfx_vk_pool_handle.h"
 #include "nxnative/dm/android/gfx_vk_view_ranges.h"
+#include "nxnative/dm/android/gfx_vk_transfer_bounds.h"
 #include "nxnative/dm/android/gfx_vk_view_usage.h"
 #include "nxnative/dm/gfx/nvn/nvn_hmap.h"
 #include "nxnative/dm/gfx/nvn/gfx_vk_resolution_ownership.h"

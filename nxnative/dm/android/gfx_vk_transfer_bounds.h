@@ -28,6 +28,11 @@ static inline int dm_transfer_clear_mode(uint32_t w,uint32_t h,uint32_t d,int32_
     if (!(mask&15u) || !dm_transfer_axis(w,x,nx) || !dm_transfer_axis(h,y,ny) || !dm_transfer_axis(d,z,nz)) return 0;
     return !x && !y && !z && nx==w && ny==h && nz==d && (mask&15u)==15u ? 1 : 2;
 }
+// Depth/stencil ClearTexture currently admits the established full-mask
+// convention only. Vulkan depth/stencil aspect bits are 2 and 4.
+static inline int dm_depth_clear_mode(unsigned mask,int geometry,unsigned aspects) {
+    return (mask&15)==15 && aspects && !(aspects&~6u) ? geometry:0;
+}
 // Vulkan blits must stay in the same numeric class: non-integer,
 // unsigned integer, or signed integer. Raw compatible copies are separate.
 static inline int dm_transfer_blit_numeric(int si,int ss,int di,int ds) {

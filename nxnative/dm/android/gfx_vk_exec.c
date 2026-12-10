@@ -6694,6 +6694,23 @@ static int clear_tex_region(VkCommandBuffer cb,vkimg_t *im,VkFormat fmt,
     vkCmdEndRendering(cb);
     return 1;
 }
+// Depth/stencil rectangle: use attachment load clears with the requested
+// aspect(s), preserving the other plane and all pixels outside renderArea.
+static int clear_tex_depth_region(VkCommandBuffer cb,vkimg_t *im,
+        VkImageSubresourceRange rg,VkRect2D rect,VkClearDepthStencilValue value) {
+    if (!V.has_dynrender || im->rs_backing || im->bc_of || im->lin_mem) return 0;
+    VkImageView view=vk_img_exact_depth_view_range(im,rg.baseMipLevel,rg.baseArrayLayer,rg.layerCount);
+    if (!view) return 0;
+    VkRenderingAttachmentInfo ca={VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,NULL,view,VK_IMAGE_LAYOUT_GENERAL,
+        VK_RESOLVE_MODE_NONE,VK_NULL_HANDLE,VK_IMAGE_LAYOUT_UNDEFINED,VK_ATTACHMENT_LOAD_OP_CLEAR,
+        VK_ATTACHMENT_STORE_OP_STORE,{.depthStencil=value}};
+    VkRenderingInfo ri={VK_STRUCTURE_TYPE_RENDERING_INFO,NULL,0,rect,rg.layerCount,0,0,NULL,
+        rg.aspectMask&VK_IMAGE_ASPECT_DEPTH_BIT?&ca:NULL,
+        rg.aspectMask&VK_IMAGE_ASPECT_STENCIL_BIT?&ca:NULL};
+    vkCmdBeginRendering(cb,&ri);
+    vkCmdEndRendering(cb);
+    return 1;
+}
 enum { CF_MIRROR_X = 4, CF_MIRROR_Y = 8, CF_MIRROR_Z = 16 };   // NVNcopyFlags (copy_t2t)
 // Transfer commands interpret image formats, not views. Family images are UNORM,
 // so an sRGB resolve/blit needs a temporary image in the texture's logical format.
@@ -7272,11 +7289,15 @@ static void clear_tex(const p_clear_tex *c) {
     }
     int encode=color && ((f->vk==VK_FORMAT_R8G8B8A8_SRGB && im->fmt==VK_FORMAT_R8G8B8A8_UNORM) ||
                          (f->vk==VK_FORMAT_B8G8R8A8_SRGB && im->fmt==VK_FORMAT_B8G8R8A8_UNORM));
+    if (!color) {
+        rg.aspectMask=transfer_aspects(im);
+        mode=dm_depth_clear_mode(mask,mode,rg.aspectMask);
+        if (!mode) {VKRED_ONCE(71,"unsupported depth/stencil clear mask: skipped"); return;}
+    }
     int scoped=mode==2 || (color && f->vk!=im->fmt && !encode);
     int volume=im->vtype==VK_IMAGE_VIEW_TYPE_3D;
-    if (scoped && (!color ||
-        (volume ? !(im->cflags&VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT) : im->d!=1))) {
-        VKRED_ONCE(71,"unsupported partial depth or incompatible volume clear: skipped"); return;
+    if (scoped && (volume ? (!color || !(im->cflags&VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT)) : im->d!=1)) {
+        VKRED_ONCE(71,"unsupported volume clear: skipped"); return;
     }
     if (scoped && volume) {
         // Only the attachment view uses slice indices. Whole-volume
@@ -7308,9 +7329,15 @@ static void clear_tex(const p_clear_tex *c) {
         }
     } else {
         VkClearDepthStencilValue v = {c->c.f[0], c->c.u[1]};
-        rg.aspectMask = transfer_aspects(im);
-        vkCmdClearDepthStencilImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &rg);
-        if (g_pd_state == 1 && g_pd_full) surface_clear(im, rg, &(VkClearValue){.depthStencil = v});
+        if (scoped) {
+            VkRect2D rect={{c->r.xoffset,c->r.yoffset},{nx,ny}};
+            if (!clear_tex_depth_region(cb,im,rg,rect,v)) {
+                VKRED_ONCE(71,"unsupported scoped depth/stencil clear: skipped"); return;
+            }
+        } else {
+            vkCmdClearDepthStencilImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &rg);
+            if (g_pd_state == 1 && g_pd_full) surface_clear(im, rg, &(VkClearValue){.depthStencil = v});
+        }
     }
     vk_tex_mark_written(im);
     plain_alias_certify_transfer(im, !scoped && !c->has_view && c->mask==NVN_CLEAR_COLOR_MASK_RGBA &&

@@ -287,6 +287,7 @@ VkBufferView vk_tbuf_snapshot(const tex_t *t, int *direct);
 VkImageView vk_tex_view(const tex_t *t, const view_t *v, int dim, int arrayed, int as_attachment, vkimg_t **img_out);   // a view for sampling / storage / rendering
 VkImageView vk_img_exact_color_view(vkimg_t *im,VkFormat fmt,int attach);
 VkImageView vk_img_exact_color_view_range(vkimg_t *im,VkFormat fmt,int attach,uint32_t mip,uint32_t base,uint32_t count);
+VkImageView vk_img_exact_depth_view_range(vkimg_t *im,uint32_t mip,uint32_t base,uint32_t count);
 VkImageView vk_tex_view_as(const tex_t *t, const view_t *v, int dim, int arrayed, int as_attachment, vkimg_t **img_out, VkFormat want);   // the same, in the format want (a storage view of the shader's integer class; 0: the texture's own)
 VkImageView vk_tex_storage_view(const tex_t *t, const view_t *v, int dim, int arrayed, vkimg_t **img_out, VkFormat want);
 VkFormat vk_storage_int_fmt(uint32_t bytes,unsigned spv); // exact declared integer storage view when supported
