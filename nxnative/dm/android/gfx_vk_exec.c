@@ -7302,8 +7302,8 @@ static unsigned clear_native_channels(int logical,VkFormat physical) {
     }
 }
 static void clear_tex(const p_clear_tex *c) {
-    vk_end_pass();
     if (!(c->mask&15u)) return;
+    vk_end_pass();
     vkimg_t *im = NULL;
     if (g_rs_replay && vk_rs_cache_has_scaled()) im=vk_rs_native_for_full_clear(c);
     if (!im) im=vk_tex(c->tex);
@@ -7363,7 +7363,7 @@ static void clear_tex(const p_clear_tex *c) {
             if (!clear_tex_region(cb,im,f->vk,rg,rect,w,h,mask,v)) {
                 VKRED_ONCE(71,"unsupported scoped texture clear: skipped to preserve contents"); return;
             }
-            // A partial/masked operation is not a full-clear dependency.
+            // A scoped operation is never a discard/full-clear dependency.
         } else {
             if (encode) for (int i=0;i<3;++i) {
                 float x=fminf(fmaxf(v.float32[i],0.0f),1.0f);
@@ -7384,11 +7384,19 @@ static void clear_tex(const p_clear_tex *c) {
             if (g_pd_state == 1 && g_pd_full) surface_clear(im, rg, &(VkClearValue){.depthStencil = v});
         }
     }
+    // The scoped recorder has synchronized any proven stale alias before
+    // recording, but has not yet advanced the writer generation. A partial
+    // native clear can preserve a complete baseline certificate, not create
+    // one from unknown contents. Whole-channel native clears need no old data.
+    int alias_complete=0;
+    if (color && !c->has_view && c->r.width>0 && c->r.height>0 && c->r.depth==1) {
+        int kind=plain_alias_region_kind(im,l,(VkOffset3D){c->r.xoffset,c->r.yoffset,c->r.zoffset},
+            (VkExtent3D){nx,ny,1});
+        alias_complete=(!scoped && kind==2 && mask==15) ||
+            (scoped && kind && !f->compressed && f->vk==im->fmt && vk_tex_plain_alias_compute_base(im));
+    }
     vk_tex_mark_written(im);
-    plain_alias_certify_transfer(im, !scoped && !c->has_view && c->mask==NVN_CLEAR_COLOR_MASK_RGBA &&
-        c->r.width>0 && c->r.height>0 && c->r.depth==1 &&
-        plain_alias_region_kind(im,l,(VkOffset3D){c->r.xoffset,c->r.yoffset,c->r.zoffset},
-            (VkExtent3D){nx,ny,1})==2);
+    plain_alias_certify_transfer(im,alias_complete);
     vk_img_barrier_all(cb);
 }
 

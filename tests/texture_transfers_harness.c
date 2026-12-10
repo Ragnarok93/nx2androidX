@@ -32,7 +32,8 @@ enum { VK_CONTENT_GPU = 1, VK_CONTENT_CPU = 2 };
 /* Alias-copy service is out of scope: these cases use non-alias images. */
 static int alias_sync_fail,alias_sync_calls;
 static int vk_tex_plain_alias_sync(VkCommandBuffer cb, vkimg_t *im) {(void)cb; assert(im && !im->plain_alias_layout.bpb);return ++alias_sync_calls!=alias_sync_fail;}
-static int vk_tex_plain_alias_compute_base(vkimg_t *im) {(void)im; abort();}
+static int alias_base_ok,alias_base_calls;
+static int vk_tex_plain_alias_compute_base(vkimg_t *im) {assert(im&&im->plain_alias_layout.bpb);++alias_base_calls;return alias_base_ok;}
 static int vk_buf_at(uint64_t addr, uint64_t n, VkBuffer *b, VkDeviceSize *off) {(void)addr;(void)n;(void)b;(void)off;abort();}
 static tex_t src, dst;
 static vkimg_t images[16];
@@ -103,7 +104,8 @@ static vkimg_t *vk_rs_copy_source(const tex_t *t) {
     assert(scaled_active && t==&src);scaled_lookups++;return &images[0];
 }
 static vkimg_t *vk_rs_native_for_full_clear(const p_clear_tex *c) { (void)c; abort(); }
-static void vk_end_pass(void) {}
+static unsigned ended_passes;
+static void vk_end_pass(void) {++ended_passes;}
 static void vk_watch(const vkimg_t *im,const char *why) {(void)im;(void)why;}
 static VkCommandBuffer vk_cmd(void) {return (VkCommandBuffer)(uintptr_t)1;}
 static void vk_tex_prepare(VkCommandBuffer cb,vkimg_t *im) {(void)cb;(void)im;}
@@ -207,7 +209,7 @@ static int direct_format_blit(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,const vkf
 /* FUNCTIONS */
 static p_copy_t2t setup(int fmt,VkFormat sf,VkFormat df) {
     src=(tex_t){.d={.format=fmt}};dst=src;nimages=2;copies=blits=resolves=retired=barriers=same_image=red_calls=0;fail_alloc=dedicated=direct_allocs=pool_calls=pooled_retired=direct_retired=destroyed=0;bound_offset=0;create_calls=0;fail_n=1;
-    memset(initial_transition,0,sizeof initial_transition);reused_barriers=0;chain_barriers=0;dst_layer_mask=0;scoped_calls=scoped_mask=native_clears=depth_scoped=depth_native=0;scoped_fail=0;alias_sync_fail=alias_sync_calls=0;
+    memset(initial_transition,0,sizeof initial_transition);reused_barriers=0;chain_barriers=0;dst_layer_mask=0;scoped_calls=scoped_mask=native_clears=depth_scoped=depth_native=0;scoped_fail=0;alias_sync_fail=alias_sync_calls=alias_base_ok=alias_base_calls=0;ended_passes=0;
     images[0]=(vkimg_t){.img=(VkImage)(uintptr_t)1,.fmt=sf,.w=32,.h=32,.d=1,.levels=2,.layers=4,.samples=1,.aspect=VK_IMAGE_ASPECT_COLOR_BIT};
     images[1]=images[0];images[1].img=(VkImage)(uintptr_t)2;images[1].fmt=df;
     return (p_copy_t2t){.src=&src,.dst=&dst,.sr={1,2,1,4,4,1},.dr={3,4,2,4,4,1},.has_sv=1,.has_dv=1,.sv={.set_levels=1,.base_level=1},.dv={.set_levels=1,.base_level=1}};
@@ -223,6 +225,31 @@ int main(int argc,char **argv) {
         clear_tex(&c);assert(!barriers&&red_calls==2);
         c.r.zoffset=2;c.r.depth=2;clear_tex(&c);assert(!barriers&&red_calls==3);
         c.r.zoffset=0;c.r.depth=2;clear_tex(&c);assert(barriers==2&&red_calls==3&&last_clear.float32[0]==0.5f);
+    }
+    if (!strcmp(argv[1],"clear_alias_certificate")) {
+        for(int mode=0;mode<6;mode++){
+            int single=mode==0;
+            VkFormat fmt=single?VK_FORMAT_R8_UNORM:VK_FORMAT_R8G8B8A8_UNORM;
+            setup(single?NVN_FORMAT_R8:NVN_FORMAT_RGBA8,fmt,fmt);
+            vkimg_t *im=&images[1];
+            im->pool=1;im->off=0;im->size=4096;im->levels=im->layers=1;
+            im->layout=VK_IMAGE_LAYOUT_GENERAL;im->vtype=VK_IMAGE_VIEW_TYPE_2D;
+            im->plain_alias_layout.bpb=single?1:4;
+            p_clear_tex c={.tex=&dst,.mask=single?1:8,.r={0,0,0,32,32,1}};
+            alias_base_ok=mode!=2;
+            if(mode==1||mode==2||mode==3)c.r.width=8;
+            if(mode==3)scoped_fail=1;
+            if(mode==4)c.mask=0;
+            if(mode==5)c.has_view=1;
+            uint64_t rev=g_guest_clear_revision;
+            clear_tex(&c);
+            if(mode==0)assert(native_clears==1&&!scoped_calls&&!alias_base_calls&&im->plain_alias_write==im->wseq&&im->wseq&&g_guest_clear_revision==rev+1);
+            if(mode==1)assert(scoped_calls==1&&alias_base_calls==1&&im->plain_alias_write==im->wseq&&im->wseq&&g_guest_clear_revision==rev+1);
+            if(mode==2)assert(scoped_calls==1&&alias_base_calls==1&&im->wseq&&!im->plain_alias_write&&g_guest_clear_revision==rev);
+            if(mode==3)assert(scoped_calls==1&&!alias_base_calls&&!im->wseq&&g_guest_clear_revision==rev);
+            if(mode==4)assert(!ended_passes&&!scoped_calls&&!native_clears&&!im->wseq&&g_guest_clear_revision==rev);
+            if(mode==5)assert(scoped_calls==1&&!alias_base_calls&&im->wseq&&!im->plain_alias_write&&g_guest_clear_revision==rev);
+        }
     }
     if (!strcmp(argv[1],"clear_scope")) {
         for(int rg=0;rg<2;rg++) {
