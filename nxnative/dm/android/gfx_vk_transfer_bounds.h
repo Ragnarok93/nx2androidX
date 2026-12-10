@@ -28,6 +28,11 @@ static inline int dm_transfer_clear_mode(uint32_t w,uint32_t h,uint32_t d,int32_
     if (!(mask&15u) || !dm_transfer_axis(w,x,nx) || !dm_transfer_axis(h,y,ny) || !dm_transfer_axis(d,z,nz)) return 0;
     return !x && !y && !z && nx==w && ny==h && nz==d && (mask&15u)==15u ? 1 : 2;
 }
+// Promote a mask covering all physically present channels to a full clear.
+static inline unsigned dm_transfer_clear_mask(unsigned mask,unsigned present) {
+    unsigned selected=mask&present&15u;
+    return selected && selected==(present&15u)?15u:selected;
+}
 // Depth/stencil ClearTexture currently admits the established full-mask
 // convention only. Vulkan depth/stencil aspect bits are 2 and 4.
 static inline int dm_depth_clear_mode(unsigned mask,int geometry,unsigned aspects) {

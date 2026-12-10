@@ -7260,6 +7260,37 @@ static void copy_t2t(const p_copy_t2t *c) {
         transfer_cache_release(release_dst,fence);
     }
 }
+// Admit only exact native R/RG formats, not packed, decoded, expanded,
+// or swizzled reinterpretations. Keep all other format policies unchanged.
+static unsigned clear_native_channels(int logical,VkFormat physical) {
+    switch (logical) {
+    case NVN_FORMAT_R8: return physical==VK_FORMAT_R8_UNORM?1:15;
+    case NVN_FORMAT_R8SN: return physical==VK_FORMAT_R8_SNORM?1:15;
+    case NVN_FORMAT_R8UI: return physical==VK_FORMAT_R8_UINT?1:15;
+    case NVN_FORMAT_R8I: return physical==VK_FORMAT_R8_SINT?1:15;
+    case NVN_FORMAT_R16F: return physical==VK_FORMAT_R16_SFLOAT?1:15;
+    case NVN_FORMAT_R16: return physical==VK_FORMAT_R16_UNORM?1:15;
+    case NVN_FORMAT_R16SN: return physical==VK_FORMAT_R16_SNORM?1:15;
+    case NVN_FORMAT_R16UI: return physical==VK_FORMAT_R16_UINT?1:15;
+    case NVN_FORMAT_R16I: return physical==VK_FORMAT_R16_SINT?1:15;
+    case NVN_FORMAT_R32F: return physical==VK_FORMAT_R32_SFLOAT?1:15;
+    case NVN_FORMAT_R32UI: return physical==VK_FORMAT_R32_UINT?1:15;
+    case NVN_FORMAT_R32I: return physical==VK_FORMAT_R32_SINT?1:15;
+    case NVN_FORMAT_RG8: return physical==VK_FORMAT_R8G8_UNORM?3:15;
+    case NVN_FORMAT_RG8SN: return physical==VK_FORMAT_R8G8_SNORM?3:15;
+    case NVN_FORMAT_RG8UI: return physical==VK_FORMAT_R8G8_UINT?3:15;
+    case NVN_FORMAT_RG8I: return physical==VK_FORMAT_R8G8_SINT?3:15;
+    case NVN_FORMAT_RG16F: return physical==VK_FORMAT_R16G16_SFLOAT?3:15;
+    case NVN_FORMAT_RG16: return physical==VK_FORMAT_R16G16_UNORM?3:15;
+    case NVN_FORMAT_RG16SN: return physical==VK_FORMAT_R16G16_SNORM?3:15;
+    case NVN_FORMAT_RG16UI: return physical==VK_FORMAT_R16G16_UINT?3:15;
+    case NVN_FORMAT_RG16I: return physical==VK_FORMAT_R16G16_SINT?3:15;
+    case NVN_FORMAT_RG32F: return physical==VK_FORMAT_R32G32_SFLOAT?3:15;
+    case NVN_FORMAT_RG32UI: return physical==VK_FORMAT_R32G32_UINT?3:15;
+    case NVN_FORMAT_RG32I: return physical==VK_FORMAT_R32G32_SINT?3:15;
+    default:return 15;
+    }
+}
 static void clear_tex(const p_clear_tex *c) {
     vk_end_pass();
     if (!(c->mask&15u)) return;
@@ -7279,11 +7310,15 @@ static void clear_tex(const p_clear_tex *c) {
     uint32_t nx=c->r.width,ny=c->r.height>0?(uint32_t)c->r.height:1;
     int layered=im->layers>1;
     unsigned mask=c->mask&15u;
+    const int color=!!(im->aspect&VK_IMAGE_ASPECT_COLOR_BIT);
+    const int logical=c->has_view && c->view.set_format ? c->view.format : c->tex->d.format;
+    const vkfmt_t *f=color?vk_fmt(logical):NULL;
+    if (color && f && !f->compressed && f->vk==im->fmt && logical==c->tex->d.format)
+        mask=dm_transfer_clear_mask(mask,clear_native_channels(logical,im->fmt));
+    if (!mask) return;
     int mode=dm_transfer_clear_mode(w,h,d,c->r.xoffset,c->r.yoffset,layered?0:c->r.zoffset,
         nx,ny,layered?1:nz,mask);
     if (!mode) { VKRED_ONCE(71,"texture clear outside mip bounds: skipped"); return; }
-    const int color=!!(im->aspect&VK_IMAGE_ASPECT_COLOR_BIT);
-    const vkfmt_t *f=color?vk_fmt(c->has_view && c->view.set_format ? c->view.format : c->tex->d.format):NULL;
     if (color && (!f || (f->compressed && !f->dec))) {
         VKRED_ONCE(71,"compressed or unknown texture clear format: skipped"); return;
     }

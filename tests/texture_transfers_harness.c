@@ -57,7 +57,10 @@ static const vkfmt_t *vk_fmt(int n) {
     static const vkfmt_t uint8={.vk=VK_FORMAT_R8G8B8A8_UINT,.is_int=1};
     static const vkfmt_t sint8={.vk=VK_FORMAT_R8G8B8A8_SINT,.is_int=1,.is_sint=1};
     static const vkfmt_t uint16={.vk=VK_FORMAT_R16G16B16A16_UINT,.is_int=1};
+    static const vkfmt_t r8={.vk=VK_FORMAT_R8_UNORM},rg8={.vk=VK_FORMAT_R8G8_UNORM};
     switch(n) {
+    case NVN_FORMAT_R8:return &r8;
+    case NVN_FORMAT_RG8:return &rg8;
     case NVN_FORMAT_RGBA8UI:return &uint8;
     case NVN_FORMAT_RGBA8I:return &sint8;
     case NVN_FORMAT_RGBA16UI:return &uint16;
@@ -221,6 +224,17 @@ int main(int argc,char **argv) {
         c.r.zoffset=0;c.r.depth=2;clear_tex(&c);assert(barriers==2&&red_calls==3&&last_clear.float32[0]==0.5f);
     }
     if (!strcmp(argv[1],"clear_scope")) {
+        for(int rg=0;rg<2;rg++) {
+            int format=rg?NVN_FORMAT_RG8:NVN_FORMAT_R8;
+            VkFormat vk=rg?VK_FORMAT_R8G8_UNORM:VK_FORMAT_R8_UNORM;
+            setup(format,vk,vk);
+            p_clear_tex c={.tex=&dst,.mask=rg?3:1,.r={0,0,0,32,32,1},.c.f={.25f,.75f,0,1}};
+            clear_tex(&c);assert(native_clears==1&&!scoped_calls&&images[1].gpu_w);
+            c.mask=8;clear_tex(&c);assert(native_clears==1&&!scoped_calls);
+            c.mask=rg?3:1;c.r.width=8;clear_tex(&c);assert(native_clears==1&&scoped_calls==1&&scoped_mask==15);
+            if(rg){c.mask=1;clear_tex(&c);assert(scoped_calls==2&&scoped_mask==1);}
+            assert(clear_native_channels(format,VK_FORMAT_R8G8B8A8_UNORM)==15);
+        }
         setup(NVN_FORMAT_DEPTH24_STENCIL8,VK_FORMAT_D32_SFLOAT_S8_UINT,VK_FORMAT_D32_SFLOAT_S8_UINT);
         images[1].aspect=VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT;
         p_clear_tex depth={.tex=&dst,.mask=15,.r={2,3,1,4,5,2},.has_view=1,.view={.set_levels=1,.base_level=1}};
