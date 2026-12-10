@@ -53,7 +53,13 @@ static const vkfmt_t *vk_fmt(int n) {
     static const vkfmt_t bc={.vk=VK_FORMAT_BC3_UNORM_BLOCK,.compressed=1,.bw=4,.bh=4,.bpb=16};
     static const vkfmt_t decoded={.vk=VK_FORMAT_R8G8B8A8_UNORM,.compressed=1,.bw=4,.bh=4,.bpb=16,.dec=4,.dbpp=4};
     static const vkfmt_t astc={.vk=VK_FORMAT_ASTC_5x4_UNORM_BLOCK,.compressed=1,.bw=5,.bh=4,.bpb=16};
+    static const vkfmt_t uint8={.vk=VK_FORMAT_R8G8B8A8_UINT,.is_int=1};
+    static const vkfmt_t sint8={.vk=VK_FORMAT_R8G8B8A8_SINT,.is_int=1,.is_sint=1};
+    static const vkfmt_t uint16={.vk=VK_FORMAT_R16G16B16A16_UINT,.is_int=1};
     switch(n) {
+    case NVN_FORMAT_RGBA8UI:return &uint8;
+    case NVN_FORMAT_RGBA8I:return &sint8;
+    case NVN_FORMAT_RGBA16UI:return &uint16;
     case NVN_FORMAT_RGBA_DXT5:return images[0].fmt==VK_FORMAT_R8G8B8A8_UNORM?&decoded:&bc;
     case NVN_FORMAT_RGBA_ASTC_5x4:return &astc;
     case NVN_FORMAT_RGBA8: case NVN_FORMAT_RGBX8:return &f[0];
@@ -416,6 +422,22 @@ int main(int argc,char **argv) {
         c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
         c.sr.depth=c.dr.depth=2;c.flags=4;
         copy_t2t(&c);assert(!copies&&!blits&&!create_calls);
+    }
+    if (!strcmp(argv[1], "blit_numeric")) {
+        const int formats[]={NVN_FORMAT_RGBA8,NVN_FORMAT_RGBA8UI,NVN_FORMAT_RGBA8I,NVN_FORMAT_RGBA16UI};
+        const VkFormat physical[]={VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UINT,VK_FORMAT_R8G8B8A8_SINT,VK_FORMAT_R16G16B16A16_UINT};
+        const int cls[]={0,1,2,1};
+        for(unsigned i=0;i<4;++i)for(unsigned j=0;j<4;++j){
+            p_copy_t2t c=setup(formats[i],physical[i],physical[j]);
+            dst.d.format=formats[j];c.dr.width=8;c.flags=1;
+            copy_t2t(&c);
+            if(cls[i]!=cls[j])assert(!copies&&!blits&&!create_calls&&!images[1].gpu_w&&red_calls==1);
+            else assert(blits==1&&!copies&&!create_calls&&images[1].gpu_w&&last_filter==(cls[i]?VK_FILTER_NEAREST:VK_FILTER_LINEAR));
+        }
+        p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        c.sr.height=-1;copy_t2t(&c);assert(!copies&&!blits&&!images[1].gpu_w);
+        c.sr.height=4;c.dr.height=-1;copy_t2t(&c);assert(!copies&&!blits&&!images[1].gpu_w);
+        c.sr.height=c.dr.height=0;copy_t2t(&c);assert(copies==1&&last_copy.extent.height==1);
     }
     if (!strcmp(argv[1], "copy_region_bounds")) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);

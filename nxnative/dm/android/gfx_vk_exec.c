@@ -6954,7 +6954,11 @@ static void copy_t2t(const p_copy_t2t *c) {
     // unmirrored, the fade showed the room upside down for 7 frames (Odin 2, 2026-11-13)
     int mir = (int)(k.flags & (CF_MIRROR_X | CF_MIRROR_Y | CF_MIRROR_Z));
     if (k.flags & ~(DM_COPY_RESOLVE | 1u | 2u | CF_MIRROR_X | CF_MIRROR_Y | CF_MIRROR_Z)) VKRED_ONCE(77, "texture copy flags %#x: unknown bit not done", k.flags & ~DM_COPY_RESOLVE);
-    if (k.sr.height <= 0) k.sr.height = 1; if (k.dr.height <= 0) k.dr.height = 1;
+    if (k.sr.height<0 || k.dr.height<0) {
+        VKRED_ONCE(72,"negative texture copy height: skipped"); return;
+    }
+    if (!k.sr.height) k.sr.height=1;
+    if (!k.dr.height) k.dr.height=1;
     if (ss.mipLevel >= s->levels || ds.mipLevel >= d->levels || k.sr.xoffset < 0 || k.sr.yoffset < 0 || k.dr.xoffset < 0 || k.dr.yoffset < 0 || k.sr.xoffset >= sw || k.sr.yoffset >= sh || k.dr.xoffset >= dw || k.dr.yoffset >= dh) {
         VKRED_ONCE(72, "texture copy outside its images (src %dx%d @%d,%d of %dx%d level %u, dst %dx%d @%d,%d of %dx%d level %u): skipped", c->sr.width, c->sr.height, c->sr.xoffset, c->sr.yoffset, sw, sh, ss.mipLevel,
                    c->dr.width, c->dr.height, c->dr.xoffset, c->dr.yoffset, dw, dh, ds.mipLevel); return; }
@@ -7027,12 +7031,16 @@ static void copy_t2t(const p_copy_t2t *c) {
         VKRED_ONCE(75, "texture transfer incompatible samples or depth/stencil formats: skipped"); return;
     }
     if (!(c->flags & DM_COPY_RESOLVE) && blit) {   // a blit: both formats must allow it (and linear filtering)
+        if (transfer_aspects(s)==VK_IMAGE_ASPECT_COLOR_BIT &&
+            !dm_transfer_blit_numeric(sf->is_int,sf->is_sint,df->is_int,df->is_sint)) {
+            VKRED_ONCE(75,"texture blit numeric classes incompatible: skipped"); return;
+        }
         VkFormatProperties sp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, sf->vk);
         VkFormatProperties dp = format_properties_cached(vkGetPhysicalDeviceFormatProperties, V.pd, df->vk);
         if (!(sp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) || !(dp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) || (s->aspect != d->aspect)) {
             if (depth_scale(cb, s, d, ss, ds, &k)) return;
             VKRED_ONCE(75, "texture blit between formats %d → %d that cannot be blitted (%dx%d → %dx%d, present %llu): skipped", s->fmt, d->fmt, k.sr.width, k.sr.height, k.dr.width, k.dr.height, (unsigned long long)g_tex_frame); vk_img_barrier_all(cb); return; }
-        if (!(sp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) || (s->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) k.flags &= ~1u;   // nearest where linear is not allowed
+        if (sf->is_int || !(sp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) || (s->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) k.flags &= ~1u;   // nearest where linear is not allowed
     }
     if (!mir && !reverse_layers && s == d && sf->vk == df->vk && !memcmp(&ss, &ds, sizeof ss) && k.sr.xoffset == k.dr.xoffset && k.sr.yoffset == k.dr.yoffset && k.sr.width == k.dr.width && k.sr.height == k.dr.height && k.sr.zoffset == k.dr.zoffset) {
         return; }   // a copy of a region onto itself (two textures over the same storage): nothing to do, and Vulkan forbids overlapping copies

@@ -64,6 +64,9 @@ class TextureTransfers(unittest.TestCase):
     def test_copy_z_geometry(self):
         self.check_case('copy_z_geometry')
 
+    def test_blit_numeric_and_negative_height_admission(self):
+        self.check_case('blit_numeric')
+
     def test_copy_region_bounds(self):
         self.check_case('copy_region_bounds')
 

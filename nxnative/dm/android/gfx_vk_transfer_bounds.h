@@ -20,6 +20,11 @@ static inline int dm_transfer_clear_mode(uint32_t w,uint32_t h,uint32_t d,int32_
     if (!(mask&15u) || !dm_transfer_axis(w,x,nx) || !dm_transfer_axis(h,y,ny) || !dm_transfer_axis(d,z,nz)) return 0;
     return !x && !y && !z && nx==w && ny==h && nz==d && (mask&15u)==15u ? 1 : 2;
 }
+// Vulkan blits must stay in the same numeric class: non-integer,
+// unsigned integer, or signed integer. Raw compatible copies are separate.
+static inline int dm_transfer_blit_numeric(int si,int ss,int di,int ds) {
+    return !!si==!!di && (!si || !!ss==!!ds);
+}
 // Native compressed copies require aligned origins and complete blocks,
 // except for a partial block that reaches the corresponding mip edge.
 static inline int dm_transfer_block_axis(uint32_t dim,int32_t off,uint32_t n,unsigned block) {
