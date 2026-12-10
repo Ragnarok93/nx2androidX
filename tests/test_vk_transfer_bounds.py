@@ -40,6 +40,31 @@ int main(void){
             p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(A),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=5)
+    def test_native_block_axes_and_reverse_mapping(self):
+        code=r'''
+#include <stdint.h>
+#include <assert.h>
+#include <stdio.h>
+#include "gfx_vk_transfer_bounds.h"
+int main(void){
+ unsigned checks=0;
+ for(unsigned d=1;d<=33;d++)for(int o=-1;o<=34;o++)for(unsigned n=0;n<=34;n++)for(unsigned b=1;b<=12;b++){
+    int expected=o>=0&&(unsigned)o<d&&n&&n<=d-(unsigned)o&&(unsigned)o%b==0&&(n%b==0||(unsigned)o+n==d);
+    assert(dm_transfer_block_axis(d,o,n,b)==expected);checks++;
+ }
+ assert(!dm_transfer_block_axis(10,0,4,0));
+ printf("%u block-axis cases PASS\n",checks);checks=0;
+ for(unsigned base=0;base<32;base++)for(unsigned count=1;count<=64;count++)for(unsigned i=0;i<count;i++){
+    assert(dm_transfer_reverse_layer(base,count,i)==base+count-1-i);checks++;
+ }
+ assert(dm_transfer_reverse_layer(UINT32_MAX-3,4,0)==UINT32_MAX);
+ printf("%u reversed layer mappings PASS\n",checks);
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(A),str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=5)
     def test_overlap(self):
         code=r'''
 #include <stdint.h>

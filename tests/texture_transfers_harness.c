@@ -36,7 +36,8 @@ static tex_t src, dst;
 static vkimg_t images[16];
 static int nimages, copies, blits, resolves, retired, barriers, same_image, reused_barriers;
 static unsigned char initial_transition[16];
-static VkImageCopy last_copy, last_stencil_copy;
+static VkImageCopy last_copy, last_stencil_copy, last_copy_regions[16];
+static uint32_t last_copy_region_count;
 static VkImageResolve last_resolve;
 static VkImageBlit last_blit;
 static VkFilter last_filter;
@@ -46,7 +47,12 @@ static VkFormat blit_src_fmt, blit_dst_fmt;
 static vkimg_t *by_handle(VkImage h) { uintptr_t n=(uintptr_t)h; assert(n>0 && n<=(uintptr_t)nimages); return &images[n-1]; }
 static const vkfmt_t *vk_fmt(int n) {
     static const vkfmt_t f[]={{.vk=VK_FORMAT_R8G8B8A8_UNORM},{.vk=VK_FORMAT_R8G8B8A8_SRGB}, {.vk=VK_FORMAT_B8G8R8A8_UNORM},{.vk=VK_FORMAT_B8G8R8A8_SRGB},{.vk=VK_FORMAT_D32_SFLOAT},{.vk=VK_FORMAT_D16_UNORM}, {.vk=VK_FORMAT_D32_SFLOAT_S8_UINT}};
+    static const vkfmt_t bc={.vk=VK_FORMAT_BC3_UNORM_BLOCK,.compressed=1,.bw=4,.bh=4,.bpb=16};
+    static const vkfmt_t decoded={.vk=VK_FORMAT_R8G8B8A8_UNORM,.compressed=1,.bw=4,.bh=4,.bpb=16,.dec=4,.dbpp=4};
+    static const vkfmt_t astc={.vk=VK_FORMAT_ASTC_5x4_UNORM_BLOCK,.compressed=1,.bw=5,.bh=4,.bpb=16};
     switch(n) {
+    case NVN_FORMAT_RGBA_DXT5:return images[0].fmt==VK_FORMAT_R8G8B8A8_UNORM?&decoded:&bc;
+    case NVN_FORMAT_RGBA_ASTC_5x4:return &astc;
     case NVN_FORMAT_RGBA8: case NVN_FORMAT_RGBX8:return &f[0];
     case NVN_FORMAT_RGBA8_SRGB:case NVN_FORMAT_RGBX8_SRGB:return &f[1];
     case NVN_FORMAT_BGRA8:case NVN_FORMAT_BGRX8:return &f[2];
@@ -135,7 +141,8 @@ static void vk_defer_free_image(VkImage im,VkDeviceMemory m) {assert((uintptr_t)
 static void vk_defer_free_image_sub(VkImage im,void *sub) {assert((uintptr_t)im>2 && sub==&slot_cookie);retired++;pooled_retired++;}
 static int depth_scale(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,VkImageSubresourceLayers ss,VkImageSubresourceLayers ds,const p_copy_t2t *c) {(void)cb;(void)s;(void)d;(void)ss;(void)ds;(void)c;abort();}
 static void vkCmdCopyImage(VkCommandBuffer cb,VkImage s,VkImageLayout sl,VkImage d,VkImageLayout dl,uint32_t n,const VkImageCopy *r) {
-    (void)cb;(void)sl;(void)dl;assert(n==1 || n==2);copies+=(int)n;last_copy=*r;if(n==2) last_stencil_copy=r[1];last_copy_src=s;last_copy_dst=d;
+    (void)cb;(void)sl;(void)dl;assert(n>=1 && n<=16);copies+=(int)n;last_copy=*r;if(n==2) last_stencil_copy=r[1];last_copy_src=s;last_copy_dst=d;
+    last_copy_region_count=n;memcpy(last_copy_regions,r,n*sizeof *r);
 }
 static void vkCmdResolveImage(VkCommandBuffer cb,VkImage s,VkImageLayout sl,VkImage d,VkImageLayout dl,uint32_t n,const VkImageResolve *r) {
     (void)cb;(void)sl;(void)dl;assert(n==1);assert(by_handle(s)->fmt==by_handle(d)->fmt);assert(by_handle(s)->samples>1 && by_handle(d)->samples==1);
@@ -281,7 +288,31 @@ int main(int argc,char **argv) {
         copy_t2t(&c);assert(!copies&&blits==1&&last_blit.srcOffsets[0].z==1&&last_blit.srcOffsets[1].z==3&&last_blit.dstOffsets[0].z==4&&last_blit.dstOffsets[1].z==2);
         c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
         c.sr.depth=c.dr.depth=2;c.flags=16;
+        copy_t2t(&c);assert(copies==2&&!blits&&!create_calls&&last_copy_region_count==2);
+        assert(last_copy_regions[0].srcSubresource.baseArrayLayer==1&&last_copy_regions[0].dstSubresource.baseArrayLayer==3);
+        assert(last_copy_regions[1].srcSubresource.baseArrayLayer==2&&last_copy_regions[1].dstSubresource.baseArrayLayer==2);
+        c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        same_image=1;c.dr=c.sr;c.sr.depth=c.dr.depth=2;c.flags=16;
+        copy_t2t(&c);assert(!copies&&!blits&&!create_calls&&red_calls==1);
+        c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        images[0].layers=images[1].layers=64;c.sr.depth=c.dr.depth=33;c.flags=16;
+        copy_t2t(&c);assert(copies==33&&!blits&&!create_calls&&last_copy_region_count==1);
+        assert(last_copy.srcSubresource.baseArrayLayer==33&&last_copy.dstSubresource.baseArrayLayer==2);
+    }
+    if (!strcmp(argv[1], "compressed_copy_blocks")) {
+        p_copy_t2t c=setup(NVN_FORMAT_RGBA_DXT5,VK_FORMAT_BC3_UNORM_BLOCK,VK_FORMAT_BC3_UNORM_BLOCK);
         copy_t2t(&c);assert(!copies&&!blits&&red_calls==1);
+        c.sr.xoffset=c.sr.yoffset=c.dr.xoffset=c.dr.yoffset=4;
+        copy_t2t(&c);assert(copies==1);
+        c.sr.width=c.dr.width=3;copy_t2t(&c);assert(copies==1&&red_calls==2);
+        images[0].w=images[1].w=14;copy_t2t(&c);assert(copies==2&&last_copy.extent.width==3);
+        images[1].w=16;copy_t2t(&c);assert(copies==2&&red_calls==3);
+        c=setup(NVN_FORMAT_RGBA_ASTC_5x4,VK_FORMAT_ASTC_5x4_UNORM_BLOCK,VK_FORMAT_ASTC_5x4_UNORM_BLOCK);
+        c.sr.xoffset=c.dr.xoffset=5;c.sr.yoffset=c.dr.yoffset=4;c.sr.width=c.dr.width=5;
+        copy_t2t(&c);assert(copies==1);
+        c.sr.xoffset=4;copy_t2t(&c);assert(copies==1&&red_calls==1);
+        c=setup(NVN_FORMAT_RGBA_DXT5,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        copy_t2t(&c);assert(copies==1&&!red_calls);
     }
     if (!strcmp(argv[1], "copy_z_geometry")) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);

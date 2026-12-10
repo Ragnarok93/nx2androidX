@@ -6865,12 +6865,32 @@ static void copy_t2t(const p_copy_t2t *c) {
         ss.layerCount!=ds.layerCount || sd!=dd) {
         VKRED_ONCE(72, "texture copy layer or volume range mismatch: skipped"); return;
     }
-    // Array layer order cannot be reversed by VkImageBlit Z offsets.
+    // Native equal-format color copies can reverse array layers explicitly.
+    // Other array reversals need a separate staged/scaled implementation.
+    int reverse_layers=0;
     if (mir&CF_MIRROR_Z) {
-        if (ss.layerCount>1) { VKRED_ONCE(77,"array-layer mirror Z unsupported: skipped"); return; }
-        if (sd==1) mir&=~CF_MIRROR_Z;
+        if (ss.layerCount>1) {
+            if (mir!=CF_MIRROR_Z || (k.flags&DM_COPY_RESOLVE) ||
+                sf->vk!=df->vk || s->fmt!=d->fmt || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT ||
+                k.sr.width!=k.dr.width || k.sr.height!=k.dr.height) {
+                VKRED_ONCE(77,"array-layer mirror Z requires unsupported conversion: skipped"); return;
+            }
+            reverse_layers=1;
+            mir&=~CF_MIRROR_Z;
+        } else if (sd==1) mir&=~CF_MIRROR_Z;
     }
     int blit=mir || !(k.sr.width == k.dr.width && k.sr.height == k.dr.height && sf->vk == df->vk);
+    // Validate each native compressed region against its own mip edge.
+    // Decoded BC images have uncompressed physical texels.
+    if (!blit && !(k.flags&DM_COPY_RESOLVE) &&
+        ((sf->compressed && !sf->dec &&
+          (!dm_transfer_block_axis(sw,k.sr.xoffset,k.sr.width,sf->bw) ||
+           !dm_transfer_block_axis(sh,k.sr.yoffset,k.sr.height,sf->bh))) ||
+         (df->compressed && !df->dec &&
+          (!dm_transfer_block_axis(dw,k.dr.xoffset,k.dr.width,df->bw) ||
+           !dm_transfer_block_axis(dh,k.dr.yoffset,k.dr.height,df->bh))))) {
+        VKRED_ONCE(75,"native compressed texture copy has invalid block geometry: skipped"); return;
+    }
     // Temporary conversion images are single-layer 2D. Native copies
     // can carry every selected layer/slice; do not truncate staging.
     int multi=ss.layerCount>1 || sd>1 || sz || dz ||
@@ -6899,7 +6919,7 @@ static void copy_t2t(const p_copy_t2t *c) {
             VKRED_ONCE(75, "texture blit between formats %d → %d that cannot be blitted (%dx%d → %dx%d, present %llu): skipped", s->fmt, d->fmt, k.sr.width, k.sr.height, k.dr.width, k.dr.height, (unsigned long long)g_tex_frame); vk_img_barrier_all(cb); return; }
         if (!(sp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) || (s->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) k.flags &= ~1u;   // nearest where linear is not allowed
     }
-    if (!mir && s == d && sf->vk == df->vk && !memcmp(&ss, &ds, sizeof ss) && k.sr.xoffset == k.dr.xoffset && k.sr.yoffset == k.dr.yoffset && k.sr.width == k.dr.width && k.sr.height == k.dr.height && k.sr.zoffset == k.dr.zoffset) {
+    if (!mir && !reverse_layers && s == d && sf->vk == df->vk && !memcmp(&ss, &ds, sizeof ss) && k.sr.xoffset == k.dr.xoffset && k.sr.yoffset == k.dr.yoffset && k.sr.width == k.dr.width && k.sr.height == k.dr.height && k.sr.zoffset == k.dr.zoffset) {
         return; }   // a copy of a region onto itself (two textures over the same storage): nothing to do, and Vulkan forbids overlapping copies
     // Vulkan disallows overlapping source/destination memory. For a blit,
     // conservatively protect the whole overlapping subresource when using
@@ -6953,7 +6973,23 @@ static void copy_t2t(const p_copy_t2t *c) {
     } else if (!mir && c->sr.width == c->dr.width && c->sr.height == c->dr.height && sf->vk == df->vk) {
         VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, sz}, ds, {c->dr.xoffset, c->dr.yoffset, dz},
                          {(uint32_t)c->sr.width, (uint32_t)c->sr.height, sd}};
-        if (stage_overlap) {
+        if (reverse_layers) {
+            // Overlapping multi-layer transfers were rejected above.
+            // All individual source/destination regions are independent.
+            VkImageCopy regions[16];
+            for (uint32_t i=0;i<ss.layerCount;) {
+                uint32_t n=ss.layerCount-i;
+                if (n>16) n=16;
+                for (uint32_t j=0;j<n;++j) {
+                    regions[j]=r;
+                    regions[j].srcSubresource.baseArrayLayer=ss.baseArrayLayer+i+j;
+                    regions[j].dstSubresource.baseArrayLayer=dm_transfer_reverse_layer(ds.baseArrayLayer,ds.layerCount,i+j);
+                    regions[j].srcSubresource.layerCount=regions[j].dstSubresource.layerCount=1;
+                }
+                vkCmdCopyImage(cb,s->img,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,n,regions);
+                i+=n;
+            }
+        } else if (stage_overlap) {
             VkImage tmp=transfer_image(cb,s->fmt,r.extent.width,r.extent.height);
             if (!tmp) return;
             release_src=tmp;

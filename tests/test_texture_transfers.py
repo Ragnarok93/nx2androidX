@@ -52,6 +52,9 @@ class TextureTransfers(unittest.TestCase):
     def test_overlap_and_mirror_z(self):
         self.check_case('overlap_and_mirror_z')
 
+    def test_native_compressed_copy_geometry(self):
+        self.check_case('compressed_copy_blocks')
+
     def test_copy_z_geometry(self):
         self.check_case('copy_z_geometry')
 

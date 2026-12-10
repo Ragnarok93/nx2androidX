@@ -14,6 +14,16 @@ static inline int dm_transfer_subresource(uint32_t levels,uint32_t layers,uint32
 static inline int dm_transfer_axis(uint32_t dim,int32_t off,uint32_t n) {
     return off>=0 && (uint32_t)off<dim && n && n<=dim-(uint32_t)off;
 }
+// Native compressed copies require aligned origins and complete blocks,
+// except for a partial block that reaches the corresponding mip edge.
+static inline int dm_transfer_block_axis(uint32_t dim,int32_t off,uint32_t n,unsigned block) {
+    return block && dm_transfer_axis(dim,off,n) && (uint32_t)off%block==0 &&
+        (n%block==0 || n==dim-(uint32_t)off);
+}
+// Caller has validated base + count and index < count.
+static inline uint32_t dm_transfer_reverse_layer(uint32_t base,uint32_t count,uint32_t index) {
+    return base+(count-1-index);
+}
 // Compare half-open intervals without 32-bit endpoint wrap.
 static inline int dm_transfer_overlap(uint32_t a,uint32_t an,uint32_t b,uint32_t bn) {
     return an && bn && (uint64_t)a+an>b && (uint64_t)b+bn>a;
