@@ -1639,8 +1639,9 @@ void vk_tex_bc_alias_publish(VkCommandBuffer cb, vkimg_t *src) {
     pthread_mutex_unlock(&g_img_mu);
 }
 // Late consumer registration: scan only on a detected stale pair, outside rendering.
-void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
-    if (!g_bc_alias_pending) return;
+int vk_tex_bc_alias_flush(VkCommandBuffer cb) {
+    if (!g_bc_alias_pending) return 1;
+    int ok=1;
     g_bc_alias_pending = 0;
     pthread_mutex_lock(&g_img_mu);
     alias_slots_prepare();
@@ -1656,10 +1657,11 @@ void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
         if (src) bc_alias_copy_locked(cb, src, dst);
         if (dst->plain_alias_pending) {
             dst->plain_alias_pending = 0;
-            plain_alias_copy_locked(cb, plain_alias_find_locked(dst), dst);
+            if (!plain_alias_copy_locked(cb, plain_alias_find_locked(dst), dst)) ok=0;
         }
     }
     pthread_mutex_unlock(&g_img_mu);
+    return ok;
 }
 // Revisit eligible sampled bindings even on a texture-view cache hit.
 void vk_tex_plain_alias_sample(vkimg_t *im) {

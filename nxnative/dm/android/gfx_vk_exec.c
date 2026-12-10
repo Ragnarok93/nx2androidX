@@ -5074,7 +5074,13 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
     if (vk_tex_bc_alias_pending()) {
         guest_admitted = guest_temporal = 0;
         guest_rejection = "compressed alias synchronization";
-        vk_end_pass(); vk_tex_bc_alias_flush(vk_cmd());
+        vk_end_pass();
+        if (!vk_tex_bc_alias_flush(vk_cmd())) {
+            // A memo hit must not bypass re-registration on retry. Do not
+            // invalidate the actual cached views or latch unrelated draws.
+            for (unsigned i=0;i<3;++i) g_smemo[i].s=NULL;
+            g_vkst.skip_rt++; return 0;
+        }
         if (!begin_draw_pass()) { g_vkst.skip_rt++; return 0; }
         cb = vk_cmd();
     }
@@ -6186,7 +6192,7 @@ static void dispatch(const p_dispatch *d) {
     g_compute_image_overflow = 0;
     uint32_t dofs[96]; VkDescriptorSet set = stage_set(5, cs, dofs, d->ind ? &indirect_c0 : NULL);
     if (!set) { g_compute_failed++; return; }
-    vk_tex_bc_alias_flush(cb);
+    if (!vk_tex_bc_alias_flush(cb)) { g_compute_failed++; return; }
     VkPipeline p = compute_pipeline_lookup(cs);
     if (p == (void *)1) {
         g_compute_failed++;

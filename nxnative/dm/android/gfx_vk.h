@@ -274,7 +274,8 @@ enum { VK_CONTENT_GPU = 1, VK_CONTENT_CPU = 2 };
 void vk_tex_note_content_write(vkimg_t *im, unsigned kind);
 void vk_tex_mark_written(vkimg_t *im);
 int vk_tex_bc_alias_pending(void);
-void vk_tex_bc_alias_flush(VkCommandBuffer cb);
+// A failed required alias copy rejects this consumer; later bindings retry.
+int vk_tex_bc_alias_flush(VkCommandBuffer cb);
 int vk_tex_plain_alias_enabled(void);
 void vk_tex_plain_alias_sample(vkimg_t *im);
 // False only when a proven required alias copy could not be recorded.

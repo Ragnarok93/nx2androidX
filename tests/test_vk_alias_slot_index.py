@@ -11,7 +11,7 @@ class AliasSlotIndex(unittest.TestCase):
         source=(ROOT/"nxnative/dm/android/gfx_vk_tex.c").read_text()
         start=source.index("// Replay alias reconciliation must retain hash-slot order")
         body=source[start:source.index("\n}",source.index("static void alias_slots_prepare(",start))+2]
-        flush=source.split("void vk_tex_bc_alias_flush(VkCommandBuffer cb) {",1)[1].split("\n}",1)[0]
+        flush=source.split("int vk_tex_bc_alias_flush(VkCommandBuffer cb) {",1)[1].split("\n}",1)[0]
         self.assertIn("alias_slots_prepare();",flush)
         self.assertIn("uint32_t i=g_alias_slots.full?k:g_alias_slots.slots[k];",flush)
         self.assertLess(flush.index("pthread_mutex_lock(&g_img_mu)"),flush.index("alias_slots_prepare()"))
