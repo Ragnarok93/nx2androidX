@@ -24,7 +24,7 @@
 #include "gfx_vk_view_usage.h"
 #include "rs_stencil_swizzle.inc"
 #define CHECK(x) do {VkResult r=(x);if(r!=VK_SUCCESS){fprintf(stderr,"%s: %d\n",#x,r);exit(1);}}while(0)
-static struct {VkPhysicalDevice pd;VkDevice dev;VkPhysicalDeviceProperties props;VkPhysicalDeviceMemoryProperties mem;VkPipelineCache pcache;int has_dynrender;} V;
+static struct {VkPhysicalDevice pd;VkDevice dev;VkPhysicalDeviceProperties props;VkPhysicalDeviceMemoryProperties mem;VkPipelineCache pcache;int has_dynrender,has_vertex_layer,has_gs;} V;
 static int vk_sub_open(void){return 1;}
 // Match the production allocator's format contract, not just its flags.
 typedef struct {int compressed,is_int,dec,depth,stencil; VkFormat vk;} vkfmt_t;
@@ -54,7 +54,7 @@ static struct {vkimg_t *im;uint32_t w,h,layers;VkFormat fmt;} P_att[9];
 static VkRenderingInfo P_ri;
 static nx_rs_raster g_rs_raster;
 static int g_rs_pass_scaled,g_lower_left,g_flipy;
-static struct {uint32_t pass_w,pass_h;int sc_set;p_scissor sc;VkPipeline bound_pipe;} S;
+static struct {uint32_t pass_w,pass_h;int sc_set;p_scissor sc;VkPipeline bound_pipe;int ncol;uint32_t cfmt[8],dfmt,samples;} S;
 #include "rs_raster.inc"
 enum {W=1384,H=780,OUT_W=1920,OUT_H=1080};
 static VkQueue queue;
@@ -344,6 +344,82 @@ static void direct_compare(void) {
     vkDestroyPipelineLayout(V.dev,g_direct_blit.layout,NULL);vkDestroyDescriptorSetLayout(V.dev,g_direct_blit.dsl,NULL);
     puts("direct sRGB blit: nearest/linear and X/Y mirror byte equivalence within one LSB PASS");
 }
+// Scoped clear probe uses production shader and pipeline recording, with
+// dedicated views instead of Android's shared view cache.
+#include "maskclear_vert.spv.h"
+#include "maskclear_frag.spv.h"
+#include "maskclear_uint_frag.spv.h"
+#include "maskclear_sint_frag.spv.h"
+#include "maskclear_layer_vert.spv.h"
+#include "maskclear_layer_gs_vert.spv.h"
+#include "maskclear_layer_geom.spv.h"
+#include "gfx_vk_maskclear_location.h"
+#define VKRED_ONCE(...) do { fputs("scoped clear pipeline failed\n",stderr); abort(); } while(0)
+static int fragment_attachment_class(VkFormat fmt) {
+    assert(fmt==VK_FORMAT_R8G8B8A8_UNORM || fmt==VK_FORMAT_R8G8B8A8_SRGB);return 0;
+}
+static int fmt_has_stencil(uint32_t f) {assert(!f);return 0;}
+static int rp_on(void){return 0;}
+static VkRenderPass rp_compat(uint32_t n,uint32_t *f,uint32_t d,uint32_t s) {
+    (void)n;(void)f;(void)d;(void)s;abort();
+}
+static void vk_defer_free_pipeline(VkPipeline p){(void)p;abort();} // at most 28 live variants
+static void vk_tex_plain_alias_sync(VkCommandBuffer cmd,vkimg_t *im){(void)cmd;assert(!im->plain_alias_layout.bpb);}
+static VkImageView vk_img_exact_color_view_range(vkimg_t *im,VkFormat fmt,int attach,uint32_t mip,uint32_t base,uint32_t count) {
+    assert(!mip&&!base&&count==1&&attach);
+    return vk_img_exact_color_view(im,fmt,attach);
+}
+#include "rs_scoped_clear.inc"
+#undef VKRED_ONCE
+static void scoped_clear_compare(void) {
+    const VkImageSubresourceLayers sub={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+    const VkImageSubresourceRange range={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+    const VkRect2D rect={{1,2},{3,2}};
+    const VkClearColorValue value={.float32={.25f,.5f,.75f,.125f}};
+    unsigned checks=0;
+    for(unsigned srgb=0;srgb<2;++srgb)for(unsigned mask=1;mask<16;++mask) {
+        VkFormat fmt=srgb?VK_FORMAT_R8G8B8A8_SRGB:VK_FORMAT_R8G8B8A8_UNORM;
+        vkimg_t im=direct_image(6,6,VK_FORMAT_R8G8B8A8_UNORM,1);
+        uint8_t original[6*6*4];
+        for(unsigned i=0;i<sizeof original;++i)original[i]=(uint8_t)(i*29+17);
+        memcpy(mapped,original,sizeof original);
+        direct_nviews=0;
+        CHECK(vkResetCommandBuffer(cb,0));
+        VkCommandBufferBeginInfo begin={VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,NULL,VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        CHECK(vkBeginCommandBuffer(cb,&begin));direct_prepare(&im);
+        VkBufferImageCopy copy={0,0,0,sub,{0,0,0},{6,6,1}};
+        vkCmdCopyBufferToImage(cb,host,im.img,VK_IMAGE_LAYOUT_GENERAL,1,&copy);memory_barrier();
+        assert(clear_tex_region(cb,&im,fmt,range,rect,6,6,mask,value));
+        memory_barrier();copy.bufferOffset=256;
+        vkCmdCopyImageToBuffer(cb,im.img,VK_IMAGE_LAYOUT_GENERAL,host,1,&copy);
+        memory_barrier();CHECK(vkEndCommandBuffer(cb));
+        VkSubmitInfo submit={VK_STRUCTURE_TYPE_SUBMIT_INFO,NULL,0,NULL,NULL,1,&cb};
+        CHECK(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));CHECK(vkQueueWaitIdle(queue));
+        for(unsigned y=0;y<6;++y)for(unsigned x=0;x<6;++x)for(unsigned c=0;c<4;++c) {
+            unsigned off=4*(y*6+x)+c;
+            int changed=x>=1&&x<4&&y>=2&&y<4&&(mask&(1u<<c));
+            float v=value.float32[c];
+            if(srgb&&c<3)v=1.055f*powf(v,1.f/2.4f)-.055f;
+            int expect=changed?(int)lroundf(255*v):original[off];
+            int delta=abs((int)mapped[256+off]-expect);
+            if(delta>(changed?1:0)){
+                fprintf(stderr,"scoped clear mismatch srgb=%u mask=%u x=%u y=%u c=%u actual=%u expected=%d\n",
+                    srgb,mask,x,y,c,mapped[256+off],expect);abort();
+            }
+            checks++;
+        }
+        for(unsigned i=0;i<direct_nviews;++i)vkDestroyImageView(V.dev,direct_views[i],NULL);
+        direct_drop(&im);
+    }
+    for(int i=0;i<g_mc.n;++i)if(g_mc.p[i])vkDestroyPipeline(V.dev,g_mc.p[i],NULL);
+    for(unsigned i=0;i<3;++i){
+        if(g_mc.vs[i])vkDestroyShaderModule(V.dev,g_mc.vs[i],NULL);
+        for(unsigned j=0;j<8;++j)if(g_mc.fs[i][j])vkDestroyShaderModule(V.dev,g_mc.fs[i][j],NULL);
+    }
+    if(g_mc.gs)vkDestroyShaderModule(V.dev,g_mc.gs,NULL);
+    vkDestroyPipelineLayout(V.dev,g_mc.pl,NULL);
+    printf("scoped UNORM/sRGB rectangle and channel masks: %u byte checks PASS\n",checks);
+}
 // Actual Vulkan sampled stencil plane, with the production component mapping.
 // Dedicated probe images avoid Android cache and guest pool dependencies.
 static void stencil_compare(void) {
@@ -433,7 +509,7 @@ int main(void) {
     vkGetPhysicalDeviceQueueFamilyProperties(V.pd,&n,q);unsigned qf=0;while(qf<n&&!(q[qf].queueFlags&VK_QUEUE_GRAPHICS_BIT))qf++;assert(qf<n);free(q);
     float pr=1;VkDeviceQueueCreateInfo qi={VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,NULL,0,qf,1,&pr};
     VkDeviceCreateInfo dev={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&dr,0,1,&qi};CHECK(vkCreateDevice(V.pd,&dev,NULL,&V.dev));vkGetDeviceQueue(V.dev,qf,0,&queue);
-    setup(qf);run(100);run(75);run(50);direct_compare();stencil_compare();
+    setup(qf);run(100);run(75);run(50);direct_compare();scoped_clear_compare();stencil_compare();
     vkDestroyPipeline(V.dev,depth_prepass,NULL);vkDestroyPipeline(V.dev,producer,NULL);vkDestroyPipeline(V.dev,consumer,NULL);vkDestroyPipelineLayout(V.dev,layout,NULL);
     vkDestroyDescriptorPool(V.dev,pool,NULL);vkDestroyDescriptorSetLayout(V.dev,dsl,NULL);vkDestroySampler(V.dev,sampler,NULL);
     vkUnmapMemory(V.dev,hostmem);vkDestroyBuffer(V.dev,host,NULL);vkFreeMemory(V.dev,hostmem,NULL);vkDestroyCommandPool(V.dev,cmdpool,NULL);

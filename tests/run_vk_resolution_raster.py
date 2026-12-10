@@ -61,9 +61,15 @@ def main():
         # Exercise the production direct-blit recording/pipeline code with
         # real Vulkan images. Android descriptor and view-cache ownership
         # are replaced only by the probe's dedicated allocations.
-        direct=cut(VK/"gfx_vk_exec.c","// Whole-image logical-format blits;","enum { CF_MIRROR_X")
+        direct=cut(VK/"gfx_vk_exec.c","// Whole-image logical-format blits;","// Standalone color clear:")
         (b/"rs_direct_blit.inc").write_text(direct)
-        for name in ("rot.vert","rot.frag"):
+        # Compile the actual masked clear pipeline and scoped recorder,
+        # independent of the direct-blit fixture.
+        masked=cut(VK/"gfx_vk_exec.c","typedef struct { uint32_t ncol, cfmt[8], dfmt, samples, mask, slot, layer_mode; } mckey;","static int g_bc_stale;")
+        scoped=cut(VK/"gfx_vk_exec.c","// Standalone color clear:","enum { CF_MIRROR_X")
+        (b/"rs_scoped_clear.inc").write_text(masked+scoped)
+        for name in ("rot.vert","rot.frag","maskclear.vert","maskclear.frag","maskclear_uint.frag","maskclear_sint.frag",
+                     "maskclear_layer.vert","maskclear_layer_gs.vert","maskclear_layer.geom"):
             spv=b/(name+".spv")
             subprocess.run(["glslc","--target-env=vulkan1.1","-O",VK/"shaders"/name,"-o",spv],check=True)
             subprocess.run(["spirv-val","--target-env","vulkan1.1",spv],check=True)
