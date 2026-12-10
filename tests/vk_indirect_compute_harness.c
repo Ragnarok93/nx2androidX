@@ -164,10 +164,11 @@ int vk_sub_open(void) { return 1; }
 VkCommandBuffer vk_cmd(void) { return (VkCommandBuffer)2; }
 /* No image aliases in this buffer-only fixture. Still enforce that the
  * production dispatch visits the flush boundary outside rendering. */
-static int alias_flush_calls;
-void vk_tex_bc_alias_flush(VkCommandBuffer cb) {
+static int alias_flush_calls, alias_flush_fail;
+int vk_tex_bc_alias_flush(VkCommandBuffer cb) {
     assert(cb == vk_cmd() && !S.pass_open);
     alias_flush_calls++;
+    return !alias_flush_fail;
 }
 static int wait_fence(uint64_t fence);
 static VkResult replay_error;
@@ -453,6 +454,18 @@ int main(int argc, char **argv) {
         if (three) { make_pool(addr+8,addr+12,addr,addr+12,256); S.sh[5]=&noc0; }
         produce(addr,a); invoke(addr); assert(ndispatch==1); run_gpu();
         Event *e=&events[nevent-2]; assert(!memcmp(e->values,a,12)); assert(ncopies==(three?3:2));
+    } else if (!strcmp(argv[1],"alias-failure")) {
+        make_pool(addr,addr+sizeof cpu_args,addr,addr+sizeof cpu_args,64);
+        p_dispatch direct={.x=2,.y=4,.z=6};
+        alias_flush_fail=1;
+        dispatch(&direct);invoke(addr);
+        assert(!ndispatch&&!ncopies&&!g_vkst.dispatches&&g_compute_failed==2&&alias_flush_calls==2);
+        alias_flush_fail=0;
+        dispatch(&direct);produce(addr,a);invoke(addr);
+        assert(ndispatch==2&&ncopies==1&&g_compute_attempts==4&&g_compute_failed==2&&g_vkst.dispatches==2);
+        run_gpu();assert(!memcmp(events[nevent-2].values,a,12));
+        assert(alias_flush_calls==4);
+        return 0;
     } else if (!strcmp(argv[1],"invalid")) {
         make_pool(addr,addr+4,addr,addr+12,64); // remaining eight bytes unmapped
         invoke(addr); invoke(addr+1); invoke(UINT64_MAX-3); invoke(addr-4);

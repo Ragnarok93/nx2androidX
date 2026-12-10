@@ -103,6 +103,9 @@ class IndirectCompute(unittest.TestCase):
     def test_three_chunk_arguments_without_c0(self):
         self.run_case('three')
 
+    def test_alias_failure_rejects_dispatch_and_allows_retry(self):
+        self.run_case('alias-failure')
+
     def test_invalid_ranges_emit_no_partial_copy_or_dispatch(self):
         self.run_case('invalid')
 
