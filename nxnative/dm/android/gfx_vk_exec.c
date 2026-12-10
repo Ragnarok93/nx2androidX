@@ -6864,6 +6864,13 @@ static int resolution_copy_to_display(const p_copy_t2t *c) {
         vk_present_offer_physical(s, d);
     return 1;
 }
+// Intra-transfer dependencies only order transfer accesses. The full
+// guest command boundary barriers remain unchanged for other producers.
+static void transfer_chain_barrier(VkCommandBuffer cb) {
+    VkMemoryBarrier b={VK_STRUCTURE_TYPE_MEMORY_BARRIER,NULL,
+        VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT};
+    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&b,0,NULL,0,NULL);
+}
 // Reuse at most two single-layer temporaries across an array conversion.
 // All required allocations precede destination writes; the caller rejects
 // overlapping regions and unsupported volume or compressed conversions.
@@ -6921,7 +6928,7 @@ static int array_transfer_staged(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,
         }
         // The next layer overwrites private staging storage. Order prior
         // reads and writes, including the copy back, before reusing it.
-        if (i+1<ss.layerCount) vk_img_barrier_all(cb);
+        if (i+1<ss.layerCount) transfer_chain_barrier(cb);
     }
     return 1;
 }
@@ -7119,7 +7126,7 @@ static void copy_t2t(const p_copy_t2t *c) {
                     part.srcSubresource.layerCount=part.dstSubresource.layerCount=n;
                     vkCmdCopyImage(cb,s->img,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,1,&part);
                     left-=n;
-                    if (left) vk_img_barrier_all(cb);
+                    if (left) transfer_chain_barrier(cb);
                 }
             } else {
                 // Same-layer XY overlap must snapshot texels before writing.
@@ -7138,7 +7145,7 @@ static void copy_t2t(const p_copy_t2t *c) {
                     vkCmdCopyImage(cb,s->img,VK_IMAGE_LAYOUT_GENERAL,tmp,VK_IMAGE_LAYOUT_GENERAL,1,&first);
                     transfer_image_read_barrier(cb,tmp);
                     vkCmdCopyImage(cb,tmp,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,1,&back);
-                    if (i+1<ss.layerCount) vk_img_barrier_all(cb);
+                    if (i+1<ss.layerCount) transfer_chain_barrier(cb);
                 }
             }
         } else if (reverse_layers) {
@@ -7266,8 +7273,15 @@ static void clear_tex(const p_clear_tex *c) {
     int encode=color && ((f->vk==VK_FORMAT_R8G8B8A8_SRGB && im->fmt==VK_FORMAT_R8G8B8A8_UNORM) ||
                          (f->vk==VK_FORMAT_B8G8R8A8_SRGB && im->fmt==VK_FORMAT_B8G8R8A8_UNORM));
     int scoped=mode==2 || (color && f->vk!=im->fmt && !encode);
-    if (scoped && (!color || im->vtype==VK_IMAGE_VIEW_TYPE_3D || im->d!=1)) {
-        VKRED_ONCE(71,"unsupported partial depth or volume clear: skipped"); return;
+    int volume=im->vtype==VK_IMAGE_VIEW_TYPE_3D;
+    if (scoped && (!color ||
+        (volume ? !(im->cflags&VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT) : im->d!=1))) {
+        VKRED_ONCE(71,"unsupported partial depth or incompatible volume clear: skipped"); return;
+    }
+    if (scoped && volume) {
+        // Only the attachment view uses slice indices. Whole-volume
+        // vkCmdClearColorImage still uses array layer zero, count one.
+        rg.baseArrayLayer=(uint32_t)c->r.zoffset;rg.layerCount=nz;
     }
     VkCommandBuffer cb = vk_cmd(); vk_tex_prepare(cb, im); vk_img_barrier_all(cb);
     if (color) {

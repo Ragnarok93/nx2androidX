@@ -5,6 +5,7 @@
 //   dirty-page tracker saw a write to its pages; any other texture is the GPU's (render targets, images), filled only by GPU work.
 //   Version 1 keeps every image in VK_IMAGE_LAYOUT_GENERAL after its first use, ordered by whole-pipeline barriers.
 #include "gfx_vk.h"
+#include "gfx_vk_transfer_bounds.h"
 #include "gfx_vk_linear_span.h"
 #include "gfx_vk_format_properties.h"
 #include "radv_test_flags.h"
@@ -2767,9 +2768,13 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
 // Private whole-image transfer view. No guest swizzle, no silent format
 // fallback and no changes to the guest's current view metadata.
 VkImageView vk_img_exact_color_view_range(vkimg_t *im,VkFormat fmt,int attach,uint32_t mip,uint32_t base,uint32_t count) {
-    if (!im || !im->img || (im->vtype!=VK_IMAGE_VIEW_TYPE_2D && im->vtype!=VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
-        im->vtype!=VK_IMAGE_VIEW_TYPE_CUBE && im->vtype!=VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) ||
-        im->aspect!=VK_IMAGE_ASPECT_COLOR_BIT || mip>=im->levels || base>=im->layers || !count || count>im->layers-base ||
+    if (!im || !im->img) return VK_NULL_HANDLE;
+    int volume=im->vtype==VK_IMAGE_VIEW_TYPE_3D;
+    if ((volume ? (!attach || !(im->cflags&VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT)) :
+        (im->vtype!=VK_IMAGE_VIEW_TYPE_2D && im->vtype!=VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
+         im->vtype!=VK_IMAGE_VIEW_TYPE_CUBE && im->vtype!=VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)) ||
+        im->aspect!=VK_IMAGE_ASPECT_COLOR_BIT ||
+        !dm_transfer_attachment_range(im->levels,im->layers,im->d,mip,base,count,volume) ||
         (fmt!=im->fmt && (!(im->cflags&VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) ||
             fmt!=srgb_twin(im->fmt) || (im->fixed_fmt && fmt!=im->fmt2)))) return VK_NULL_HANDLE;
     VkImageViewType type=count>1?VK_IMAGE_VIEW_TYPE_2D_ARRAY:VK_IMAGE_VIEW_TYPE_2D;

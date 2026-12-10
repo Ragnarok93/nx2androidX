@@ -35,7 +35,7 @@ static int vk_tex_plain_alias_compute_base(vkimg_t *im) {(void)im; abort();}
 static int vk_buf_at(uint64_t addr, uint64_t n, VkBuffer *b, VkDeviceSize *off) {(void)addr;(void)n;(void)b;(void)off;abort();}
 static tex_t src, dst;
 static vkimg_t images[16];
-static int nimages, copies, blits, resolves, retired, barriers, same_image, reused_barriers;
+static int nimages, copies, blits, resolves, retired, barriers, same_image, reused_barriers,chain_barriers;
 static unsigned char initial_transition[16];
 static VkImageCopy last_copy, last_stencil_copy, last_copy_regions[16];
 static uint32_t last_copy_region_count, dst_layer_mask;
@@ -117,7 +117,15 @@ static void vkGetImageMemoryRequirements(VkDevice d,VkImage im,VkMemoryRequireme
 static VkResult vkAllocateMemory(VkDevice d,const VkMemoryAllocateInfo *a,const VkAllocationCallbacks *p,VkDeviceMemory *out) {(void)d;(void)a;(void)p;direct_allocs++;if(fail_alloc==2 && create_calls==fail_n)return VK_ERROR_OUT_OF_DEVICE_MEMORY;*out=(VkDeviceMemory)(uintptr_t)1;return VK_SUCCESS;}
 static VkResult vkBindImageMemory(VkDevice d,VkImage i,VkDeviceMemory m,VkDeviceSize off) {(void)d;(void)i;(void)m;bound_offset=off;return fail_alloc==3 && create_calls==fail_n?VK_ERROR_OUT_OF_DEVICE_MEMORY:VK_SUCCESS;}
 static void vkCmdPipelineBarrier(VkCommandBuffer cb,VkPipelineStageFlags srcstage,VkPipelineStageFlags dststage,VkDependencyFlags flags,uint32_t nm,const VkMemoryBarrier *mb,uint32_t nb,const VkBufferMemoryBarrier *bb,uint32_t ni,const VkImageMemoryBarrier *ib) {
-    (void)cb;assert(!flags && !nm && !mb && !nb && !bb && ni==1);
+    (void)cb;
+    if(nm) {
+        assert(!flags&&nm==1&&mb&&!nb&&!bb&&!ni&&!ib);
+        assert(srcstage==VK_PIPELINE_STAGE_TRANSFER_BIT&&dststage==VK_PIPELINE_STAGE_TRANSFER_BIT);
+        assert(mb->srcAccessMask==VK_ACCESS_TRANSFER_WRITE_BIT&&
+            mb->dstAccessMask==(VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT));
+        ++chain_barriers;++barriers;return;
+    }
+    assert(!flags && !nm && !mb && !nb && !bb && ni==1);
     assert(ib->newLayout==VK_IMAGE_LAYOUT_GENERAL && (uintptr_t)ib->image>2);
     assert(ib->srcQueueFamilyIndex==VK_QUEUE_FAMILY_IGNORED && ib->dstQueueFamilyIndex==VK_QUEUE_FAMILY_IGNORED);
     VkImageSubresourceRange range=ib->subresourceRange;
@@ -191,7 +199,7 @@ static int direct_format_blit(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,const vkf
 /* FUNCTIONS */
 static p_copy_t2t setup(int fmt,VkFormat sf,VkFormat df) {
     src=(tex_t){.d={.format=fmt}};dst=src;nimages=2;copies=blits=resolves=retired=barriers=same_image=red_calls=0;fail_alloc=dedicated=direct_allocs=pool_calls=pooled_retired=direct_retired=destroyed=0;bound_offset=0;create_calls=0;fail_n=1;
-    memset(initial_transition,0,sizeof initial_transition);reused_barriers=0;dst_layer_mask=0;scoped_calls=scoped_mask=native_clears=0;scoped_fail=0;
+    memset(initial_transition,0,sizeof initial_transition);reused_barriers=0;chain_barriers=0;dst_layer_mask=0;scoped_calls=scoped_mask=native_clears=0;scoped_fail=0;
     images[0]=(vkimg_t){.img=(VkImage)(uintptr_t)1,.fmt=sf,.w=32,.h=32,.d=1,.levels=2,.layers=4,.samples=1,.aspect=VK_IMAGE_ASPECT_COLOR_BIT};
     images[1]=images[0];images[1].img=(VkImage)(uintptr_t)2;images[1].fmt=df;
     return (p_copy_t2t){.src=&src,.dst=&dst,.sr={1,2,1,4,4,1},.dr={3,4,2,4,4,1},.has_sv=1,.has_dv=1,.sv={.set_levels=1,.base_level=1},.dv={.set_levels=1,.base_level=1}};
@@ -225,6 +233,13 @@ int main(int argc,char **argv) {
         images[1].layers=1;images[1].d=8;images[1].vtype=VK_IMAGE_VIEW_TYPE_3D;
         c.mask=15;c.r.zoffset=1;c.r.depth=2;clear_tex(&c);
         assert(!scoped_calls&&!native_clears&&!images[1].gpu_w);
+        images[1].cflags=VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
+        clear_tex(&c);assert(scoped_calls==1&&!native_clears&&images[1].gpu_w);
+        assert(scoped_range.baseMipLevel==1&&scoped_range.baseArrayLayer==1&&scoped_range.layerCount==2);
+        c.r.zoffset=3;clear_tex(&c);assert(scoped_calls==1&&!native_clears);
+        c.r.zoffset=0;c.r.depth=4;clear_tex(&c);assert(scoped_calls==1&&native_clears==1);
+        c.mask=8;c.r.zoffset=1;c.r.depth=1;clear_tex(&c);
+        assert(scoped_calls==2&&native_clears==1&&scoped_mask==8&&scoped_range.baseArrayLayer==1&&scoped_range.layerCount==1);
     }
     if (!strcmp(argv[1],"direct_format_admission")) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
@@ -341,7 +356,7 @@ int main(int argc,char **argv) {
             c.dr=c.sr;c.sr.zoffset=reverse?3:1;c.dr.zoffset=reverse?1:3;
             c.sr.depth=c.dr.depth=4;
             copy_t2t(&c);
-            assert(copies==2&&!blits&&!create_calls&&!red_calls&&images[0].gpu_w);
+            assert(copies==2&&!blits&&!create_calls&&!red_calls&&images[0].gpu_w&&chain_barriers==1);
             assert(last_copy.srcSubresource.layerCount==2&&last_copy.dstSubresource.layerCount==2);
             assert(last_copy.srcSubresource.baseArrayLayer==(reverse?5:1));
             assert(last_copy.dstSubresource.baseArrayLayer==3);
@@ -355,7 +370,7 @@ int main(int argc,char **argv) {
             assert(create_calls==1&&!blits);
             if (fail) assert(!copies&&!images[0].gpu_w&&red_calls==1);
             else {
-                assert(copies==8&&retired==1&&images[0].gpu_w&&!red_calls);
+                assert(copies==8&&retired==1&&images[0].gpu_w&&!red_calls&&chain_barriers==3);
                 assert(last_copy.dstSubresource.baseArrayLayer==4&&last_copy.dstSubresource.layerCount==1);
                 assert(last_copy.srcSubresource.baseArrayLayer==0&&last_copy.srcSubresource.layerCount==1);
             }
@@ -385,7 +400,7 @@ int main(int argc,char **argv) {
             c.sr.depth=c.dr.depth=2;c.flags=13;c.dr.width=8;
             copy_t2t(&c);
             unsigned need=!!(mode&1)+!!(mode&2);
-            assert(blits==2&&copies==(int)(need*2)&&create_calls==(int)need&&retired==(int)need);
+            assert(blits==2&&copies==(int)(need*2)&&create_calls==(int)need&&retired==(int)need&&chain_barriers==1);
             assert(dst_layer_mask==12&&images[1].gpu_w&&last_filter==VK_FILTER_LINEAR);
             assert(last_blit.dstOffsets[0].x>last_blit.dstOffsets[1].x&&last_blit.dstOffsets[0].y>last_blit.dstOffsets[1].y);
         }

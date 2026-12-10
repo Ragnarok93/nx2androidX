@@ -14,6 +14,14 @@ static inline int dm_transfer_subresource(uint32_t levels,uint32_t layers,uint32
 static inline int dm_transfer_axis(uint32_t dim,int32_t off,uint32_t n) {
     return off>=0 && (uint32_t)off<dim && n && n<=dim-(uint32_t)off;
 }
+// A 2D attachment view of a compatible volume addresses slices of the
+// selected mip, unlike a transfer subresource which has one array layer.
+static inline int dm_transfer_attachment_range(uint32_t levels,uint32_t layers,uint32_t depth,uint32_t mip,uint32_t base,uint32_t count,int volume) {
+    if (mip>=32 || mip>=levels) return 0;
+    uint32_t limit=layers;
+    if (volume) {limit=depth>>mip;if (!limit) limit=1;}
+    return base<limit && count && count<=limit-base;
+}
 // 0: invalid/no-op, 1: complete mip (all channels), 2: scoped clear.
 static inline int dm_transfer_clear_mode(uint32_t w,uint32_t h,uint32_t d,int32_t x,int32_t y,int32_t z,
         uint32_t nx,uint32_t ny,uint32_t nz,unsigned mask) {

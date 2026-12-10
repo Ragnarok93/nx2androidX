@@ -366,8 +366,17 @@ static VkRenderPass rp_compat(uint32_t n,uint32_t *f,uint32_t d,uint32_t s) {
 static void vk_defer_free_pipeline(VkPipeline p){(void)p;abort();} // at most 28 live variants
 static void vk_tex_plain_alias_sync(VkCommandBuffer cmd,vkimg_t *im){(void)cmd;assert(!im->plain_alias_layout.bpb);}
 static VkImageView vk_img_exact_color_view_range(vkimg_t *im,VkFormat fmt,int attach,uint32_t mip,uint32_t base,uint32_t count) {
-    assert(!mip&&!base&&count==1&&attach);
-    return vk_img_exact_color_view(im,fmt,attach);
+    assert(attach);
+    if(im->vtype!=VK_IMAGE_VIEW_TYPE_3D) {
+        assert(!mip&&!base&&count==1);
+        return vk_img_exact_color_view(im,fmt,attach);
+    }
+    assert(direct_nviews<2&&mip==0&&count&&base+count<=im->d);
+    VkImageViewCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,NULL,0,im->img,
+        count>1?VK_IMAGE_VIEW_TYPE_2D_ARRAY:VK_IMAGE_VIEW_TYPE_2D,fmt,{0},
+        {VK_IMAGE_ASPECT_COLOR_BIT,mip,1,base,count}};
+    VkImageView view;CHECK(vkCreateImageView(V.dev,&ci,NULL,&view));
+    direct_views[direct_nviews++]=view;return view;
 }
 #include "rs_scoped_clear.inc"
 #undef VKRED_ONCE
@@ -411,6 +420,55 @@ static void scoped_clear_compare(void) {
         for(unsigned i=0;i<direct_nviews;++i)vkDestroyImageView(V.dev,direct_views[i],NULL);
         direct_drop(&im);
     }
+    // Volume test: full-channel and masked clears on selected slices,
+    // preserving all other slices, rectangles and channels.
+    unsigned volume_checks=0;
+    for(unsigned mode=0;mode<3;++mode) {
+        if(mode==2&&!V.has_gs)continue;
+        const unsigned count=mode==1?1:2,mask=mode?8:15;
+        vkimg_t im={.fmt=colorfmt,.w=6,.h=6,.d=4,.layers=1,.levels=1,.samples=1,
+            .vtype=VK_IMAGE_VIEW_TYPE_3D,.aspect=VK_IMAGE_ASPECT_COLOR_BIT,
+            .usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            .cflags=VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT};
+        VkImageCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,NULL,im.cflags,VK_IMAGE_TYPE_3D,
+            im.fmt,{6,6,4},1,1,VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_OPTIMAL,im.usage,
+            VK_SHARING_MODE_EXCLUSIVE,0,NULL,VK_IMAGE_LAYOUT_UNDEFINED};
+        CHECK(vkCreateImage(V.dev,&ci,NULL,&im.img));
+        VkMemoryRequirements req;vkGetImageMemoryRequirements(V.dev,im.img,&req);
+        VkMemoryAllocateInfo ma={VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,NULL,req.size,
+            vk_mem_type(req.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0)};
+        CHECK(vkAllocateMemory(V.dev,&ma,NULL,&im.mem));CHECK(vkBindImageMemory(V.dev,im.img,im.mem,0));
+        uint8_t original[6*6*4*4];
+        for(unsigned i=0;i<sizeof original;++i)original[i]=(uint8_t)(i*29+17);
+        memcpy(mapped,original,sizeof original);
+        direct_nviews=0;
+        CHECK(vkResetCommandBuffer(cb,0));
+        VkCommandBufferBeginInfo begin={VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,NULL,VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        CHECK(vkBeginCommandBuffer(cb,&begin));direct_prepare(&im);
+        VkBufferImageCopy copy={0,0,0,sub,{0,0,0},{6,6,4}};
+        vkCmdCopyBufferToImage(cb,host,im.img,VK_IMAGE_LAYOUT_GENERAL,1,&copy);memory_barrier();
+        VkImageSubresourceRange slices={VK_IMAGE_ASPECT_COLOR_BIT,0,1,1,count};
+        assert(clear_tex_region(cb,&im,colorfmt,slices,rect,6,6,mask,value));
+        memory_barrier();copy.bufferOffset=1024;
+        vkCmdCopyImageToBuffer(cb,im.img,VK_IMAGE_LAYOUT_GENERAL,host,1,&copy);
+        memory_barrier();CHECK(vkEndCommandBuffer(cb));
+        VkSubmitInfo submit={VK_STRUCTURE_TYPE_SUBMIT_INFO,NULL,0,NULL,NULL,1,&cb};
+        CHECK(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));CHECK(vkQueueWaitIdle(queue));
+        for(unsigned z=0;z<4;++z)for(unsigned y=0;y<6;++y)for(unsigned x=0;x<6;++x)for(unsigned c=0;c<4;++c) {
+            unsigned off=4*(z*36+y*6+x)+c;
+            int changed=z>=1&&z<1+count&&x>=1&&x<4&&y>=2&&y<4&&(mask&(1u<<c));
+            int expect=changed?(int)lroundf(255*value.float32[c]):original[off];
+            int delta=abs((int)mapped[1024+off]-expect);
+            if(delta>(changed?1:0)){
+                fprintf(stderr,"volume clear mismatch mode=%u z=%u x=%u y=%u c=%u actual=%u expected=%d\n",
+                    mode,z,x,y,c,mapped[1024+off],expect);abort();
+            }
+            volume_checks++;
+        }
+        for(unsigned i=0;i<direct_nviews;++i)vkDestroyImageView(V.dev,direct_views[i],NULL);
+        direct_drop(&im);
+    }
+    printf("scoped volume slices and channel masks: %u byte checks PASS\n",volume_checks);
     for(int i=0;i<g_mc.n;++i)if(g_mc.p[i])vkDestroyPipeline(V.dev,g_mc.p[i],NULL);
     for(unsigned i=0;i<3;++i){
         if(g_mc.vs[i])vkDestroyShaderModule(V.dev,g_mc.vs[i],NULL);
@@ -508,7 +566,11 @@ int main(void) {
     vkGetPhysicalDeviceQueueFamilyProperties(V.pd,&n,NULL);VkQueueFamilyProperties *q=calloc(n,sizeof *q);assert(q);
     vkGetPhysicalDeviceQueueFamilyProperties(V.pd,&n,q);unsigned qf=0;while(qf<n&&!(q[qf].queueFlags&VK_QUEUE_GRAPHICS_BIT))qf++;assert(qf<n);free(q);
     float pr=1;VkDeviceQueueCreateInfo qi={VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,NULL,0,qf,1,&pr};
-    VkDeviceCreateInfo dev={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&dr,0,1,&qi};CHECK(vkCreateDevice(V.pd,&dev,NULL,&V.dev));vkGetDeviceQueue(V.dev,qf,0,&queue);
+    VkPhysicalDeviceFeatures enabled={.geometryShader=feat.features.geometryShader};
+    V.has_gs=enabled.geometryShader;
+    VkDeviceCreateInfo dev={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&dr,0,1,&qi};
+    dev.pEnabledFeatures=&enabled;
+    CHECK(vkCreateDevice(V.pd,&dev,NULL,&V.dev));vkGetDeviceQueue(V.dev,qf,0,&queue);
     setup(qf);run(100);run(75);run(50);direct_compare();scoped_clear_compare();stencil_compare();
     vkDestroyPipeline(V.dev,depth_prepass,NULL);vkDestroyPipeline(V.dev,producer,NULL);vkDestroyPipeline(V.dev,consumer,NULL);vkDestroyPipelineLayout(V.dev,layout,NULL);
     vkDestroyDescriptorPool(V.dev,pool,NULL);vkDestroyDescriptorSetLayout(V.dev,dsl,NULL);vkDestroySampler(V.dev,sampler,NULL);
