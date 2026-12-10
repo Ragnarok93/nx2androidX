@@ -1529,13 +1529,13 @@ static int plain_alias_stale(const vkimg_t *src, const vkimg_t *dst) {
     if (!forward || !reverse) return 0;
     return 1;
 }
-static void plain_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst) {
-    if (!plain_alias_stale(src, dst)) return;
+static int plain_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst) {
+    if (!plain_alias_stale(src, dst)) return 1;
     if (src->plain_alias_layout.bpb != dst->plain_alias_layout.bpb) {
         if (!plain_alias_stage_copy(cb, src, dst)) {
             static unsigned failures;
             if (failures++ < 8) VKLOG("[plain-alias] staging allocation failed; destination not published");
-            return;
+            return 0;
         }
     } else {
         VkImageCopy reg = {{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},
@@ -1551,6 +1551,7 @@ static void plain_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *d
     if (src->last_use < fence) src->last_use = fence;
     if (dst->last_use < fence) dst->last_use = fence;
     static unsigned n; if (n++ < 16) VKLOG("[plain-alias] synchronized %ux%u, generation %llu", src->w, src->h, (unsigned long long)src->content_seq);
+    return 1;
 }
 int vk_tex_plain_alias_compute_base(vkimg_t *im) {
     if (!im || !im->plain_alias_layout.bpb || !im->pool || im->off < 0 || im->size <= 0 ||
@@ -1590,11 +1591,12 @@ static vkimg_t *plain_alias_find_locked(vkimg_t *dst) {
 }
 // Raw transfer readers and partial writers already end the render pass.
 // Synchronize just their image, not the entire pending alias list.
-void vk_tex_plain_alias_sync(VkCommandBuffer cb, vkimg_t *im) {
-    if (!im || !im->plain_alias_layout.bpb) return;
+int vk_tex_plain_alias_sync(VkCommandBuffer cb, vkimg_t *im) {
+    if (!im || !im->plain_alias_layout.bpb) return 1;
     pthread_mutex_lock(&g_img_mu);
-    plain_alias_copy_locked(cb, plain_alias_find_locked(im), im);
+    int ok=plain_alias_copy_locked(cb, plain_alias_find_locked(im), im);
     pthread_mutex_unlock(&g_img_mu);
+    return ok;
 }
 // Replay-only flag: no queued image pointers outlive the cache lock.
 static int g_bc_alias_pending;

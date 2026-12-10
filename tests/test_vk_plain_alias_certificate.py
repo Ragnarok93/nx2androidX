@@ -13,7 +13,7 @@ class PlainAliasCertificate(unittest.TestCase):
         start = src.index('static void guest_store_clear(void) {')
         if 'static void plain_alias_store_clear(void) {' in src:
             start = src.index('static void plain_alias_store_clear(void) {')
-        load_start = src.index('static void plain_alias_prepare_loads(')
+        load_start = src.index('static int plain_alias_prepare_loads(')
         loads = src[load_start:src.index('\n}', load_start)+2]
         end = src.index('\n}',src.index('static void guest_store_clear(void) {',start))+2
         fixture = r'''#include <stdint.h>
@@ -39,9 +39,9 @@ static struct {VkRect2D renderArea;unsigned layerCount,colorAttachmentCount;void
 static unsigned P_color_cleared,P_color_drawn,P_plain_alias_loaded;
 static int g_pass_wmem;
 typedef int VkCommandBuffer;
-static int synced, bound;
+static int synced, bound,fail_sync;
 static int vk_tex_plain_alias_enabled(void){return 1;}
-static void vk_tex_plain_alias_sync(int cb,vkimg_t *im){assert(cb==1 && !bound);synced++;im->plain_alias_write=im->wseq;}
+static int vk_tex_plain_alias_sync(int cb,vkimg_t *im){assert(cb==1 && !bound);if(++synced==fail_sync)return 0;im->plain_alias_write=im->wseq;return 1;}
 static int vk_tex_plain_alias_compute_base(vkimg_t *im){return im->plain_alias_write==im->wseq;}
 static void vk_tex_plain_alias_bind_attachment(vkimg_t *im){assert(im);bound++;}
 '''
@@ -72,7 +72,9 @@ int main(void){
     setup();P_ca[0].loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;P_color_cleared=0;P_plain_alias_loaded=1;
     guest_store_clear();assert(!a.plain_alias_write);
     setup();P_ca[0].loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;P_ca[1].loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;
-    plain_alias_prepare_loads(1);assert(synced==2&&bound==2&&P_plain_alias_loaded==3);
+    fail_sync=2;assert(!plain_alias_prepare_loads(1));assert(synced==2&&!bound&&!P_plain_alias_loaded);
+    fail_sync=synced=0;
+    assert(plain_alias_prepare_loads(1));assert(synced==2&&bound==2&&P_plain_alias_loaded==3);
     setup();g_pass_wmem=1;guest_store_clear();assert(!a.plain_alias_write && !b.plain_alias_write);
     return 0;
 }'''

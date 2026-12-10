@@ -720,14 +720,17 @@ static vkimg_t *g_lrz_prev;
 void vk_lrz_forget(vkimg_t *im) { if (g_lrz_prev == im) g_lrz_prev = NULL; }   // an image dropped (gfx_vk_tex.c img_drop)
 // A LOAD may preserve only part of its old contents. Establish the latest
 // compatible bytes before the Vulkan pass opens and before marking a writer.
-static void plain_alias_prepare_loads(VkCommandBuffer cb) {
+static int plain_alias_prepare_loads(VkCommandBuffer cb) {
     P_plain_alias_loaded = 0;
-    if (!vk_tex_plain_alias_enabled()) return;
+    if (!vk_tex_plain_alias_enabled()) return 1;
     for (unsigned i = 0; i < P_ri.colorAttachmentCount && i < 8; ++i) {
         vkimg_t *im = P_att[i].im;
         if (!im || !im->plain_alias_layout.bpb || !P_ca[i].imageView) continue;
         if (P_ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) {
-            vk_tex_plain_alias_sync(cb, im);
+            if (!vk_tex_plain_alias_sync(cb, im)) {
+                P_plain_alias_loaded=0;
+                return 0;
+            }
             if (vk_tex_plain_alias_compute_base(im)) P_plain_alias_loaded |= 1u << i;
         }
     }
@@ -735,11 +738,12 @@ static void plain_alias_prepare_loads(VkCommandBuffer cb) {
     // legacy sequence still names the potential writer until pass end.
     for (unsigned i = 0; i < P_ri.colorAttachmentCount && i < 8; ++i)
         if (P_ca[i].imageView) vk_tex_plain_alias_bind_attachment(P_att[i].im);
+    return 1;
 }
 // 0: no pass could be begun (no render pass or framebuffer, and no dynamic rendering to fall back on): the caller records nothing that needs one
 static int pass_commit(void) {
     if (S.pass_open != 2) return S.pass_open == 1;
-    plain_alias_prepare_loads(vk_cmd());
+    if (!plain_alias_prepare_loads(vk_cmd())) return 0;
     vkimg_t *dim = S.daspect ? P_att[8].im : NULL;
     if ((g_lrz_touch & LRZ_SWITCH) && dim && g_lrz_prev && g_lrz_prev != dim) lrz_touch(g_lrz_prev, 1);
     if (dim) g_lrz_prev = dim;
@@ -6423,7 +6427,7 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     }
     if (g_watch_off >= 0) { char w[96]; snprintf(w, sizeof w, "buffer copy %s (buffer %#llx, %dx%d)", to_texture ? "destination" : "source", (unsigned long long)c->src, c->r.width, c->r.height); vk_watch(im, w); }
     int alias_kind = plain_alias_region_kind(im, r.imageSubresource, r.imageOffset, r.imageExtent);
-    if (!to_texture || alias_kind == 1) vk_tex_plain_alias_sync(cb, im);
+    if ((!to_texture || alias_kind == 1) && !vk_tex_plain_alias_sync(cb, im)) return;
     int alias_complete = to_texture && alias_kind && !f->dec &&
         c->r.width > 0 && c->r.height >= 0 && c->r.depth >= 0 &&
         (S.row_stride <= 0 || (f->bpb && !(S.row_stride % f->bpb))) &&
@@ -6677,7 +6681,7 @@ static int clear_tex_region(VkCommandBuffer cb,vkimg_t *im,VkFormat fmt,
         }
         if (!pipe) return 0;
     }
-    vk_tex_plain_alias_sync(cb,im);
+    if (!vk_tex_plain_alias_sync(cb,im)) return 0;
     VkRenderingAttachmentInfo ca={VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,NULL,view,VK_IMAGE_LAYOUT_GENERAL,
         VK_RESOLVE_MODE_NONE,VK_NULL_HANDLE,VK_IMAGE_LAYOUT_UNDEFINED,
         mask==15?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD,VK_ATTACHMENT_STORE_OP_STORE,{.color=value}};
@@ -7093,12 +7097,12 @@ static void copy_t2t(const p_copy_t2t *c) {
     }
     // Consume the current aliased contents before a raw copy, and preserve
     // unwritten destination texels for a partial transfer.
-    vk_tex_plain_alias_sync(cb, s);
+    if (!vk_tex_plain_alias_sync(cb, s)) return;
     int alias_dst = plain_alias_region_kind(d, ds, (VkOffset3D){c->dr.xoffset,c->dr.yoffset,c->dr.zoffset},
         (VkExtent3D){(uint32_t)c->dr.width,(uint32_t)c->dr.height,(uint32_t)(c->dr.depth ? c->dr.depth : 1)});
     int alias_src = plain_alias_region_kind(s, ss, (VkOffset3D){c->sr.xoffset,c->sr.yoffset,c->sr.zoffset},
         (VkExtent3D){(uint32_t)c->sr.width,(uint32_t)c->sr.height,(uint32_t)(c->sr.depth ? c->sr.depth : 1)});
-    if (alias_dst == 1) vk_tex_plain_alias_sync(cb, d);
+    if (alias_dst == 1 && !vk_tex_plain_alias_sync(cb, d)) return;
     int alias_complete = alias_src && alias_dst && s != d &&
         !(c->flags & DM_COPY_RESOLVE) && !mir && sf->vk == df->vk && s->fmt == sf->vk && d->fmt == df->vk &&
         c->sr.width == c->dr.width && c->sr.height == c->dr.height &&

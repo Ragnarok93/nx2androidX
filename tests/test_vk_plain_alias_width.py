@@ -13,7 +13,7 @@ class PlainAliasWidth(unittest.TestCase):
         start = src.index('static int plain_alias_stale(')
         if 'static int plain_alias_bpb(unsigned bpb) {' in src:
             start = src.index('static int plain_alias_bpb(unsigned bpb) {')
-        end = src.index('\n}',src.index('static void plain_alias_copy_locked(',start))+2
+        end = src.index('\n}',src.index('static int plain_alias_copy_locked(',start))+2
         fixture = r'''#include <stdint.h>
 #include <stddef.h>
 #include <assert.h>
@@ -88,12 +88,12 @@ int main(void){
     a.ovl[0]=&b;b.ovl[0]=&a;
     for(unsigned i=0;i<2048;i++)data[0][i]=(unsigned char)(i*13+7);
     assert(plain_alias_stale(&a,&b));
-    for(fail=1;fail<=4;fail++){plain_alias_copy_locked(1,&a,&b);assert(!b.content_seq&&!stage_reads&&!stage_writes&&!retired);}
+    for(fail=1;fail<=4;fail++){assert(!plain_alias_copy_locked(1,&a,&b));assert(!b.content_seq&&!stage_reads&&!stage_writes&&!retired);}
     assert(destroyed==3&&freed==1);
-    fail=0;plain_alias_copy_locked(1,&a,&b);
+    fail=0;assert(plain_alias_copy_locked(1,&a,&b));
     assert(!copies&&stage_reads==1&&stage_writes==1&&retired==1&&barriers==2&&scoped==1&&!memcmp(data[0],data[1],2048));
     assert(b.content_seq==3&&b.plain_alias_copy_seq==3&&a.last_use==100&&b.last_use==100);
-    plain_alias_copy_locked(1,&a,&b);assert(stage_reads==1);
+    assert(plain_alias_copy_locked(1,&a,&b));assert(stage_reads==1);
     a.wseq=a.plain_alias_write=6;a.content_seq=4;
     b.w=31;assert(!plain_alias_stale(&a,&b));b.w=32;
     b.h=15;assert(!plain_alias_stale(&a,&b));b.h=16;

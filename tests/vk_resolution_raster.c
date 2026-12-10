@@ -364,7 +364,7 @@ static VkRenderPass rp_compat(uint32_t n,uint32_t *f,uint32_t d,uint32_t s) {
     (void)n;(void)f;(void)d;(void)s;abort();
 }
 static void vk_defer_free_pipeline(VkPipeline p){(void)p;abort();} // at most 28 live variants
-static void vk_tex_plain_alias_sync(VkCommandBuffer cmd,vkimg_t *im){(void)cmd;assert(!im->plain_alias_layout.bpb);}
+static int vk_tex_plain_alias_sync(VkCommandBuffer cmd,vkimg_t *im){(void)cmd;assert(!im->plain_alias_layout.bpb);return 1;}
 static VkImageView vk_img_exact_color_view_range(vkimg_t *im,VkFormat fmt,int attach,uint32_t mip,uint32_t base,uint32_t count) {
     assert(attach);
     if(im->vtype!=VK_IMAGE_VIEW_TYPE_3D) {

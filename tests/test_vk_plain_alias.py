@@ -11,7 +11,7 @@ class PlainAlias(unittest.TestCase):
     def test_full_writer_copy_and_rejections(self):
         src = (ROOT/'nxnative/dm/android/gfx_vk_tex.c').read_text()
         start = src.index('static int plain_alias_stale(')
-        end = src.index('\n}', src.index('static void plain_alias_copy_locked(',start))+2
+        end = src.index('\n}', src.index('static int plain_alias_copy_locked(',start))+2
         fixture = r'''#include <stdint.h>
 #include <assert.h>
 #include <stddef.h>
