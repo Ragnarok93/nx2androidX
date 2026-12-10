@@ -78,6 +78,7 @@ static void vk_tex_mark_written(vkimg_t *im) { vk_tex_mark_bound(im); }
 /* Native-only view fixture: experimental alias mode is disabled. */
 static int vk_tex_plain_alias_enabled(void) { return 0; }
 static void vk_tex_plain_alias_sample(vkimg_t *im) { (void)im; }
+static void vk_tex_bc_alias_sample(vkimg_t *im) { (void)im; }
 static void vk_tex_plain_alias_storage_hazard(vkimg_t *im) { (void)im; }
 static int vk_tex_plain_alias_compute_base(vkimg_t *im) { (void)im; abort(); }
 static void vk_tex_plain_alias_request(vkimg_t *im) { (void)im; abort(); }

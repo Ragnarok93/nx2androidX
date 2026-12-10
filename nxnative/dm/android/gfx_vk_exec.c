@@ -3682,8 +3682,9 @@ static int set_memo_ok(vkshader_t *s) {
 int vk_ubd_range_unchanged(uint64_t prior,uint64_t a,uint64_t n);
 static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs) {
     set_memo_t *m = &g_smemo[st];
-    // Revisit storage bindings after a new clear could have certified one
-    // of their images. Sample-only sets retain their normal cache lifetime.
+    // Revisit image bindings after new alias producer evidence, including
+    // integer transfers feeding compressed views. Buffer-only memos retain
+    // their existing lifetime when plain-alias certification is disabled.
     if (m->clear_revision && m->clear_revision != g_guest_clear_revision) return 0;
     if (m->s != s || m->epoch != g_set_epoch || m->bind != g_bind_gen[st] || m->tex != g_tex_gen || m->samp != __atomic_load_n(&g_samp_gen, __ATOMIC_ACQUIRE) || m->pool != vk_pool_gen() || m->binst != g_draw_binst) return 0;
     if (m->ubo != g_ubo_gen[st] || m->ubd != g_ubd_gen) {   // the constant buffers again: most draws move only their offsets
@@ -3751,7 +3752,9 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     for (int i = 0; i < s->nbind; i++) {
         if (nw >= sizeof w / sizeof *w) goto capacity_exceeded;
         const dmsv_bind *b = &s->b[i];
-        if (memo && b->kind == RK_IMG) clear_revision = initial_clear_revision;
+        if (memo && (b->kind==RK_IMG || b->kind==RK_TEX || b->kind==RK_TEX_C2A ||
+                     b->kind==RK_TEXD || b->kind==RK_TEX_UBO || b->kind==RK_IMG_UBO))
+            clear_revision = initial_clear_revision;
         VkWriteDescriptorSet *wr = &w[nw]; memset(wr, 0, sizeof *wr);
         wr->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr->dstSet = set; wr->dstBinding = b->binding; wr->descriptorCount = 1;
         VkBuffer buf; VkDeviceSize off, len;
@@ -6289,6 +6292,13 @@ static int plain_alias_buffer_source(const vkimg_t *im, const VkBufferImageCopy 
 }
 static void plain_alias_certify_transfer(vkimg_t *im, int complete) {
     if (complete) { im->plain_alias_write = im->wseq; ++g_guest_clear_revision; }
+    else if (im->novl) {
+        // An integer transfer can feed an already cached compressed view,
+        // even with plain-alias certification disabled. Revisit image memos
+        // rather than eagerly copying every potentially unused alias.
+        const vkfmt_t *f=vk_fmt(im->nvn_format);
+        if (f && f->is_int && !f->compressed && !f->dec) ++g_guest_clear_revision;
+    }
 }
 static void track_texture_readback(const vkimg_t *im,const vkfmt_t *f,
         const VkBufferImageCopy *r,uint64_t addr,uint64_t verified_span) {

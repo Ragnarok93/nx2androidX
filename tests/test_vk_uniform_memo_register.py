@@ -62,6 +62,12 @@ int main(void){
     current[7].range=128;
     assert(set_memo_get(0,&s,dofs)&&dofs[0]==8192&&dofs[7]==16384);
     unsigned prior_calls=calls;
+    m->clear_revision=g_guest_clear_revision=7;
+    assert(set_memo_get(0,&s,dofs)&&calls==prior_calls);
+    ++g_guest_clear_revision;
+    assert(!set_memo_get(0,&s,dofs)&&calls==prior_calls);
+    m->clear_revision=0;
+    assert(set_memo_get(0,&s,dofs)&&calls==prior_calls);
     ++pool;assert(!set_memo_get(0,&s,dofs)&&calls==prior_calls);
     (void)g_ubo_reg_gen;puts("selective uniform binding validation PASS");return 0;
 }
