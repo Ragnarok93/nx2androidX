@@ -11,10 +11,10 @@ class MaskClearCache(unittest.TestCase):
     def test_saturation_reuses_lru_without_destroying_pending_pipelines(self):
         src = (ROOT/'nxnative/dm/android/gfx_vk_exec.c').read_text()
         start = src.index('typedef struct { uint32_t ncol, cfmt[8], dfmt, samples, mask, slot, layer_mode; } mckey;')
-        body = src.index('static VkPipeline mc_pipeline(', start)
+        body = src.index('static VkPipeline mc_pipeline_for(', start)
         cutoff = src.index('    if (!g_mc.pl)', body)
         tail = src.index('    vk_pipeline_cache_changed();', cutoff)
-        end = src.index('\n}', tail)+2
+        end = src.index('\n}', src.index('static VkPipeline mc_pipeline(',tail))+2
         # Substitute only Vulkan pipeline construction, not cache decisions.
         production = src[start:cutoff] + '    VkPipeline p = fake_build();\n' + src[tail:end]
         fixture = r'''#include <assert.h>
@@ -53,6 +53,9 @@ int main(void){
     assert(mc_pipeline(0,8,2)==n+2);
     assert(mc_pipeline(0,8,1)==n+1);
     assert(g_mc.n==32);
+    VkPipeline standalone=mc_pipeline_for(0,8,0,1,1);
+    assert(standalone && standalone!=mc_pipeline(0,8,0));
+    assert(mc_pipeline_for(0,8,0,1,1)==standalone);
     S.dfmt=129;VkPipeline stencil=mc_pipeline(8,0,0);assert(stencil&&mc_pipeline(8,15,0)==stencil);
     assert(mc_pipeline(8,0,1)!=stencil);S.dfmt=0;assert(!mc_pipeline(8,0,0));
     return 0;

@@ -2134,14 +2134,21 @@ static VkPipeline mc_cache_publish(const mckey *k, VkPipeline p) {
     g_mc.k[g_mc.n] = *k; g_mc.p[g_mc.n++] = p;
     return p;
 }
-static VkPipeline mc_pipeline(unsigned slot, uint32_t mask, unsigned layer_mode) {
+static VkPipeline mc_pipeline_for(unsigned slot, uint32_t mask, unsigned layer_mode,
+        uint32_t standalone_fmt,uint32_t standalone_samples) {
     // Slot 8 is the stencil-only variant; no color or depth output.
+    // Standalone texture clears always use dynamic rendering and have
+    // a separate cache key even if the guest pass layout happens to match.
     int stencil = slot == 8;
-    if (layer_mode > 2 || (stencil ? !fmt_has_stencil(S.dfmt) :
-        (slot >= 8 || slot >= (unsigned)S.ncol || !S.cfmt[slot]))) return VK_NULL_HANDLE;
-    int cls = stencil ? 0 : fragment_attachment_class(S.cfmt[slot]);
-    mckey k; memset(&k, 0, sizeof k); k.ncol = (uint32_t)S.ncol; for (int i = 0; i < S.ncol && i < 8; i++) k.cfmt[i] = (uint32_t)S.cfmt[i];
-    k.dfmt = (uint32_t)S.dfmt; k.samples = S.samples ? S.samples : 1; k.mask = stencil ? 0 : mask & 15u; k.slot = slot; k.layer_mode = layer_mode;
+    if (layer_mode > 2 || (standalone_fmt ? slot!=0 :
+        (stencil ? !fmt_has_stencil(S.dfmt) :
+        (slot >= 8 || slot >= (unsigned)S.ncol || !S.cfmt[slot])))) return VK_NULL_HANDLE;
+    int cls = stencil ? 0 : fragment_attachment_class(standalone_fmt?standalone_fmt:S.cfmt[slot]);
+    mckey k; memset(&k, 0, sizeof k);
+    if (standalone_fmt) { k.ncol=1;k.cfmt[0]=standalone_fmt;k.samples=standalone_samples?standalone_samples:1; }
+    else { k.ncol=(uint32_t)S.ncol;for (int i=0;i<S.ncol && i<8;i++) k.cfmt[i]=(uint32_t)S.cfmt[i];
+        k.dfmt=(uint32_t)S.dfmt;k.samples=S.samples?S.samples:1; }
+    k.mask=stencil?0:mask&15u;k.slot=slot;k.layer_mode=layer_mode|(standalone_fmt?4u:0u);
     VkPipeline cached; if (mc_cache_lookup(&k, &cached)) return cached;
     if (g_mc.bad || g_mc.layer_bad[layer_mode] || (!stencil && g_mc.fs_bad[cls][slot])) return VK_NULL_HANDLE;
     if (!g_mc.pl) {
@@ -2195,7 +2202,7 @@ static VkPipeline mc_pipeline(unsigned slot, uint32_t mask, unsigned layer_mode)
     VkFormat cf[8]; for (uint32_t i = 0; i < k.ncol; i++) cf[i] = (VkFormat)k.cfmt[i];
     VkFormat df = (VkFormat)k.dfmt; int has_stencil = fmt_has_stencil(df);
     VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, k.ncol, cf, df == VK_FORMAT_S8_UINT ? VK_FORMAT_UNDEFINED : df, has_stencil ? df : VK_FORMAT_UNDEFINED};
-    VkRenderPass prp = rp_on() ? rp_compat(k.ncol, k.cfmt, k.dfmt, k.samples) : VK_NULL_HANDLE;
+    VkRenderPass prp = !standalone_fmt && rp_on() ? rp_compat(k.ncol, k.cfmt, k.dfmt, k.samples) : VK_NULL_HANDLE;
     unsigned stages = layer_mode == 2 ? 3u : 2u;
     if (stencil) { ss[1] = ss[2]; --stages; } // fixed-function stencil, no fragment shader
     VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, prp ? NULL : &rci, 0, stages, ss, &vin, &ia, NULL, &vs, &rs, &ms, &ds, &cb, &dy, g_mc.pl, prp, 0, VK_NULL_HANDLE, -1};
@@ -2203,6 +2210,9 @@ static VkPipeline mc_pipeline(unsigned slot, uint32_t mask, unsigned layer_mode)
     if ((!prp && !V.has_dynrender) || vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &p)) { VKRED_ONCE(32, "masked clear pipeline failed: partial clear unavailable"); p = VK_NULL_HANDLE; }
     vk_pipeline_cache_changed();
     return mc_cache_publish(&k, p);
+}
+static VkPipeline mc_pipeline(unsigned slot,uint32_t mask,unsigned layer_mode) {
+    return mc_pipeline_for(slot,mask,layer_mode,0,0);
 }
 static int g_bc_stale;
 static int clear_masked(const p_clear_color *c, VkRect2D r) {   // 1 = done
@@ -6649,6 +6659,41 @@ static int direct_format_blit(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,
     S.bound_pipe=VK_NULL_HANDLE;g_bc_stale=1;
     return 1;
 }
+// Standalone color clear: retain the guest's rectangle and channel mask.
+// The cached exact-format attachment view keeps sRGB conversion in the
+// attachment operation instead of encoding the clear value twice.
+static int clear_tex_region(VkCommandBuffer cb,vkimg_t *im,VkFormat fmt,
+        VkImageSubresourceRange rg,VkRect2D rect,uint32_t w,uint32_t h,
+        unsigned mask,VkClearColorValue value) {
+    if (!V.has_dynrender || im->rs_backing || im->bc_of || im->lin_mem) return 0;
+    VkImageView view=vk_img_exact_color_view_range(im,fmt,1,rg.baseMipLevel,rg.baseArrayLayer,rg.layerCount);
+    if (!view) return 0;
+    VkPipeline pipe=VK_NULL_HANDLE;
+    if (mask!=15) {
+        if (rg.layerCount==1) pipe=mc_pipeline_for(0,mask,0,fmt,im->samples);
+        else {
+            if (V.has_vertex_layer) pipe=mc_pipeline_for(0,mask,1,fmt,im->samples);
+            if (!pipe && V.has_gs) pipe=mc_pipeline_for(0,mask,2,fmt,im->samples);
+        }
+        if (!pipe) return 0;
+    }
+    vk_tex_plain_alias_sync(cb,im);
+    VkRenderingAttachmentInfo ca={VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,NULL,view,VK_IMAGE_LAYOUT_GENERAL,
+        VK_RESOLVE_MODE_NONE,VK_NULL_HANDLE,VK_IMAGE_LAYOUT_UNDEFINED,
+        mask==15?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD,VK_ATTACHMENT_STORE_OP_STORE,{.color=value}};
+    VkRenderingInfo ri={VK_STRUCTURE_TYPE_RENDERING_INFO,NULL,0,rect,rg.layerCount,0,1,&ca,NULL,NULL};
+    vkCmdBeginRendering(cb,&ri);
+    if (pipe) {
+        VkViewport vp={0,0,(float)w,(float)h,0,1};
+        vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,pipe);
+        vkCmdSetViewport(cb,0,1,&vp);vkCmdSetScissor(cb,0,1,&rect);
+        vkCmdPushConstants(cb,g_mc.pl,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof value,&value);
+        vkCmdDraw(cb,3,rg.layerCount,0,0);
+        S.bound_pipe=VK_NULL_HANDLE;g_bc_stale=1;
+    }
+    vkCmdEndRendering(cb);
+    return 1;
+}
 enum { CF_MIRROR_X = 4, CF_MIRROR_Y = 8, CF_MIRROR_Z = 16 };   // NVNcopyFlags (copy_t2t)
 // Transfer commands interpret image formats, not views. Family images are UNORM,
 // so an sRGB resolve/blit needs a temporary image in the texture's logical format.
@@ -7185,28 +7230,60 @@ static void copy_t2t(const p_copy_t2t *c) {
 }
 static void clear_tex(const p_clear_tex *c) {
     vk_end_pass();
+    if (!(c->mask&15u)) return;
     vkimg_t *im = NULL;
     if (g_rs_replay && vk_rs_cache_has_scaled()) im=vk_rs_native_for_full_clear(c);
     if (!im) im=vk_tex(c->tex);
     if (!im) return;
     VkImageSubresourceLayers l = sub_of(im, &c->view, c->has_view, c->r.zoffset);
-    VkImageSubresourceRange rg = {l.aspectMask, l.mipLevel, 1, l.baseArrayLayer, im->layers > 1 ? (uint32_t)(c->r.depth ? c->r.depth : 1) : 1};
+    uint32_t nz=c->r.depth>0?(uint32_t)c->r.depth:1;
+    VkImageSubresourceRange rg = {l.aspectMask, l.mipLevel, 1, l.baseArrayLayer, im->layers > 1 ? nz : 1};
     if (c->r.width<=0 || c->r.height<0 || c->r.depth<0 || c->r.zoffset<0 ||
         !dm_transfer_subresource(im->levels,im->layers,l.mipLevel,l.baseArrayLayer,rg.layerCount)) {
         VKRED_ONCE(71, "invalid texture clear subresource"); return;
     }
+    uint32_t w=im->w>>l.mipLevel,h=im->h>>l.mipLevel,d=im->d>>l.mipLevel;
+    if (!w) w=1;if (!h) h=1;if (!d) d=1;
+    uint32_t nx=c->r.width,ny=c->r.height>0?(uint32_t)c->r.height:1;
+    int layered=im->layers>1;
+    unsigned mask=c->mask&15u;
+    int mode=dm_transfer_clear_mode(w,h,d,c->r.xoffset,c->r.yoffset,layered?0:c->r.zoffset,
+        nx,ny,layered?1:nz,mask);
+    if (!mode) { VKRED_ONCE(71,"texture clear outside mip bounds: skipped"); return; }
+    const int color=!!(im->aspect&VK_IMAGE_ASPECT_COLOR_BIT);
+    const vkfmt_t *f=color?vk_fmt(c->has_view && c->view.set_format ? c->view.format : c->tex->d.format):NULL;
+    if (color && (!f || (f->compressed && !f->dec))) {
+        VKRED_ONCE(71,"compressed or unknown texture clear format: skipped"); return;
+    }
+    int encode=color && ((f->vk==VK_FORMAT_R8G8B8A8_SRGB && im->fmt==VK_FORMAT_R8G8B8A8_UNORM) ||
+                         (f->vk==VK_FORMAT_B8G8R8A8_SRGB && im->fmt==VK_FORMAT_B8G8R8A8_UNORM));
+    int scoped=mode==2 || (color && f->vk!=im->fmt && !encode);
+    if (scoped && (!color || im->vtype==VK_IMAGE_VIEW_TYPE_3D || im->d!=1)) {
+        VKRED_ONCE(71,"unsupported partial depth or volume clear: skipped"); return;
+    }
     VkCommandBuffer cb = vk_cmd(); vk_tex_prepare(cb, im); vk_img_barrier_all(cb);
-    if (c->r.xoffset || c->r.yoffset || (uint32_t)c->r.width < (im->w >> l.mipLevel) || (uint32_t)c->r.height < (im->h >> l.mipLevel)) VKRED_ONCE(71, "partial texture clear: the whole level is cleared");
-    if (im->aspect & VK_IMAGE_ASPECT_COLOR_BIT) {
-        VkClearColorValue v; memcpy(&v, c->c.u, 16);
-        const vkfmt_t *f = vk_fmt(c->has_view && c->view.set_format ? c->view.format : c->tex->d.format);
-        if (f && ((f->vk == VK_FORMAT_R8G8B8A8_SRGB && im->fmt == VK_FORMAT_R8G8B8A8_UNORM) ||
-                  (f->vk == VK_FORMAT_B8G8R8A8_SRGB && im->fmt == VK_FORMAT_B8G8R8A8_UNORM))) {
-            // ClearColorImage encodes only an sRGB image; family backing is UNORM.
-            for (int i = 0; i < 3; i++) { float x = fminf(fmaxf(v.float32[i], 0.0f), 1.0f); v.float32[i] = x <= 0.0031308f ? 12.92f * x : 1.055f * powf(x, 1.0f / 2.4f) - 0.055f; }
+    if (color) {
+        VkClearColorValue v;
+        for (int i=0;i<4;++i) {
+            double x=c->is_uint?(double)c->c.u[i]:(double)c->c.f[i];
+            if (f->is_sint) v.int32[i]=nvn_clear_i32(x);
+            else if (f->is_int) v.uint32[i]=nvn_clear_u32(x);
+            else v.float32[i]=(float)x;
         }
-        vkCmdClearColorImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &rg);
-        if (g_pd_state == 1 && g_pd_full) surface_clear(im, rg, &(VkClearValue){.color = v});
+        if (scoped) {
+            VkRect2D rect={{c->r.xoffset,c->r.yoffset},{nx,ny}};
+            if (!clear_tex_region(cb,im,f->vk,rg,rect,w,h,mask,v)) {
+                VKRED_ONCE(71,"unsupported scoped texture clear: skipped to preserve contents"); return;
+            }
+            // A partial/masked operation is not a full-clear dependency.
+        } else {
+            if (encode) for (int i=0;i<3;++i) {
+                float x=fminf(fmaxf(v.float32[i],0.0f),1.0f);
+                v.float32[i]=x<=0.0031308f?12.92f*x:1.055f*powf(x,1.0f/2.4f)-0.055f;
+            }
+            vkCmdClearColorImage(cb,im->img,VK_IMAGE_LAYOUT_GENERAL,&v,1,&rg);
+            if (g_pd_state==1 && g_pd_full) surface_clear(im,rg,&(VkClearValue){.color=v});
+        }
     } else {
         VkClearDepthStencilValue v = {c->c.f[0], c->c.u[1]};
         rg.aspectMask = transfer_aspects(im);
@@ -7214,12 +7291,10 @@ static void clear_tex(const p_clear_tex *c) {
         if (g_pd_state == 1 && g_pd_full) surface_clear(im, rg, &(VkClearValue){.depthStencil = v});
     }
     vk_tex_mark_written(im);
-    // A full guest-requested clear is a complete producer. The legacy
-    // partial clear approximation must never certify its entire contents.
-    plain_alias_certify_transfer(im, !c->has_view && c->mask == NVN_CLEAR_COLOR_MASK_RGBA &&
-        c->r.width > 0 && c->r.height > 0 && c->r.depth == 1 &&
-        plain_alias_region_kind(im, l, (VkOffset3D){c->r.xoffset,c->r.yoffset,c->r.zoffset},
-            (VkExtent3D){(uint32_t)c->r.width,(uint32_t)c->r.height,1}) == 2);
+    plain_alias_certify_transfer(im, !scoped && !c->has_view && c->mask==NVN_CLEAR_COLOR_MASK_RGBA &&
+        c->r.width>0 && c->r.height>0 && c->r.depth==1 &&
+        plain_alias_region_kind(im,l,(VkOffset3D){c->r.xoffset,c->r.yoffset,c->r.zoffset},
+            (VkExtent3D){nx,ny,1})==2);
     vk_img_barrier_all(cb);
 }
 

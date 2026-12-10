@@ -14,6 +14,12 @@ static inline int dm_transfer_subresource(uint32_t levels,uint32_t layers,uint32
 static inline int dm_transfer_axis(uint32_t dim,int32_t off,uint32_t n) {
     return off>=0 && (uint32_t)off<dim && n && n<=dim-(uint32_t)off;
 }
+// 0: invalid/no-op, 1: complete mip (all channels), 2: scoped clear.
+static inline int dm_transfer_clear_mode(uint32_t w,uint32_t h,uint32_t d,int32_t x,int32_t y,int32_t z,
+        uint32_t nx,uint32_t ny,uint32_t nz,unsigned mask) {
+    if (!(mask&15u) || !dm_transfer_axis(w,x,nx) || !dm_transfer_axis(h,y,ny) || !dm_transfer_axis(d,z,nz)) return 0;
+    return !x && !y && !z && nx==w && ny==h && nz==d && (mask&15u)==15u ? 1 : 2;
+}
 // Native compressed copies require aligned origins and complete blocks,
 // except for a partial block that reaches the corresponding mip edge.
 static inline int dm_transfer_block_axis(uint32_t dim,int32_t off,uint32_t n,unsigned block) {

@@ -82,6 +82,9 @@ class TextureTransfers(unittest.TestCase):
     def test_invalid_clear_subresources_record_no_commands(self):
         self.check_case('clear_bounds')
 
+    def test_clear_rectangles_and_channel_masks(self):
+        self.check_case('clear_scope')
+
     def test_clear_view_overrides_texture_encoding(self):
         self.check_case('clear_view')
 

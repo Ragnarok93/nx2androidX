@@ -9,6 +9,7 @@
 #include <string.h>
 #include <math.h>
 #include "nxnative/dm/gfx/nvn/nvn_obj.h"
+#include "nvn_clear_color.h"
 #include "gfx_vk_resolution_draw.h"
 /* TYPES */
 #define VKCHK(x) assert((x)==VK_SUCCESS)
@@ -42,6 +43,8 @@ static VkImageResolve last_resolve;
 static VkImageBlit last_blit;
 static VkFilter last_filter;
 static VkClearColorValue last_clear;
+static unsigned scoped_calls,scoped_mask,native_clears;static int scoped_fail;
+static VkRect2D scoped_rect;static VkImageSubresourceRange scoped_range;
 static VkImage last_copy_src, last_copy_dst, last_resolve_src, last_resolve_dst;
 static VkFormat blit_src_fmt, blit_dst_fmt;
 static vkimg_t *by_handle(VkImage h) { uintptr_t n=(uintptr_t)h; assert(n>0 && n<=(uintptr_t)nimages); return &images[n-1]; }
@@ -153,7 +156,7 @@ static void vkCmdBlitImage(VkCommandBuffer cb,VkImage s,VkImageLayout sl,VkImage
     (void)cb;(void)sl;(void)dl;assert(n==1);blits++;last_blit=*r;last_filter=filter;blit_src_fmt=by_handle(s)->fmt;blit_dst_fmt=by_handle(d)->fmt;
     if(d==images[1].img&&r->dstSubresource.layerCount==1&&r->dstSubresource.baseArrayLayer<32) dst_layer_mask|=1u<<r->dstSubresource.baseArrayLayer;
 }
-static void vkCmdClearColorImage(VkCommandBuffer cb,VkImage im,VkImageLayout l,const VkClearColorValue *v,uint32_t n,const VkImageSubresourceRange *r) {(void)cb;(void)im;(void)l;(void)r;assert(n==1);last_clear=*v;}
+static void vkCmdClearColorImage(VkCommandBuffer cb,VkImage im,VkImageLayout l,const VkClearColorValue *v,uint32_t n,const VkImageSubresourceRange *r) {(void)cb;(void)im;(void)l;(void)r;assert(n==1);last_clear=*v;native_clears++;}
 static void vkCmdClearDepthStencilImage(VkCommandBuffer cb,VkImage im,VkImageLayout l,const VkClearDepthStencilValue *v,uint32_t n,const VkImageSubresourceRange *r) {(void)cb;(void)im;(void)l;(void)v;(void)n;(void)r;abort();}
 static int g_pd_state, g_pd_full;
 static void surface_transfer(const vkimg_t *im, VkImageSubresourceLayers sub, const char *role,
@@ -166,6 +169,12 @@ static void surface_clear(const vkimg_t *im, VkImageSubresourceRange range, cons
     abort();
 }
 #include "nxnative/dm/android/gfx_vk_direct_blit.h"
+static int clear_tex_region(VkCommandBuffer cb,vkimg_t *im,VkFormat fmt,VkImageSubresourceRange rg,
+        VkRect2D rect,uint32_t w,uint32_t h,unsigned mask,VkClearColorValue value) {
+    (void)cb;(void)im;(void)fmt;(void)w;(void)h;
+    scoped_calls++;scoped_mask=mask;scoped_rect=rect;scoped_range=rg;last_clear=value;
+    return !scoped_fail;
+}
 static int direct_draw_enabled,direct_draw_calls;
 static int direct_format_blit(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,const vkfmt_t *sf,const vkfmt_t *df,const p_copy_t2t *c) {
     (void)cb;
@@ -176,7 +185,7 @@ static int direct_format_blit(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,const vkf
 /* FUNCTIONS */
 static p_copy_t2t setup(int fmt,VkFormat sf,VkFormat df) {
     src=(tex_t){.d={.format=fmt}};dst=src;nimages=2;copies=blits=resolves=retired=barriers=same_image=red_calls=0;fail_alloc=dedicated=direct_allocs=pool_calls=pooled_retired=direct_retired=destroyed=0;bound_offset=0;create_calls=0;fail_n=1;
-    memset(initial_transition,0,sizeof initial_transition);reused_barriers=0;dst_layer_mask=0;
+    memset(initial_transition,0,sizeof initial_transition);reused_barriers=0;dst_layer_mask=0;scoped_calls=scoped_mask=native_clears=0;scoped_fail=0;
     images[0]=(vkimg_t){.img=(VkImage)(uintptr_t)1,.fmt=sf,.w=32,.h=32,.d=1,.levels=2,.layers=4,.samples=1,.aspect=VK_IMAGE_ASPECT_COLOR_BIT};
     images[1]=images[0];images[1].img=(VkImage)(uintptr_t)2;images[1].fmt=df;
     return (p_copy_t2t){.src=&src,.dst=&dst,.sr={1,2,1,4,4,1},.dr={3,4,2,4,4,1},.has_sv=1,.has_dv=1,.sv={.set_levels=1,.base_level=1},.dv={.set_levels=1,.base_level=1}};
@@ -185,13 +194,31 @@ int main(int argc,char **argv) {
     assert(argc==2);
     if (!strcmp(argv[1],"clear_bounds")) {
         setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
-        p_clear_tex c={.tex=&dst,.r={0,0,0,16,16,1},.c.f={0.5f,0.25f,1.0f,1.0f},.has_view=1,
+        p_clear_tex c={.tex=&dst,.mask=15,.r={0,0,0,16,16,1},.c.f={0.5f,0.25f,1.0f,1.0f},.has_view=1,
             .view={.set_levels=1,.base_level=32}};
         clear_tex(&c);assert(!barriers&&red_calls==1);
         c.view.base_level=1;c.view.set_layers=1;c.view.min_layer=1;c.r.zoffset=-1;
         clear_tex(&c);assert(!barriers&&red_calls==2);
         c.r.zoffset=2;c.r.depth=2;clear_tex(&c);assert(!barriers&&red_calls==3);
         c.r.zoffset=0;c.r.depth=2;clear_tex(&c);assert(barriers==2&&red_calls==3&&last_clear.float32[0]==0.5f);
+    }
+    if (!strcmp(argv[1],"clear_scope")) {
+        setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        p_clear_tex c={.tex=&dst,.mask=8,.r={2,3,1,4,5,2},.c.f={.1f,.2f,.3f,.4f},.has_view=1,
+            .view={.set_levels=1,.base_level=1}};
+        clear_tex(&c);assert(scoped_calls==1&&!native_clears&&scoped_mask==8&&images[1].gpu_w);
+        assert(scoped_rect.offset.x==2&&scoped_rect.offset.y==3&&scoped_rect.extent.width==4&&scoped_rect.extent.height==5);
+        assert(scoped_range.baseMipLevel==1&&scoped_range.baseArrayLayer==1&&scoped_range.layerCount==2);
+        c.mask=0;clear_tex(&c);assert(scoped_calls==1&&!native_clears);
+        c.mask=15;c.r.xoffset=15;clear_tex(&c);assert(scoped_calls==1&&!native_clears);
+        c.r.xoffset=0;c.r.yoffset=0;c.r.width=c.r.height=16;
+        clear_tex(&c);assert(scoped_calls==1&&native_clears==1);
+        setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        c.mask=8;scoped_fail=1;clear_tex(&c);assert(scoped_calls==1&&!native_clears&&!images[1].gpu_w);
+        setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+        images[1].layers=1;images[1].d=8;images[1].vtype=VK_IMAGE_VIEW_TYPE_3D;
+        c.mask=15;c.r.zoffset=1;c.r.depth=2;clear_tex(&c);
+        assert(!scoped_calls&&!native_clears&&!images[1].gpu_w);
     }
     if (!strcmp(argv[1],"direct_format_admission")) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
@@ -530,7 +557,7 @@ int main(int argc,char **argv) {
             setup(fmt[f],srgb[f/2],unorm[f/2]);
             int linear=f<2?NVN_FORMAT_RGBA8:NVN_FORMAT_BGRA8;
             dst.d.format=srgb_view?linear:fmt[f];
-            p_clear_tex c={.tex=&dst,.r={0,0,0,32,32,1},.c.f={0.5f,0.25f,0.75f,0.25f},.has_view=1,.view={.set_format=1,.format=srgb_view?fmt[f]:linear}};
+            p_clear_tex c={.tex=&dst,.mask=15,.r={0,0,0,32,32,1},.c.f={0.5f,0.25f,0.75f,0.25f},.has_view=1,.view={.set_format=1,.format=srgb_view?fmt[f]:linear}};
             clear_tex(&c);assert(fabsf(last_clear.float32[0]-(srgb_view?0.73535698f:0.5f))<0.00001f && last_clear.float32[3]==0.25f);
             // A dormant view format must not override the texture's format.
             c.view.set_format=0;clear_tex(&c);assert(fabsf(last_clear.float32[0]-(srgb_view?0.5f:0.73535698f))<0.00001f);
@@ -538,7 +565,7 @@ int main(int argc,char **argv) {
         }
         if(!strcmp(argv[1],"clear")) for(int shared=0;shared<2;shared++) {
             setup(fmt[f],srgb[f/2],shared?unorm[f/2]:srgb[f/2]);
-            p_clear_tex c={.tex=&dst,.r={0,0,0,32,32,1},.c.f={0.5f,0.0031308f,1.0f,0.25f}};clear_tex(&c);
+            p_clear_tex c={.tex=&dst,.mask=15,.r={0,0,0,32,32,1},.c.f={0.5f,0.0031308f,1.0f,0.25f}};clear_tex(&c);
             assert(fabsf(last_clear.float32[0]-(shared?0.73535698f:0.5f))<0.00001f);
             assert(fabsf(last_clear.float32[1]-(shared?0.04044994f:0.0031308f))<0.00001f);
             assert(fabsf(last_clear.float32[2]-1.0f)<0.00001f && last_clear.float32[3]==0.25f);

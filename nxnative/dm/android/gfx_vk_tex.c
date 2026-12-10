@@ -2766,11 +2766,13 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
 
 // Private whole-image transfer view. No guest swizzle, no silent format
 // fallback and no changes to the guest's current view metadata.
-VkImageView vk_img_exact_color_view(vkimg_t *im,VkFormat fmt,int attach) {
-    if (!im || !im->img || im->vtype!=VK_IMAGE_VIEW_TYPE_2D ||
-        im->aspect!=VK_IMAGE_ASPECT_COLOR_BIT || im->layers!=1 || im->levels!=1 ||
+VkImageView vk_img_exact_color_view_range(vkimg_t *im,VkFormat fmt,int attach,uint32_t mip,uint32_t base,uint32_t count) {
+    if (!im || !im->img || (im->vtype!=VK_IMAGE_VIEW_TYPE_2D && im->vtype!=VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
+        im->vtype!=VK_IMAGE_VIEW_TYPE_CUBE && im->vtype!=VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) ||
+        im->aspect!=VK_IMAGE_ASPECT_COLOR_BIT || mip>=im->levels || base>=im->layers || !count || count>im->layers-base ||
         (fmt!=im->fmt && (!(im->cflags&VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) ||
             fmt!=srgb_twin(im->fmt) || (im->fixed_fmt && fmt!=im->fmt2)))) return VK_NULL_HANDLE;
+    VkImageViewType type=count>1?VK_IMAGE_VIEW_TYPE_2D_ARRAY:VK_IMAGE_VIEW_TYPE_2D;
     int role=attach?VK_VIEW_ATTACHMENT:VK_VIEW_SAMPLE;
     VkFormatProperties fp=format_properties_cached(vkGetPhysicalDeviceFormatProperties,V.pd,fmt);
     VkImageUsageFlags usage=vk_view_usage(role,im->usage,fp.optimalTilingFeatures);
@@ -2779,8 +2781,8 @@ VkImageView vk_img_exact_color_view(vkimg_t *im,VkFormat fmt,int attach) {
     pthread_mutex_lock(&g_view_mu);
     vview *head=nvn_hm_get(&g_views,&im);
     for (vview *v=head;v;v=v->next)
-        if (v->type==VK_IMAGE_VIEW_TYPE_2D && v->fmt==fmt && !v->lv0 && v->nlv==1 &&
-            !v->ly0 && v->nly==1 && v->aspect==VK_IMAGE_ASPECT_COLOR_BIT &&
+        if (v->type==type && v->fmt==fmt && v->lv0==mip && v->nlv==1 &&
+            v->ly0==base && v->nly==count && v->aspect==VK_IMAGE_ASPECT_COLOR_BIT &&
             v->attach==role && !memcmp(&v->swz,&swz,sizeof swz)) {
             pthread_mutex_unlock(&g_view_mu);
             return v->v;
@@ -2789,15 +2791,20 @@ VkImageView vk_img_exact_color_view(vkimg_t *im,VkFormat fmt,int attach) {
     if (!nv) { pthread_mutex_unlock(&g_view_mu); return VK_NULL_HANDLE; }
     VkImageViewUsageCreateInfo uci={VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,NULL,usage};
     VkImageViewCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,&uci,0,im->img,
-        VK_IMAGE_VIEW_TYPE_2D,fmt,swz,{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+        type,fmt,swz,{VK_IMAGE_ASPECT_COLOR_BIT,mip,1,base,count}};
     VkImageView view=VK_NULL_HANDLE;
     if (vkCreateImageView(V.dev,&ci,NULL,&view)!=VK_SUCCESS) {
         free(nv);pthread_mutex_unlock(&g_view_mu);return VK_NULL_HANDLE;
     }
-    *nv=(vview){view,VK_IMAGE_VIEW_TYPE_2D,fmt,0,1,0,1,swz,VK_IMAGE_ASPECT_COLOR_BIT,role,head};
+    *nv=(vview){view,type,fmt,mip,1,base,count,swz,VK_IMAGE_ASPECT_COLOR_BIT,role,head};
     nvn_hm_put(&g_views,&im,nv);
     pthread_mutex_unlock(&g_view_mu);
     return view;
+}
+
+VkImageView vk_img_exact_color_view(vkimg_t *im,VkFormat fmt,int attach) {
+    if (!im || im->vtype!=VK_IMAGE_VIEW_TYPE_2D || im->levels!=1 || im->layers!=1) return VK_NULL_HANDLE;
+    return vk_img_exact_color_view_range(im,fmt,attach,0,0,1);
 }
 
 // ---------------- texture / sampler ID tables ----------------
