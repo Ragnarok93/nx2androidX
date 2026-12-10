@@ -301,6 +301,33 @@ int main(int argc,char **argv) {
         copy_t2t(&c);assert(copies==33&&!blits&&!create_calls&&last_copy_region_count==1);
         assert(last_copy.srcSubresource.baseArrayLayer==33&&last_copy.dstSubresource.baseArrayLayer==2);
     }
+    if (!strcmp(argv[1], "array_overlap")) {
+        for (int reverse=0;reverse<2;++reverse) {
+            p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+            same_image=1;images[0].vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY;images[0].layers=8;
+            c.dr=c.sr;c.sr.zoffset=reverse?3:1;c.dr.zoffset=reverse?1:3;
+            c.sr.depth=c.dr.depth=4;
+            copy_t2t(&c);
+            assert(copies==2&&!blits&&!create_calls&&!red_calls&&images[0].gpu_w);
+            assert(last_copy.srcSubresource.layerCount==2&&last_copy.dstSubresource.layerCount==2);
+            assert(last_copy.srcSubresource.baseArrayLayer==(reverse?5:1));
+            assert(last_copy.dstSubresource.baseArrayLayer==3);
+        }
+        for (int fail=0;fail<2;++fail) {
+            p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+            same_image=1;images[0].vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY;images[0].layers=8;
+            c.dr=c.sr;c.dr.xoffset++;c.sr.depth=c.dr.depth=4;
+            if (fail) fail_alloc=1;
+            copy_t2t(&c);
+            assert(create_calls==1&&!blits);
+            if (fail) assert(!copies&&!images[0].gpu_w&&red_calls==1);
+            else {
+                assert(copies==8&&retired==1&&images[0].gpu_w&&!red_calls);
+                assert(last_copy.dstSubresource.baseArrayLayer==4&&last_copy.dstSubresource.layerCount==1);
+                assert(last_copy.srcSubresource.baseArrayLayer==0&&last_copy.srcSubresource.layerCount==1);
+            }
+        }
+    }
     if (!strcmp(argv[1], "compressed_copy_blocks")) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA_DXT5,VK_FORMAT_BC3_UNORM_BLOCK,VK_FORMAT_BC3_UNORM_BLOCK);
         copy_t2t(&c);assert(!copies&&!blits&&red_calls==1);

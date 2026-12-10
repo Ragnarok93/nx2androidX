@@ -7000,12 +7000,18 @@ static void copy_t2t(const p_copy_t2t *c) {
         (dm_transfer_overlap((uint32_t)sz,sd,(uint32_t)dz,dd) &&
          dm_transfer_overlap((uint32_t)k.sr.xoffset,(uint32_t)k.sr.width,(uint32_t)k.dr.xoffset,(uint32_t)k.dr.width) &&
          dm_transfer_overlap((uint32_t)k.sr.yoffset,(uint32_t)k.sr.height,(uint32_t)k.dr.yoffset,(uint32_t)k.dr.height)));
-    // Single-slice color transfers can snapshot their source with the
-    // existing cache. Multi-slice/depth/MSAA staging needs another path.
-    // Existing format-conversion temporaries already separate the images.
+    // Equal-format raw copies within an uncompressed 2D array can use
+    // memmove-style layer ordering, or one private slice if the bases match.
+    // Reversal, format conversion, volume, depth/stencil and MSAA overlap
+    // require separate admission and remain on their existing paths.
+    int array_overlap=overlap && !blit && !reverse_layers && !(k.flags&DM_COPY_RESOLVE) &&
+        ss.layerCount>1 && s->vtype==VK_IMAGE_VIEW_TYPE_2D_ARRAY && d->vtype==VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
+        s->d==1 && d->d==1 && !sz && !dz && sd==1 && dd==1 &&
+        s->samples==1 && d->samples==1 && s->fmt==d->fmt &&
+        transfer_aspects(s)==VK_IMAGE_ASPECT_COLOR_BIT && !sf->compressed && !df->compressed;
     int stage_overlap=overlap && (!blit || (s->fmt==sf->vk && d->fmt==df->vk));
     if ((array_staged && overlap) ||
-        (stage_overlap && (multi || s->samples!=1 || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT))) {
+        (stage_overlap && !array_overlap && (multi || s->samples!=1 || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT))) {
         VKRED_ONCE(75,"overlapping texture transfer requires unsupported staging: skipped"); return;
     }
     // Consume the current aliased contents before a raw copy, and preserve
@@ -7046,8 +7052,44 @@ static void copy_t2t(const p_copy_t2t *c) {
     } else if (!mir && c->sr.width == c->dr.width && c->sr.height == c->dr.height && sf->vk == df->vk) {
         VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, sz}, ds, {c->dr.xoffset, c->dr.yoffset, dz},
                          {(uint32_t)c->sr.width, (uint32_t)c->sr.height, sd}};
-        if (reverse_layers) {
-            // Overlapping multi-layer transfers were rejected above.
+        if (array_overlap) {
+            if (ss.baseArrayLayer!=ds.baseArrayLayer) {
+                // Every command has disjoint source/destination layers.
+                // Order chunks before touching a layer read by an earlier one.
+                uint32_t left=ss.layerCount;
+                while (left) {
+                    uint32_t start,n=dm_transfer_layer_chunk(ss.baseArrayLayer,ds.baseArrayLayer,left,&start);
+                    if (ds.baseArrayLayer<ss.baseArrayLayer) start+=ss.layerCount-left;
+                    VkImageCopy part=r;
+                    part.srcSubresource.baseArrayLayer+=start;
+                    part.dstSubresource.baseArrayLayer+=start;
+                    part.srcSubresource.layerCount=part.dstSubresource.layerCount=n;
+                    vkCmdCopyImage(cb,s->img,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,1,&part);
+                    left-=n;
+                    if (left) vk_img_barrier_all(cb);
+                }
+            } else {
+                // Same-layer XY overlap must snapshot texels before writing.
+                // Reuse a single temporary for every independent layer.
+                VkImage tmp=transfer_image(cb,s->fmt,r.extent.width,r.extent.height);
+                if (!tmp) return;
+                release_src=tmp;
+                VkImageSubresourceLayers tl={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+                for (uint32_t i=0;i<ss.layerCount;++i) {
+                    VkImageCopy first=r,back=r;
+                    first.srcSubresource.baseArrayLayer+=i;
+                    first.srcSubresource.layerCount=1;
+                    first.dstSubresource=tl;first.dstOffset=(VkOffset3D){0,0,0};
+                    back.srcSubresource=tl;back.srcOffset=(VkOffset3D){0,0,0};
+                    back.dstSubresource.baseArrayLayer+=i;back.dstSubresource.layerCount=1;
+                    vkCmdCopyImage(cb,s->img,VK_IMAGE_LAYOUT_GENERAL,tmp,VK_IMAGE_LAYOUT_GENERAL,1,&first);
+                    transfer_image_read_barrier(cb,tmp);
+                    vkCmdCopyImage(cb,tmp,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,1,&back);
+                    if (i+1<ss.layerCount) vk_img_barrier_all(cb);
+                }
+            }
+        } else if (reverse_layers) {
+            // Overlapping reversed transfers were rejected above.
             // All individual source/destination regions are independent.
             VkImageCopy regions[16];
             for (uint32_t i=0;i<ss.layerCount;) {

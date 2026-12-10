@@ -24,6 +24,15 @@ static inline int dm_transfer_block_axis(uint32_t dim,int32_t off,uint32_t n,uns
 static inline uint32_t dm_transfer_reverse_layer(uint32_t base,uint32_t count,uint32_t index) {
     return base+(count-1-index);
 }
+// For distinct bases, each chunk is internally disjoint. A right shift
+// consumes the remaining suffix; a left shift consumes the next prefix
+// (the caller adds the already-consumed offset).
+static inline uint32_t dm_transfer_layer_chunk(uint32_t src,uint32_t dst,uint32_t remaining,uint32_t *start) {
+    uint32_t delta=src<dst?dst-src:src-dst;
+    uint32_t n=remaining<delta?remaining:delta;
+    *start=dst>src?remaining-n:0;
+    return n;
+}
 // Compare half-open intervals without 32-bit endpoint wrap.
 static inline int dm_transfer_overlap(uint32_t a,uint32_t an,uint32_t b,uint32_t bn) {
     return an && bn && (uint64_t)a+an>b && (uint64_t)b+bn>a;
