@@ -79,6 +79,7 @@ static void vk_tex_mark_written(vkimg_t *im) { vk_tex_mark_bound(im); }
 static int vk_tex_plain_alias_enabled(void) { return 0; }
 static void vk_tex_plain_alias_sample(vkimg_t *im) { (void)im; }
 static void vk_tex_bc_alias_sample(vkimg_t *im) { (void)im; }
+static int vk_tex_bc_alias_request_pair(vkimg_t *src,vkimg_t *dst) { (void)src; (void)dst; return 0; }
 static void vk_tex_plain_alias_storage_hazard(vkimg_t *im) { (void)im; }
 static int vk_tex_plain_alias_compute_base(vkimg_t *im) { (void)im; abort(); }
 static void vk_tex_plain_alias_request(vkimg_t *im) { (void)im; abort(); }

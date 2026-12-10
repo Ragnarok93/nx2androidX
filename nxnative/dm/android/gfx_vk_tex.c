@@ -1665,6 +1665,19 @@ int vk_tex_bc_alias_flush(VkCommandBuffer cb) {
 }
 // The cached-view path bypasses vk_tex_view_as/alias_check. Re-register
 // native compressed consumers using the same stale-pair predicate.
+// Request a pass boundary for recorded writes not yet published as a
+// completed producer. Require a registered, compatible pair; the flush
+// still revalidates actual writer generations after the pass closes.
+int vk_tex_bc_alias_request_pair(vkimg_t *src,vkimg_t *dst) {
+    if (!src || !dst || !dst->novl) return 0;
+    int pending=0;
+    pthread_mutex_lock(&g_img_mu);
+    if (dst->novl>0 && dst->novl<=8 && src->layout==VK_IMAGE_LAYOUT_GENERAL && dst->layout==VK_IMAGE_LAYOUT_GENERAL && bc_alias_match(src,dst)) {
+        for (int i=0;i<dst->novl;++i) if (dst->ovl[i]==src) {g_bc_alias_pending=1;pending=1;break;}
+    }
+    pthread_mutex_unlock(&g_img_mu);
+    return pending;
+}
 void vk_tex_bc_alias_sample(vkimg_t *im) {
     if (!im || !im->novl) return;
     const vkfmt_t *f=vk_fmt(im->nvn_format);

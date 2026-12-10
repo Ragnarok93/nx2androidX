@@ -279,6 +279,7 @@ int vk_tex_bc_alias_flush(VkCommandBuffer cb);
 int vk_tex_plain_alias_enabled(void);
 void vk_tex_plain_alias_sample(vkimg_t *im);
 void vk_tex_bc_alias_sample(vkimg_t *im);
+int vk_tex_bc_alias_request_pair(vkimg_t *src,vkimg_t *dst);
 // False only when a proven required alias copy could not be recorded.
 int vk_tex_plain_alias_sync(VkCommandBuffer cb, vkimg_t *im);
 void vk_tex_plain_alias_bind_attachment(vkimg_t *im);

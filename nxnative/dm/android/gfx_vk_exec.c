@@ -2029,7 +2029,17 @@ static int begin_pass(void) {
     if (g_x_depth) { da.loadOp = sa.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; da.storeOp = sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; }
     if (g_x_color) for (int i = 0; i < ncol; i++) ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     P_da = da; P_sa = sa; P_cleared = 0; P_color_cleared = 0; P_color_drawn = 0; P_plain_alias_loaded = P_plain_alias_active = 0;
-    for (int i = 0; i < ncol; ++i) if (P_att[i].im && P_att[i].im->plain_alias_layout.bpb && ca[i].imageView) P_plain_alias_active |= 1u << i;
+    // Both plain and compressed-block consumers may need the recorded
+    // attachment writes before a descriptor memo can be reused.
+    for (int i=0;i<ncol;++i) {
+        const vkimg_t *im=P_att[i].im;
+        if (!im || !ca[i].imageView) continue;
+        if (im->plain_alias_layout.bpb) P_plain_alias_active |= 1u<<i;
+        else if (im->novl) {
+            const vkfmt_t *f=vk_fmt(im->nvn_format);
+            if (f && f->is_int && !f->compressed && !f->dec) P_plain_alias_active |= 1u<<i;
+        }
+    }
     P_ri = (VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {w, h}}, layers, 0, (uint32_t)ncol, P_ca,
                              (S.daspect & VK_IMAGE_ASPECT_DEPTH_BIT) ? &P_da : NULL, (S.daspect & VK_IMAGE_ASPECT_STENCIL_BIT) ? &P_sa : NULL};
     if (g_rs_replay && vk_rs_cache_has_scaled() && !resolution_configure_pass()) { VKLOG("[resolution] incompatible physical attachment group; replay refused"); return 0; }
@@ -3234,14 +3244,17 @@ static int img_fmt_cls(uint8_t f) {
 // A producer can still be inside the current render pass. Its final
 // certificate is not available until vk_end_pass records the stores.
 static void plain_alias_pending_sample(vkimg_t *im) {
-    if (!im || !im->plain_alias_layout.bpb || !im->pool || im->size <= 0 || !S.pass_open) return;
+    if (!im || (!im->plain_alias_layout.bpb && !im->novl) || !im->pool || im->size <= 0 || !S.pass_open) return;
     unsigned written = P_color_cleared | (S.pass_open == 1 ? P_color_drawn : 0);
     for (unsigned i = 0; i < P_ri.colorAttachmentCount && i < 8; ++i) {
         vkimg_t *p = P_att[i].im;
         if (!(written & (1u << i)) || !P_ca[i].imageView || !p || p == im ||
-            !p->plain_alias_layout.bpb || p->pool != im->pool || p->off != im->off || p->size != im->size) continue;
-        vk_tex_plain_alias_request(im);
-        return;
+            p->pool != im->pool || p->off != im->off || p->size != im->size) continue;
+        if (im->plain_alias_layout.bpb && p->plain_alias_layout.bpb) {
+            vk_tex_plain_alias_request(im);
+            return;
+        }
+        if (im->novl && vk_tex_bc_alias_request_pair(p,im)) return;
     }
 }
 static vkimg_t *g_compute_images[96];
