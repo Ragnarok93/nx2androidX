@@ -3746,7 +3746,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     unsigned traits=vk_descriptor_traits_get(&s->desc_traits,s->b,s->nbind);
     // Check before descriptor memo hits: storage/unknown descriptors can write beyond tracked transfer ranges.
     if(vk_readback_ranges()&&(traits&VK_DESC_WRITE_UNKNOWN))vk_readback_unknown();
-    int memo = !(S.pass_open && (P_plain_alias_active & (P_color_cleared | P_color_drawn))) && !g_guest_filter_check && !(g_rs_replay && vk_rs_cache_has_scaled()) && !vk_rs_tracking() && st < 3 && !g_texel_snapshots[st].have_snapshot && !(g_pd_state == 1 && (g_pd_effects || g_pd_full)) && !g_x_nosetmemo && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && !g_ubolog_key && g_td_off < 0 && set_memo_ok(s), verify = 0;
+    int memo = vk_desc_alias_memo_allowed(traits,S.pass_open,P_plain_alias_active,P_color_cleared|P_color_drawn) && !g_guest_filter_check && !(g_rs_replay && vk_rs_cache_has_scaled()) && !vk_rs_tracking() && st < 3 && !g_texel_snapshots[st].have_snapshot && !(g_pd_state == 1 && (g_pd_effects || g_pd_full)) && !g_x_nosetmemo && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && !g_ubolog_key && g_td_off < 0 && set_memo_ok(s), verify = 0;
     uint32_t vd[96]; uint64_t vum = 0, vim = 0;   // verify: what the memo gave
     if (memo && set_memo_get(st, s, dofs)) { static unsigned nv; if (!g_x_setverify || ++nv % 64) { g_set_memo++; return g_smemo[st].set; }
         verify = 1; memcpy(vd, dofs, sizeof *dofs * (size_t)s->ndyn); vum = g_num_um; vim = g_num_im; }

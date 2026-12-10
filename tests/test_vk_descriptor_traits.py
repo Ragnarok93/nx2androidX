@@ -15,10 +15,11 @@ class DescriptorTraits(unittest.TestCase):
 #ifdef HAVE_TRAITS
 #include "gfx_vk_descriptor_traits.h"
 static unsigned reference(const dmsv_bind *b,int n){
-    int dyn=0,unknown=0,memo=1,ncb=0,cpu=0,texel=0;
+    int dyn=0,unknown=0,memo=1,ncb=0,cpu=0,texel=0,alias=0;
     for(int i=0;i<n;i++){
         const int k=b[i].kind,d=b[i].desc;
         if(k==RK_TEXD||k==RK_SAMPD)dyn=1;
+        alias|=k==RK_TEX||k==RK_TEX_C2A||k==RK_TEX_UBO||k==RK_TEXD||k==RK_IMG||k==RK_IMG_UBO||k>RK_SAMPD||d==RD_SAMPLED||d==RD_IMAGE||d==RD_STORAGE||d>RD_SAMPLER;
         if(k==RK_SBUF||k==RK_SBUF_UBO||k==RK_IMG||k==RK_IMG_UBO||k==RK_IMG_TBUF)unknown=1;
         if(d!=RD_UBO&&d!=RD_SAMPLED&&d!=RD_TBUF&&d!=RD_IMAGE&&d!=RD_SAMPLER)unknown=1;
         ncb+=k==RK_CBUF;
@@ -26,7 +27,7 @@ static unsigned reference(const dmsv_bind *b,int n){
         texel|=k==RK_TBUF||k==RK_TBUF_UBO;
         memo&=k!=RK_IMG_TBUF&&k!=RK_TEXD&&k!=RK_SAMPD&&k!=RK_SBUF_UBO&&k!=RK_UBO_PTR&&k!=RK_TEX_UBO&&k!=RK_IMG_UBO&&k!=RK_TBUF_UBO&&b[i].samp!=RS_UBO&&i<256;
     }
-    return VK_DESC_VALID|(dyn?VK_DESC_DYNAMIC:0)|(unknown?VK_DESC_WRITE_UNKNOWN:0)|(memo&&ncb<=16?VK_DESC_MEMO:0)|(cpu?32:0)|(texel?64:0);
+    return VK_DESC_VALID|(dyn?VK_DESC_DYNAMIC:0)|(unknown?VK_DESC_WRITE_UNKNOWN:0)|(memo&&ncb<=16?VK_DESC_MEMO:0)|(cpu?32:0)|(texel?64:0)|(alias?128:0);
 }
 #endif
 int main(void){
@@ -41,6 +42,8 @@ int main(void){
         // Reflection is immutable after shader publication: the cached path
         // must not touch the table again, even for an all-negative classification.
         assert(vk_descriptor_traits_get(&cache,NULL,1)==expected);
+        for(unsigned p=0;p<3;p++)for(unsigned a=0;a<4;a++)for(unsigned w=0;w<4;w++)
+            assert(vk_desc_alias_memo_allowed(cache,p,a,w)==!(p&&(a&w)&&(expected&128)));
     }
     for(int i=0;i<300;i++)b[i]=(dmsv_bind){.kind=RK_CBUF,.desc=RD_UBO};
     for(int n=0;n<=300;n++){unsigned cache=0;assert(vk_descriptor_traits_get(&cache,b,n)==reference(b,n));}

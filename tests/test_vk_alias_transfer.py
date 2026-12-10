@@ -22,7 +22,10 @@ typedef struct {unsigned aspectMask,mipLevel,baseArrayLayer,layerCount;} VkImage
 typedef struct {int x,y,z;} VkOffset3D;
 typedef struct {unsigned width,height,depth;} VkExtent3D;
 typedef struct {uint64_t bufferOffset;unsigned bufferRowLength,bufferImageHeight;VkImageSubresourceLayers imageSubresource;VkOffset3D imageOffset;VkExtent3D imageExtent;} VkBufferImageCopy;
-typedef struct {uint64_t pool;int64_t off,size;unsigned aspect,levels,layers,d,samples,w,h,layout,packaged;void *lin_mem,*rs_backing,*bc_of,*bc_draw;struct {unsigned bpb;} plain_alias_layout;uint64_t wseq,plain_alias_write;} vkimg_t;
+typedef struct {uint64_t pool;int64_t off,size;unsigned aspect,levels,layers,d,samples,w,h,layout,packaged;void *lin_mem,*rs_backing,*bc_of,*bc_draw;struct {unsigned bpb;} plain_alias_layout;uint64_t wseq,plain_alias_write;int novl,nvn_format;} vkimg_t;
+typedef struct {int is_int,compressed,dec;} vkfmt_t;
+static const vkfmt_t fmts[]={{0,0,0},{1,0,0},{1,1,0},{1,0,1}};
+static const vkfmt_t *vk_fmt(int n){return n>=0&&n<4?&fmts[n]:0;}
 static uint64_t g_guest_clear_revision=1,capacity=4096,requested;
 static int vk_buf_at(uint64_t a,uint64_t n,VkBuffer *b,VkDeviceSize *off){requested=n;if(a!=100 || n>capacity)return 0;*b=3;*off=16;return 1;}
 '''
@@ -44,6 +47,12 @@ int main(void){
     assert(!plain_alias_buffer_source(&im,&r,100,4));
     plain_alias_certify_transfer(&im,0);assert(!im.plain_alias_write&&g_guest_clear_revision==1);
     plain_alias_certify_transfer(&im,1);assert(im.plain_alias_write==5&&g_guest_clear_revision==2);
+    for(int fmt=-1;fmt<4;fmt++)for(int ovl=0;ovl<=8;ovl++)for(int complete=0;complete<2;complete++) {
+        im.nvn_format=fmt;im.novl=ovl;im.plain_alias_write=0;g_guest_clear_revision=1;
+        plain_alias_certify_transfer(&im,complete);
+        assert(g_guest_clear_revision==1u+(unsigned)(complete||(ovl&&fmt==1)));
+        assert(im.plain_alias_write==(complete?5u:0u));
+    }
     return 0;
 }'''
         with tempfile.TemporaryDirectory() as tmp:
