@@ -195,6 +195,14 @@ public final class DiagnosticArchiveFixture {
         Path cache = Files.createTempDirectory("nx2a-cache");
         put(perf, "capture_meta.txt", bytes("capture=player-armed\nmode=scaling-metadata\n"));
         put(perf, "scaling_frames.tsv", bytes("ticket\tlatched_pct\n1500\t75\n"));
+        // Debug logging off, no frame dumps or prior diagnostic slots.
+        File minimal = DiagnosticArchive.prepareMetadataArchive(perf.toFile(), cache.toFile(), "debug=off");
+        check(minimal.length() > 0, "metadata-only export was empty");
+        try (ZipFile verified = new ZipFile(minimal)) {
+            check(verified.getEntry("metadata/scaling_frames.tsv").getSize() > 0, "no-log trace");
+            check(verified.getEntry("logs/log.txt") == null, "unexpected log");
+        }
+        Files.delete(minimal.toPath());
         put(perf, "log.txt", bytes("current gameplay"));
         Path oldSlot = Files.createDirectory(perf.resolve("diagnostic-capture-0"));
         put(oldSlot, "complete", new byte[0]);

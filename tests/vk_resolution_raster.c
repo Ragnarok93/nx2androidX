@@ -429,7 +429,7 @@ static void scoped_clear_compare(void) {
     // Volume test: full-channel and masked clears on selected slices,
     // preserving all other slices, rectangles and channels.
     unsigned volume_checks=0;
-    for(unsigned mode=0;mode<3;++mode) {
+    for(unsigned mode=0;mode<4;++mode) {
         if(mode==2&&!V.has_gs)continue;
         const unsigned count=mode==1?1:2,mask=mode?8:15;
         vkimg_t im={.fmt=colorfmt,.w=6,.h=6,.d=4,.layers=1,.levels=1,.samples=1,
@@ -454,7 +454,11 @@ static void scoped_clear_compare(void) {
         VkBufferImageCopy copy={0,0,0,sub,{0,0,0},{6,6,4}};
         vkCmdCopyBufferToImage(cb,host,im.img,VK_IMAGE_LAYOUT_GENERAL,1,&copy);memory_barrier();
         VkImageSubresourceRange slices={VK_IMAGE_ASPECT_COLOR_BIT,0,1,1,count};
+        int gs=V.has_gs,vl=V.has_vertex_layer;
+        if(mode==3) V.has_gs=V.has_vertex_layer=0;
         assert(clear_tex_region(cb,&im,colorfmt,slices,rect,6,6,mask,value));
+        if(mode==3) assert(direct_nviews==2);
+        V.has_gs=gs;V.has_vertex_layer=vl;
         memory_barrier();copy.bufferOffset=1024;
         vkCmdCopyImageToBuffer(cb,im.img,VK_IMAGE_LAYOUT_GENERAL,host,1,&copy);
         memory_barrier();CHECK(vkEndCommandBuffer(cb));

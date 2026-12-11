@@ -6721,8 +6721,7 @@ static int clear_tex_region(VkCommandBuffer cb,vkimg_t *im,VkFormat fmt,
         VkImageSubresourceRange rg,VkRect2D rect,uint32_t w,uint32_t h,
         unsigned mask,VkClearColorValue value) {
     if (!V.has_dynrender || im->rs_backing || im->bc_of || im->lin_mem) return 0;
-    VkImageView view=vk_img_exact_color_view_range(im,fmt,1,rg.baseMipLevel,rg.baseArrayLayer,rg.layerCount);
-    if (!view) return 0;
+    int split=0;
     VkPipeline pipe=VK_NULL_HANDLE;
     if (mask!=15) {
         if (rg.layerCount==1) pipe=mc_pipeline_for(0,mask,0,fmt,im->samples);
@@ -6730,24 +6729,45 @@ static int clear_tex_region(VkCommandBuffer cb,vkimg_t *im,VkFormat fmt,
             if (V.has_vertex_layer) pipe=mc_pipeline_for(0,mask,1,fmt,im->samples);
             if (!pipe && V.has_gs) pipe=mc_pipeline_for(0,mask,2,fmt,im->samples);
         }
+        if (!pipe && rg.layerCount>1) {
+            // A device without vertex-layer output or geometry shaders
+            // can draw the same mask into one attachment view per slice.
+            pipe=mc_pipeline_for(0,mask,0,fmt,im->samples);
+            split=1;
+        }
         if (!pipe) return 0;
     }
-    if (!vk_tex_plain_alias_sync(cb,im)) return 0;
-    VkRenderingAttachmentInfo ca={VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,NULL,view,VK_IMAGE_LAYOUT_GENERAL,
-        VK_RESOLVE_MODE_NONE,VK_NULL_HANDLE,VK_IMAGE_LAYOUT_UNDEFINED,
-        mask==15?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD,VK_ATTACHMENT_STORE_OP_STORE,{.color=value}};
-    VkRenderingInfo ri={VK_STRUCTURE_TYPE_RENDERING_INFO,NULL,0,rect,rg.layerCount,0,1,&ca,NULL,NULL};
-    vkCmdBeginRendering(cb,&ri);
-    if (pipe) {
-        VkViewport vp={0,0,(float)w,(float)h,0,1};
-        vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,pipe);
-        vkCmdSetViewport(cb,0,1,&vp);vkCmdSetScissor(cb,0,1,&rect);
-        vkCmdPushConstants(cb,g_mc.pl,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof value,&value);
-        vkCmdDraw(cb,3,rg.layerCount,0,0);
-        S.bound_pipe=VK_NULL_HANDLE;g_bc_stale=1;
+    unsigned passes=split?rg.layerCount:1, layers=split?1:rg.layerCount;
+    VkImageView local[8], *views=passes<=8?local:calloc(passes,sizeof *views);
+    if (!views) return 0;
+    // Resolve every view before the first write. Cache ownership stays
+    // with the image, including on a failed preflight.
+    for (unsigned i=0;i<passes;++i) {
+        views[i]=vk_img_exact_color_view_range(im,fmt,1,rg.baseMipLevel,rg.baseArrayLayer+i,layers);
+        if (!views[i]) goto failed;
     }
-    vkCmdEndRendering(cb);
+    if (!vk_tex_plain_alias_sync(cb,im)) goto failed;
+    for (unsigned i=0;i<passes;++i) {
+        VkRenderingAttachmentInfo ca={VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,NULL,views[i],VK_IMAGE_LAYOUT_GENERAL,
+            VK_RESOLVE_MODE_NONE,VK_NULL_HANDLE,VK_IMAGE_LAYOUT_UNDEFINED,
+            mask==15?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_LOAD,VK_ATTACHMENT_STORE_OP_STORE,{.color=value}};
+        VkRenderingInfo ri={VK_STRUCTURE_TYPE_RENDERING_INFO,NULL,0,rect,layers,0,1,&ca,NULL,NULL};
+        vkCmdBeginRendering(cb,&ri);
+        if (pipe) {
+            VkViewport vp={0,0,(float)w,(float)h,0,1};
+            vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,pipe);
+            vkCmdSetViewport(cb,0,1,&vp);vkCmdSetScissor(cb,0,1,&rect);
+            vkCmdPushConstants(cb,g_mc.pl,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof value,&value);
+            vkCmdDraw(cb,3,layers,0,0);
+            S.bound_pipe=VK_NULL_HANDLE;g_bc_stale=1;
+        }
+        vkCmdEndRendering(cb);
+    }
+    if (views!=local) free(views);
     return 1;
+failed:
+    if (views!=local) free(views);
+    return 0;
 }
 // Depth/stencil rectangle: use attachment load clears with the requested
 // aspect(s), preserving the other plane and all pixels outside renderArea.
@@ -6973,7 +6993,9 @@ static int array_transfer_staged(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,
     VkOffset3D so={c->sr.xoffset,c->sr.yoffset,0},doff={c->dr.xoffset,c->dr.yoffset,0};
     for (uint32_t i=0;i<ss.layerCount;++i) {
         VkImageSubresourceLayers sl=ss,dl=ds;
-        sl.baseArrayLayer+=i;dl.baseArrayLayer+=i;sl.layerCount=dl.layerCount=1;
+        sl.baseArrayLayer+=i;
+        dl.baseArrayLayer+=(mir&CF_MIRROR_Z)?ss.layerCount-1-i:i;
+        sl.layerCount=dl.layerCount=1;
         if (resolve) {
             VkImageResolve r={sl,so,tl,{0,0,0},{sw,sh,1}};
             vkCmdResolveImage(cb,si,VK_IMAGE_LAYOUT_GENERAL,di,VK_IMAGE_LAYOUT_GENERAL,1,&r);
@@ -7000,7 +7022,7 @@ static int array_transfer_staged(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,
         }
         // The next layer overwrites private staging storage. Order prior
         // reads and writes, including the copy back, before reusing it.
-        if (i+1<ss.layerCount) transfer_chain_barrier(cb);
+        if (i+1<ss.layerCount && (si!=s->img || di!=d->img)) transfer_chain_barrier(cb);
     }
     return 1;
 }
@@ -7055,14 +7077,12 @@ static void copy_t2t(const p_copy_t2t *c) {
         ss.layerCount!=ds.layerCount || sd!=dd) {
         VKRED_ONCE(72, "texture copy layer or volume range mismatch: skipped"); return;
     }
-    // Native equal-format color copies can reverse array layers explicitly.
-    // Other array reversals need a separate staged/scaled implementation.
+    // Reverse the destination layer order separately from XY filtering.
+    // Raw copies keep their batched path, blits use single-layer regions.
     int reverse_layers=0;
     if (mir&CF_MIRROR_Z) {
         if (ss.layerCount>1) {
-            if (mir!=CF_MIRROR_Z || (k.flags&DM_COPY_RESOLVE) ||
-                sf->vk!=df->vk || s->fmt!=d->fmt || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT ||
-                k.sr.width!=k.dr.width || k.sr.height!=k.dr.height) {
+            if ((k.flags&DM_COPY_RESOLVE) || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT) {
                 VKRED_ONCE(77,"array-layer mirror Z requires unsupported conversion: skipped"); return;
             }
             reverse_layers=1;
@@ -7092,7 +7112,10 @@ static void copy_t2t(const p_copy_t2t *c) {
         s->vtype!=VK_IMAGE_VIEW_TYPE_1D && s->vtype!=VK_IMAGE_VIEW_TYPE_1D_ARRAY && s->vtype!=VK_IMAGE_VIEW_TYPE_3D &&
         d->vtype!=VK_IMAGE_VIEW_TYPE_1D && d->vtype!=VK_IMAGE_VIEW_TYPE_1D_ARRAY && d->vtype!=VK_IMAGE_VIEW_TYPE_3D &&
         transfer_aspects(s)==VK_IMAGE_ASPECT_COLOR_BIT && !sf->compressed && !df->compressed &&
-        ((k.flags&DM_COPY_RESOLVE)?resolve_twin:(blit && (s->fmt!=sf->vk || d->fmt!=df->vk)));
+        ((k.flags&DM_COPY_RESOLVE)?resolve_twin:(blit && (reverse_layers || s->fmt!=sf->vk || d->fmt!=df->vk)));
+    if (reverse_layers && blit && !array_staged) {
+        VKRED_ONCE(77,"unsupported reversed array blit geometry"); return;
+    }
     if (!array_staged && multi && ((k.flags&DM_COPY_RESOLVE) || blit) &&
         (s->fmt!=sf->vk || d->fmt!=df->vk || (k.flags&DM_COPY_RESOLVE && (sd!=1 || sz || dz ||
         s->vtype==VK_IMAGE_VIEW_TYPE_3D || d->vtype==VK_IMAGE_VIEW_TYPE_3D || s->fmt!=d->fmt)))) {
@@ -7168,7 +7191,7 @@ static void copy_t2t(const p_copy_t2t *c) {
         vk_tex_plain_alias_compute_base(s) && (alias_dst == 2 || vk_tex_plain_alias_compute_base(d));
     VkImage release_src=VK_NULL_HANDLE, release_dst=VK_NULL_HANDLE;
     if (array_staged) {
-        if (!array_transfer_staged(cb,s,d,sf,df,ss,ds,c,mir,&release_src,&release_dst)) return;
+        if (!array_transfer_staged(cb,s,d,sf,df,ss,ds,c,mir|(reverse_layers?CF_MIRROR_Z:0),&release_src,&release_dst)) return;
     } else if (c->flags & DM_COPY_RESOLVE) {
         VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
         if (s->fmt == d->fmt) vkCmdResolveImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
@@ -7413,7 +7436,8 @@ static void clear_tex(const p_clear_tex *c) {
     if (color) {
         VkClearColorValue v;
         for (int i=0;i<4;++i) {
-            double x=c->is_uint?(double)c->c.u[i]:(double)c->c.f[i];
+            double x=c->is_uint==NVN_CLEAR_TEX_SIGNED?(double)c->c.i[i]:
+                c->is_uint?(double)c->c.u[i]:(double)c->c.f[i];
             if (f->is_sint) v.int32[i]=nvn_clear_i32(x);
             else if (f->is_int) v.uint32[i]=nvn_clear_u32(x);
             else v.float32[i]=(float)x;

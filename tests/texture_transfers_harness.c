@@ -217,6 +217,14 @@ static p_copy_t2t setup(int fmt,VkFormat sf,VkFormat df) {
 int main(int argc,char **argv) {
     assert(argc==2);
     if (!strcmp(argv[1],"clear_bounds")) {
+        setup(NVN_FORMAT_RGBA8I,VK_FORMAT_R8G8B8A8_SINT,VK_FORMAT_R8G8B8A8_SINT);
+        p_clear_tex signed_clear={.tex=&dst,.mask=15,.r={0,0,0,32,32,1},
+            .is_uint=NVN_CLEAR_TEX_SIGNED,.c.i={-128,-1,0,127}};
+        clear_tex(&signed_clear);
+        assert(native_clears==1&&last_clear.int32[0]==-128&&last_clear.int32[1]==-1);
+        signed_clear.mask=5;signed_clear.r.width=4;
+        clear_tex(&signed_clear);
+        assert(scoped_calls==1&&scoped_mask==5&&last_clear.int32[0]==-128);
         setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
         p_clear_tex c={.tex=&dst,.mask=15,.r={0,0,0,16,16,1},.c.f={0.5f,0.25f,1.0f,1.0f},.has_view=1,
             .view={.set_levels=1,.base_level=32}};
@@ -407,6 +415,17 @@ int main(int argc,char **argv) {
         assert(last_copy.srcSubresource.baseArrayLayer==33&&last_copy.dstSubresource.baseArrayLayer==2);
     }
     if (!strcmp(argv[1], "array_overlap")) {
+        for(int staged=0;staged<2;staged++){
+            p_copy_t2t c=setup(staged?NVN_FORMAT_RGBA8_SRGB:NVN_FORMAT_RGBA8,
+                VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+            images[0].vtype=images[1].vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+            c.sr.depth=c.dr.depth=2;c.dr.width=8;c.flags=CF_MIRROR_X|CF_MIRROR_Z;
+            copy_t2t(&c);
+            assert(blits==2&&dst_layer_mask==12&&images[1].gpu_w&&!red_calls);
+            assert(last_blit.dstOffsets[0].x>last_blit.dstOffsets[1].x);
+            if(staged)assert(last_copy.dstSubresource.baseArrayLayer==2&&copies==4);
+            else assert(last_blit.dstSubresource.baseArrayLayer==2&&!copies&&!chain_barriers);
+        }
         for(int vol=0;vol<2;vol++) for(int reverse=0;reverse<2;reverse++) {
             p_copy_t2t c=setup(NVN_FORMAT_RGBA_DXT5,VK_FORMAT_BC3_UNORM_BLOCK,VK_FORMAT_BC3_UNORM_BLOCK);
             same_image=1;images[0].vtype=vol?VK_IMAGE_VIEW_TYPE_3D:VK_IMAGE_VIEW_TYPE_2D_ARRAY;

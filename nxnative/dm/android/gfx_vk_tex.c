@@ -1141,6 +1141,9 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
         im->aspect == VK_IMAGE_ASPECT_COLOR_BIT && im->samples == 1 &&
         !im->novl && !im->plain_alias_layout.bpb && !im->rs_backing && !im->bc_of && !im->bc_draw;
     pkg_copy_batch batch = {.count = 0};
+    // Deswizzle and decode are synchronous. Mip zero is the largest slab,
+    // so one CPU allocation serves all layers and subsequent levels.
+    uint8_t *blocks = NULL;
     int recorded_upload = 0;
     for (unsigned lv = 0; lv < im->levels; lv++) {
         uint32_t w = im->w >> lv ? im->w >> lv : 1, h = im->h >> lv ? im->h >> lv : 1, z = im->d >> lv ? im->d >> lv : 1;
@@ -1158,7 +1161,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
         for (unsigned ly = 0; ly < im->layers; ly++) {
             VkBuffer sb;
             VkDeviceSize so;
-            uint8_t *blocks = f->dec ? malloc(slab) : NULL;
+            if (f->dec && !blocks) blocks = malloc(slab);
             if (f->dec && !blocks) {im->pkg_upload_pending=1;goto finish;}
             uint8_t *dst = blocks ? blocks : vk_scratch_try(slab, 16, &sb, &so);
             if (!dst) { im->pkg_upload_pending=1; goto finish; }
@@ -1166,14 +1169,13 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
                 pkg_copy_linear(dst,mem,pitch,stride,by*z);
             } else if (nvn_deswizzle(&t->d, lv, ly, mem, dst, pitch)) {
                 if (defer_init) vk_tex_prepare(cb,im);
-                free(blocks);
                 VKRED_ONCE(13, "deswizzle refused texture format %#x target %d", t->d.format, t->d.target);
                 goto finish;
             }
             if (blocks) {
                 dst = vk_scratch_try((size_t)w * h * z * f->dbpp, 16, &sb, &so);
-                if (!dst) { free(blocks); im->pkg_upload_pending=1; goto finish; }
-                bc_decode(f, blocks, pitch, w, h, z, dst); free(blocks);
+                if (!dst) { im->pkg_upload_pending=1; goto finish; }
+                bc_decode(f, blocks, pitch, w, h, z, dst);
             }   // (BC the device lacks)
             VkBufferImageCopy r = {so, 0, 0, {im->aspect & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : t->d.format==0x31 ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, lv, ly, 1}, {0, 0, 0}, {w, h, z}};
             if (t->d.format == 0x35 && im->fmt == VK_FORMAT_D32_SFLOAT_S8_UINT) {
@@ -1208,6 +1210,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
         }
     }
 finish:
+    free(blocks);
     // A failed later subresource still leaves previously staged writes in
     // order. Multi-subresource images follow the existing initialization
     // path, including its clear of untouched native color subresources.
