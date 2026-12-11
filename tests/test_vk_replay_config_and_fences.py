@@ -15,6 +15,8 @@ class ReplayConfigAndFences(unittest.TestCase):
         core = (ANDROID / "gfx_vk_core.c").read_text()
         latch = core[core.index("static _Atomic int g_replay_failure;"):
                      core.index("static int wait_fence(uint64_t f) {")]
+        start = core.index("static void replay_wake_workers(void) {")
+        wake = core[start:core.index("\n}", start)+2]
         start = core.index("int mtl_wait(uint64_t fence, uint64_t timeout_ns) {")
         waiter = core[start:core.index("\nvoid mtl_finish", start)]
         start = core.index("static int completion_wait_init(void) {")
@@ -31,10 +33,12 @@ class ReplayConfigAndFences(unittest.TestCase):
 #include "gfx_vk_fence_wait.h"
 static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_done_cv, g_guest_done_cv, g_slot_ready_cv;
+static pthread_mutex_t g_cmu=PTHREAD_MUTEX_INITIALIZER,g_df_mu=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_ccv=PTHREAD_COND_INITIALIZER,g_rcv=PTHREAD_COND_INITIALIZER,g_df_cv=PTHREAD_COND_INITIALIZER;
 static uint64_t g_done;
 static unsigned logs,g_done_waiters;
 #define VKLOG(...) ((void)++logs)
-""" + init + latch + waiter + r"""
+""" + init + latch + wake + waiter + r"""
 static uint64_t timeout;
 static VkResult VKAPI_CALL wait_stub(VkDevice device, uint32_t n, const VkFence *fences,
                                      VkBool32 all, uint64_t ns) {

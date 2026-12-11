@@ -2287,6 +2287,7 @@ int mtl_wait_guest(uint64_t fence, uint64_t timeout_ns);
 // Without timeline semaphores only the completion thread waits on the ring's fences, in submission order (a fence tells nothing of the submissions before
 // it); everyone else waits for the completion thread to pass the fence (g_done), so a fence is never waited on while the commit resets it for reuse
 static _Atomic int g_replay_failure;
+static void replay_wake_workers(void);
 int vk_replay_failure(void) {
     return atomic_load_explicit(&g_replay_failure, memory_order_acquire);
 }
@@ -2302,6 +2303,7 @@ static void replay_fail(const char *source, VkResult result) {
     pthread_cond_broadcast(&g_guest_done_cv);
     pthread_cond_broadcast(&g_slot_ready_cv);
     pthread_mutex_unlock(&g_done_mu);
+    replay_wake_workers();
 }
 
 static int wait_fence(uint64_t f) {
@@ -2610,7 +2612,8 @@ static void *df_main(void *unused) {
     (void)unused; pthread_setname_np(pthread_self(), "dm-vk-retire"); crash_thread_init();
     for (;;) {
         pthread_mutex_lock(&g_df_mu);
-        while (!g_df.head) pthread_cond_wait(&g_df_cv, &g_df_mu);
+        while (!g_df.head && !vk_replay_failure()) pthread_cond_wait(&g_df_cv, &g_df_mu);
+        if (vk_replay_failure()) { pthread_mutex_unlock(&g_df_mu); break; }
         uint64_t fence = g_df.head->fence;
         pthread_mutex_unlock(&g_df_mu);
         // Slot readiness proves GPU completion, guest effects and all
@@ -3752,6 +3755,18 @@ static int frame_read_retired(const cpend *c,uint64_t *tend,uint64_t *ns) {
     const vk_replay_span span={0,1};
     return vk_replay_spans_ns(t,2,&span,1,V.timestamp_bits,V.props.limits.timestampPeriod,ns)&&*ns>0;
 }
+// Failure is latched before taking these locks. Checking it under the
+// corresponding queue mutex closes the check-to-sleep race. Do not hold
+// the completion-watermark lock or either queue lock across another lock.
+static void replay_wake_workers(void) {
+    pthread_mutex_lock(&g_cmu);
+    pthread_cond_broadcast(&g_ccv);
+    pthread_cond_broadcast(&g_rcv);
+    pthread_mutex_unlock(&g_cmu);
+    pthread_mutex_lock(&g_df_mu);
+    pthread_cond_broadcast(&g_df_cv);
+    pthread_mutex_unlock(&g_df_mu);
+}
 static void *completion_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "dm-vk-complete"); crash_thread_init();
 #ifdef __ANDROID__
@@ -3760,7 +3775,8 @@ static void *completion_main(void *a) {
     uint64_t probe_after=0;
     for (;;) {
         pthread_mutex_lock(&g_cmu);
-        while (!g_ch) pthread_cond_wait(&g_ccv, &g_cmu);
+        while (!g_ch && !vk_replay_failure()) pthread_cond_wait(&g_ccv, &g_cmu);
+        if (vk_replay_failure()) { pthread_mutex_unlock(&g_cmu); break; }
         cpend *c = g_ch;
         uint64_t tail=g_ct->fence;
         pthread_mutex_unlock(&g_cmu);
@@ -3867,7 +3883,8 @@ static void *completion_retire_main(void *a) {
 #endif
     for (;;) {
         pthread_mutex_lock(&g_cmu);
-        while (!g_rh) pthread_cond_wait(&g_rcv,&g_cmu);
+        while (!g_rh && !vk_replay_failure()) pthread_cond_wait(&g_rcv, &g_cmu);
+        if (vk_replay_failure()) { pthread_mutex_unlock(&g_cmu); break; }
         cpend *c=g_rh;
         pthread_mutex_unlock(&g_cmu);
         if (vk_replay_failure()) break;
