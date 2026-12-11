@@ -48,6 +48,7 @@ enum { VK_CONTENT_GPU = 1, VK_CONTENT_CPU = 2, VK_IMAGE_LAYOUT_GENERAL = 1 };
 static int vk_tex_plain_alias_enabled(void) {return 0;}
 static void plain_alias_record_layout(vkimg_t *im,const tex_t *t,const vkfmt_t *f) {(void)t;(void)f;assert(!im->plain_alias_layout.bpb);}
 static unsigned written,uploads,created,dropped;
+static int write_on_protect;
 static uint64_t dirty_now=1;
 static unsigned char retired[4096];
 static uint64_t g_tex_frame;
@@ -75,7 +76,10 @@ static void pkg_upload(vkimg_t *im,const tex_t *t,const vkfmt_t *f) {
 }
 static int nvn_sparse_since(const void *pool,uint64_t addr,size_t size,uint64_t gen,uint64_t stamp) {(void)pool;(void)addr;(void)size;(void)gen;(void)stamp;return 0;}
 static int nvn_dirty_since_span(const void *span,const void *mem,size_t size,uint64_t stamp) {(void)span;(void)mem;(void)size;return stamp<dirty_now;}
-static void nvn_dirty_protect(const void *mem,size_t size) {(void)mem;(void)size;}
+static void nvn_dirty_protect(const void *mem,size_t size) {
+    (void)size;
+    if(write_on_protect){((uint8_t *)mem)[0]=0x68;dirty_now++;write_on_protect=0;}
+}
 /* This native-only fixture has no Vulkan scaling backend. Unexpected use fails. */
 static int vk_rs_tracking(void) { return 0; }
 static int vk_rs_provenance(void) { return 0; }
@@ -189,7 +193,7 @@ int main(void) {
     image->gpu_w=1; image->content=0x79; dirty_now++;
     assert(vk_tex_(&b)==image && image->content==0x79 && uploads==before+1);
     // Another CPU write to the recycled BC allocation wins over the old GPU copy.
-    storage[0]=0x68; dirty_now++;
+    write_on_protect=1;dirty_now++;
     assert(vk_tex_(&b)==image && image->content==0x68 && uploads==before+2);
 
     // CPU BC decode still reads the guest's compressed bytes without a

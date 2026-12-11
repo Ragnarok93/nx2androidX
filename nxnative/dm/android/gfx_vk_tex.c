@@ -1117,8 +1117,16 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
                              0, 0, NULL, 0, NULL, 1, &b);
     }
     const uint8_t *mem = t->mem; uint8_t *copy = NULL;
+    // Snapshot before protecting pages. Writes that fault while protection
+    // is being installed must remain visible to the next refresh.
+    uint64_t stamp=nvn_dirty_now(), previous=im->pkg_stamp;
+    int prior=im->pkg_complete_seq && im->pkg_complete_seq==im->content_seq &&
+        t->serial && im->pkg_complete_serial==t->serial && !im->gpu_w &&
+        !im->pkg_sparse && !im->pkg_released && im->pkg_span &&
+        im->pkg_mem==t->mem && im->pkg_len==t->L.size;
+    im->pkg_complete_seq=0;
     if ((im->pkg_sparse = sparse)) {   // through the page table (see above); its physical pages stay protected, so no sweep releases them (pkg_mem NULL)
-        im->pkg_vgen = nvn_sparse_gen(); nvn_sparse_protect(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size); im->pkg_stamp = nvn_dirty_now(); im->pkg_seen = im->pkg_stamp;
+        im->pkg_vgen = nvn_sparse_gen(); nvn_sparse_protect(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size); im->pkg_stamp = stamp; im->pkg_seen = im->pkg_stamp;
         im->pkg_span = NULL; im->pkg_mem = NULL; im->pkg_len = 0; im->pkg_released = 0;
         if (!(copy = malloc(t->L.size))) {im->pkg_upload_pending=1;return;}
         uint64_t miss = nvn_sparse_copy(t->pool, copy, (uint64_t)(uintptr_t)t->mem, t->L.size); mem = copy;
@@ -1127,7 +1135,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
                   t->d.depth, t->d.format, im->levels, t->d.flags, (unsigned long long)t->L.size, (const void *)t->mem, t->pool, t->L.tileH, (unsigned long long)miss, im->packaged > 1 ? " (again)" : ""); } }
     } else {
         nvn_dirty_protect(t->mem, t->L.size);
-        im->pkg_stamp = nvn_dirty_now(); im->pkg_span = nvn_dirty_span(t->mem, t->L.size); im->pkg_seen = im->pkg_stamp;
+        im->pkg_stamp = stamp; im->pkg_span = nvn_dirty_span(t->mem, t->L.size); im->pkg_seen = im->pkg_stamp;
         im->pkg_mem = t->mem; im->pkg_len = t->L.size; im->pkg_released = 0; im->pkg_hash = pkg_hash(t->mem, t->L.size);
     }
     int linear = (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) != 0;
@@ -1140,10 +1148,13 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
         !f->dec && f->vk == im->fmt &&
         im->aspect == VK_IMAGE_ASPECT_COLOR_BIT && im->samples == 1 &&
         !im->novl && !im->plain_alias_layout.bpb && !im->rs_backing && !im->bc_of && !im->bc_draw;
+    int partial=prior && batch_color && !linear && im->pkg_span && t->L.layers==im->layers &&
+        im->levels==(t->d.levels?t->d.levels:1) && im->w==t->d.width && im->h==t->d.height;
     pkg_copy_batch batch = {.count = 0};
     // Deswizzle and decode are synchronous. Mip zero is the largest slab,
     // so one CPU allocation serves all layers and subsequent levels.
     uint8_t *blocks = NULL;
+    int complete=0;
     int recorded_upload = 0;
     for (unsigned lv = 0; lv < im->levels; lv++) {
         uint32_t w = im->w >> lv ? im->w >> lv : 1, h = im->h >> lv ? im->h >> lv : 1, z = im->d >> lv ? im->d >> lv : 1;
@@ -1159,6 +1170,11 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
             goto finish;
         }
         for (unsigned ly = 0; ly < im->layers; ly++) {
+            if (partial) {
+                uint64_t off,len;
+                if (nvn_tex_level_slice(&t->d,&t->L,lv,ly,&off,&len) &&
+                    !nvn_dirty_since_span(im->pkg_span,t->mem+off,len,previous)) continue;
+            }
             VkBuffer sb;
             VkDeviceSize so;
             if (f->dec && !blocks) blocks = malloc(slab);
@@ -1209,6 +1225,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
             recorded_upload = 1;
         }
     }
+    complete=1;
 finish:
     free(blocks);
     // A failed later subresource still leaves previously staged writes in
@@ -1217,6 +1234,10 @@ finish:
     pkg_copy_flush(cb, im->img, &batch);
     if (defer_init && !recorded_upload) vk_tex_prepare(cb,im);
     if (recorded_upload) vk_tex_note_content_write(im, VK_CONTENT_CPU);
+    if (complete && batch_color && !linear && !im->gpu_w) {
+        im->pkg_complete_seq=im->content_seq;
+        im->pkg_complete_serial=t->serial;
+    }
     free(copy);
 }
 static int packaged_tex(const tex_t *t);
@@ -2338,7 +2359,8 @@ static vkimg_t *vk_tex_lookup(const tex_t *t, int sampled) {
                 // it on shared pages, and an upload would put the CPU's bytes over the GPU's. Monster Hunter Rise's spot light profiles (512x1x64 R16F, written by a compute
                 // shader into memory the game had zeroed) were uploaded again as zeros at presents 60 and 1079: every spot light's profile read 0 and the faces lit only by
                 // those lights (the character maker, cutscenes) came out black. A sparse texture has no memory at t->mem to hash (it takes the branch above)
-                if (im->gpu_w && pkg_hash(t->mem, t->L.size) == im->pkg_hash) { nvn_dirty_protect(t->mem, t->L.size); im->pkg_stamp = nvn_dirty_now(); im->pkg_released = 0;
+                if (im->gpu_w) nvn_dirty_protect(t->mem, t->L.size);
+                if (im->gpu_w && pkg_hash(t->mem, t->L.size) == im->pkg_hash) { im->pkg_stamp = now; im->pkg_released = 0;
                     static int nl; if (nl++ < 16) VKLOG("texture %ux%u nvn format %#x at %p: its pages were written, its bytes are as uploaded and the GPU wrote it: kept", t->d.width, t->d.height, t->d.format, (const void *)t->mem); }
                 else pkg_upload(im, t, f);
             }
@@ -2460,7 +2482,7 @@ static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {   // 1 = th
         stride % f->bpb || stride/f->bpb>UINT32_MAX ||
         !vk_buf_at((uint64_t)(uintptr_t)t->mem,len,&b,&o) || o % f->bpb) return 0;
     // the GPU wrote it (a clear, a copy, a storage write): it holds that until the CPU writes its storage again, which its pages, set read-only, tell
-    if (im->gpu_w && !im->lin_mem) { nvn_dirty_protect(t->mem, len); im->lin_stamp = nvn_dirty_now(); im->lin_span = nvn_dirty_span(t->mem, len); im->lin_mem = t->mem; im->lin_len = len; return 1; }
+    if (im->gpu_w && !im->lin_mem) { im->lin_stamp = nvn_dirty_now(); nvn_dirty_protect(t->mem, len); im->lin_span = nvn_dirty_span(t->mem, len); im->lin_mem = t->mem; im->lin_len = len; return 1; }
     if (im->gpu_w) { if (!nvn_dirty_since_span(im->lin_span, t->mem, len, im->lin_stamp)) return 1; nvn_dirty_release(im->lin_mem, im->lin_len); im->lin_mem = NULL; im->gpu_w = 0; im->lin_gen = 0; }
     VkCommandBuffer cb = vk_upload_cmd();
     if (im->lin_gen == g_up_gen) return 1;
