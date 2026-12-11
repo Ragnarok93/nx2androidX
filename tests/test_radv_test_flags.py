@@ -90,7 +90,8 @@ int main(int argc, char **argv) {
     assert(nx_bc_pressure_low(761 * 1024, 1, 4000000001ull));
     assert(!nx_bc_pressure_low(1024 * 1024, 1, 2));
     assert(!nx_bc_pressure_low(761 * 1024, 1, 5000000002ull));
-    assert(!nx_bc_pressure_low(0, 1, 2));
+    assert(nx_bc_pressure_low(0, 1, 2)); // valid zero KiB is critical
+    assert(!nx_bc_pressure_low(0, 0, 2)); // no observation
     assert(!nx_bc_pressure_low(761 * 1024, 5, 2));
     assert(nx_bc_scratch_trim(32*mib, 0, 0, 8*mib, 0));
     assert(!nx_bc_scratch_trim(32*mib, 1, 0, 8*mib, 0));

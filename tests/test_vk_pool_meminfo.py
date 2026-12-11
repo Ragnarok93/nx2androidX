@@ -44,6 +44,30 @@ int main(void) {
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-I',str(ROOT/'nxnative/dm/android'),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)
 
+    def test_stream_rejects_late_duplicates_and_partial_lines(self):
+        code=r'''
+#include <assert.h>
+#include "gfx_vk_pool_pressure.h"
+static int check(const char *input){FILE *f=tmpfile();assert(f);fputs(input,f);rewind(f);vk_pool_meminfo m;int ok=vk_pool_meminfo_read(f,&m);fclose(f);return ok;}
+int main(void){unsigned n=0;
+const char *keys[]={"MemTotal: 8192 kB\n","MemAvailable: 0 kB\n"};
+char buf[2048];
+for(int order=0;order<2;order++)for(int duplicate=-1;duplicate<2;duplicate++)for(int pos=0;pos<3;pos++){
+ buf[0]=0;for(int i=0;i<3;i++){if(i==pos&&duplicate>=0)strcat(buf,keys[duplicate]);if(i<2)strcat(buf,keys[(i+order)%2]);}assert(check(buf)==(duplicate<0));n++;
+}
+for(unsigned padding=0;padding<400;padding++){
+ snprintf(buf,sizeof buf,"MemTotal: 8192 kB\nMemAvailable: 0 kB%*s%s\n",(int)padding,"","garbage");assert(!check(buf));n++;
+ snprintf(buf,sizeof buf,"MemTotal: 8192 kB\nMemAvailable: 0 kB%*s\n",(int)padding,"");assert(check(buf)==(strlen("MemAvailable: 0 kB")+padding+1<192));n++;
+}
+assert(check("MemTotal: 8192 kB\nMemAvailable: 0 kB"));
+assert(!check("MemTotal: 8192 kB\nMemAvailable: 0 kB\nMemAvailable: 10 kB\n"));
+printf("%u stream validation cases PASS\n",n);}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(ROOT/'nxnative/dm/android'),str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=10)
+
     def test_monitor_uses_validity_not_nonzero_available(self):
         source=(ROOT/'nxnative/dm/android/gfx_vk_core.c').read_text()
         monitor=source.split('static void *zcf_pressure_main(void *unused)',1)[1].split('static void zcf_pressure_start',1)[0]

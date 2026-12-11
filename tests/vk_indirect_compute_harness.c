@@ -25,7 +25,7 @@ static vk_prewarm_admission g_prewarm_admission=VK_PREWARM_ADMISSION_INIT;
 #define MAIN_CBS 4
 #define MAXPOOL 8
 vkdev_t V = {.has_bc = 1};
-static _Atomic uint64_t g_bc_available_ns, g_bc_available_kb, g_bc_scratch_bytes;
+static _Atomic uint64_t g_bc_low_ns, g_bc_available_kb, g_bc_scratch_bytes;
 static uint64_t clock_reads,g_slot_ready;
 static int slot_wait_ready(uint64_t fence);
 static uint64_t mem_diag_ns(void) { return ++clock_reads * 100; }

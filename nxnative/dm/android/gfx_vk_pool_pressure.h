@@ -41,8 +41,11 @@ static inline int vk_pool_meminfo_read(FILE *f,vk_pool_meminfo *s) {
     if (!f) return 0;
     char line[192];
     while (fgets(line,sizeof line,f)) {
+        // A partial line must never authorize growth; keep scanning after
+        // both keys so duplicate records cannot evade validation.
+        if (!strchr(line,'\n') && !feof(f)) {s->invalid=1;break;}
         vk_pool_meminfo_line(s,line);
-        if (s->seen==3 || s->invalid) break;
+        if (s->invalid) break;
     }
     return !ferror(f)&&vk_pool_meminfo_valid(s);
 }
