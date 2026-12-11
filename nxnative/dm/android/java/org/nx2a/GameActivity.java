@@ -9,6 +9,7 @@ import android.provider.OpenableColumns;
 import android.database.Cursor;
 import android.os.Bundle;
 import android.os.Build;
+import android.view.InputDevice;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -185,7 +186,13 @@ public class GameActivity extends NativeActivity {
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) enterImmersiveMode();
+        if (hasFocus) {
+            enterImmersiveMode();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                getWindow().getDecorView().requestUnbufferedDispatch(
+                    InputDevice.SOURCE_CLASS_JOYSTICK | InputDevice.SOURCE_CLASS_POINTER);
+            }
+        }
     }
 
     // The system may reveal its bars with an edge swipe, but they are transient.

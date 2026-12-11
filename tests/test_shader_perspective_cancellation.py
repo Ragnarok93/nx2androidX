@@ -108,6 +108,36 @@ static class Check
         Require((int)blockType.GetProperty("Count").GetValue(parent) == (canMove ? 1 : 2),
             instruction + " lost its evaluation block");
     }
+    static void BranchCase(string name, bool remove, params (object Taken, object Fallthrough)[] inputs)
+    {
+        Type block = T("BasicBlock"), phi = T("PhiNode");
+        object current = Activator.CreateInstance(block, 0);
+        object fallthrough = Activator.CreateInstance(block, 1);
+        object target = Activator.CreateInstance(block, 2);
+        object label = Activator.CreateInstance(Operand, E("OperandType", "Label"));
+        block.GetProperty("Next").SetValue(current, fallthrough);
+        var branch = block.GetProperty("Branch");
+        branch.SetValue(current, target);
+        branch.SetValue(fallthrough, target);
+        var append = block.GetMethod("Append");
+        append.Invoke(current, new[] { Activator.CreateInstance(Operation, E("Instruction", "BranchIfTrue"), label, Sources(Local())) });
+        append.Invoke(fallthrough, new[] { Activator.CreateInstance(Operation, E("Instruction", "Branch"), label, Sources()) });
+        foreach (var (taken, next) in inputs)
+        {
+            object merge = Activator.CreateInstance(phi, Local());
+            var add = phi.GetMethod("AddSource");
+            if (next != null) add.Invoke(merge, new[] { fallthrough, next });
+            if (taken != null) add.Invoke(merge, new[] { current, taken });
+            add.Invoke(merge, new[] { Activator.CreateInstance(block, 3), Constant(99) });
+            append.Invoke(target, new[] { merge });
+        }
+
+        var pass = Shader.GetType("Ryujinx.Graphics.Shader.Translation.Optimizations.BranchElimination", true);
+        bool removed = (bool)pass.GetMethod("RunPass").Invoke(null, new[] { current });
+        Require(removed == remove && ReferenceEquals(branch.GetValue(current), remove ? null : target), name);
+        Require(ReferenceEquals(block.GetProperty("Next").GetValue(current), fallthrough), "fallthrough edge changed");
+    }
+
     public static void Main()
     {
         int cases = 0;
@@ -129,6 +159,15 @@ static class Check
             ExecutionPoint(instruction, canMove: false, nested: true);
         }
         ExecutionPoint("Copy", canMove: true);
+        object shared = Local();
+        BranchCase("no phi", true);
+        BranchCase("different constants", false, (Constant(1), Constant(0)));
+        BranchCase("equal constants", true, (Constant(7), Constant(7)));
+        BranchCase("shared local", true, (shared, shared));
+        BranchCase("distinct locals", false, (Local(), Local()));
+        BranchCase("missing incoming edge", false, (shared, null));
+        BranchCase("second phi differs", false, (shared, shared), (Constant(1), Constant(0)));
+        Console.WriteLine("branch elimination: PASS (7 phi cases)");
         Console.WriteLine("execution point: PASS (15 AST cases)");
         Console.WriteLine("perspective cancellation: PASS (" + cases + " SSA cases)");
     }
@@ -220,3 +259,4 @@ class PerspectiveCancellationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('perspective cancellation: PASS (30 SSA cases)', result.stdout)
             self.assertIn('execution point: PASS (15 AST cases)', result.stdout)
+            self.assertIn('branch elimination: PASS (7 phi cases)', result.stdout)

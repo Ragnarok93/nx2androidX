@@ -29,6 +29,13 @@ Three projects from Ryujinx 1.3.2: `Ryujinx.Graphics.Shader`, `Ryujinx.Common` a
   its expression there changes the lanes used by the operation. The translator
   regression fixture checks both direct and nested expressions.
 
+- `Ryujinx.Graphics.Shader/Translation/Optimizations/BranchElimination.cs`:
+  preserve a direct edge when the shared target's phi inputs differ between
+  that edge and the fallthrough path. Adapted from nx2android commit
+  [030c18d9](https://github.com/shirai91/nx2android/commit/030c18d9d9b5fc195faddfbede259df05dfe3ce4),
+  which corrected bokeh in Octopath Traveler. Android builds use the source
+  translator and include the change in the shader cache fingerprint.
+
 The shader translation tool in `dm/gfx/tools/dmsh_xlate` references them to translate the original Switch shaders to SPIR-V.
 
 License: MIT, see `LICENSE.txt`. Upstream: <https://github.com/Ryubing>.
