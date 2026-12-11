@@ -5,6 +5,7 @@
 #define NX2A_VK_POOL_PRESSURE_H
 #include <stdint.h>
 #include <string.h>
+#include <stdio.h>
 // Distinguish an actual zero KiB sample from missing or malformed data.
 // Reject signed values, overflow, and incorrect units before policy admission.
 typedef struct { uint64_t available,total; unsigned seen,invalid; } vk_pool_meminfo;
@@ -32,6 +33,18 @@ static inline void vk_pool_meminfo_line(vk_pool_meminfo *s,const char *line) {
 }
 static inline int vk_pool_meminfo_valid(const vk_pool_meminfo *s) {
     return s->seen==3&&!s->invalid&&s->total&&s->available<=s->total;
+}
+// Both the periodic monitor and reservation worker use the same validity
+// policy. Do not let a malformed or incomplete refresh authorize growth.
+static inline int vk_pool_meminfo_read(FILE *f,vk_pool_meminfo *s) {
+    *s=(vk_pool_meminfo){0};
+    if (!f) return 0;
+    char line[192];
+    while (fgets(line,sizeof line,f)) {
+        vk_pool_meminfo_line(s,line);
+        if (s->seen==3 || s->invalid) break;
+    }
+    return !ferror(f)&&vk_pool_meminfo_valid(s);
 }
 static inline uint64_t vk_pool_reuse_budget_bytes(uint64_t available_kb, uint64_t total_kb) {
     const uint64_t full = 384ull << 20;

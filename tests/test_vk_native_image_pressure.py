@@ -23,7 +23,7 @@ typedef struct imgblk {unsigned m,nslot,nfree;uint64_t stride;struct imgblk *nex
 static imgblk *g_imgblk[IMG_CLASSES];
 static pthread_mutex_t g_imgblk_mu=PTHREAD_MUTEX_INITIALIZER;
 static struct {int has_bc,bc_cpu_mask,dev;} V={1,0,1};
-static _Atomic uint64_t g_bc_available_kb,g_bc_available_ns;
+static _Atomic uint64_t g_bc_available_kb,g_bc_low_ns;
 static uint64_t mem_diag_ns(void){return 1;}
 static unsigned released,seen;
 static void vkFreeMemory(int dev,unsigned mem,void *unused){assert(dev==1&&!unused);assert(!pthread_mutex_trylock(&g_imgblk_mu));pthread_mutex_unlock(&g_imgblk_mu);released++;seen|=1u<<mem;}
@@ -40,12 +40,12 @@ int main(void){
     g_imgblk[0]=make(2,8,8,live);
     g_imgblk[1]=make(3,8,8,NULL);
     monitor(1,1,1200*1024,total);assert(!released);
-    assert(atomic_load(&g_bc_available_kb)==1200*1024 && atomic_load(&g_bc_available_ns)==1);
-    monitor(1,0,0,total);assert(!released);
-    monitor(0,1,800*1024,total);assert(!released);
+    assert(atomic_load(&g_bc_available_kb)==1200*1024 && !atomic_load(&g_bc_low_ns));
+    monitor(1,0,0,total);assert(!released&&!atomic_load(&g_bc_low_ns));
+    monitor(0,1,800*1024,total);assert(!released&&atomic_load(&g_bc_low_ns)==1);
     monitor(1,1,800*1024,total);
     assert(released==2&&seen==12&&g_imgblk[0]==live&&!g_imgblk[1]);
-    monitor(1,1,0,total);assert(released==2);
+    monitor(1,1,0,total);assert(released==2&&atomic_load(&g_bc_low_ns)==1);
     live->nfree=8;
     monitor(1,1,0,total);assert(released==3&&seen==14&&!g_imgblk[0]);
     return 0;

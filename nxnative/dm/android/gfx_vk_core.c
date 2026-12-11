@@ -183,7 +183,7 @@ static void completion_start(void);
 static void memlog_start(void);
 static void zcf_pressure_start(void);
 static void bc_img_blocks_pressure(int pressure,int report_bc);
-static _Atomic uint64_t g_bc_available_kb, g_bc_available_ns;
+static _Atomic uint64_t g_bc_available_kb, g_bc_low_ns;
 static _Atomic uint64_t g_bc_scratch_bytes;
 static void slots_init(void);
 static VKAPI_ATTR VkBool32 VKAPI_CALL vk_validation_msg(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type, const VkDebugUtilsMessengerCallbackDataEXT *d, void *u) {
@@ -922,12 +922,9 @@ dm_fg_heap_snapshot vk_fg_heap_refresh(void) {
     s.os_available=0;
     FILE *f=fopen("/proc/meminfo","r");
     if(f) {
-        char line[192];
-        unsigned long long kb=0;
-        while(fgets(line,sizeof line,f))if(sscanf(line,"MemAvailable: %llu kB",&kb)==1) {
-            if(kb<=UINT64_MAX/1024)s.os_available=(uint64_t)kb*1024;
-            break;
-        }
+        vk_pool_meminfo mem={0};
+        if (vk_pool_meminfo_read(f,&mem) && mem.available<=UINT64_MAX/1024)
+            s.os_available=mem.available*1024;
         fclose(f);
     }
     s.count=s.eligible=0;
@@ -980,13 +977,12 @@ static void *zcf_pressure_main(void *unused) {
         dm_perf_thermal_sample(thermal, (int64_t)mem_diag_ns());
         dm_perf_task_sample();
         FILE *f = fopen("/proc/meminfo", "r");
-        if (!f) { recovery=(vk_pool_recovery){0}; if (trim) slab_pressure_trim(0); continue; }
-        char line[192]; vk_pool_meminfo mem={0};
-        while (fgets(line, sizeof line, f)) {
-            vk_pool_meminfo_line(&mem,line);
-            if (mem.seen==3 || mem.invalid) break;
+        if (!f) {
+            atomic_store_explicit(&g_bc_low_ns,0,memory_order_release);
+            recovery=(vk_pool_recovery){0}; if (trim) slab_pressure_trim(0); continue;
         }
-        int valid=!ferror(f)&&vk_pool_meminfo_valid(&mem);
+        vk_pool_meminfo mem={0};
+        int valid=vk_pool_meminfo_read(f,&mem);
         fclose(f);
         uint64_t available=valid?mem.available:0,total=valid?mem.total:0;
         fg_pressure_publish(total?available:0, thermal);
@@ -1011,10 +1007,11 @@ static void *zcf_pressure_main(void *unused) {
         // All devices allocate upload scratch; keep the same pressure
         // sample available to native and CPU-decoded BC paths.
         uint64_t now = mem_diag_ns();
-        atomic_store_explicit(&g_bc_available_kb, total ? available : 0, memory_order_relaxed);
-        atomic_store_explicit(&g_bc_available_ns, now, memory_order_release);
+        uint64_t low_stamp=nx_bc_pressure_stamp(available,valid,now);
+        atomic_store_explicit(&g_bc_available_kb, valid ? available : 0, memory_order_relaxed);
+        atomic_store_explicit(&g_bc_low_ns, low_stamp, memory_order_release);
         if (!V.has_bc || V.bc_cpu_mask) {
-            bc_img_blocks_pressure(nx_bc_pressure_low(total ? available : 0, now, now),1);
+            bc_img_blocks_pressure(nx_bc_pressure_fresh(low_stamp,now),1);
         } else if (trim && valid && !vk_pool_reuse_budget_bytes(available,total)) {
             // Native BC still uses these general Vulkan image slabs. Under
             // critical pressure reclaim completely empty blocks as well.
@@ -2388,11 +2385,11 @@ static int slot_recycle(vksub_t *s, uint64_t *wait_end) {   // the GPU has passe
     // Native BC keeps the recently used working set, trimming only idle
     // capacity under fresh pressure. Preserve the existing CPU-BC policy.
     int cpu_bc=!V.has_bc || V.bc_cpu_mask;
-    uint64_t stamp = atomic_load_explicit(&g_bc_available_ns, memory_order_acquire);
+    uint64_t stamp = atomic_load_explicit(&g_bc_low_ns, memory_order_acquire);
     uint64_t available = atomic_load_explicit(&g_bc_available_kb, memory_order_relaxed);
+    // Admission uses one atomic observation; the KiB value is diagnostic only.
     // Missing or non-low samples do not need a clock read on every replay.
-    int pressure = s->nblk && available && available<NX_BC_PRESSURE_KB && stamp &&
-        nx_bc_pressure_low(available, stamp, mem_diag_ns());
+    int pressure = s->nblk && stamp && nx_bc_pressure_fresh(stamp, mem_diag_ns());
     if ((cpu_bc || pressure) && s->nblk &&
         __atomic_load_n(&g_slot_ready,__ATOMIC_ACQUIRE) >= s->fence) {
         VkDeviceSize kept = 0, freed = 0;

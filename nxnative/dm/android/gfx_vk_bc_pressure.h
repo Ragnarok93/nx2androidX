@@ -4,9 +4,16 @@
 #define NX_BC_PRESSURE_KB (1024ull * 1024)
 #define NX_BC_SCRATCH_KEEP (16ull << 20)
 #define NX_BC_SAMPLE_MAX_NS 5000000000ull
+// A zero stamp means no valid low-memory observation. Zero available KiB
+// is a valid critical sample; publish the low decision and time together.
+static inline uint64_t nx_bc_pressure_stamp(uint64_t kb, int valid, uint64_t now) {
+    return valid && kb < NX_BC_PRESSURE_KB ? now : 0;
+}
+static inline int nx_bc_pressure_fresh(uint64_t stamp, uint64_t now) {
+    return stamp && now >= stamp && now - stamp <= NX_BC_SAMPLE_MAX_NS;
+}
 static inline int nx_bc_pressure_low(uint64_t kb, uint64_t stamp, uint64_t now) {
-    return kb && stamp && now >= stamp && now - stamp <= NX_BC_SAMPLE_MAX_NS &&
-        kb < NX_BC_PRESSURE_KB;
+    return nx_bc_pressure_fresh(nx_bc_pressure_stamp(kb,1,stamp),now);
 }
 static inline int nx_bc_scratch_trim(uint64_t capacity, uint64_t used,
     uint64_t retained, uint64_t regular, int pressure) {

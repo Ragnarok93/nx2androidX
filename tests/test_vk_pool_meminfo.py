@@ -48,5 +48,10 @@ int main(void) {
         source=(ROOT/'nxnative/dm/android/gfx_vk_core.c').read_text()
         monitor=source.split('static void *zcf_pressure_main(void *unused)',1)[1].split('static void zcf_pressure_start',1)[0]
         self.assertIn('if (!trim || !valid) { recovery=(vk_pool_recovery){0}; if (trim) slab_pressure_trim(0); continue; }',monitor)
-        self.assertIn('if (!f) { recovery=(vk_pool_recovery){0}; if (trim) slab_pressure_trim(0); continue; }',monitor)
+        self.assertIn('atomic_store_explicit(&g_bc_low_ns,0,memory_order_release)',monitor)
+        self.assertIn('if (trim) slab_pressure_trim(0); continue;',monitor)
+        self.assertIn('int valid=vk_pool_meminfo_read(f,&mem);',monitor)
+        refresh=source.split('dm_fg_heap_snapshot vk_fg_heap_refresh(void) {',1)[1].split('static int fg_thermal_status',1)[0]
+        self.assertIn('vk_pool_meminfo_read(f,&mem)',refresh)
+        self.assertNotIn('sscanf(',refresh)
         self.assertNotIn('!total || !available',monitor)
