@@ -82,6 +82,11 @@ static inline void vk_replay_work_complete(vk_replay_work *w,uint64_t t,uint64_t
 }
 static inline void vk_replay_work_close_cpu(vk_replay_work *w,uint64_t t,int replay,uint64_t cpu_ns,int cpu_known,uint64_t active_cpu_ns,int active_cpu_known) {
     pthread_mutex_lock(&w->mu);
+    // Stale boundaries cannot rewind ticket allocation or reopen a reused slot.
+    if(t<w->current || t==UINT64_MAX) {
+        pthread_mutex_unlock(&w->mu);
+        return;
+    }
     if(w->current!=t) {
         vk_replay_work_open(w,w->current)->invalid=1;
         // Unexpected ticket ordering must never publish a guessed mapping.
