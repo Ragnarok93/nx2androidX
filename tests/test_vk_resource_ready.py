@@ -68,6 +68,7 @@ int main(void){
 #include <time.h>
 static uint64_t g_done=3,g_guest_done=4;
 static int g_done_mu,g_done_cv,g_guest_done_cv,clocks,locks,waits;
+static unsigned g_done_waiters,g_guest_waiters;
 static int vk_replay_failure(void){return 0;}
 static int clock_fail(clockid_t id,struct timespec *t){assert(id==CLOCK_MONOTONIC);*t=(struct timespec){0};clocks++;return -1;}
 static int lock(int *m){(void)m;locks++;return 0;}

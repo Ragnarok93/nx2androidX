@@ -42,8 +42,7 @@ static void *worker(void *unused){
     return NULL;
 }
 int main(void){
-    for(unsigned i=0;i<3;i++){records[i].fence=i+1;records[i].next=i<2?&records[i+1]:NULL;}
-    g_ch=records;g_ct=&records[2];
+    for(unsigned i=0;i<3;i++){records[i].fence=i+1;completion_enqueue(&records[i]);}
     pthread_t t;assert(!pthread_create(&t,NULL,worker,NULL));
     guest=1;completion_transfer(&records[0]);
     pthread_mutex_lock(&gate);

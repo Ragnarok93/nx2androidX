@@ -2216,7 +2216,7 @@ static VkFence g_fring[NFRING];
 static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_done_cv, g_guest_done_cv, g_slot_ready_cv;
 static uint64_t g_done, g_guest_done, g_gpu_done, g_slot_ready;
-static unsigned g_slot_waiters; // protected by g_done_mu
+static unsigned g_slot_waiters, g_done_waiters, g_guest_waiters; // protected by g_done_mu
 
 static int completion_wait_init(void) {
     pthread_condattr_t attr;
@@ -3551,6 +3551,16 @@ static void completion_record_release(cpend *c) {
 static cpend *g_ch, *g_ct; static pthread_mutex_t g_cmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_ccv = PTHREAD_COND_INITIALIZER;
 static cpend *g_rh,*g_rt;
 static pthread_cond_t g_rcv=PTHREAD_COND_INITIALIZER;
+// A nonempty queue includes its active record. Its single consumer
+// will examine the next record without another notification.
+static void completion_enqueue(cpend *c) {
+    pthread_mutex_lock(&g_cmu);
+    int wake=!g_ch;
+    if (g_ct) g_ct->next=c; else g_ch=c;
+    g_ct=c;
+    if(wake)pthread_cond_signal(&g_ccv);
+    pthread_mutex_unlock(&g_cmu);
+}
 // Both queues share the same completion records. Move ownership only
 // after guest copyback and post-ops. The second worker retains the
 // slot until its workload/pass queries and resets are finished.
@@ -3559,9 +3569,10 @@ static void completion_transfer(cpend *c) {
     g_ch=c->next;
     if (!g_ch) g_ct=NULL;
     c->next=NULL;
+    int wake=!g_rh;
     if (g_rt) g_rt->next=c; else g_rh=c;
     g_rt=c;
-    pthread_cond_signal(&g_rcv);
+    if(wake)pthread_cond_signal(&g_rcv);
     pthread_mutex_unlock(&g_cmu);
 }
 uint64_t guest_ns(void);
@@ -3669,7 +3680,7 @@ static void guest_completion_publish(uint64_t fence) {
     pthread_mutex_lock(&g_done_mu);
     if (fence > g_guest_done) {
         __atomic_store_n(&g_guest_done, fence, __ATOMIC_RELEASE);
-        pthread_cond_broadcast(&g_guest_done_cv);
+        if(g_guest_waiters)pthread_cond_broadcast(&g_guest_done_cv);
     }
     pthread_mutex_unlock(&g_done_mu);
 }
@@ -3882,7 +3893,12 @@ static void *completion_retire_main(void *a) {
         pthread_mutex_unlock(&g_cmu);
         uint64_t retired_fence=c->fence;
         completion_record_release(c);
-        pthread_mutex_lock(&g_done_mu); if (retired_fence > g_done) __atomic_store_n(&g_done, retired_fence, __ATOMIC_RELEASE); pthread_cond_broadcast(&g_done_cv); pthread_mutex_unlock(&g_done_mu);
+        pthread_mutex_lock(&g_done_mu);
+        if (retired_fence > g_done) {
+            __atomic_store_n(&g_done, retired_fence, __ATOMIC_RELEASE);
+            if(g_done_waiters)pthread_cond_broadcast(&g_done_cv);
+        }
+        pthread_mutex_unlock(&g_done_mu);
     }
 #ifdef __ANDROID__
     dm_perf_critical_thread(DM_ADPF_WORKER_RETIRE,0);
@@ -4033,7 +4049,7 @@ uint64_t mtl_sub_commit(void) {
     c->budget_group_count=s->budget_group_count;
     memcpy(c->budget_groups,s->budget_groups,c->budget_group_count*sizeof c->budget_groups[0]);
     c->npass = g_npass[g_cur]; memcpy(c->pmeta, g_pmeta[g_cur], sizeof(pass_meta) * (size_t)c->npass);
-    pthread_mutex_lock(&g_cmu); if (g_ct) g_ct->next = c; else g_ch = c; g_ct = c; pthread_cond_signal(&g_ccv); pthread_mutex_unlock(&g_cmu);
+    completion_enqueue(c);
     s->npost = 0; g_cur = -1;
     pthread_mutex_unlock(&g_sub_lock);
     return f;
@@ -4046,9 +4062,9 @@ int mtl_wait_guest(uint64_t fence, uint64_t timeout_ns) {
     struct timespec dl; if (clock_gettime(CLOCK_MONOTONIC, &dl)) return 0;
     uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600ull * 1000000000ull ? 3600ull * 1000000000ull : timeout_ns);
     dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
-    pthread_mutex_lock(&g_done_mu);
+    pthread_mutex_lock(&g_done_mu); ++g_guest_waiters;
     while (g_guest_done < fence && !vk_replay_failure()) if (pthread_cond_timedwait(&g_guest_done_cv, &g_done_mu, &dl)) break;
-    int ok = g_guest_done >= fence; pthread_mutex_unlock(&g_done_mu);
+    int ok = g_guest_done >= fence; --g_guest_waiters; pthread_mutex_unlock(&g_done_mu);
     return ok;
 }
 int mtl_wait(uint64_t fence, uint64_t timeout_ns) {
@@ -4060,9 +4076,9 @@ int mtl_wait(uint64_t fence, uint64_t timeout_ns) {
     struct timespec dl; if (clock_gettime(CLOCK_MONOTONIC, &dl)) return 0;
     uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600ull * 1000000000ull ? 3600ull * 1000000000ull : timeout_ns);
     dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
-    pthread_mutex_lock(&g_done_mu);
+    pthread_mutex_lock(&g_done_mu); ++g_done_waiters;
     while (g_done < fence && !vk_replay_failure()) if (pthread_cond_timedwait(&g_done_cv, &g_done_mu, &dl)) break;
-    int ok = g_done >= fence; pthread_mutex_unlock(&g_done_mu);
+    int ok = g_done >= fence; --g_done_waiters; pthread_mutex_unlock(&g_done_mu);
     return ok;
 }
 void mtl_finish(void) { mtl_wait(g_fence, ~0ull); }

@@ -28,6 +28,7 @@ class GuestCompletion(unittest.TestCase):
 static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_done_cv, g_guest_done_cv;
 static uint64_t g_done, g_guest_done;
+static unsigned g_done_waiters,g_guest_waiters;
 static _Atomic int failure;
 static int vk_replay_failure(void) { return atomic_load(&failure); }
 static int guest_bytes;
@@ -66,6 +67,7 @@ int main(void) {
     guest_completion_publish(0);
     assert(mtl_wait_guest(1,0));
     assert(!mtl_wait_guest(2,1000000));
+    assert(!g_guest_waiters&&!g_done_waiters);
     pthread_mutex_lock(&g_done_mu);
     __atomic_store_n(&g_done,1,__ATOMIC_RELEASE);
     pthread_cond_broadcast(&g_done_cv);
