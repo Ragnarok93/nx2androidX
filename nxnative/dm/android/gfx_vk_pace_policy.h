@@ -79,6 +79,11 @@ static inline uint64_t vk_pace_dependency_ns(uint64_t refresh, uint64_t done,
     uint64_t work = 0;
     if (!chain_ready && (!source_serial || source_serial > done)) {
         uint64_t nominal = recent && recent < 2 * refresh ? recent : recent ? 2 * refresh : refresh / 2;
+        // Retirement counts can lag the GPU watermark while CPU-only queries
+        // or resets run. Each outstanding submission has a distinct serial,
+        // so the serial distance bounds how many can still execute on GPU.
+        if (pending && pending <= submits && source_serial && source_serial - done < pending)
+            pending = (unsigned)(source_serial - done);
         work = pending && submits && pending <= submits ? nominal * pending / submits : nominal;
     }
     if (chain_pending) work += refresh / 4;
