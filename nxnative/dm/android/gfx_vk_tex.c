@@ -1390,6 +1390,7 @@ static int bc_alias_match(const vkimg_t *src, const vkimg_t *dst) {
         src->bc_of || dst->bc_of || src->d != 1 || dst->d != 1 ||
         src->samples != 1 || dst->samples != 1 ||
         src->aspect != VK_IMAGE_ASPECT_COLOR_BIT || dst->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
+        !src->w || !src->h || !dst->w || !dst->h ||
         !src->levels || src->levels > 16 || src->levels != dst->levels ||
         !src->layers || src->layers != dst->layers ||
         !(src->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
@@ -1397,12 +1398,12 @@ static int bc_alias_match(const vkimg_t *src, const vkimg_t *dst) {
     if ((src->vtype != VK_IMAGE_VIEW_TYPE_2D && src->vtype != VK_IMAGE_VIEW_TYPE_2D_ARRAY) ||
         (dst->vtype != VK_IMAGE_VIEW_TYPE_2D && dst->vtype != VK_IMAGE_VIEW_TYPE_2D_ARRAY)) return 0;
     const vkfmt_t *uf = vk_fmt(src->nvn_format), *cf = vk_fmt(dst->nvn_format);
-    if (!uf || !cf || !uf->is_int || uf->compressed || uf->dec || !cf->compressed || cf->dec ||
+    if (!uf || !cf || src->fmt != uf->vk || dst->fmt != cf->vk || !uf->is_int || uf->compressed || uf->dec || !cf->compressed || cf->dec ||
         !cf->bw || !cf->bh || (cf->bpb != 8 && cf->bpb != 16) || uf->bpb != cf->bpb) return 0;
     for (uint32_t l = 0; l < src->levels; ++l) {
         uint32_t sw = src->w >> l ? src->w >> l : 1, sh = src->h >> l ? src->h >> l : 1;
         uint32_t dw = dst->w >> l ? dst->w >> l : 1, dh = dst->h >> l ? dst->h >> l : 1;
-        if (sw != (dw + cf->bw - 1) / cf->bw || sh != (dh + cf->bh - 1) / cf->bh) return 0;
+        if (sw != 1 + (dw - 1) / cf->bw || sh != 1 + (dh - 1) / cf->bh) return 0;
     }
     return 1;
 }
@@ -1610,8 +1611,8 @@ void vk_tex_plain_alias_request(vkimg_t *im) {
     im->plain_alias_pending = 1; g_bc_alias_pending = 1;
     pthread_mutex_unlock(&g_img_mu);
 }
-static void bc_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst) {
-    if (!bc_alias_stale(src, dst)) return;
+// Caller has established compatibility, freshness and transfer ordering.
+static void bc_alias_record_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst) {
     VkImageCopy reg[16];
     for (uint32_t l = 0; l < src->levels; ++l) {
         uint32_t w = src->w >> l ? src->w >> l : 1, h = src->h >> l ? src->h >> l : 1;
@@ -1619,9 +1620,7 @@ static void bc_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst)
                               {VK_IMAGE_ASPECT_COLOR_BIT,l,0,dst->layers},{0,0,0},{w,h,1}};
     }
     // The extent is in source texels, scaled to the destination block grid.
-    vk_img_barrier_all(cb);
     vkCmdCopyImage(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, src->levels, reg);
-    vk_img_barrier_all(cb);
     dst->gpu_w = 1; dst->wseq = src->wseq; dst->guest_clear_write = 0;
     dst->content_seq = src->content_seq; dst->content_kind = src->content_kind;
     uint64_t fence = mtl_last_fence() + 1;
@@ -1630,12 +1629,28 @@ static void bc_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst)
     static unsigned n; if (n++ < 16) VKLOG("[bc-alias] synchronized %ux%u fmt %#x -> %ux%u fmt %#x, sequence %llu",
         src->w, src->h, src->nvn_format, dst->w, dst->h, dst->nvn_format, (unsigned long long)src->wseq);
 }
+static void bc_alias_copy_locked(VkCommandBuffer cb, vkimg_t *src, vkimg_t *dst) {
+    if (!bc_alias_stale(src, dst)) return;
+    vk_img_barrier_all(cb);
+    bc_alias_record_locked(cb,src,dst);
+    vk_img_barrier_all(cb);
+}
 void vk_tex_bc_alias_publish(VkCommandBuffer cb, vkimg_t *src) {
     if (!src || !src->novl) return;
     const vkfmt_t *f = vk_fmt(src->nvn_format);
     if (!f || !f->is_int || f->compressed) return;
     pthread_mutex_lock(&g_img_mu);
-    for (int i = 0; i < src->novl; ++i) bc_alias_copy_locked(cb, src, src->ovl[i]);
+    // Each admitted destination is a separately allocated native image;
+    // the copies read one unchanged producer and write independent backing.
+    int recorded=0;
+    for (int i = 0; i < src->novl; ++i) {
+        vkimg_t *dst=src->ovl[i];
+        if (!bc_alias_stale(src,dst)) continue;
+        if (!recorded) vk_img_barrier_all(cb);
+        bc_alias_record_locked(cb,src,dst);
+        recorded=1;
+    }
+    if (recorded) vk_img_barrier_all(cb);
     pthread_mutex_unlock(&g_img_mu);
 }
 // Late consumer registration: scan only on a detected stale pair, outside rendering.
