@@ -23,7 +23,7 @@ class ResourceReady(unittest.TestCase):
 #include "gfx_vk_retire_queue.h"
 #define VK_ERROR_UNKNOWN -13
 static pthread_mutex_t g_done_mu=PTHREAD_MUTEX_INITIALIZER,g_df_mu=PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_done_cv=PTHREAD_COND_INITIALIZER,g_df_cv=PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_slot_ready_cv=PTHREAD_COND_INITIALIZER,g_df_cv=PTHREAD_COND_INITIALIZER;
 static uint64_t g_slot_ready=3,g_done=2;
 static unsigned g_slot_waiters;
 static _Atomic int failure;
