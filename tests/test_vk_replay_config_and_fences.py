@@ -30,7 +30,7 @@ class ReplayConfigAndFences(unittest.TestCase):
 #include "gfx_vk_replay_config.h"
 #include "gfx_vk_fence_wait.h"
 static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_done_cv, g_guest_done_cv;
+static pthread_cond_t g_done_cv, g_guest_done_cv, g_slot_ready_cv;
 static uint64_t g_done;
 static unsigned logs;
 #define VKLOG(...) ((void)++logs)
@@ -41,6 +41,13 @@ static VkResult VKAPI_CALL wait_stub(VkDevice device, uint32_t n, const VkFence 
     assert(device && n==1 && fences[0] && all);
     timeout=ns;
     return VK_TIMEOUT;
+}
+static void *slot_failure_wait(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&g_done_mu);
+    while (!vk_replay_failure()) assert(!pthread_cond_wait(&g_slot_ready_cv,&g_done_mu));
+    pthread_mutex_unlock(&g_done_mu);
+    return NULL;
 }
 static void *thread_wait(void *unused) {
     (void)unused;
@@ -68,10 +75,12 @@ int main(void) {
     assert(!clock_gettime(CLOCK_MONOTONIC,&after));
     int64_t elapsed=(after.tv_sec-before.tv_sec)*INT64_C(1000000000)+after.tv_nsec-before.tv_nsec;
     assert(elapsed>=15000000);
-    pthread_t worker;
+    pthread_t worker,slot_worker;
     assert(!pthread_create(&worker,NULL,thread_wait,NULL));
+    assert(!pthread_create(&slot_worker,NULL,slot_failure_wait,NULL));
     replay_fail("frame ring",result);
     assert(!pthread_join(worker,NULL));
+    assert(!pthread_join(slot_worker,NULL));
     assert(g_done==1 && mtl_wait(1,0) && !mtl_wait(2,0));
     assert(vk_replay_failure()==VK_TIMEOUT && logs==1);
     replay_fail("second cause",VK_ERROR_DEVICE_LOST);

@@ -20,7 +20,7 @@ class SlotReady(unittest.TestCase):
 static uint64_t g_done,g_slot_ready;
 static unsigned g_slot_waiters;
 static pthread_mutex_t g_done_mu=PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_done_cv;
+static pthread_cond_t g_slot_ready_cv;
 static atomic_int failed;
 static int vk_replay_failure(void){return atomic_load(&failed);}
 static void replay_fail(const char *where,int result){
@@ -33,7 +33,7 @@ static void *waiter(void *unused){(void)unused;assert(slot_wait_ready(4));return
 int main(void){
     pthread_condattr_t attr;assert(!pthread_condattr_init(&attr));
     assert(!pthread_condattr_setclock(&attr,CLOCK_MONOTONIC));
-    assert(!pthread_cond_init(&g_done_cv,&attr));
+    assert(!pthread_cond_init(&g_slot_ready_cv,&attr));
     assert(!pthread_condattr_destroy(&attr));
     g_done=3;
     pthread_t t;assert(!pthread_create(&t,NULL,waiter,NULL));

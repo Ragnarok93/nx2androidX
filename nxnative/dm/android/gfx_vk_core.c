@@ -2214,7 +2214,7 @@ static VkSemaphore g_timeline;   // submission f signals the value f (V.has_time
 #define NFRING 16   // more than the submissions in flight (NSLOT: mtl_sub_begin's slot_recycle waits for the slot's last one)
 static VkFence g_fring[NFRING];
 static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_done_cv, g_guest_done_cv;
+static pthread_cond_t g_done_cv, g_guest_done_cv, g_slot_ready_cv;
 static uint64_t g_done, g_guest_done, g_gpu_done, g_slot_ready;
 static unsigned g_slot_waiters; // protected by g_done_mu
 
@@ -2227,6 +2227,10 @@ static int completion_wait_init(void) {
         rc = pthread_cond_init(&g_done_cv, &attr);
         if (!rc) {
             rc = pthread_cond_init(&g_guest_done_cv, &attr);
+            if (!rc) {
+                rc = pthread_cond_init(&g_slot_ready_cv, &attr);
+                if (rc) pthread_cond_destroy(&g_guest_done_cv);
+            }
             if (rc) pthread_cond_destroy(&g_done_cv);
         }
     }
@@ -2281,6 +2285,7 @@ static void replay_fail(const char *source, VkResult result) {
     pthread_mutex_lock(&g_done_mu);
     pthread_cond_broadcast(&g_done_cv);
     pthread_cond_broadcast(&g_guest_done_cv);
+    pthread_cond_broadcast(&g_slot_ready_cv);
     pthread_mutex_unlock(&g_done_mu);
 }
 
@@ -2364,7 +2369,7 @@ static int slot_wait_ready(uint64_t fence) {
     dl.tv_sec+=(time_t)(ns/1000000000ull);dl.tv_nsec=(long)(ns%1000000000ull);
     pthread_mutex_lock(&g_done_mu); ++g_slot_waiters;
     while (g_slot_ready<fence&&!vk_replay_failure())
-        if (pthread_cond_timedwait(&g_done_cv,&g_done_mu,&dl)) break;
+        if (pthread_cond_timedwait(&g_slot_ready_cv,&g_done_mu,&dl)) break;
     int ok=g_slot_ready>=fence; --g_slot_waiters;
     pthread_mutex_unlock(&g_done_mu);
     if (!ok && !vk_replay_failure()) replay_fail("Replay slot readiness timeout",VK_TIMEOUT);
@@ -2372,8 +2377,10 @@ static int slot_wait_ready(uint64_t fence) {
 }
 static void slot_publish_ready(uint64_t fence) {
     pthread_mutex_lock(&g_done_mu);
-    if(fence>g_slot_ready)__atomic_store_n(&g_slot_ready,fence,__ATOMIC_RELEASE);
-    if(g_slot_waiters)pthread_cond_broadcast(&g_done_cv);
+    if(fence>g_slot_ready) {
+        __atomic_store_n(&g_slot_ready,fence,__ATOMIC_RELEASE);
+        if(g_slot_waiters)pthread_cond_broadcast(&g_slot_ready_cv);
+    }
     pthread_mutex_unlock(&g_done_mu);
 }
 static int slot_recycle(vksub_t *s, uint64_t *wait_end) {   // the GPU has passed this slot's last submission: free what it held, rewind its allocators
@@ -2577,7 +2584,7 @@ static int df_wait_ready(uint64_t fence) {
     pthread_mutex_lock(&g_done_mu); ++g_slot_waiters;
     int rc=0;
     while (g_slot_ready<fence && !vk_replay_failure() && !rc)
-        rc=pthread_cond_wait(&g_done_cv,&g_done_mu);
+        rc=pthread_cond_wait(&g_slot_ready_cv,&g_done_mu);
     int ok=g_slot_ready>=fence; --g_slot_waiters;
     pthread_mutex_unlock(&g_done_mu);
     if (rc && !ok) replay_fail("Resource retirement wait",VK_ERROR_UNKNOWN);
