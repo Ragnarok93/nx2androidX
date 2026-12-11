@@ -29,7 +29,7 @@ static pthread_mutex_t g_done_mu=PTHREAD_MUTEX_INITIALIZER,g_cmu=PTHREAD_MUTEX_I
 static pthread_cond_t g_done_cv=PTHREAD_COND_INITIALIZER,g_guest_done_cv=PTHREAD_COND_INITIALIZER,g_slot_ready_cv=PTHREAD_COND_INITIALIZER;
 static pthread_cond_t g_ccv=PTHREAD_COND_INITIALIZER,g_rcv=PTHREAD_COND_INITIALIZER,g_df_cv=PTHREAD_COND_INITIALIZER;
 static unsigned logs;
-#define VKLOG(...) ((void)++logs)
+#define VKLOG(fmt,source,result) ((void)(fmt),(void)(source),(void)(result),(void)++logs)
 '''+latch+wake+r'''
 static unsigned entered[3],processed[3],g_ch,g_rh;
 static struct {unsigned head;} g_df;
