@@ -2269,13 +2269,15 @@ static void gpu_execution_publish(uint64_t fence) {
     while (old<fence && !__atomic_compare_exchange_n(&g_gpu_done,&old,fence,1,__ATOMIC_RELEASE,__ATOMIC_RELAXED)) {}
 }
 // At most one optional query per observed backlog. A successful query can
-// eliminate multiple waits; a failed or lagging query falls back to waiting.
-static void gpu_execution_probe(uint64_t fence,uint64_t tail,uint64_t *probe_after) {
-    if (fence<=*probe_after || tail<fence || tail-fence<2 || vk_gpu_execution_done()>=fence) return;
+// eliminate multiple waits. Recoverable query failures fall back to waiting;
+// an explicit device loss must stop the completion owner before publication.
+static VkResult gpu_execution_probe(uint64_t fence,uint64_t tail,uint64_t *probe_after) {
+    if (fence<=*probe_after || tail<fence || tail-fence<2 || vk_gpu_execution_done()>=fence) return VK_SUCCESS;
     *probe_after=tail;
     uint64_t value=0;
-    if (vkGetSemaphoreCounterValue(V.dev,g_timeline,&value)==VK_SUCCESS)
-        gpu_execution_publish(value<tail?value:tail);
+    VkResult result=vkGetSemaphoreCounterValue(V.dev,g_timeline,&value);
+    if (result==VK_SUCCESS) gpu_execution_publish(value<tail?value:tail);
+    return result;
 }
 // Guest bytes are visible after GPU execution, copied-pool readback and
 // guest post-operations. Command and descriptor reuse still uses g_done.
@@ -3782,7 +3784,10 @@ static void *completion_main(void *a) {
         pthread_mutex_unlock(&g_cmu);
         if (vk_replay_failure()) break;
         if (V.has_timeline) {
-            gpu_execution_probe(c->fence,tail,&probe_after);
+            if (gpu_execution_probe(c->fence,tail,&probe_after)==VK_ERROR_DEVICE_LOST) {
+                replay_fail("GPU timeline counter query",VK_ERROR_DEVICE_LOST);
+                break;
+            }
             if (!wait_fence(c->fence)) break;
         } else {
             VkResult result = vk_wait_one_fence(

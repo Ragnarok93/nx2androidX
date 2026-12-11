@@ -82,7 +82,7 @@ int main(void) {
             start = src.index(name)
             return src[start:src.index('\n}\n', start)+3]
         wait = '\n'.join(function(name) for name in (
-            'static void gpu_execution_publish(', 'static void gpu_execution_probe(',
+            'static void gpu_execution_publish(', 'static VkResult gpu_execution_probe(',
             'static int wait_fence(uint64_t f) {'))
         a = src.index('        if (V.has_timeline) {', src.index('static void *completion_main(void *a) {'))
         completion = src[a:src.index('#ifdef __ANDROID__',a)]
@@ -95,11 +95,11 @@ int main(void) {
 static struct { VkDevice dev; int has_timeline; } V;
 static VkSemaphore g_timeline;
 enum { NFRING=4 }; static VkFence g_fring[NFRING];
-static VkResult result; static int reads, waits;
+static VkResult result; static int reads, waits, probes, probe_loss;
 static uint64_t g_gpu_done;
 static uint64_t vk_gpu_execution_done(void){return __atomic_load_n(&g_gpu_done,__ATOMIC_ACQUIRE);}
 static VkResult vkGetSemaphoreCounterValue(VkDevice dev,VkSemaphore sem,uint64_t *value){
-    (void)dev;(void)sem;(void)value;assert(0);return VK_ERROR_DEVICE_LOST;
+    (void)dev;(void)sem;(void)value;assert(probe_loss);probes++;return VK_ERROR_DEVICE_LOST;
 }
 #include "gfx_vk_fence_wait.h"
 static void replay_fail(const char *source,VkResult r) { assert(source && r==result && !reads); }
@@ -113,7 +113,7 @@ static VkResult vkWaitForFences(VkDevice dev, uint32_t n, const VkFence *f, VkBo
 /* WAIT */
 static void *complete(void) {
     struct { uint64_t fence; } item={1}, *c=&item;
-    uint64_t tail=1,probe_after=0;
+    uint64_t tail=probe_loss?3:1,probe_after=0;
     // Production completion_main runs inside a loop; a failed GPU wait
     // breaks that loop before readback and unregisters the worker.
     do {
@@ -124,9 +124,9 @@ COMPLETION
     return NULL;
 }
 int main(int argc,char **argv) {
-    assert(argc==3); V.has_timeline=atoi(argv[1]); result=(VkResult)atoi(argv[2]);
+    assert(argc==3||argc==4); V.has_timeline=atoi(argv[1]); result=(VkResult)atoi(argv[2]);probe_loss=argc==4;
     const int complete_ok = complete()!=NULL;
-    assert(waits==1 && reads==(result==VK_SUCCESS) && complete_ok==(result==VK_SUCCESS));
+    assert(waits==!probe_loss && probes==probe_loss && reads==(result==VK_SUCCESS) && complete_ok==(result==VK_SUCCESS));
     assert(g_gpu_done==(result==VK_SUCCESS ? 1u : 0u));
     if (V.has_timeline && result==VK_SUCCESS) {
         for (int i=0;i<10000;i++) assert(wait_fence(1));
@@ -143,6 +143,8 @@ int main(int argc,char **argv) {
                 for result in ('0', '-4', '2'):  # success, device lost, timeout
                     run = subprocess.run([str(exe), timeline, result], capture_output=True, text=True, timeout=15)
                     self.assertEqual(run.returncode, 0, run.stderr)
+            run = subprocess.run([str(exe), '1', '-4', 'probe'], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, run.stderr)
 
     @unittest.skipUnless(host_cc.posix(), 'a POSIX host C compiler is required (<sys/mman.h>, pthread, setenv)')
     def test_allocation_and_fallback(self):
