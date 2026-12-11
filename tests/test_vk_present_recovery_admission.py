@@ -17,7 +17,7 @@ class PresentRecoveryAdmission(unittest.TestCase):
 #include <pthread.h>
 #include "gfx_vk_present_slot.h"
 static uint32_t g_pi;
-static unsigned g_present_fence_ready,polls,capacity;
+static unsigned g_present_fence_ready,polls,capacity,g_fg_wsi_relief;
 static int g_pace_source_recovery,fg_enabled=1;
 static int dm_fg_wants_input(void){return fg_enabled;}
 static int present_slot_ready(unsigned slot){++polls;return !!(g_present_fence_ready&(1u<<slot));}

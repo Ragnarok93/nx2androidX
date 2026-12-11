@@ -142,7 +142,7 @@ static inline void dm_flow_budget_observe(dm_flow_budget *p, uint64_t generation
 // Resource/recording failures have a separate retry clock from measured overload.
 static inline uint64_t dm_flow_resource_defer(unsigned *failures, uint64_t ticket) {
     unsigned shift = *failures < 3 ? (*failures)++ : 3;
-    uint64_t delay = UINT64_C(120) << shift;
+    uint64_t delay = UINT64_C(8) << shift;
     return ticket > UINT64_MAX - delay ? UINT64_MAX : ticket + delay;
 }
 static inline void dm_flow_budget_retire_samples(dm_flow_budget *p) {

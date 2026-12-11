@@ -76,7 +76,7 @@ static void *vk_scratch_try(size_t n,unsigned align,VkBuffer *b,VkDeviceSize *o)
     assert(n==64&&align==16);if(fail)return NULL;*b=1;*o=0;return scratch;
 }
 static void upload(void){
-    uint8_t *blocks=malloc(16);assert(blocks);
+    uint8_t stripe[16],*blocks=fail==2?stripe:malloc(16);assert(blocks);
     VkBuffer b=0;struct {VkDeviceSize bufferOffset;} r={0};
     size_t decoded=64,depth=1;
 '''+part+r'''
@@ -85,8 +85,51 @@ static void upload(void){
 }
 int main(void){
     fail=1;upload();assert(freed==1&&!recorded);
+    fail=2;upload();assert(freed==1&&!recorded);
     fail=0;upload();assert(freed==2&&recorded==1);
     return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'case.c';p.write_text(code);exe=p.with_suffix('')
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all',str(p),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True,timeout=5)
+
+class CompressedStripes(unittest.TestCase):
+    def test_padded_multislice_without_padding_reads(self):
+        src=(A/'gfx_vk_exec.c').read_text()
+        body=src.split('static void copy_b2t(',1)[1].split('\n}',1)[0]
+        part=body[body.index('        static _Thread_local uint8_t stripe'):body.index('        r.bufferRowLength = 0;')]
+        code=r'''
+#include <stdint.h>
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+#define VKRED_ONCE(...) abort()
+enum { width=4095, height=19, depth=2, tight_row=16384, decoded=width*height };
+static size_t pitch=tight_row+128,slice=(tight_row+128)*5+64;
+static uint8_t output[decoded*depth];
+static struct fmt { unsigned bpb,dbpp; } fmt={16,1},*f=&fmt;
+static struct {uint64_t src;} input={32},*c=&input;
+static void vk_ubd_read(uint64_t a,size_t n,uint8_t *p){
+    a-=32;assert(n==tight_row&&a/slice<2&&!(a%slice%pitch));
+    memset(p,1+a/slice*5+a%slice/pitch,n);
+}
+static void vk_bc_decode(struct fmt *format,uint8_t *p,size_t stride,unsigned w,unsigned h,unsigned z,uint8_t *dst){
+    assert(format==f&&stride==tight_row&&w==width&&z==1&&h<=16);
+    for(unsigned i=0;i<h;i++)memset(dst+i*w,p[(i/4)*stride],w);
+}
+static void *vk_scratch_try(size_t n,int align,int *b,size_t *offset){
+    assert(n==sizeof output&&align==16&&b&&offset);return output;
+}
+static void upload(void){
+    int b;struct {size_t bufferOffset;} r;
+'''+part+r'''
+}
+int main(void){
+    upload();
+    for(size_t i=0;i<sizeof output;i++)
+        assert(output[i]==1+i/decoded*5+i%decoded/width/4);
 }
 '''
         with tempfile.TemporaryDirectory() as d:

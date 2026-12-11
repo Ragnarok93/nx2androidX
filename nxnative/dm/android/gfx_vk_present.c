@@ -126,6 +126,13 @@ static VkSemaphore g_acq[8], g_done_sem[8]; static VkFence g_pfence[8]; static V
 // The present owner records exact fence completion until the same slot is
 // reset. Timing collection usually learns this before the slot cycles back.
 static unsigned g_present_fence_ready;
+// Publish teardown before waiting for the presenter. Only unacquired
+// transactions can yield. Successful acquisitions must still be consumed.
+static unsigned g_window_losses;
+static unsigned g_fg_wsi_relief;
+static int window_retiring(void) {
+    return __atomic_load_n(&g_window_losses, __ATOMIC_ACQUIRE) != 0;
+}
 // The CPU atlas staging buffer is read only by its most recent upload.
 // Presentation is serialized under g_present_mu. Clear before fence reuse.
 static int g_overlay_upload_slot=-1;
@@ -1858,7 +1865,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     }
     int cx = crop[0], cy = crop[1], cw = crop[2], ch = crop[3];
     uint32_t dw = picture.width, dh = picture.height;
-    if (g_present_failed || !dw || !dh || cw <= 0 || ch <= 0 || (!g_swap && !swap_make())) return 0;
+    if (window_retiring() || g_present_failed || !dw || !dh || cw <= 0 || ch <= 0 || (!g_swap && !swap_make())) return 0;
     // A window resize between generated images can recreate the swapchain.
     if (dw > g_sext.width || dh > g_sext.height) {
         picture = picture_extent(cw, ch);
@@ -1900,10 +1907,11 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // Optional output never requests a blocking WSI acquire, regardless
     // of driver. A successful acquire must still be consumed.
     uint64_t acquire_wait = optional ? 0 : dm_present_required_wait(vk_refresh_cycle_ns());
+    if (window_retiring()) return 0;
     unsigned acquire_attempts = 1;
     uint64_t acquire_start = mono_ns();
     uint32_t idx; VkResult r = vkAcquireNextImageKHR(V.dev, g_swap, acquire_wait, g_acq[k], VK_NULL_HANDLE, &idx);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR && !optional) {
+    if (r == VK_ERROR_OUT_OF_DATE_KHR && !optional && !window_retiring()) {
         swap_destroy();
         if (!swap_make()) {
             if (period >= 0) present_acquire_rejected(source_ticket, with_meta, acquire_start, acquire_attempts, r);
@@ -1922,7 +1930,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // Keep the same acquired-image transaction and source ownership.
     // A transient lack of a WSI image is backpressure, not permission to
     // abandon a GPU-generated output. Bound exceptional driver failure.
-    while (committed && dm_present_committed_retry(r==VK_TIMEOUT || r==VK_NOT_READY,
+    while (committed && !window_retiring() && dm_present_committed_retry(r==VK_TIMEOUT || r==VK_NOT_READY,
                 acquire_attempts,mono_ns()-acquire_start)) {
         // Some Android WSI implementations return NOT_READY immediately
         // despite a positive timeout. Do not burn the retry budget in a
@@ -1936,10 +1944,15 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         int sleep_result=clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&at,NULL);
         if (sleep_result && sleep_result!=EINTR) break;
         uint64_t retry_wait=dm_present_committed_wait(acquire_wait,mono_ns()-acquire_start);
-        if (!retry_wait) break;
+        if (!retry_wait || window_retiring()) break;
         ++acquire_attempts;
         r=vkAcquireNextImageKHR(V.dev,g_swap,retry_wait,g_acq[k],VK_NULL_HANDLE,&idx);
     }
+    // A committed batch cannot be shortened. Protect the next two real
+    // sources after a multi-refresh acquire, irrespective of driver ID.
+    if (committed && source_ticket && dm_present_radv_backoff_until(
+            acquire_start, mono_ns(), 0, vk_refresh_cycle_ns()))
+        g_fg_wsi_relief = 2;
     if (!committed && radv_acquire && source_ticket && period > 0) {
         uint64_t backoff = dm_present_radv_backoff_until(acquire_start, mono_ns(), optional, vk_refresh_cycle_ns());
         if (backoff) {
@@ -2322,6 +2335,7 @@ static vk_reconstruction_input take_physical_offer(const vkimg_t *im, uint64_t t
 static pthread_mutex_t g_present_mu = PTHREAD_MUTEX_INITIALIZER;   // the swapchain against the window going away (vk_window_lost, on the main thread)
 static void present_drop_last(void);
 void vk_window_lost(void) {
+    __atomic_add_fetch(&g_window_losses, 1, __ATOMIC_RELEASE);
     pthread_mutex_lock(&g_present_mu);
     swap_destroy();
     if (!g_swap) {
@@ -2330,6 +2344,8 @@ void vk_window_lost(void) {
     }
     present_drop_last();
     g_win = NULL;
+    g_fg_wsi_relief = 0;
+    __atomic_sub_fetch(&g_window_losses, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_present_mu);
 }
 // The present thread: mtl_present only queues the frame and returns (as on Apple), so the game thread never waits in vkAcquireNextImageKHR or on the
@@ -2591,6 +2607,10 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     // history without committing optional work ahead of recovery.
     if (fg_capacity_check && !g_pace_source_recovery) g_pi=dm_present_batch_cursor(g_pi,g_present_fence_ready);
     unsigned fg_capacity=fg_capacity_check?(g_pace_source_recovery?0:dm_present_preflight_capacity(g_pi,present_slot_ready)):3;
+    if (g_fg_wsi_relief) {
+        --g_fg_wsi_relief;
+        if (fg_capacity_check) fg_capacity=0;
+    }
     dm_fg_set_present_capacity(fg_capacity);
     dm_fg_set_present_compose_ns(fg_capacity_check?present_fg_compose_cost(rect[2],rect[3],picture):0);
     int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence);
@@ -2690,7 +2710,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     if (!ng) g_pi=dm_present_ready_cursor(g_pi,g_present_fence_ready);
     // FG preflight may have found no cached proof; retain its existing
     // bounded search for a later ready real slot.
-    if (!ng && fg_capacity_check && !fg_capacity && !present_slot_ready(g_pi%8)) {
+    if (!ng && (!fg_capacity_check || !fg_capacity) && !(g_present_fence_ready & (1u << (g_pi%8))) && !present_slot_ready(g_pi%8)) {
         struct dm_present_slot_plan slots=dm_present_reserve_real(g_pi,3,present_slot_ready);
         if (slots.reserved) g_pi=slots.real_cursor;
     }

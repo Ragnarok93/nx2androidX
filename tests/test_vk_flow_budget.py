@@ -165,11 +165,11 @@ int main(void) {
     dm_flow_budget_observe(&p, current, 5071, 5072, 2.5f, 9.0);
     assert(p.slow == 0 && p.valid);
     unsigned failures = 0;
-    assert(dm_flow_resource_defer(&failures, 100) == 220);
-    assert(dm_flow_resource_defer(&failures, 220) == 460);
-    assert(dm_flow_resource_defer(&failures, 460) == 940);
-    assert(dm_flow_resource_defer(&failures, 940) == 1900);
-    assert(dm_flow_resource_defer(&failures, 1900) == 2860);
+    assert(dm_flow_resource_defer(&failures, 100) == 108);
+    assert(dm_flow_resource_defer(&failures, 108) == 124);
+    assert(dm_flow_resource_defer(&failures, 124) == 156);
+    assert(dm_flow_resource_defer(&failures, 156) == 220);
+    assert(dm_flow_resource_defer(&failures, 220) == 284);
     dm_flow_budget_invalidate(&p);
     assert(!p.valid && p.generation != recovered);
     return 0;

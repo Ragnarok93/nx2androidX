@@ -22,7 +22,7 @@ class OutputPresent(unittest.TestCase):
 #include "gfx_vk_present_admission.h"
 #include "gfx_vk_present_slot.h"
 static uint32_t g_pi;
-static unsigned g_present_fence_ready;
+static unsigned g_present_fence_ready,g_fg_wsi_relief;
 static unsigned slot_mask=255, fg_capacity_seen;
 static void dm_fg_set_present_capacity(unsigned n){assert(n<=3);fg_capacity_seen=n;}
 static void dm_fg_set_present_compose_ns(uint64_t n){(void)n;}
@@ -321,7 +321,10 @@ int main(void){
     // A proven later contiguous group can admit a full batch before dispatch.
     src=(vkimg_t){1920,1080,37,11,NULL};
     display=(VkExtent2D){1920,1080};mode=SP_FSR1;configured=2160;fg_on=1;native_rcas=0;
-    g_pi=0;slot_mask=g_present_fence_ready=0x3c;gen_count=3;real(612,1);
+    g_fg_wsi_relief=2;gen_count=0;slot_mask=255;
+    real(612,1);assert(!fg_capacity_seen&&g_fg_wsi_relief==1);
+    real(613,1);assert(!fg_capacity_seen&&!g_fg_wsi_relief);
+    g_pi=0;slot_mask=g_present_fence_ready=0x3c;gen_count=3;real(614,1);
     assert(fg_capacity_seen==3&&present_calls==4&&observed[0].slot==2&&observed[3].slot==5);
     assert(cap.generated_accepted==3&&cap.present_accepted);
     assert(atomic_load(&g_fg_images)==4);

@@ -65,6 +65,8 @@ static struct {int dev,driver_id;} V;
 static int radv_opt_in;
 static const char *fake_getenv(const char *name){return radv_opt_in && !strcmp(name,"DM_VK_NATIVE_FIFO_RECOVERY") ? "1" : NULL;}
 #define getenv fake_getenv
+static unsigned g_fg_wsi_relief,loss,lose_on_acquire;
+static int window_retiring(void){return loss;}
 static int g_present_failed,g_swap=1,g_pfence[8],g_acq[8];
 static unsigned g_pi, g_present_fence_ready;
 static VkExtent2D g_sext={1920,1080};
@@ -113,7 +115,8 @@ static void present_acquire_rejected(uint64_t source, int real, uint64_t start,
     rejected_attempts = attempts;
 }
 static int vkAcquireNextImageKHR(int d,int sw,uint64_t timeout,int s,int f,uint32_t *idx){
-    (void)d;(void)sw;(void)s;(void)f;acquire_calls++;acquire_timeout=timeout;now+=acquire_delay;
+    (void)d;(void)sw;(void)s;(void)f;if(lose_on_acquire) loss=1;
+    acquire_calls++;acquire_timeout=timeout;now+=acquire_delay;
     if(transient_acquires){--transient_acquires;return VK_NOT_READY;}
     if(acquire_result==VK_SUCCESS||acquire_result==VK_SUBOPTIMAL_KHR)*idx=0;
     return acquire_result;
@@ -238,9 +241,16 @@ int main(void){
     uint64_t begin=now;
     assert(attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&acquire_calls==called+7&&acquire_timeout>=50000000);
     assert(now-begin==6000000);
+    lose_on_acquire=1;transient_acquires=1;called=acquire_calls;
+    assert(!attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&acquire_calls==called+1);
+    assert(!attempt(0,0,NULL)&&acquire_calls==called+1);
+    loss=0;
+    assert(attempt(0,0,NULL)&&loss); // already acquired, must consume
+    loss=lose_on_acquire=0;
     acquire_result=VK_TIMEOUT;called=acquire_calls;begin=now;
     assert(!attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&!g_present_failed&&acquire_calls==called+200);
     assert(now-begin==DM_PRESENT_COMMITTED_BUDGET);
+    assert(g_fg_wsi_relief==2);
     assert(!strcmp(why,"committed acquire safety timeout"));
     acquire_result=VK_SUCCESS;called=acquire_calls;
     assert(attempt(0,DM_PRESENT_COMMITTED_BATCH,NULL)&&acquire_calls==called+1);

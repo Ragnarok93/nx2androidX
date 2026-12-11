@@ -97,7 +97,7 @@ int main(void) {
     assert(evictions==1 && g_spatial.report_alloc_waits==1 && last_mode==SP_BILINEAR);
     reset(100);failure_shared=1;
     assert(run(SP_BILINEAR,0,0,1920,100));
-    assert(shared_attempts==1 && g_spatial.shared_output_retry.after==220);
+    assert(shared_attempts==1 && g_spatial.shared_output_retry.after==108);
     assert(run(SP_BILINEAR,0,0,1920,221));
     assert(shared_attempts==1); // do not reallocate a working narrow output
     assert(run(SP_BILINEAR,0,0,2560,222));

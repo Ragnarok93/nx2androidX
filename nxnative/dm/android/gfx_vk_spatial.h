@@ -1044,7 +1044,7 @@ select_backend:;
     // over the existing presentation blit. Avoid allocating optional images.
     if ((native_grid || implicit_downsample) && !post) {
         if (wants_post && !disable_post && ticket >= g_spatial.rcas_retry_after)
-            g_spatial.rcas_retry_after = ticket + 120;
+            g_spatial.rcas_retry_after = dm_recon_resource_retry(g_spatial.rcas_retry_after, ticket);
         if (temporal_inapplicable) g_spatial.temporal_inapplicable_ticket = ticket;
         spatial_report(requested, SP_NATIVE, native_grid ? "native-size sharpening unavailable" :
             "display-size sharpening unavailable", ticket);
@@ -1096,7 +1096,7 @@ select_backend:;
     }
     if (!base_ready && post) {
         disable_post = 1;
-        g_spatial.rcas_retry_after = ticket + 120;
+        g_spatial.rcas_retry_after = dm_recon_resource_retry(g_spatial.rcas_retry_after, ticket);
         if (!reason) reason = "output sharpening unavailable";
         goto select_spatial_bilinear; // same backend, without optional sharpening
     }
@@ -1115,7 +1115,7 @@ select_backend:;
             reason = "spatial image allocation unavailable";
             goto select_spatial_bilinear;
         }
-        g_spatial.retry_after = ticket + 120;
+        g_spatial.retry_after = dm_recon_resource_retry(g_spatial.retry_after, ticket);
         spatial_report(requested, SP_NATIVE, "image allocation unavailable", ticket);
         goto recovery_failed;
     }
@@ -1124,7 +1124,7 @@ select_backend:;
     if (post && !direct_post && !spatial_image_ready(SP_INTERMEDIATE, w, h,
             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, sample_fmt)) {
         disable_post = 1;
-        g_spatial.rcas_retry_after = ticket + 120;
+        g_spatial.rcas_retry_after = dm_recon_resource_retry(g_spatial.rcas_retry_after, ticket);
         if (flow) reason = "image-driven motion; output sharpening unavailable";
         else if (!reason) reason = "output sharpening unavailable";
         goto select_spatial_bilinear;
@@ -1132,7 +1132,7 @@ select_backend:;
     if (rcas && !spatial_image_ready(SP_INTERMEDIATE, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                     VK_IMAGE_USAGE_SAMPLED_BIT, sample_fmt)) {
         rcas = 0;
-        g_spatial.rcas_retry_after = ticket + 120;
+        g_spatial.rcas_retry_after = dm_recon_resource_retry(g_spatial.rcas_retry_after, ticket);
         if (!reason) reason = "output sharpening unavailable";
     }
 

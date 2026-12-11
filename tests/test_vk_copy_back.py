@@ -56,7 +56,7 @@ int main(void) {
         copy_back = core[start:core.index('\n}\n', start) + 3]
         if 'static uint64_t pool_merge_back(' in core:
             copy_back = core[core.index('static uint64_t pool_merge_back('):start] + copy_back
-        start = core.index('static void vk_pools_sync_(VkCommandBuffer cb) {')
+        start = core.index('static int vk_pools_sync_(VkCommandBuffer cb) {')
         sync = core[start:core.index('\n}\n', start) + 3]
         flush_start = core.index('// Dirty blocks arrive in ascending order.')
         flush_end = core.index('\n}\n', core.index('static void pool_flush_finish(', flush_start)) + 3
@@ -280,19 +280,22 @@ int main(int argc, char **argv) {
             g_pool[0].synced = 0;
             fail_baseline_alloc = 1;
             dm_guest_write_prepare(mem+16,1); mem[16]=31;
-            vk_pools_sync_(NULL);
-            assert(g_pool[0].synced && g_pool[0].baseline_disabled && !g_pool[0].baseline);
-            assert(vk_pool_baseline_failures()==1 && shadow[16]==31);
-            struct vksub s={0};
-            shadow[16]=42; pools_copy_back(&s); assert(mem[16]==31);
+            shadow[16]=17;
+            assert(!vk_pools_sync_(NULL));
+            assert(!g_pool[0].synced && g_pool[0].baseline_disabled && !g_pool[0].baseline);
+            assert(vk_pool_baseline_failures()==1 && shadow[16]==17);
             fail_baseline_alloc = 0;
             dm_guest_write_prepare(mem+16,1); mem[16]=50;
-            vk_pools_sync_(NULL);
-            assert(!g_pool[0].baseline && shadow[16]==50 && vk_pool_baseline_failures()==1);
+            assert(vk_pools_sync_(NULL));
+            assert(g_pool[0].baseline && !g_pool[0].baseline_disabled && shadow[16]==50);
+            struct vksub s={0};
+            shadow[16]=42;
+            dm_guest_write_prepare(mem+32,1); mem[32]=99;
+            pools_copy_back(&s); assert(mem[16]==42 && mem[32]==99);
             assert(!setenv("DM_VK_POOL_DIRTY_SCAN","0",1));
             dm_guest_write_prepare(mem+16,1); mem[16]=60;
             vk_pools_sync_(NULL); assert(shadow[16]==60);
-            free(shadow); assert(!munmap(mem,size*5)); return 0;
+            free(g_pool[0].baseline); free(shadow); assert(!munmap(mem,size*5)); return 0;
         }
         if (mode==17) {
             diag_enabled=1; g_pool[0].synced=0; vk_pools_sync_(NULL);

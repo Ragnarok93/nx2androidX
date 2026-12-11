@@ -10,12 +10,18 @@ class SharedOutputRetry(unittest.TestCase):
 #include <assert.h>
 #include "gfx_vk_reconstruction_limits.h"
 int main(void) {
+    assert(dm_recon_resource_retry(0,100)==108);
+    assert(dm_recon_resource_retry(108,108)==156);
+    assert(dm_recon_resource_retry(156,200)==208);
+    assert(dm_recon_resource_retry(0,UINT64_MAX-1)==UINT64_MAX);
     dm_recon_shared_retry r = {0};
     assert(dm_recon_shared_allowed(&r, 37, 1920, 1080, 100));
     dm_recon_shared_failed(&r, 37, 1920, 1080, 100);
     assert(!dm_recon_shared_allowed(&r, 37, 1920, 1080, 101));
-    assert(!dm_recon_shared_allowed(&r, 37, 1920, 1080, 219));
-    assert(dm_recon_shared_allowed(&r, 37, 1920, 1080, 220));
+    assert(!dm_recon_shared_allowed(&r, 37, 1920, 1080, 107));
+    assert(dm_recon_shared_allowed(&r, 37, 1920, 1080, 108));
+    dm_recon_shared_failed(&r, 37, 1920, 1080, 108);
+    assert(r.after==124);
     assert(dm_recon_shared_allowed(&r, 37, 2560, 1440, 101));
     assert(dm_recon_shared_allowed(&r, 43, 1920, 1080, 101));
     dm_recon_shared_failed(&r, 37, 2560, 1440, 101);

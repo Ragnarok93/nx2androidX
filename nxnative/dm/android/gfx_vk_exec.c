@@ -6445,15 +6445,34 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     if (g_pd_state == 1 && g_pd_full)
         surface_transfer(im, r.imageSubresource, to_texture ? "buffer-copy-destination" : "buffer-copy-source", "requested");
     if (f->dec) {
-        uint8_t *blocks = malloc(packed);
-        if (!blocks) { VKRED_ONCE(179, "cannot allocate compressed buffer copy staging"); return; }
+        // Synchronous decode consumes each stripe before reuse. Only the
+        // decoded pixels belong to the submission and outlive this call.
+        static _Thread_local uint8_t stripe[65536];
+        size_t tight = ((width + 3u) / 4) * (size_t)f->bpb;
+        size_t batch = sizeof stripe / tight;
+        uint8_t *blocks = batch ? stripe : malloc(tight);
+        if (!blocks) { VKRED_ONCE(179, "cannot allocate compressed block row"); return; }
+        if (!batch) batch = 1;
         uint8_t *pixels = vk_scratch_try(decoded * depth, 16, &b, &r.bufferOffset);
-        if (!pixels) { free(blocks); VKRED_ONCE(179, "cannot allocate decoded buffer copy scratch"); return; }
-        for (uint32_t z = 0; z < depth; z++) {
-            vk_ubd_read(c->src + z * slice, span, blocks);
-            vk_bc_decode(f, blocks, pitch, width, height, 1, pixels + z * decoded);
+        if (!pixels) {
+            if (blocks != stripe) free(blocks);
+            VKRED_ONCE(179, "cannot allocate decoded buffer copy scratch"); return;
         }
-        free(blocks);
+        for (uint32_t z = 0; z < depth; z++) {
+            for (uint32_t y = 0; y < height;) {
+                uint32_t h = height - y;
+                if (h > batch * 4) h = (uint32_t)(batch * 4);
+                size_t rows = (h + 3u) / 4;
+                uint64_t addr = c->src + z * slice + (y / 4) * pitch;
+                if (pitch == tight) vk_ubd_read(addr, rows * tight, blocks);
+                else for (size_t i = 0; i < rows; ++i)
+                    vk_ubd_read(addr + i * pitch, tight, blocks + i * tight);
+                vk_bc_decode(f, blocks, tight, width, h, 1,
+                             pixels + z * decoded + (size_t)y * width * f->dbpp);
+                y += h;
+            }
+        }
+        if (blocks != stripe) free(blocks);
         r.bufferRowLength = 0;
         r.bufferImageHeight = 0;
     }
@@ -7113,7 +7132,7 @@ static void copy_t2t(const p_copy_t2t *c) {
         (dm_transfer_overlap((uint32_t)sz,sd,(uint32_t)dz,dd) &&
          dm_transfer_overlap((uint32_t)k.sr.xoffset,(uint32_t)k.sr.width,(uint32_t)k.dr.xoffset,(uint32_t)k.dr.width) &&
          dm_transfer_overlap((uint32_t)k.sr.yoffset,(uint32_t)k.sr.height,(uint32_t)k.dr.yoffset,(uint32_t)k.dr.height)));
-    // Equal-format raw copies within an uncompressed 2D array can use
+    // Equal-format raw copies within a 2D array can use
     // memmove-style layer ordering, or one private slice if the bases match.
     // Reversal, format conversion, volume, depth/stencil and MSAA overlap
     // require separate admission and remain on their existing paths.
@@ -7121,10 +7140,16 @@ static void copy_t2t(const p_copy_t2t *c) {
         ss.layerCount>1 && s->vtype==VK_IMAGE_VIEW_TYPE_2D_ARRAY && d->vtype==VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
         s->d==1 && d->d==1 && !sz && !dz && sd==1 && dd==1 &&
         s->samples==1 && d->samples==1 && s->fmt==d->fmt &&
-        transfer_aspects(s)==VK_IMAGE_ASPECT_COLOR_BIT && !sf->compressed && !df->compressed;
+        transfer_aspects(s)==VK_IMAGE_ASPECT_COLOR_BIT &&
+        (ss.baseArrayLayer!=ds.baseArrayLayer || (!sf->compressed && !df->compressed));
+    // Shifted Z ranges admit disjoint, ordered 3D copies, including
+    // block-aligned BC regions. No 2D temporary or slice view is needed.
+    int volume_shift=overlap && !blit && !(k.flags&DM_COPY_RESOLVE) && sz!=dz &&
+        s->vtype==VK_IMAGE_VIEW_TYPE_3D && d->vtype==VK_IMAGE_VIEW_TYPE_3D &&
+        s->fmt==d->fmt && transfer_aspects(s)==VK_IMAGE_ASPECT_COLOR_BIT;
     int stage_overlap=overlap && (!blit || (s->fmt==sf->vk && d->fmt==df->vk));
     if ((array_staged && overlap) ||
-        (stage_overlap && !array_overlap && (multi || s->samples!=1 || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT))) {
+        (stage_overlap && !array_overlap && !volume_shift && (multi || s->samples!=1 || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT))) {
         VKRED_ONCE(75,"overlapping texture transfer requires unsupported staging: skipped"); return;
     }
     // Consume the current aliased contents before a raw copy, and preserve
@@ -7165,18 +7190,27 @@ static void copy_t2t(const p_copy_t2t *c) {
     } else if (!mir && c->sr.width == c->dr.width && c->sr.height == c->dr.height && sf->vk == df->vk) {
         VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, sz}, ds, {c->dr.xoffset, c->dr.yoffset, dz},
                          {(uint32_t)c->sr.width, (uint32_t)c->sr.height, sd}};
-        if (array_overlap) {
-            if (ss.baseArrayLayer!=ds.baseArrayLayer) {
+        if (array_overlap || volume_shift) {
+            if (volume_shift || ss.baseArrayLayer!=ds.baseArrayLayer) {
                 // Every command has disjoint source/destination layers.
                 // Order chunks before touching a layer read by an earlier one.
-                uint32_t left=ss.layerCount;
+                uint32_t src=volume_shift?(uint32_t)sz:ss.baseArrayLayer;
+                uint32_t dst=volume_shift?(uint32_t)dz:ds.baseArrayLayer;
+                uint32_t count=volume_shift?sd:ss.layerCount;
+                uint32_t left=count;
                 while (left) {
-                    uint32_t start,n=dm_transfer_layer_chunk(ss.baseArrayLayer,ds.baseArrayLayer,left,&start);
-                    if (ds.baseArrayLayer<ss.baseArrayLayer) start+=ss.layerCount-left;
+                    uint32_t start,n=dm_transfer_layer_chunk(src,dst,left,&start);
+                    if (dst<src) start+=count-left;
                     VkImageCopy part=r;
-                    part.srcSubresource.baseArrayLayer+=start;
-                    part.dstSubresource.baseArrayLayer+=start;
-                    part.srcSubresource.layerCount=part.dstSubresource.layerCount=n;
+                    if (volume_shift) {
+                        part.srcOffset.z+=start;
+                        part.dstOffset.z+=start;
+                        part.extent.depth=n;
+                    } else {
+                        part.srcSubresource.baseArrayLayer+=start;
+                        part.dstSubresource.baseArrayLayer+=start;
+                        part.srcSubresource.layerCount=part.dstSubresource.layerCount=n;
+                    }
                     vkCmdCopyImage(cb,s->img,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,1,&part);
                     left-=n;
                     if (left) transfer_chain_barrier(cb);

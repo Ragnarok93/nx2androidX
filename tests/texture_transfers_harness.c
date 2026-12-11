@@ -407,6 +407,19 @@ int main(int argc,char **argv) {
         assert(last_copy.srcSubresource.baseArrayLayer==33&&last_copy.dstSubresource.baseArrayLayer==2);
     }
     if (!strcmp(argv[1], "array_overlap")) {
+        for(int vol=0;vol<2;vol++) for(int reverse=0;reverse<2;reverse++) {
+            p_copy_t2t c=setup(NVN_FORMAT_RGBA_DXT5,VK_FORMAT_BC3_UNORM_BLOCK,VK_FORMAT_BC3_UNORM_BLOCK);
+            same_image=1;images[0].vtype=vol?VK_IMAGE_VIEW_TYPE_3D:VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+            images[0].layers=vol?1:8;images[0].d=vol?16:1;
+            c.sr.xoffset=c.sr.yoffset=4;c.dr=c.sr;
+            c.sr.zoffset=reverse?3:1;c.dr.zoffset=reverse?1:3;
+            c.sr.depth=c.dr.depth=4;
+            copy_t2t(&c);
+            assert(copies==2&&chain_barriers==1&&!red_calls&&!create_calls&&images[0].gpu_w);
+            assert(last_copy.extent.depth==(vol?2:1));
+            assert(last_copy.srcSubresource.layerCount==(vol?1:2));
+            assert((vol?(unsigned)last_copy.srcOffset.z:last_copy.srcSubresource.baseArrayLayer)==(reverse?5u:1u));
+        }
         for (int reverse=0;reverse<2;++reverse) {
             p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
             same_image=1;images[0].vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY;images[0].layers=8;

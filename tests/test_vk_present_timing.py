@@ -224,6 +224,7 @@ int main(void) {
 typedef struct {uint32_t width,height;} VkExtent2D;
 typedef int VkResult;
 enum {VK_SUCCESS=0,VK_ERROR_OUT_OF_DATE_KHR=-1,VK_NULL_HANDLE=0};
+static int window_retiring(void){return 0;}
 static struct{int dev;} V;
 static int g_swap=1,g_acq[1]={1};
 static VkExtent2D g_sext,next;

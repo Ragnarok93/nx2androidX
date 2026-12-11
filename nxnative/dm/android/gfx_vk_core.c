@@ -551,7 +551,7 @@ void vk_init(void) {
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &enf, 0, 1, &qci, 0, NULL, non, on, NULL};
     vk_driver_startup_check(vkCreateDevice(V.pd, &dci, NULL, &V.dev), "Vulkan logical device creation");
     vkGetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)p_vkGetInstanceProcAddr(V.inst, "vkGetDeviceProcAddr");
-#define VK_LOADD(f) f = (PFN_##f)vkGetDeviceProcAddr(V.dev, #f); if (!f) f = (PFN_##f)vkGetDeviceProcAddr(V.dev, #f "KHR"); if (!f) f = (PFN_##f)p_vkGetInstanceProcAddr(V.inst, #f);   // a promoted function by its extension's name (Vulkan 1.1 / 1.2 devices)
+#define VK_LOADD(f) f = (PFN_##f)vkGetDeviceProcAddr(V.dev, #f); if (!f) f = (PFN_##f)vkGetDeviceProcAddr(V.dev, #f "KHR"); if (!f) f = (PFN_##f)vkGetDeviceProcAddr(V.dev, #f "EXT"); if (!f) f = (PFN_##f)p_vkGetInstanceProcAddr(V.inst, #f);   // a promoted function by its extension's name (Vulkan 1.1 / 1.2 devices)
     VK_DEV_FNS(VK_LOADD)
     // A driver can report the timeline-semaphore feature (and Vulkan 1.3) and still export no vkWaitSemaphores: the emulator's ranchu / gfxstream driver does
     // (both the device and the instance dispatcher return null for it and for vkGetSemaphoreCounterValue), and the first wait then called address 0
@@ -1827,18 +1827,16 @@ uint64_t vk_pool_baseline_failures(void) {
     return atomic_load_explicit(&g_pool_baseline_failures, memory_order_relaxed);
 }
 static void pool_baseline_prepare(vkpool_t *p, uint64_t size) {
-    if (p->baseline || __atomic_load_n(&p->baseline_disabled, __ATOMIC_RELAXED)) return;
+    if (p->baseline) return;
     p->baseline = malloc(size);
     if (!p->baseline) {
-        // Without the original bytes a whole-shadow merge could overwrite
-        // concurrent CPU writes. Keep uploading, and disable this pool's
-        // download for its remaining lifetime.
         __atomic_store_n(&p->baseline_disabled, 1, __ATOMIC_RELEASE);
         atomic_fetch_add_explicit(&g_pool_baseline_failures, 1, memory_order_relaxed);
-        VKRED_ONCE(198, "copied-pool baseline allocation failed (%llu bytes); merge-back disabled",
+        VKRED_ONCE(198, "copied-pool baseline allocation failed (%llu bytes); withholding submission",
                    (unsigned long long)size);
         return;
     }
+    __atomic_store_n(&p->baseline_disabled, 0, __ATOMIC_RELEASE);
     p->synced = 0;
     if (mem_diag_on()) VKLOG("[memdiag] copy-back baseline allocated: %.2f MiB", size / 1048576.0);
 }
@@ -1905,12 +1903,18 @@ static void pool_flush_finish(const pool_flush_batch *b,const vkpool_t *p) {
     if (diag) mem_diag_note(3,t,bytes);
 }
 
-static void vk_pools_sync_(VkCommandBuffer cb);
-void vk_pools_sync(VkCommandBuffer cb) { extern int g_prof_on; extern uint64_t g_prof_ns[8]; struct timespec a, b; if (g_prof_on) clock_gettime(CLOCK_MONOTONIC, &a);
+static int vk_pools_sync_(VkCommandBuffer cb);
+int vk_pools_sync(VkCommandBuffer cb) { extern int g_prof_on; extern uint64_t g_prof_ns[8]; struct timespec a, b; if (g_prof_on) clock_gettime(CLOCK_MONOTONIC, &a);
     int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0, bytes = diag ? g_sync_bytes : 0;
-    vk_pools_sync_(cb); if (diag) mem_diag_note(1, t, g_sync_bytes - bytes);
-    if (g_prof_on) { clock_gettime(CLOCK_MONOTONIC, &b); g_prof_ns[2] += (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)); } }
-static void vk_pools_sync_(VkCommandBuffer cb) {
+    int ok = vk_pools_sync_(cb);
+    if (!ok) {
+        // Retry outside the registry lock. Only retired, idle slabs qualify.
+        slab_pressure_trim(1);
+        ok = vk_pools_sync_(cb);
+    }
+    if (diag) mem_diag_note(1, t, g_sync_bytes - bytes);
+    if (g_prof_on) { clock_gettime(CLOCK_MONOTONIC, &b); g_prof_ns[2] += (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)); } return ok; }
+static int vk_pools_sync_(VkCommandBuffer cb) {
     (void)cb;
     int diag = mem_diag_on(); uint64_t ns[4] = {0}, amount[4] = {0};
     uint64_t reason_count[4] = {0}, reason_bytes[4] = {0};
@@ -1926,6 +1930,10 @@ static void vk_pools_sync_(VkCommandBuffer cb) {
         if (!p->shadow) continue;
         uint8_t *lo = (uint8_t *)(uintptr_t)p->lo; uint64_t size = p->hi - p->lo, st = nvn_dirty_now();
         pool_baseline_prepare(p, size);
+        if (!p->baseline) {
+            pthread_rwlock_unlock(&g_pool_mu);
+            return 0;
+        }
         if (!p->span && (p->span = nvn_dirty_span(lo, size))) p->synced = 0;   // tracked only now: copied whole once more, protected
         if (!p->synced || !p->span) {   // untracked: every sync copies all of it, as before
             if (diag) { int reason = !p->synced ? 0 : 1; reason_count[reason]++; reason_bytes[reason] += size; }
@@ -1965,6 +1973,7 @@ static void vk_pools_sync_(VkCommandBuffer cb) {
     if (diag) mem_diag_baselines(reason_count, reason_bytes);
 #undef SYNC_MEASURE
     static uint64_t n, last; if (++n % 600 == 0) { VKLOG("copied pools: %.1f MB synced in the last 600 submissions (%.2f MB each), %llu full copies so far", (g_sync_bytes - last) / 1048576.0, (g_sync_bytes - last) / 600.0 / 1048576.0, (unsigned long long)g_sync_full); last = g_sync_bytes; }
+    return 1;
 }
 // Copied pools after a submission: merge GPU changes against their baseline, preserving independent CPU writes made after the sync. Never-synced pools are left alone.
 // A CPU-uncached pool (vk_pool_set_flags) takes back only the ranges the submission's GPU writes covered (sub_gpu_wrote):
@@ -2924,7 +2933,12 @@ static void begin_segment(int continuing) {
             return;
         }
         if (diag) mem_diag_note(0, t, 0);
-        vk_pools_sync(NULL);
+        if (!vk_pools_sync(NULL)) {
+            replay_fail("Copied pool baseline", VK_ERROR_OUT_OF_HOST_MEMORY);
+            g_cur = -1;
+            pthread_mutex_unlock(&g_sub_lock);
+            return;
+        }
     }   // (after the completion thread's copy-back of the last submission, not only its GPU work)
     if (g_tsq) { vkCmdResetQueryPool(s->main, g_tsq, 2 * (uint32_t)g_cur, 2); vkCmdWriteTimestamp(s->main, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_tsq, 2 * (uint32_t)g_cur); }
     if (g_cq) vkCmdResetQueryPool(s->main, g_cq, (uint32_t)g_cur * CQ, CQ);

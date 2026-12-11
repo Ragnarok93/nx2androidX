@@ -12,7 +12,7 @@ class SparsePoolFlush(unittest.TestCase):
         start=source.index("// Dirty blocks arrive in ascending order.")
         end=source.index("\n}",source.index("static void pool_flush_finish(",start))+2
         body=source[start:end]
-        sync=source.split("static void vk_pools_sync_(VkCommandBuffer cb) {",1)[1].split("\n}",1)[0]
+        sync=source.split("static int vk_pools_sync_(VkCommandBuffer cb) {",1)[1].split("\n}",1)[0]
         self.assertIn("pool_cache_sync(p, 0, 0, size);",sync)
         self.assertLess(sync.index("memcpy(p->shadow + off, lo + off, n)"),sync.index("pool_flush_add(&flush,p,off,off+n);"))
         self.assertLess(sync.index("if (p->baseline && !p->baseline_complete)"),sync.index("pool_flush_finish(&flush,p);"))

@@ -38,11 +38,17 @@ static inline float dm_recon_sharpness(int pct) {
 static inline int dm_recon_non_enlarging_bypass(int native_grid, int explicit_target, float sharpness) {
     return (native_grid || !explicit_target) && !(sharpness > 0.001f);
 }
+/* Probe early after an isolated allocation miss. Repeated failures
+ * near a probe keep a longer cooldown without a sticky disabled flag. */
+static inline uint64_t dm_recon_resource_retry(uint64_t previous, uint64_t ticket) {
+    uint64_t delay = previous && ticket >= previous && ticket-previous < 8 ? 48 : 8;
+    return ticket > UINT64_MAX-delay ? UINT64_MAX : ticket+delay;
+}
 /* A transient shared-image allocation failure is not a permanent format
  * capability decision. Scope suppression to format and output geometry. */
 typedef struct {
     uint64_t after;
-    uint32_t format, w, h;
+    uint32_t format, w, h, failures;
 } dm_recon_shared_retry;
 static inline int dm_recon_shared_allowed(const dm_recon_shared_retry *r,
         uint32_t format, uint32_t w, uint32_t h, uint64_t ticket) {
@@ -51,8 +57,10 @@ static inline int dm_recon_shared_allowed(const dm_recon_shared_retry *r,
 }
 static inline void dm_recon_shared_failed(dm_recon_shared_retry *r,
         uint32_t format, uint32_t w, uint32_t h, uint64_t ticket) {
-    *r = (dm_recon_shared_retry){.after=ticket > UINT64_MAX-120 ? UINT64_MAX : ticket+120,
-        .format=format, .w=w, .h=h};
+    unsigned n = r->format==format && r->w==w && r->h==h ? r->failures : 0;
+    uint64_t delay = UINT64_C(8) << n;
+    *r = (dm_recon_shared_retry){.after=ticket > UINT64_MAX-delay ? UINT64_MAX : ticket+delay,
+        .format=format, .w=w, .h=h, .failures=n<3?n+1:3};
 }
 static inline void dm_recon_shared_succeeded(dm_recon_shared_retry *r) {
     *r = (dm_recon_shared_retry){0};
