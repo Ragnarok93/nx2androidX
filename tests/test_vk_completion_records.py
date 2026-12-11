@@ -167,7 +167,7 @@ int main(void) {
         begin=s.split('static void begin_segment(int continuing) {',1)[1].split('void mtl_sub_begin',1)[0]
         self.assertLess(begin.index('slot_recycle(s,'),begin.index('s->copied_pools ='))
         submit=s.split('uint64_t mtl_sub_commit(void) {',1)[1].split('uint64_t mtl_last_fence',1)[0]
-        self.assertLess(submit.index('c->copied_pools = s->copied_pools;'),submit.index('g_ct->next = c'))
+        self.assertLess(submit.index('c->copied_pools = s->copied_pools;'),submit.index('completion_enqueue(c);'))
         worker=s.split('static void *completion_main(void *a) {',1)[1].split('static void completion_start',1)[0]
         self.assertIn('if (c->copied_pools) pools_copy_back(&g_slot[c->rslot]);',worker)
         self.assertLess(worker.index('pools_copy_back('),worker.index('__atomic_store_n(&g_done'))

@@ -32,7 +32,7 @@ class ReplayConfigAndFences(unittest.TestCase):
 static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_done_cv, g_guest_done_cv, g_slot_ready_cv;
 static uint64_t g_done;
-static unsigned logs;
+static unsigned logs,g_done_waiters;
 #define VKLOG(...) ((void)++logs)
 """ + init + latch + waiter + r"""
 static uint64_t timeout;
@@ -74,14 +74,21 @@ int main(void) {
     assert(!mtl_wait(2,20000000));
     assert(!clock_gettime(CLOCK_MONOTONIC,&after));
     int64_t elapsed=(after.tv_sec-before.tv_sec)*INT64_C(1000000000)+after.tv_nsec-before.tv_nsec;
-    assert(elapsed>=15000000);
+    assert(elapsed>=15000000&&!g_done_waiters);
     pthread_t worker,slot_worker;
     assert(!pthread_create(&worker,NULL,thread_wait,NULL));
     assert(!pthread_create(&slot_worker,NULL,slot_failure_wait,NULL));
+    // Wait until the full-retirement waiter has registered, so the failure
+    // broadcast actually exercises the new counted-waiter path.
+    for (;;) {
+        pthread_mutex_lock(&g_done_mu);unsigned waiting=g_done_waiters;pthread_mutex_unlock(&g_done_mu);
+        if(waiting)break;
+        const struct timespec delay={0,1000000};nanosleep(&delay,NULL);
+    }
     replay_fail("frame ring",result);
     assert(!pthread_join(worker,NULL));
     assert(!pthread_join(slot_worker,NULL));
-    assert(g_done==1 && mtl_wait(1,0) && !mtl_wait(2,0));
+    assert(g_done==1 && mtl_wait(1,0) && !mtl_wait(2,0) && !g_done_waiters);
     assert(vk_replay_failure()==VK_TIMEOUT && logs==1);
     replay_fail("second cause",VK_ERROR_DEVICE_LOST);
     assert(vk_replay_failure()==VK_TIMEOUT && logs==1);

@@ -66,7 +66,9 @@ static pthread_mutex_t g_df_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_df_cv = PTHREAD_COND_INITIALIZER;
 static vk_retire_queue g_df;
 static _Atomic uint64_t g_pool_retiring_bytes;
-static int calls;
+static int calls,notifications;
+static int count_signal(pthread_cond_t *cv){assert(cv==&g_df_cv);notifications++;return 0;}
+#define pthread_cond_signal count_signal
 static VkPipeline expected_pipeline;
 static void die(const char *msg) { (void)msg; abort(); }
 static void vkDestroyBuffer(void *dev, VkBuffer buffer, void *allocator) {
@@ -101,6 +103,7 @@ int main(void) {
     vk_retire_begin(&g_df, 8);
     expected_pipeline = &pipeline;
     df_add_charged(7, &pipeline, NULL, 0);
+    assert(notifications==1);
     assert(!vk_retire_pop(&g_df, 6));
     vk_retire_entry *entry = vk_retire_pop(&g_df, 7);
     assert(entry && atomic_load(&g_pool_retiring_bytes) == 4096);

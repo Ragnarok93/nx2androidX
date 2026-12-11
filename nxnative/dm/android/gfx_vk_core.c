@@ -2602,11 +2602,17 @@ static void *df_main(void *unused) {
         if (!df_wait_ready(fence)) return NULL;
         for (;;) {
             pthread_mutex_lock(&g_df_mu);
-            vk_retire_entry *d = vk_retire_pop(&g_df, __atomic_load_n(&g_slot_ready,__ATOMIC_ACQUIRE));
+            // Bound mutex hold time while amortizing queue handoffs.
+            // Destroy strictly in FIFO order outside the producer lock.
+            vk_retire_entry *d = vk_retire_pop_prefix(&g_df, __atomic_load_n(&g_slot_ready,__ATOMIC_ACQUIRE),64);
             pthread_mutex_unlock(&g_df_mu);
             if (!d) break;
-            df_destroy(d);
-            free(d);
+            while (d) {
+                vk_retire_entry *next=d->next;
+                df_destroy(d);
+                free(d);
+                d=next;
+            }
         }
     }
     return NULL;
@@ -2617,8 +2623,9 @@ static void df_add_charged(int kind, void *a, void *b, uint64_t pool_bytes) {
     *d = (vk_retire_entry){.kind=kind, .a=a, .b=b, .pool_bytes=pool_bytes};
     pthread_mutex_lock(&g_df_mu);
     if (pool_bytes) atomic_fetch_add_explicit(&g_pool_retiring_bytes, pool_bytes, memory_order_relaxed);
+    int wake=!g_df.head;
     vk_retire_push(&g_df,d);
-    pthread_cond_signal(&g_df_cv);
+    if(wake)pthread_cond_signal(&g_df_cv);
     pthread_mutex_unlock(&g_df_mu);
 }
 static void df_add(int kind, void *a, void *b) { df_add_charged(kind, a, b, 0); }

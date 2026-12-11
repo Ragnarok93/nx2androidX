@@ -34,4 +34,16 @@ static inline vk_retire_entry *vk_retire_pop(vk_retire_queue *q, uint64_t done) 
     e->next = NULL;
     return e;
 }
+// Detach only an eligible FIFO prefix, bounded to limit entries. The
+// caller holds the queue mutex; destruction must run after unlocking.
+static inline vk_retire_entry *vk_retire_pop_prefix(vk_retire_queue *q,uint64_t done,unsigned limit) {
+    vk_retire_entry *first=q->head;
+    if (!limit || !first || first->fence>done) return NULL;
+    vk_retire_entry *last=first;
+    while (--limit && last->next && last->next->fence<=done) last=last->next;
+    q->head=last->next;
+    if (!q->head) q->tail=NULL;
+    last->next=NULL;
+    return first;
+}
 #endif
