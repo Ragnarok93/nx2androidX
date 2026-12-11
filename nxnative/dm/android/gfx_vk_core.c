@@ -2259,9 +2259,24 @@ static void slots_init(void) {
     }
 }
 uint64_t vk_fence_done(void) { return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE); }   // written under g_done_mu (for the waiters) with a release store
-// Only the ordered completion owner publishes this execution watermark.
+// Timeline waiters and the ordered completion owner publish execution proof.
 // It is suitable for readiness estimates, never for guest memory or reuse.
 uint64_t vk_gpu_execution_done(void) { return __atomic_load_n(&g_gpu_done, __ATOMIC_ACQUIRE); }
+// Publish execution proof monotonically: another waiter may already have
+// observed a later timeline value. This never advances guest or slot state.
+static void gpu_execution_publish(uint64_t fence) {
+    uint64_t old=vk_gpu_execution_done();
+    while (old<fence && !__atomic_compare_exchange_n(&g_gpu_done,&old,fence,1,__ATOMIC_RELEASE,__ATOMIC_RELAXED)) {}
+}
+// At most one optional query per observed backlog. A successful query can
+// eliminate multiple waits; a failed or lagging query falls back to waiting.
+static void gpu_execution_probe(uint64_t fence,uint64_t tail,uint64_t *probe_after) {
+    if (fence<=*probe_after || tail<fence || tail-fence<2 || vk_gpu_execution_done()>=fence) return;
+    *probe_after=tail;
+    uint64_t value=0;
+    if (vkGetSemaphoreCounterValue(V.dev,g_timeline,&value)==VK_SUCCESS)
+        gpu_execution_publish(value<tail?value:tail);
+}
 // Guest bytes are visible after GPU execution, copied-pool readback and
 // guest post-operations. Command and descriptor reuse still uses g_done.
 static uint64_t guest_memory_done(void) {
@@ -2298,6 +2313,7 @@ static int wait_fence(uint64_t f) {
     VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, NULL, 0, 1, &g_timeline, &f};
     VkResult result = vkWaitSemaphores(V.dev, &wi, VK_REQUIRED_FENCE_WAIT_NS);
     if (result != VK_SUCCESS) replay_fail("GPU timeline wait", result);
+    else gpu_execution_publish(f);
     return result == VK_SUCCESS;
 }
 // The slot's command buffers are reset on the completion thread once its submission is done (completion_main), not when the replay begins them again: an
@@ -3741,12 +3757,16 @@ static void *completion_main(void *a) {
 #ifdef __ANDROID__
     dm_perf_critical_thread(DM_ADPF_WORKER_COMPLETE,1);
 #endif
+    uint64_t probe_after=0;
     for (;;) {
         pthread_mutex_lock(&g_cmu);
         while (!g_ch) pthread_cond_wait(&g_ccv, &g_cmu);
-        cpend *c = g_ch; pthread_mutex_unlock(&g_cmu);
+        cpend *c = g_ch;
+        uint64_t tail=g_ct->fence;
+        pthread_mutex_unlock(&g_cmu);
         if (vk_replay_failure()) break;
         if (V.has_timeline) {
+            gpu_execution_probe(c->fence,tail,&probe_after);
             if (!wait_fence(c->fence)) break;
         } else {
             VkResult result = vk_wait_one_fence(
@@ -3755,8 +3775,8 @@ static void *completion_main(void *a) {
                 replay_fail("GPU frame-ring fence wait", result);
                 break;
             }
+            gpu_execution_publish(c->fence);
         }
-        __atomic_store_n(&g_gpu_done,c->fence,__ATOMIC_RELEASE);
 #ifdef __ANDROID__
         if (dm_crash_trace_available())
             dm_crash_trace_record(DM_TRACE_REPLAY_COMPLETE, mem_diag_ns(),

@@ -11,8 +11,9 @@ class DependencyRetirement(unittest.TestCase):
         core = (ANDROID/'gfx_vk_core.c').read_text()
         self.assertIn('vk_gpu_execution_done()',present)
         worker=core.split('static void *completion_main(void *a) {',1)[1].split('static void *completion_retire_main',1)[0]
-        self.assertLess(worker.index('if (!wait_fence(c->fence)) break;'),worker.index('__atomic_store_n(&g_gpu_done,c->fence,__ATOMIC_RELEASE)'))
-        self.assertLess(worker.index('__atomic_store_n(&g_gpu_done,c->fence,__ATOMIC_RELEASE)'),worker.index('pools_copy_back('))
+        self.assertLess(worker.index('gpu_execution_probe(c->fence,tail,&probe_after)'),worker.index('if (!wait_fence(c->fence)) break;'))
+        self.assertLess(worker.index('if (!wait_fence(c->fence)) break;'),worker.index('pools_copy_back('))
+        self.assertLess(worker.index('gpu_execution_publish(c->fence)'),worker.index('pools_copy_back('))
         start = present.index('static uint64_t pace_dependencies_remaining(')
         end = present.index('static void present_acquire_rejected', start)
         # Extract only the function under test; diagnostics may follow it.
