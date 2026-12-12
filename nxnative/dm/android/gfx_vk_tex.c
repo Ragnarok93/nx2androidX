@@ -2732,17 +2732,26 @@ static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
         VkComponentMapping swz,VkImageViewType type,uint32_t lv0,uint32_t nlv,uint32_t ly0,uint32_t nly) {
     static int enabled=-1;
     if (enabled<0) { const char *e=getenv("DM_VK_BC4_ALPHA_R8"); enabled=!e || atoi(e); }
-    if (!enabled || !V.radv_bc4_bc3_requested || im->bc4_mask_disabled ||
+    if (!enabled || !V.radv_bc4_bc3_requested ||
+        !vk_bc_mask_input_shape(t->d.format,im->w,im->h,im->d,im->layers,im->levels,im->samples,t->L.size) ||
         f->dec || im->fmt!=f->vk || im->vtype!=VK_IMAGE_VIEW_TYPE_2D ||
-        type!=VK_IMAGE_VIEW_TYPE_2D || lv0 || ly0 || nlv!=im->levels || nly!=1 ||
-        (t->d.flags & NVN_TEXTURE_FLAGS_IMAGE) || (im->usage & VK_IMAGE_USAGE_STORAGE_BIT) ||
+        type!=VK_IMAGE_VIEW_TYPE_2D || lv0 || ly0 || nlv!=im->levels || nly!=1)
+        return VK_NULL_HANDLE;
+    // IMAGE creation intent is not a recorded write. Actual storage views
+    // disable this path, and every attachment/copy write invalidates it.
+    if (im->bc4_mask_disabled || (im->usage & VK_IMAGE_USAGE_STORAGE_BIT) ||
         im->bc_of || im->bc_draw || im->rs_backing || im->present_backing || im->pkg_sparse ||
         im->pkg_released || !im->pkg_span || !im->packaged || !t->mem ||
         im->pkg_mem!=t->mem || im->pkg_len!=t->L.size ||
-        !vk_bc_mask_input_shape(t->d.format,im->w,im->h,im->d,im->layers,im->levels,im->samples,t->L.size) ||
         !vk_bc4_mask_current(im->content_seq,im->pkg_complete_seq,im->gpu_w,
-                            im->novl || im->plain_alias_incomplete,im->pkg_upload_pending))
+                            im->novl || im->plain_alias_incomplete,im->pkg_upload_pending)) {
+        static unsigned reports;
+        if (reports++<24) VKLOG("[bc-mask] ineligible %ux%u mips %u fmt %#x serial %llu content %llu upload %llu gpu %d aliases %d incomplete %u pending %d packaged %d disabled %d usage %#x",
+            im->w,im->h,im->levels,t->d.format,(unsigned long long)t->serial,
+            (unsigned long long)im->content_seq,(unsigned long long)im->pkg_complete_seq,
+            im->gpu_w,im->novl,im->plain_alias_incomplete,im->pkg_upload_pending,im->packaged,im->bc4_mask_disabled,im->usage);
         return VK_NULL_HANDLE;
+    }
     int bc5=t->d.format==0x4b && f->vk==VK_FORMAT_BC5_UNORM_BLOCK;
     int bc4=t->d.format==0x49 && f->vk==VK_FORMAT_BC4_UNORM_BLOCK;
     int alpha=bc4 && nlv==1 && swz.r==VK_COMPONENT_SWIZZLE_ONE &&
@@ -2751,7 +2760,7 @@ static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
     int replicate=swz.r==VK_COMPONENT_SWIZZLE_R && swz.g==VK_COMPONENT_SWIZZLE_R &&
         swz.b==VK_COMPONENT_SWIZZLE_R;
     int noise=bc4 && nlv==6 && replicate && swz.a==VK_COMPONENT_SWIZZLE_ONE;
-    int dual=bc5 && nlv==1 && replicate && swz.a==VK_COMPONENT_SWIZZLE_G;
+    int dual=bc5 && replicate && swz.a==VK_COMPONENT_SWIZZLE_G;
     // Shape and mapping classes are disjoint, so one private view per
     // owner is sufficient. No alternative swizzle can hit the same view.
     if (!(alpha || noise || dual)) return VK_NULL_HANDLE;
@@ -2769,17 +2778,19 @@ static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
     uint8_t *snapshot=malloc(t->L.size), *blocks=malloc(maxpitch*maxrows);
     if (!snapshot || !blocks) { free(snapshot); free(blocks); return VK_NULL_HANDLE; }
     memcpy(snapshot,t->mem,t->L.size);
-    if (pkg_hash(snapshot,t->L.size)!=im->pkg_hash ||
-        nvn_dirty_since_span(im->pkg_span,t->mem,t->L.size,im->pkg_stamp)) {
+    uint64_t snapshot_hash=pkg_hash(snapshot,t->L.size);
+    if (snapshot_hash!=im->pkg_hash) {
         free(snapshot);free(blocks);return VK_NULL_HANDLE;
     }
     // Stage every mip before publishing any replacement view. A failed
     // decode/allocation leaves the original native texture untouched.
-    VkBuffer buffers[6];
-    VkBufferImageCopy copies[6];
+    VkBuffer buffers[9];
+    VkBufferImageCopy copies[9];
     int valid=1;
     for (unsigned lv=0;lv<nlv;lv++) {
         uint32_t w=im->w>>lv,h=im->h>>lv;
+        if (!w) w=1;
+        if (!h) h=1;
         size_t pitch=((size_t)w+3)/4*blockbytes,rows=((size_t)h+3)/4;
         size_t row=(size_t)w*channels,bytes=row*h;
         VkDeviceSize off;
@@ -2790,7 +2801,7 @@ static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
         copies[lv]=(VkBufferImageCopy){off,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,lv,0,1},{0,0,0},{w,h,1}};
     }
     free(snapshot);free(blocks);
-    if (!valid || nvn_dirty_since_span(im->pkg_span,t->mem,t->L.size,im->pkg_stamp)) return VK_NULL_HANDLE;
+    if (!valid || !vk_bc_mask_bytes_current(im->pkg_hash,snapshot_hash,pkg_hash(t->mem,t->L.size))) return VK_NULL_HANDLE;
     tex_t ct=*t; ct.d.format=decoded_format; ct.d.flags=0;
     vkimg_t *d=img_new(&ct,decoded_fmt);
     if (!d) return VK_NULL_HANDLE;

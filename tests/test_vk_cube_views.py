@@ -127,7 +127,6 @@ static void vk_defer_free_view(VkImageView v) { (void)v; }
 static _Atomic uint64_t g_bc4_mask_bytes;
 static int vk_sub_open(void) { return 0; }
 static uint64_t pkg_hash(const uint8_t *p,size_t n) {(void)p;(void)n;abort();}
-static int nvn_dirty_since_span(const void *s,const void *p,size_t n,uint64_t g) {(void)s;(void)p;(void)n;(void)g;abort();}
 static int nvn_deswizzle(const nvn_texdesc *d,unsigned lv,unsigned ly,const void *p,void *o,size_t pitch) {(void)d;(void)lv;(void)ly;(void)p;(void)o;(void)pitch;abort();}
 static void *vk_scratch_try(VkDeviceSize n,VkDeviceSize a,VkBuffer *b,VkDeviceSize *o) {(void)n;(void)a;(void)b;(void)o;abort();}
 static int nvn_bc_decode(int f,unsigned w,unsigned h,unsigned d,const void *s,size_t n,size_t r,size_t sl,void *o,size_t on,size_t orow,size_t osl) {(void)f;(void)w;(void)h;(void)d;(void)s;(void)n;(void)r;(void)sl;(void)o;(void)on;(void)orow;(void)osl;abort();}
@@ -477,6 +476,7 @@ int main(int argc, char **argv) {
     reset(1,64,64,1,1);
     format=(vkfmt_t){.vk=VK_FORMAT_BC5_UNORM_BLOCK,.kind=1,.compressed=1,.bw=4,.bh=4,.bpb=16};
     texture.d.format=image.nvn_format=0x4b;
+    texture.d.flags|=NVN_TEXTURE_FLAGS_IMAGE; // creation intent alone is not a GPU write
     texture.d.levels=image.levels=1;
     texture.set_swz=1;texture.swz=2|(2<<3)|(2<<6)|(3<<9);
     uint8_t dual_storage[4096]={0};texture.mem=dual_storage;texture.L.size=sizeof dual_storage;
