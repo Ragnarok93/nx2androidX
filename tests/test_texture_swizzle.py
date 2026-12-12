@@ -75,6 +75,27 @@ int main(void) {
     t.set_swz=0;v.set_swizzle=0;
     out=sample_aspect_swizzle(&format,&t,&v,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_DEPTH_BIT);
     assert(!out.r&&!out.g&&!out.b&&!out.a);
+    // BOTW's D16 shadow-array descriptors explicitly request R,0,0,1.
+    // The native depth mapping is equivalent and avoids undefined ONE.
+    t=(tex_t){.set_swz=1,.swz=2|(1<<9)};
+    v=(view_t){.set_swizzle=1,.swz={2,0,0,1}};
+    out=sample_aspect_swizzle(&format,&t,&v,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_DEPTH_BIT);
+    assert(!out.r&&!out.g&&!out.b&&!out.a);
+    out=sample_aspect_swizzle(&format,&t,NULL,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_DEPTH_BIT);
+    assert(!out.r&&!out.g&&!out.b&&!out.a);
+    out=sample_aspect_swizzle(&format,&t,&v,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_COLOR_BIT);
+    assert(out.r==VK_COMPONENT_SWIZZLE_R&&out.g==VK_COMPONENT_SWIZZLE_ZERO&&out.b==VK_COMPONENT_SWIZZLE_ZERO&&out.a==VK_COMPONENT_SWIZZLE_ONE);
+    v=(view_t){.set_swizzle=1,.swz={2,2,2,2}};
+    out=sample_aspect_swizzle(&format,&t,&v,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_DEPTH_BIT);
+    assert(out.r==VK_COMPONENT_SWIZZLE_R&&out.g==VK_COMPONENT_SWIZZLE_R&&out.b==VK_COMPONENT_SWIZZLE_R&&out.a==VK_COMPONENT_SWIZZLE_R);
+    v=(view_t){.set_swizzle=1,.swz={2,3,4,5}};
+    out=sample_aspect_swizzle(&format,&t,&v,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_DEPTH_BIT);
+    assert(!out.r&&!out.g&&!out.b&&!out.a);
+    v=(view_t){.set_swizzle=1,.swz={2,0,0,0}};
+    out=sample_aspect_swizzle(&format,&t,&v,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_DEPTH_BIT);
+    assert(out.a==VK_COMPONENT_SWIZZLE_ZERO);
+    out=sample_aspect_swizzle(&format,&t,&v,VK_VIEW_SAMPLE,VK_IMAGE_ASPECT_STENCIL_BIT);
+    assert(out.r==VK_COMPONENT_SWIZZLE_R&&out.g==VK_COMPONENT_SWIZZLE_ZERO&&out.b==VK_COMPONENT_SWIZZLE_ZERO&&out.a==VK_COMPONENT_SWIZZLE_ZERO);
 }
 '''
         with tempfile.TemporaryDirectory() as folder:

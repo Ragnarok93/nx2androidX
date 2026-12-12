@@ -2622,7 +2622,17 @@ static inline VkComponentMapping sample_aspect_swizzle(const VkComponentMapping 
     // the stencil plane as red; explicit ZERO/ONE selectors still win.
     const VkComponentMapping stencil={VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_R,
         VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_R};
-    return sample_swizzle(aspect==VK_IMAGE_ASPECT_STENCIL_BIT?&stencil:format,t,v,0);
+    VkComponentMapping map=sample_swizzle(aspect==VK_IMAGE_ASPECT_STENCIL_BIT?&stencil:format,t,v,0);
+    // Depth reads supply (D,0,0,1) natively, including border replacement.
+    // Avoid redundant explicit ONE, which is poison on devices without
+    // depthStencilSwizzleOneSupport, and nonidentity border swizzles.
+    if (aspect==VK_IMAGE_ASPECT_DEPTH_BIT &&
+        (map.r==VK_COMPONENT_SWIZZLE_IDENTITY || map.r==VK_COMPONENT_SWIZZLE_R) &&
+        (map.g==VK_COMPONENT_SWIZZLE_IDENTITY || map.g==VK_COMPONENT_SWIZZLE_G || map.g==VK_COMPONENT_SWIZZLE_ZERO) &&
+        (map.b==VK_COMPONENT_SWIZZLE_IDENTITY || map.b==VK_COMPONENT_SWIZZLE_B || map.b==VK_COMPONENT_SWIZZLE_ZERO) &&
+        (map.a==VK_COMPONENT_SWIZZLE_IDENTITY || map.a==VK_COMPONENT_SWIZZLE_A || map.a==VK_COMPONENT_SWIZZLE_ONE))
+        return (VkComponentMapping){0};
+    return map;
 }
 __thread VkFormat vk_view_fmt; __thread uint32_t vk_view_layers;
 __thread VkImageSubresourceRange vk_view_range;
