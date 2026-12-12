@@ -52,6 +52,9 @@ class TextureTransfers(unittest.TestCase):
     def test_overlap_and_mirror_z(self):
         self.check_case('overlap_and_mirror_z')
 
+    def test_overlapping_array_blits(self):
+        self.check_case("array_blit_overlap")
+
     def test_overlapping_array_copies(self):
         self.check_case('array_overlap')
 

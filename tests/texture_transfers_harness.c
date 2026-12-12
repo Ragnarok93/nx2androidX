@@ -164,7 +164,7 @@ static void vkFreeMemory(VkDevice dev,VkDeviceMemory m,const VkAllocationCallbac
 static void vk_defer_free_image(VkImage im,VkDeviceMemory m) {assert((uintptr_t)im>2 && m);retired++;direct_retired++;}
 static void vk_defer_free_image_sub(VkImage im,void *sub) {assert((uintptr_t)im>2 && sub==&slot_cookie);retired++;pooled_retired++;}
 static int depth_scale(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,VkImageSubresourceLayers ss,VkImageSubresourceLayers ds,const p_copy_t2t *c) {(void)cb;(void)s;(void)d;(void)ss;(void)ds;(void)c;abort();}
-static int model_slices,layer_bytes[16],temp_byte;
+static int model_slices,layer_bytes[16],temp_byte[16];
 static void vkCmdCopyImage(VkCommandBuffer cb,VkImage s,VkImageLayout sl,VkImage d,VkImageLayout dl,uint32_t n,const VkImageCopy *r) {
     (void)cb;(void)sl;(void)dl;assert(n>=1 && n<=16);copies+=(int)n;last_copy=*r;if(n==2) last_stencil_copy=r[1];last_copy_src=s;last_copy_dst=d;
     if(model_slices) {
@@ -172,8 +172,8 @@ static void vkCmdCopyImage(VkCommandBuffer cb,VkImage s,VkImageLayout sl,VkImage
         unsigned a=r->srcSubresource.baseArrayLayer+r->srcOffset.z;
         unsigned b=r->dstSubresource.baseArrayLayer+r->dstOffset.z;
         assert(a<16&&b<16&&(s!=d||a!=b));
-        int val=s==images[0].img?layer_bytes[a]:temp_byte;
-        if(d==images[0].img)layer_bytes[b]=val;else temp_byte=val;
+        int val=s==images[0].img?layer_bytes[a]:temp_byte[(uintptr_t)s-1];
+        if(d==images[0].img)layer_bytes[b]=val;else temp_byte[(uintptr_t)d-1]=val;
     }
     last_copy_region_count=n;memcpy(last_copy_regions,r,n*sizeof *r);
     if (d==images[1].img) for(uint32_t i=0;i<n;++i) if(r[i].dstSubresource.layerCount==1&&r[i].dstSubresource.baseArrayLayer<32) dst_layer_mask|=1u<<r[i].dstSubresource.baseArrayLayer;
@@ -184,6 +184,12 @@ static void vkCmdResolveImage(VkCommandBuffer cb,VkImage s,VkImageLayout sl,VkIm
 }
 static void vkCmdBlitImage(VkCommandBuffer cb,VkImage s,VkImageLayout sl,VkImage d,VkImageLayout dl,uint32_t n,const VkImageBlit *r,VkFilter filter) {
     (void)cb;(void)sl;(void)dl;assert(n==1);blits++;last_blit=*r;last_filter=filter;blit_src_fmt=by_handle(s)->fmt;blit_dst_fmt=by_handle(d)->fmt;
+    if(model_slices) {
+        assert(s!=d && s!=images[0].img && r->srcSubresource.layerCount==1);
+        int val=temp_byte[(uintptr_t)s-1];
+        if(d==images[0].img) layer_bytes[r->dstSubresource.baseArrayLayer]=val;
+        else temp_byte[(uintptr_t)d-1]=val;
+    }
     if(d==images[1].img&&r->dstSubresource.layerCount==1&&r->dstSubresource.baseArrayLayer<32) dst_layer_mask|=1u<<r->dstSubresource.baseArrayLayer;
 }
 static void vkCmdClearColorImage(VkCommandBuffer cb,VkImage im,VkImageLayout l,const VkClearColorValue *v,uint32_t n,const VkImageSubresourceRange *r) {(void)cb;(void)im;(void)l;(void)r;assert(n==1);last_clear=*v;native_clears++;}
@@ -535,7 +541,31 @@ int main(int argc,char **argv) {
         c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
         images[0].vtype=images[1].vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         same_image=1;c.dr=c.sr;c.sr.depth=c.dr.depth=2;c.flags=4;
-        copy_t2t(&c);assert(!copies&&!blits&&!create_calls);
+        copy_t2t(&c);assert(copies==4&&blits==2&&create_calls==2&&images[0].gpu_w);
+    }
+    if (!strcmp(argv[1], "array_blit_overlap")) {
+        model_slices=1;
+        for(int srgb=0;srgb<2;srgb++)for(int rev=0;rev<2;rev++)
+        for(int n=2;n<=8;n++)for(int a=0;a+n<=10;a++)for(int b=0;b+n<=10;b++) {
+            if(abs(a-b)>=n) continue;
+            p_copy_t2t c=setup(srgb?NVN_FORMAT_RGBA8_SRGB:NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+            same_image=1;images[0].vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY;images[0].layers=10;
+            c.dr=c.sr;c.sr.zoffset=a;c.dr.zoffset=b;c.dr.width=2;
+            c.sr.depth=c.dr.depth=n;c.flags=5|(rev?CF_MIRROR_Z:0);
+            for(int i=0;i<10;i++)layer_bytes[i]=i;
+            copy_t2t(&c);
+            assert(!red_calls&&images[0].gpu_w&&blits==n&&chain_barriers==n-1);
+            assert(create_calls==1+srgb+(rev&&abs(a-b)<n-1));
+            assert(last_blit.dstOffsets[0].x>last_blit.dstOffsets[1].x&&last_filter==VK_FILTER_LINEAR);
+            for(int i=0;i<10;i++)assert(layer_bytes[i]==(i>=b&&i<b+n?a+(rev?n-1-(i-b):i-b):i));
+        }
+        for(int fail=1;fail<=3;fail++) {
+            p_copy_t2t c=setup(NVN_FORMAT_RGBA8_SRGB,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);
+            same_image=1;images[0].vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+            c.dr=c.sr;c.sr.depth=c.dr.depth=2;c.flags=4|CF_MIRROR_Z;fail_alloc=1;fail_n=fail;
+            copy_t2t(&c);
+            assert(create_calls==fail&&!copies&&!blits&&!images[0].gpu_w);
+        }
     }
     if (!strcmp(argv[1], "copy_z_geometry")) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);

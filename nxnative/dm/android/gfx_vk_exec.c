@@ -6976,16 +6976,15 @@ static void transfer_chain_barrier(VkCommandBuffer cb) {
         VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT};
     vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&b,0,NULL,0,NULL);
 }
-// Reuse at most two single-layer temporaries across an array conversion.
-// All required allocations precede destination writes; the caller rejects
-// overlapping regions and unsupported volume or compressed conversions.
+// Reuse single-layer temporaries across an array conversion.
+// Reserve both sides of a reversal before writing either destination.
 static int array_transfer_staged(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,
         const vkfmt_t *sf,const vkfmt_t *df,VkImageSubresourceLayers ss,VkImageSubresourceLayers ds,
-        const p_copy_t2t *c,int mir,VkImage *release_src,VkImage *release_dst) {
+        const p_copy_t2t *c,int mir,int overlap,VkImage *release_src,VkImage *release_dst,VkImage *partner) {
     int resolve=!!(c->flags&DM_COPY_RESOLVE);
     VkImage si=s->img,di=d->img;
     uint32_t sw=c->sr.width,sh=c->sr.height,dw=c->dr.width,dh=c->dr.height;
-    if (!resolve && s->fmt!=sf->vk) {
+    if (!resolve && (overlap || s->fmt!=sf->vk)) {
         si=transfer_image(cb,sf->vk,sw,sh);
         if (!si) return 0;
         *release_src=si;
@@ -7004,38 +7003,70 @@ static int array_transfer_staged(VkCommandBuffer cb,vkimg_t *s,vkimg_t *d,
     }
     VkImageSubresourceLayers tl={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
     VkOffset3D so={c->sr.xoffset,c->sr.yoffset,0},doff={c->dr.xoffset,c->dr.yoffset,0};
-    for (uint32_t i=0;i<ss.layerCount;++i) {
-        VkImageSubresourceLayers sl=ss,dl=ds;
-        sl.baseArrayLayer+=i;
-        dl.baseArrayLayer+=(mir&CF_MIRROR_Z)?ss.layerCount-1-i:i;
-        sl.layerCount=dl.layerCount=1;
-        if (resolve) {
-            VkImageResolve r={sl,so,tl,{0,0,0},{sw,sh,1}};
-            vkCmdResolveImage(cb,si,VK_IMAGE_LAYOUT_GENERAL,di,VK_IMAGE_LAYOUT_GENERAL,1,&r);
-        } else {
-            VkImageBlit r={sl,{so,{so.x+(int32_t)sw,so.y+(int32_t)sh,1}},
-                           dl,{doff,{doff.x+(int32_t)dw,doff.y+(int32_t)dh,1}}};
-            if (si!=s->img) {
-                VkImageCopy cp={sl,so,tl,{0,0,0},{sw,sh,1}};
-                vkCmdCopyImage(cb,s->img,VK_IMAGE_LAYOUT_GENERAL,si,VK_IMAGE_LAYOUT_GENERAL,1,&cp);
-                transfer_image_read_barrier(cb,si);
-                r.srcSubresource=tl;r.srcOffsets[0]=(VkOffset3D){0,0,0};r.srcOffsets[1]=(VkOffset3D){sw,sh,1};
+    int reverse=overlap && (mir&CF_MIRROR_Z);
+    if (reverse && dm_transfer_overlap(ss.baseArrayLayer,ss.layerCount-1,ds.baseArrayLayer,ds.layerCount-1)) {
+        *partner=transfer_image(cb,sf->vk,sw,sh);
+        if (!*partner) {
+            vk_img_barrier_all(cb);
+            uint64_t fence=mtl_last_fence()+1;
+            transfer_cache_release(*release_src,fence);
+            transfer_cache_release(*release_dst,fence);
+            return 0;
+        }
+    }
+    uint32_t done=0;
+    for (uint32_t step=0;step<ss.layerCount;++step) {
+        // Shifted ranges use memmove order. A reversal consists of isolated
+        // layers and disjoint swaps on the intersection of the ranges.
+        uint32_t i=overlap && !reverse && ds.baseArrayLayer>ss.baseArrayLayer ?
+            ss.layerCount-1-step:step;
+        uint32_t other=ds.baseArrayLayer+(ss.layerCount-1-i)-ss.baseArrayLayer;
+        int pair=reverse && other<ss.layerCount && other!=i;
+        if (pair && other<i) continue;
+        if (pair) {
+            VkImageSubresourceLayers saved=ss;
+            saved.baseArrayLayer+=other;
+            saved.layerCount=1;
+            VkImageCopy cp={saved,so,tl,{0,0,0},{sw,sh,1}};
+            vkCmdCopyImage(cb,s->img,VK_IMAGE_LAYOUT_GENERAL,*partner,VK_IMAGE_LAYOUT_GENERAL,1,&cp);
+            transfer_image_read_barrier(cb,*partner);
+        }
+        for (int side=0;side<=pair;++side) {
+            if (side) i=other;
+            VkImageSubresourceLayers sl=ss,dl=ds;
+            sl.baseArrayLayer+=i;
+            dl.baseArrayLayer+=(mir&CF_MIRROR_Z)?ss.layerCount-1-i:i;
+            sl.layerCount=dl.layerCount=1;
+            if (resolve) {
+                VkImageResolve r={sl,so,tl,{0,0,0},{sw,sh,1}};
+                vkCmdResolveImage(cb,si,VK_IMAGE_LAYOUT_GENERAL,di,VK_IMAGE_LAYOUT_GENERAL,1,&r);
+            } else {
+                VkImageBlit r={sl,{so,{so.x+(int32_t)sw,so.y+(int32_t)sh,1}},
+                               dl,{doff,{doff.x+(int32_t)dw,doff.y+(int32_t)dh,1}}};
+                if (si!=s->img) {
+                    if (!side) {
+                        VkImageCopy cp={sl,so,tl,{0,0,0},{sw,sh,1}};
+                        vkCmdCopyImage(cb,s->img,VK_IMAGE_LAYOUT_GENERAL,si,VK_IMAGE_LAYOUT_GENERAL,1,&cp);
+                        transfer_image_read_barrier(cb,si);
+                    }
+                    r.srcSubresource=tl;r.srcOffsets[0]=(VkOffset3D){0,0,0};r.srcOffsets[1]=(VkOffset3D){sw,sh,1};
+                }
+                if (di!=d->img) {
+                    r.dstSubresource=tl;r.dstOffsets[0]=(VkOffset3D){0,0,0};r.dstOffsets[1]=(VkOffset3D){dw,dh,1};
+                }
+                if (mir&CF_MIRROR_X) {int32_t x=r.dstOffsets[0].x;r.dstOffsets[0].x=r.dstOffsets[1].x;r.dstOffsets[1].x=x;}
+                if (mir&CF_MIRROR_Y) {int32_t y=r.dstOffsets[0].y;r.dstOffsets[0].y=r.dstOffsets[1].y;r.dstOffsets[1].y=y;}
+                vkCmdBlitImage(cb,side?*partner:si,VK_IMAGE_LAYOUT_GENERAL,di,VK_IMAGE_LAYOUT_GENERAL,1,&r,(c->flags&1)?VK_FILTER_LINEAR:VK_FILTER_NEAREST);
             }
             if (di!=d->img) {
-                r.dstSubresource=tl;r.dstOffsets[0]=(VkOffset3D){0,0,0};r.dstOffsets[1]=(VkOffset3D){dw,dh,1};
+                transfer_image_read_barrier(cb,di);
+                VkImageCopy back={tl,{0,0,0},dl,doff,{dw,dh,1}};
+                vkCmdCopyImage(cb,di,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,1,&back);
             }
-            if (mir&CF_MIRROR_X) {int32_t x=r.dstOffsets[0].x;r.dstOffsets[0].x=r.dstOffsets[1].x;r.dstOffsets[1].x=x;}
-            if (mir&CF_MIRROR_Y) {int32_t y=r.dstOffsets[0].y;r.dstOffsets[0].y=r.dstOffsets[1].y;r.dstOffsets[1].y=y;}
-            vkCmdBlitImage(cb,si,VK_IMAGE_LAYOUT_GENERAL,di,VK_IMAGE_LAYOUT_GENERAL,1,&r,(c->flags&1)?VK_FILTER_LINEAR:VK_FILTER_NEAREST);
+            // The next layer overwrites private staging storage. Order prior
+            // reads and writes, including the copy back, before reusing it.
+            if (++done<ss.layerCount && (si!=s->img || di!=d->img)) transfer_chain_barrier(cb);
         }
-        if (di!=d->img) {
-            transfer_image_read_barrier(cb,di);
-            VkImageCopy back={tl,{0,0,0},dl,doff,{dw,dh,1}};
-            vkCmdCopyImage(cb,di,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,1,&back);
-        }
-        // The next layer overwrites private staging storage. Order prior
-        // reads and writes, including the copy back, before reusing it.
-        if (i+1<ss.layerCount && (si!=s->img || di!=d->img)) transfer_chain_barrier(cb);
     }
     return 1;
 }
@@ -7121,10 +7152,11 @@ static void copy_t2t(const p_copy_t2t *c) {
     int resolve_twin=sf->vk==s->fmt && sf->vk==df->vk &&
         ((s->fmt==VK_FORMAT_R8G8B8A8_SRGB && d->fmt==VK_FORMAT_R8G8B8A8_UNORM) ||
          (s->fmt==VK_FORMAT_B8G8R8A8_SRGB && d->fmt==VK_FORMAT_B8G8R8A8_UNORM));
-    int array_staged=ss.layerCount>1 && sd==1 && !sz && !dz && s->d==1 && d->d==1 &&
+    int array_eligible=ss.layerCount>1 && sd==1 && !sz && !dz && s->d==1 && d->d==1 &&
         s->vtype!=VK_IMAGE_VIEW_TYPE_1D && s->vtype!=VK_IMAGE_VIEW_TYPE_1D_ARRAY && s->vtype!=VK_IMAGE_VIEW_TYPE_3D &&
         d->vtype!=VK_IMAGE_VIEW_TYPE_1D && d->vtype!=VK_IMAGE_VIEW_TYPE_1D_ARRAY && d->vtype!=VK_IMAGE_VIEW_TYPE_3D &&
-        transfer_aspects(s)==VK_IMAGE_ASPECT_COLOR_BIT && !sf->compressed && !df->compressed &&
+        transfer_aspects(s)==VK_IMAGE_ASPECT_COLOR_BIT && !sf->compressed && !df->compressed;
+    int array_staged=array_eligible &&
         ((k.flags&DM_COPY_RESOLVE)?resolve_twin:(blit && (reverse_layers || s->fmt!=sf->vk || d->fmt!=df->vk)));
     if (reverse_layers && blit && !array_staged) {
         VKRED_ONCE(77,"unsupported reversed array blit geometry"); return;
@@ -7181,8 +7213,8 @@ static void copy_t2t(const p_copy_t2t *c) {
         s->vtype==VK_IMAGE_VIEW_TYPE_3D && d->vtype==VK_IMAGE_VIEW_TYPE_3D &&
         s->fmt==d->fmt && transfer_aspects(s)==VK_IMAGE_ASPECT_COLOR_BIT;
     int stage_overlap=overlap && (!blit || (s->fmt==sf->vk && d->fmt==df->vk));
-    if ((array_staged && overlap) ||
-        (stage_overlap && !array_overlap && !volume_overlap && (multi || s->samples!=1 || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT))) {
+    if (array_eligible && overlap && blit && !(k.flags&DM_COPY_RESOLVE)) array_staged=1;
+    if (!array_staged && stage_overlap && !array_overlap && !volume_overlap && (multi || s->samples!=1 || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT)) {
         VKRED_ONCE(75,"overlapping texture transfer requires unsupported staging: skipped"); return;
     }
     // Consume the current aliased contents before a raw copy, and preserve
@@ -7199,9 +7231,9 @@ static void copy_t2t(const p_copy_t2t *c) {
         (s->pool != d->pool || (s->off >= d->off ? (uint64_t)(s->off-d->off) >= (uint64_t)d->size :
                                                    (uint64_t)(d->off-s->off) >= (uint64_t)s->size)) &&
         vk_tex_plain_alias_compute_base(s) && (alias_dst == 2 || vk_tex_plain_alias_compute_base(d));
-    VkImage release_src=VK_NULL_HANDLE, release_dst=VK_NULL_HANDLE;
+    VkImage release_src=VK_NULL_HANDLE, release_dst=VK_NULL_HANDLE,partner=VK_NULL_HANDLE;
     if (array_staged) {
-        if (!array_transfer_staged(cb,s,d,sf,df,ss,ds,c,mir|(reverse_layers?CF_MIRROR_Z:0),&release_src,&release_dst)) return;
+        if (!array_transfer_staged(cb,s,d,sf,df,ss,ds,c,mir|(reverse_layers?CF_MIRROR_Z:0),overlap,&release_src,&release_dst,&partner)) return;
     } else if (c->flags & DM_COPY_RESOLVE) {
         VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
         if (s->fmt == d->fmt) vkCmdResolveImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
@@ -7387,6 +7419,7 @@ static void copy_t2t(const p_copy_t2t *c) {
         uint64_t fence=mtl_last_fence()+1;
         transfer_cache_release(release_src,fence);
         transfer_cache_release(release_dst,fence);
+        if (partner) transfer_cache_release(partner,fence);
     }
 }
 // Admit only exact native R/RG formats, not packed, decoded, expanded,
