@@ -28,6 +28,7 @@
 #include "gfx_vk_replay_cpu.h"
 #include "gfx_vk_set_cache.h"
 #include "gfx_vk_passdump_plan.h"
+#include "gfx_vk_shadow_depth_policy.h"
 #include "gfx_vk_resolution_plan.h"
 #include "gfx_vk_resolution_raster.h"
 #include "gfx_vk_resolution_ownership.h"
@@ -5049,7 +5050,20 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
     // Not with a depth bias (gl_FragCoord.z need not carry it). DM_VK_FDZ=0 (live): never
     { vkimg_t *dim = has_depth ? P_att[8].im : NULL; vkshader_t *fsh = k.raster_discard ? NULL : S.sh[1];
       if (dim && fsh && fsh->depth_repl && k.dt && k.dw) dim->fdz_frame = g_tex_frame + 1;
-      k.fdz = g_fdz && dim && fsh && !fsh->depth_repl && k.dt && !k.bias_en && dim->fdz_frame && g_tex_frame + 1 - dim->fdz_frame <= 2; }
+      k.fdz = g_fdz && dim && fsh && !fsh->depth_repl && k.dt && !k.bias_en && dim->fdz_frame && g_tex_frame + 1 - dim->fdz_frame <= 2;
+      // BOTW's half-size D16 resolve uses a separate depth producer from
+      // the three sampled cascades. Keep the old global FDZ policy intact.
+      if (V.driver_id==VK_DRIVER_ID_MESA_RADV && dim && fsh && vk_shadow_resolve_key(fsh->key)) {
+          static int enabled=-1;
+          if (enabled<0) { const char *env=getenv("DM_VK_RADV_SHADOW_LATE_DEPTH"); enabled=!env || atoi(env); }
+          int late_shadow=vk_shadow_late_depth(enabled,1,fsh->key,dim->fmt==VK_FORMAT_D16_UNORM,
+              dim->layers,dim->samples,k.dt,k.dw,k.bias_en,k.st,fsh->depth_repl,g_tex_frame+1,dim->fdz_frame);
+          k.fdz |= late_shadow;
+          static unsigned logged[2];
+          if (logged[!!late_shadow]++<6) VKLOG("[shadow-depth] %s shader %016llx format %d %ux%u producer %llu frame %llu test %u write %u bias %u stencil %u",
+              late_shadow?"late-depth selected":"native depth retained",(unsigned long long)fsh->key,
+              dim->fmt,dim->w,dim->h,(unsigned long long)dim->fdz_frame,(unsigned long long)g_tex_frame+1,k.dt,k.dw,k.bias_en,k.st);
+      } }
     k.sf[0] = S.ds.sf_f; k.sf[1] = S.ds.sf_b; k.sfail[0] = S.ds.fail_f; k.szfail[0] = S.ds.zfail_f; k.szpass[0] = S.ds.zpass_f; k.sfail[1] = S.ds.fail_b; k.szfail[1] = S.ds.zfail_b; k.szpass[1] = S.ds.zpass_b;
     // vertex input: every location the vertex shader reads
     vkshader_t *vsh = S.sh[0]; uint32_t in_mask = vsh ? vsh->local[0] : 0, int_mask = vsh ? vsh->local[1] | vsh->local[2] : 0, sint_mask = vsh ? vsh->local[1] : 0;

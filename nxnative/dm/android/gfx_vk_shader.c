@@ -623,6 +623,7 @@ static uint32_t *spv_frag_depth(const uint32_t *w, uint32_t nw, uint32_t *onw) {
     if ((uint64_t)w[3]+4096+2ull*nret+3>UINT32_MAX) return NULL;
     for (uint32_t i = 5; i < nw;) { uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
         if (op == 15) { if (ep || n < 4 || n>65533 || w[i + 1] != 4 || !w[i+2] || w[i+2]>=w[3]) return NULL; ep = i; epfn = w[i + 2]; }   // one entry point, a Fragment one
+        if (op == 16 && n >= 3 && w[i + 2] == 9) return NULL;   // EarlyFragmentTests: do not change explicit guest ordering
         if (op == 71 && n >= 4 && w[i + 2] == 11 && w[i + 3] == 22) return NULL;   // BuiltIn FragDepth: written already
         if (op == 71 && n >= 4 && w[i + 2] == 11 && w[i + 3] == 15) coord = w[i + 1];   // BuiltIn FragCoord
         if (!firsttype && ((op >= 19 && op <= 39) || (op >= 41 && op <= 52) || op == 59)) firsttype = i;   // the first type, constant or variable: the annotations end here

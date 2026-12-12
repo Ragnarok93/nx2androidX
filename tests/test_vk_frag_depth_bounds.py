@@ -28,6 +28,11 @@ int main(void){
     uint32_t n=sizeof w/sizeof w[0],out=77;
     uint32_t *p=spv_frag_depth(w,n,&out);
     assert(p&&out>n&&p[3]>w[3]);free(p);
+    uint32_t early[sizeof w/sizeof w[0]+3];
+    memcpy(early,w,10*sizeof(uint32_t));
+    early[10]=OP(3,16);early[11]=10;early[12]=9;
+    memcpy(early+13,w+10,(n-10)*sizeof(uint32_t));
+    out=77;assert(!spv_frag_depth(early,n+3,&out)&&!out);
     for(fail=1;fail<=2;fail++){calls=0;out=77;assert(!spv_frag_depth(w,n,&out)&&!out);}
     fail=0;assert(!spv_frag_depth(NULL,n,&out)&&!out);
     assert(!spv_frag_depth(w,4,&out)&&!out);
