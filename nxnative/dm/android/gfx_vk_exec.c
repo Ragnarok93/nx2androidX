@@ -6880,7 +6880,9 @@ static void transfer_image_trim(void) {
     }
 }
 
-static VkImage transfer_image(VkCommandBuffer cb, VkFormat fmt, uint32_t w, uint32_t h) {
+static VkImage transfer_image(VkCommandBuffer cb, VkFormat fmt, uint32_t w, uint32_t h);
+static VkImage transfer_image_planes(VkCommandBuffer cb,VkFormat fmt,uint32_t w,uint32_t h,
+        VkImageAspectFlags planes) {
     dm_fg_pressure_report pressure=vk_fg_pressure_snapshot();
     uint64_t cap=pressure.fresh?pressure.down_cap:0;
     uint64_t fence=mtl_last_fence()+1;
@@ -6911,9 +6913,12 @@ static VkImage transfer_image(VkCommandBuffer cb, VkFormat fmt, uint32_t w, uint
     // submission. Explicitly order their reads/writes before discarding
     // the old contents; UNDEFINED alone is not a memory dependency.
     VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, reused?access:0, access,
-        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, im, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, im, {planes, 0, 1, 0, 1}};
     vkCmdPipelineBarrier(cb, reused?VK_PIPELINE_STAGE_TRANSFER_BIT:VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
     return im;
+}
+static VkImage transfer_image(VkCommandBuffer cb, VkFormat fmt, uint32_t w, uint32_t h) {
+    return transfer_image_planes(cb,fmt,w,h,VK_IMAGE_ASPECT_COLOR_BIT);
 }
 #include "gfx_vk_resolution_transfer.h"
 // Only the private single-mip, single-layer transfer image is consumed here.
@@ -7214,7 +7219,10 @@ static void copy_t2t(const p_copy_t2t *c) {
         s->fmt==d->fmt && transfer_aspects(s)==VK_IMAGE_ASPECT_COLOR_BIT;
     int stage_overlap=overlap && (!blit || (s->fmt==sf->vk && d->fmt==df->vk));
     if (array_eligible && overlap && blit && !(k.flags&DM_COPY_RESOLVE)) array_staged=1;
-    if (!array_staged && stage_overlap && !array_overlap && !volume_overlap && (multi || s->samples!=1 || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT)) {
+    int depth_overlap=overlap && !multi && s->samples==1 && !(k.flags&DM_COPY_RESOLVE) &&
+        transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT && s->fmt==sf->vk && d->fmt==df->vk &&
+        s->vtype!=VK_IMAGE_VIEW_TYPE_1D && s->vtype!=VK_IMAGE_VIEW_TYPE_1D_ARRAY;
+    if (!array_staged && !depth_overlap && stage_overlap && !array_overlap && !volume_overlap && (multi || s->samples!=1 || transfer_aspects(s)!=VK_IMAGE_ASPECT_COLOR_BIT)) {
         VKRED_ONCE(75,"overlapping texture transfer requires unsupported staging: skipped"); return;
     }
     // Consume the current aliased contents before a raw copy, and preserve
@@ -7232,7 +7240,37 @@ static void copy_t2t(const p_copy_t2t *c) {
                                                    (uint64_t)(d->off-s->off) >= (uint64_t)s->size)) &&
         vk_tex_plain_alias_compute_base(s) && (alias_dst == 2 || vk_tex_plain_alias_compute_base(d));
     VkImage release_src=VK_NULL_HANDLE, release_dst=VK_NULL_HANDLE,partner=VK_NULL_HANDLE;
-    if (array_staged) {
+    if (depth_overlap) {
+        // Transition the physical planes together. Copy only guest-visible
+        // planes, including when STENCIL8 is backed by a combined image.
+        VkExtent3D extent={(uint32_t)c->sr.width,(uint32_t)c->sr.height,1};
+        VkImage tmp=transfer_image_planes(cb,s->fmt,extent.width,extent.height,s->aspect);
+        if (!tmp) return;
+        release_src=tmp;
+        VkImageSubresourceLayers tl={ss.aspectMask,0,0,1};
+        VkImageCopy first[2]={{ss,{c->sr.xoffset,c->sr.yoffset,0},tl,{0,0,0},extent}};
+        VkImageCopy back[2]={{tl,{0,0,0},ds,{c->dr.xoffset,c->dr.yoffset,0},extent}};
+        uint32_t count=copy_both_depth_stencil(s,d)?2:1;
+        if (count==2) {
+            first[1]=first[0];back[1]=back[0];
+            first[1].srcSubresource.aspectMask=first[1].dstSubresource.aspectMask=VK_IMAGE_ASPECT_STENCIL_BIT;
+            back[1].srcSubresource.aspectMask=back[1].dstSubresource.aspectMask=VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
+        vkCmdCopyImage(cb,s->img,VK_IMAGE_LAYOUT_GENERAL,tmp,VK_IMAGE_LAYOUT_GENERAL,count,first);
+        VkImageMemoryBarrier ready={VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,NULL,
+            VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
+            VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,tmp,{s->aspect,0,1,0,1}};
+        vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,NULL,0,NULL,1,&ready);
+        if (!blit) vkCmdCopyImage(cb,tmp,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,count,back);
+        else for (uint32_t plane=0;plane<count;plane++) {
+            VkOffset3D lo=back[plane].dstOffset,hi={lo.x+c->dr.width,lo.y+c->dr.height,1};
+            if (mir&CF_MIRROR_X) {int32_t x=lo.x;lo.x=hi.x;hi.x=x;}
+            if (mir&CF_MIRROR_Y) {int32_t y=lo.y;lo.y=hi.y;hi.y=y;}
+            VkImageBlit region={back[plane].srcSubresource,{{0,0,0},{c->sr.width,c->sr.height,1}},
+                                back[plane].dstSubresource,{lo,hi}};
+            vkCmdBlitImage(cb,tmp,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,1,&region,VK_FILTER_NEAREST);
+        }
+    } else if (array_staged) {
         if (!array_transfer_staged(cb,s,d,sf,df,ss,ds,c,mir|(reverse_layers?CF_MIRROR_Z:0),overlap,&release_src,&release_dst,&partner)) return;
     } else if (c->flags & DM_COPY_RESOLVE) {
         VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};

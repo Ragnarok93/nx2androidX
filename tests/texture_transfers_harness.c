@@ -136,7 +136,7 @@ static void vkCmdPipelineBarrier(VkCommandBuffer cb,VkPipelineStageFlags srcstag
     assert(ib->newLayout==VK_IMAGE_LAYOUT_GENERAL && (uintptr_t)ib->image>2);
     assert(ib->srcQueueFamilyIndex==VK_QUEUE_FAMILY_IGNORED && ib->dstQueueFamilyIndex==VK_QUEUE_FAMILY_IGNORED);
     VkImageSubresourceRange range=ib->subresourceRange;
-    assert(range.aspectMask==VK_IMAGE_ASPECT_COLOR_BIT && !range.baseMipLevel && range.levelCount==1 &&
+    assert(range.aspectMask==images[0].aspect && !range.baseMipLevel && range.levelCount==1 &&
            !range.baseArrayLayer && range.layerCount==1);
     if(ib->oldLayout==VK_IMAGE_LAYOUT_UNDEFINED) {
         unsigned index=(unsigned)(uintptr_t)ib->image-1;
@@ -398,6 +398,29 @@ int main(int argc,char **argv) {
         assert(copies==1&&last_copy.srcSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT&&last_copy.dstSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT);
         c.dr.width=2;copy_t2t(&c);
         assert(blits==1&&last_blit.srcSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT);
+    }
+    if (!strcmp(argv[1], "depth_overlap")) {
+        const VkFormat formats[]={VK_FORMAT_D24_UNORM_S8_UINT,VK_FORMAT_D32_SFLOAT_S8_UINT,VK_FORMAT_D32_SFLOAT_S8_UINT,VK_FORMAT_D16_UNORM};
+        const int guest[]={0x35,0x36,0x31,NVN_FORMAT_DEPTH16};
+        for(int i=0;i<4;i++)for(int mode=0;mode<3;mode++) {
+            p_copy_t2t c=setup(guest[i],formats[i],formats[i]);
+            same_image=1;images[0].nvn_format=guest[i];images[0].vtype=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+            images[0].aspect=i==3?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT;
+            c.dr=c.sr;c.dr.xoffset++;
+            if (mode==1) {c.dr.width=2;c.flags=5;}
+            if (mode==2) fail_alloc=1;
+            copy_t2t(&c);
+            assert(create_calls==1);
+            if(mode==2){assert(!copies&&!blits&&!images[0].gpu_w);continue;}
+            int planes=i<2?2:1;
+            assert(images[0].gpu_w&&copies==(mode?planes:2*planes)&&blits==(mode?planes:0));
+            assert(last_copy.srcSubresource.aspectMask==(i==2?VK_IMAGE_ASPECT_STENCIL_BIT:VK_IMAGE_ASPECT_DEPTH_BIT));
+            if(planes==2)assert(last_stencil_copy.dstSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT);
+            if(mode) {
+                assert(last_filter==VK_FILTER_NEAREST&&last_blit.dstOffsets[0].x>last_blit.dstOffsets[1].x);
+                assert(last_blit.dstSubresource.aspectMask==(i==3?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_STENCIL_BIT));
+            } else assert(last_copy_dst==images[0].img&&last_copy_src!=last_copy_dst);
+        }
     }
     if (!strcmp(argv[1], "overlap_and_mirror_z")) {
         p_copy_t2t c=setup(NVN_FORMAT_RGBA8,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM);

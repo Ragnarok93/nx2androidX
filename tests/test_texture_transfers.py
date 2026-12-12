@@ -49,6 +49,9 @@ class TextureTransfers(unittest.TestCase):
     def test_native_and_scaled_depth_stencil_planes(self):
         self.check_case('depth_stencil_native_and_scaled')
 
+    def test_depth_overlap(self):
+        self.check_case("depth_overlap")
+
     def test_overlap_and_mirror_z(self):
         self.check_case('overlap_and_mirror_z')
 
