@@ -6,7 +6,7 @@ A=Path(__file__).resolve().parents[1]/'nxnative/dm/android'
 class OverlayUploadRetirement(unittest.TestCase):
     def test_production_retirement(self):
         s=(A/'gfx_vk_present.c').read_text()
-        start=s.index('static int g_overlay_upload_slot=-1;')
+        start=s.index('static VkResult present_wait_slot(')
         body=s[start:s.index('#ifdef __ANDROID__',start)]
         code=r'''
 #include <stdint.h>
@@ -22,9 +22,13 @@ static unsigned calls,g_present_fence_ready;
 static uint64_t waited_timeout;
 static VkResult result;
 static VkFence waited;
+static uint64_t clock_ns;
+static int retiring;
+static uint64_t mono_ns(void){return clock_ns;}
+static int window_retiring(void){return retiring;}
 static VkResult vkWaitForFences(int d,uint32_t n,const VkFence *f,int all,uint64_t timeout) {
     (void)d;assert(n==1&&all==VK_TRUE);
-    ++calls;waited=*f;waited_timeout=timeout;return result;
+    ++calls;clock_ns+=timeout;if(timeout)retiring=1;waited=*f;waited_timeout=timeout;return result;
 }
 '''+body+r'''
 int main(void) {
@@ -34,8 +38,8 @@ int main(void) {
     assert(g_overlay_upload_slot==3);
     result=VK_TIMEOUT;
     assert(!overlay_upload_ready(0)&&calls==1&&waited==4&&!waited_timeout&&g_overlay_upload_slot==3);
-    assert(!overlay_upload_ready(1)&&calls==2&&waited_timeout==1000000000ull&&g_overlay_upload_slot==3);
-    result=VK_SUCCESS;
+    assert(!overlay_upload_ready(1)&&calls==2&&waited_timeout==20000000ull&&g_overlay_upload_slot==3);
+    retiring=0;result=VK_SUCCESS;
     assert(overlay_upload_ready(0)&&calls==3&&!waited_timeout&&g_overlay_upload_slot==-1);
     assert(overlay_upload_ready(1)&&calls==3);
     g_overlay_upload_slot=7;overlay_upload_retire(7);
@@ -47,8 +51,8 @@ int main(void) {
     assert(g_overlay_upload_slot==-1&&g_overlay_use_slot==5);
     result=VK_TIMEOUT;
     assert(!overlay_atlas_ready(0)&&calls==4&&waited==6&&!waited_timeout&&g_overlay_use_slot==5);
-    assert(!overlay_atlas_ready(1)&&calls==5&&waited_timeout==1000000000ull);
-    result=VK_SUCCESS;g_overlay_upload_slot=2;
+    assert(!overlay_atlas_ready(1)&&calls==5&&waited_timeout==20000000ull);
+    retiring=0;result=VK_SUCCESS;g_overlay_upload_slot=2;
     assert(overlay_atlas_ready(0)&&calls==6&&g_overlay_use_slot==-1&&g_overlay_upload_slot==-1);
     g_overlay_upload_slot=3;g_overlay_use_slot=7;
     overlay_upload_retire(7);

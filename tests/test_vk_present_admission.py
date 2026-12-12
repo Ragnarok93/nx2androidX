@@ -65,7 +65,7 @@ static struct {int dev,driver_id;} V;
 static int radv_opt_in;
 static const char *fake_getenv(const char *name){return radv_opt_in && !strcmp(name,"DM_VK_NATIVE_FIFO_RECOVERY") ? "1" : NULL;}
 #define getenv fake_getenv
-static unsigned g_fg_wsi_relief,loss,lose_on_acquire;
+static unsigned g_fg_wsi_relief,loss,lose_on_acquire,lose_on_wait;
 static int window_retiring(void){return loss;}
 static int g_present_failed,g_swap=1,g_pfence[8],g_acq[8];
 static unsigned g_pi, g_present_fence_ready;
@@ -87,11 +87,10 @@ static VkExtent2D picture_extent(int w,int h){return (VkExtent2D){(unsigned)w,(u
 static void swap_destroy(void){g_swap=0;}
 static int swap_make(void){recreates++;g_swap=1;return 1;}
 static int vkWaitForFences(int d,int n,int *f,int all,uint64_t timeout){
-    (void)d;(void)n;(void)f;(void)all;fence_calls++;fence_timeout=timeout;now+=fence_delay;return wait_result;
+    (void)d;(void)n;(void)f;(void)all;fence_calls++;fence_timeout=timeout;now+=fence_delay;if(lose_on_wait)loss=1;return wait_result;
 }
-static int vk_wait_one_fence(int (*wait)(int,int,int*,int,uint64_t),int dev,int fence,int required){
-    return wait(dev,1,&fence,VK_TRUE,required?UINT64_C(2000000000):0);
-}
+#define VK_REQUIRED_FENCE_WAIT_NS UINT64_C(2000000000)
+''' + source[source.index('static VkResult present_wait_slot('):source.index('static int g_overlay_upload_slot=-1;')] + r'''
 static void present_fence_failure(const char *source,VkResult result){
     assert(source&&result!=VK_SUCCESS);g_present_failed=1;
 }
@@ -259,6 +258,13 @@ int main(void){
     assert(now-begin==DM_PRESENT_COMMITTED_BUDGET);
     acquire_result=VK_SUCCESS;called=acquire_calls;
     assert(attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&acquire_calls==called+1);
+    wait_result=VK_TIMEOUT;lose_on_wait=1;called=acquire_calls;fences=fence_calls;
+    g_present_fence_ready=0;
+    assert(!attempt(0,0,NULL)&&!g_present_failed&&fence_calls==fences+1);
+    assert(!g_present_fence_ready&&acquire_calls==called&&fence_timeout==20000000);
+    lose_on_wait=loss=0;fences=fence_calls;fence_delay=20000000;
+    assert(present_wait_slot(1,VK_REQUIRED_FENCE_WAIT_NS)==VK_TIMEOUT&&fence_calls==fences+100);
+    wait_result=VK_SUCCESS;fence_delay=0;
     acquire_result=VK_ERROR_DEVICE_LOST;called=acquire_calls;
     assert(!attempt(1,now+5000000,&why)&&g_present_failed&&acquire_calls==called+1);
     assert(!attempt(0,0,NULL)&&acquire_calls==called+1);

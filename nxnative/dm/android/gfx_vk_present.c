@@ -135,6 +135,24 @@ static int window_retiring(void) {
 }
 // The CPU atlas staging buffer is read only by its most recent upload.
 // Presentation is serialized under g_present_mu. Clear before fence reuse.
+static uint64_t mono_ns(void);
+// g_present_mu remains held. A pending teardown may stop waiting, but
+// only VK_SUCCESS permits reuse. Keep the original total wait budget.
+static VkResult present_wait_slot(VkFence fence,uint64_t budget) {
+    if (!budget) return vkWaitForFences(V.dev,1,&fence,VK_TRUE,0);
+    const uint64_t slice=20000000ull;
+    uint64_t start=mono_ns(),left=budget;
+    while (left && !window_retiring()) {
+        uint64_t ns=left<slice?left:slice;
+        VkResult result=vkWaitForFences(V.dev,1,&fence,VK_TRUE,ns);
+        if (result!=VK_TIMEOUT) return result;
+        uint64_t elapsed=mono_ns()-start;
+        if (elapsed>=budget) break;
+        left-=ns;
+        if (left>budget-elapsed) left=budget-elapsed;
+    }
+    return VK_TIMEOUT;
+}
 static int g_overlay_upload_slot=-1;
 // The last submitted atlas use (copy or draw) covers all earlier uses on
 // the same presentation queue. Descriptor replacement requires this proof,
@@ -153,7 +171,7 @@ static int overlay_upload_ready(int redraw) {
     // generated outputs must not stall for an optional panel update.
     unsigned bit=1u<<slot;
     if (!(g_present_fence_ready & bit) &&
-        vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,redraw?1000000000ull:0)!=VK_SUCCESS)
+        present_wait_slot(g_pfence[slot],redraw?1000000000ull:0)!=VK_SUCCESS)
         return 0;
     g_present_fence_ready |= bit;
     overlay_upload_retire(slot);return 1;
@@ -163,7 +181,7 @@ static int overlay_atlas_ready(int redraw) {
     unsigned slot=(unsigned)g_overlay_use_slot;
     unsigned bit=1u<<slot;
     if (!(g_present_fence_ready & bit) &&
-        vkWaitForFences(V.dev,1,&g_pfence[slot],VK_TRUE,redraw?1000000000ull:0)!=VK_SUCCESS)
+        present_wait_slot(g_pfence[slot],redraw?1000000000ull:0)!=VK_SUCCESS)
         return 0;
     g_present_fence_ready |= bit;
     overlay_upload_retire(slot);return 1;
@@ -1879,8 +1897,9 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     unsigned fence_bit = 1u << k;
     uint64_t stall_start = mono_ns();
     VkResult fence_result = (g_present_fence_ready & fence_bit) ? VK_SUCCESS :
-        vk_wait_one_fence(vkWaitForFences, V.dev, g_pfence[k], !optional);
+        present_wait_slot(g_pfence[k],optional?0:VK_REQUIRED_FENCE_WAIT_NS);
     if (fence_result != VK_SUCCESS) {
+        if (fence_result==VK_TIMEOUT && window_retiring()) return 0;
         if (!optional || fence_result != VK_TIMEOUT)
             present_fence_failure("presentation slot", fence_result);
         if (period >= 0) present_fence_rejected(source_ticket, with_meta, stall_start, fence_result);
