@@ -92,11 +92,11 @@ int main(void){
     reset(1);masked_ok=0;clear_color(&c);vk_end_pass();assert(!recorded && !published && !backed && !linear);
     reset(1);empty=1;clear_color(&c);vk_end_pass();assert(!recorded && !published && !backed && !linear);
     reset(2);commit_ok=0;clear_color(&c);vk_end_pass();assert(!recorded && !published && !backed && !linear);
-    reset(1);g_pass_draws=1;P_color_drawn=0x24;vk_end_pass();assert(published==0x24 && backed==0x24 && linear==255);
-    reset(1);g_pass_draws=1;P_color_drawn=0x24;g_pass_wmem=1;vk_end_pass();assert(backed==255 && linear==255);
+    reset(1);g_pass_draws=1;P_color_drawn=0x24;vk_end_pass();assert(published==0x24 && backed==0x24 && linear==0x24);
+    reset(1);g_pass_draws=1;P_color_drawn=0x24;g_pass_wmem=1;vk_end_pass();assert(backed==255 && linear==0x24);
     reset(1);g_pass_draws=1;P_color_drawn=0x24;P_ca[1].loadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     P_ca[3].storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;P_ca[6].loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
-    vk_end_pass();assert(backed==0x6e && linear==255);
+    vk_end_pass();assert(backed==0x6e && linear==0x24);
 
     return 0;
 }'''

@@ -31,6 +31,7 @@ class CubeViews(unittest.TestCase):
 #include <stdarg.h>
 #include <stdatomic.h>
 #include "nxnative/dm/android/gfx_vk_bc4_view_policy.h"
+#include "nxnative/dm/android/gfx_vk_bc4_mask_policy.h"
 #include "nxnative/dm/gfx/nvn/nvn_obj.h"
 #include "nxnative/dm/android/gfx_vk_pool_handle.h"
 #include "nxnative/dm/android/gfx_vk_view_ranges.h"
@@ -73,7 +74,8 @@ static int vk_tex_trace_alias(vkimg_t *im, uint64_t shader, unsigned stage, unsi
     (void)im; (void)shader; (void)stage; (void)binding; (void)submission; (void)pass; (void)capture; (void)producer;
     abort();
 }
-static void vk_tex_mark_bound(vkimg_t *im) { im->wseq = ++g_wseq; im->gpu_w = 1; }
+static void bc4_mask_invalidate(vkimg_t *im);
+static void vk_tex_mark_bound(vkimg_t *im) { bc4_mask_invalidate(im); im->wseq = ++g_wseq; im->gpu_w = 1; }
 static void vk_tex_mark_written(vkimg_t *im) { vk_tex_mark_bound(im); }
 /* Native-only view fixture: experimental alias mode is disabled. */
 static int vk_tex_plain_alias_enabled(void) { return 0; }
@@ -120,6 +122,22 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
 static void vk_watch(const vkimg_t *im, const char *s) { (void)im; (void)s; }
 void vk_texdump_note(vkimg_t *im) { (void)im; }
 static void vk_defer_free_view(VkImageView v) { (void)v; }
+// These native-view tests can reuse a certified R8 companion but never stage
+// new CPU texture bytes. Abort if a Vulkan upload escapes that boundary.
+static _Atomic uint64_t g_bc4_mask_bytes;
+static int vk_sub_open(void) { return 0; }
+static uint64_t pkg_hash(const uint8_t *p,size_t n) {(void)p;(void)n;abort();}
+static int nvn_dirty_since_span(const void *s,const void *p,size_t n,uint64_t g) {(void)s;(void)p;(void)n;(void)g;abort();}
+static int nvn_deswizzle(const nvn_texdesc *d,unsigned lv,unsigned ly,const void *p,void *o,size_t pitch) {(void)d;(void)lv;(void)ly;(void)p;(void)o;(void)pitch;abort();}
+static void *vk_scratch_try(VkDeviceSize n,VkDeviceSize a,VkBuffer *b,VkDeviceSize *o) {(void)n;(void)a;(void)b;(void)o;abort();}
+static int nvn_bc_decode(int f,unsigned w,unsigned h,unsigned d,const void *s,size_t n,size_t r,size_t sl,void *o,size_t on,size_t orow,size_t osl) {(void)f;(void)w;(void)h;(void)d;(void)s;(void)n;(void)r;(void)sl;(void)o;(void)on;(void)orow;(void)osl;abort();}
+static void vkGetImageMemoryRequirements(VkDevice d,VkImage i,VkMemoryRequirements *r) {(void)d;(void)i;(void)r;abort();}
+static void bc4_mask_free_image(vkimg_t *d,VkImageView v) {(void)d;(void)v;abort();}
+static void bc4_mask_drop(vkimg_t *im) {(void)im;abort();}
+static VkCommandBuffer vk_upload_cmd(void) {abort();}
+static void vk_tex_prepare(VkCommandBuffer cb,vkimg_t *im) {(void)cb;(void)im;abort();}
+static void vkCmdCopyBufferToImage(VkCommandBuffer cb,VkBuffer b,VkImage i,VkImageLayout l,uint32_t n,const VkBufferImageCopy *p) {(void)cb;(void)b;(void)i;(void)l;(void)n;(void)p;abort();}
+static void vk_img_barrier_all(VkCommandBuffer cb) {(void)cb;abort();}
 static void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice p, VkFormat f, VkFormatProperties *out) {
     (void)p; (void)f; *out=(VkFormatProperties){.optimalTilingFeatures=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT|VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT};
 }
@@ -163,6 +181,7 @@ static VkImageView vk_dummy_storage_view(int dim,int arr,int ms,unsigned spv) {
         # allocation/upload is outside this host-only compatibility regression.
         setup = between(tex, 'static vkimg_t *img_new_description(', '    VkResult r = vkCreateImage(')
         code += setup + '    (void)unbound; return im;\n}\n' + between(tex, 'static vkimg_t *img_new(', '// P1: allocate isolated physical variants.')
+        code += between(tex, 'static void bc4_mask_invalidate(', 'void vk_tex_note_content_write(')
         code += between(tex, 'typedef struct vview', '// ---------------- texture / sampler ID tables')
         code += between(exe, 'enum { TVC =', 'static uint64_t g_num_um')
         code += between(exe, 'static int tex_desc_for(', '// Reuse within a submission')
@@ -423,6 +442,22 @@ int main(int argc, char **argv) {
     assert(vk_tex_view(&texture, &subview, 1, 0, 0, NULL));
     assert(vk_view_range.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT);
     assert(red_calls==1); // the production VKRED_ONCE keeps repeated refusals quiet
+    format=(vkfmt_t){.vk=VK_FORMAT_R8G8B8A8_UNORM,.kind=1,.bpb=4};
+    reset(1,64,64,1,1);
+    V.radv_bc4_bc3_requested=1;
+    format=(vkfmt_t){.vk=VK_FORMAT_BC4_UNORM_BLOCK,.kind=1,.compressed=1,.bw=4,.bh=4,.bpb=8};
+    texture.d.format=image.nvn_format=0x49;
+    texture.d.levels=image.levels=1;
+    texture.set_swz=1;texture.swz=1|(1<<3)|(1<<6)|(2<<9);
+    uint8_t mask_storage[2048]={0};texture.mem=mask_storage;texture.L.size=sizeof mask_storage;
+    image.fmt=format.vk;image.usage=VK_IMAGE_USAGE_SAMPLED_BIT;
+    image.packaged=1;image.pkg_mem=mask_storage;image.pkg_span=mask_storage;image.pkg_len=sizeof mask_storage;
+    image.content_seq=image.pkg_complete_seq=image.bc4_mask_seq=7;
+    vkimg_t companion={0};image.bc4_mask=&companion;image.bc4_mask_view=(VkImageView)(uintptr_t)999;
+    assert(vk_tex_view(&texture,NULL,1,0,0,NULL)==image.bc4_mask_view && vk_view_fmt==VK_FORMAT_R8_UNORM);
+    uint64_t old_gen=g_tex_gen;vk_tex_mark_bound(&image);
+    assert(!image.bc4_mask_seq && g_tex_gen==old_gen+1);
+    assert(vk_tex_view(&texture,NULL,1,0,0,NULL)!=image.bc4_mask_view && vk_view_fmt==VK_FORMAT_BC4_UNORM_BLOCK);
     vk_tex_view_drop_all(&image); free(g_views.keys); free(g_views.vals);
 }
 '''

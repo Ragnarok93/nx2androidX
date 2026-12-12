@@ -20,6 +20,7 @@ static int slot_cookie, create_calls, fail_n;
 #define VKRED_ONCE(...) ((void)red_calls++)
 static struct { VkDevice dev; VkPhysicalDevice pd; } V;
 static uint64_t g_tex_frame, g_guest_clear_revision;
+uint64_t g_tex_gen=1; // real write provenance invalidates cached BC4 mask views
 typedef struct {int fresh;uint64_t down_cap;} dm_fg_pressure_report;
 static dm_fg_pressure_report pressure;
 static uint64_t done_fence, executed_fence, last_fence;

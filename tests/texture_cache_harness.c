@@ -22,6 +22,10 @@ typedef int pthread_mutex_t;
 #define pthread_mutex_lock(p) ((void)(p))
 #define pthread_mutex_unlock(p) ((void)(p))
 typedef struct { int depth,stencil,vk,compressed,dec; } vkfmt_t;
+typedef void *VkImageView;
+#define VK_NULL_HANDLE NULL
+static uint64_t g_tex_gen=1;
+static unsigned retired_views;
 struct vk_rs_variant { uint32_t physical_w, physical_h; };
 typedef struct vkimg {
     uint64_t pool,used,pkg_used,pkg_vgen,pkg_stamp,pkg_seen,pkg_hash;
@@ -30,6 +34,9 @@ typedef struct vkimg {
     const void *pkg_span,*pkg_mem,*lin_mem;size_t pkg_len,lin_len;
     void *img,*mem,*sub;
     struct vkimg *bc_draw; // No compressed-format stand-in in this family fixture.
+    struct vkimg *bc4_mask;
+    VkImageView bc4_mask_view;
+    uint64_t bc4_mask_seq,bc4_mask_bytes;
     unsigned family_formats,family_closed;
     int format,content,nvn_format;
     uint64_t bc_requirement_bytes;
@@ -61,6 +68,7 @@ static void vk_tex_view_drop_all(vkimg_t *im) {(void)im;}
 static void nvn_dirty_release(const void *mem,size_t len) {(void)mem;(void)len;}
 static void vk_defer_free_image(void *img,void *mem) {(void)mem;unsigned n=(unsigned)(uintptr_t)img;assert(n && n<=created && !retired[n]);retired[n]=1;dropped++;}
 static void vk_defer_free_image_sub(void *img,void *sub) {(void)sub;vk_defer_free_image(img,NULL);}
+static void vk_defer_free_view(VkImageView view) {assert(view==(VkImageView)(uintptr_t)1);retired_views++;}
 static int vk_sub_open(void) {return 1;}
 static int vk_upload_cmd(void) {return 1;}
 static void vk_tex_prepare(int cb,vkimg_t *im) {(void)cb;im->content=0;}
@@ -159,6 +167,16 @@ int main(void) {
     assert(g_img_n==0 && g_by_key.n==0 && dropped==before+2);
     image=vk_tex_(&pa);assert(vk_tex_(&a)==image);assert(vk_tex_(&b)!=image);
     before=dropped;vk_tex_drop_pool(&pool);assert(g_img_n==0 && g_by_key.n==0 && dropped==before+2);
+    // The private BC4 sampling allocation is retired exactly once with its owner.
+    reset(); image=vk_tex_(&a); assert(image);
+    image->bc4_mask=img_new(&a,vk_fmt(a.d.format));
+    image->bc4_mask_view=(VkImageView)(uintptr_t)1;
+    image->bc4_mask_seq=7;image->bc4_mask_bytes=4096;
+    atomic_store(&g_bc4_mask_bytes,4096);
+    uint64_t generation=g_tex_gen;before=dropped;unsigned views=retired_views;
+    vk_tex_drop_pool(&pool);
+    assert(!g_img_n && !g_by_key.n && dropped==before+2 && retired_views==views+1);
+    assert(!atomic_load(&g_bc4_mask_bytes) && g_tex_gen==generation+1);
     // A real differing layout remains different even with equal formats.
     b=a;b.serial=2;b.has_layout=1;b.d.pkg_block_h=2;assert(!same(a,b));a.d.pkg_block_h=2;assert(same(a,b));
     a=base_tex(NVN_FORMAT_RGBA8,1);b=base_tex(NVN_FORMAT_RGBA8_SRGB,2);
