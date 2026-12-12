@@ -2120,10 +2120,11 @@ static int depth_stencil_read_only(void) {
 // captured composition shader does not write that slot. This is not an
 // implementation of writable feedback loops.
 static int shader_wmem(vkshader_t *s);
+extern int g_bis_on, g_bis_trace;
 static unsigned color_read_only_slots(void) {
     if (V.props.apiVersion<VK_API_VERSION_1_3 || V.driver_id!=VK_DRIVER_ID_MESA_RADV ||
         !V.has_dynrender || rp_on() || !S.sh[1] || g_x_nflat || g_bis_on ||
-        g_bis_trace>=0 || g_spv_alt || S.rast_discard || g_rs_pass_scaled) return 0;
+        g_bis_trace>=0 || g_spv_alt || g_x_color || S.rast_discard || g_rs_pass_scaled) return 0;
     unsigned slots=vk_color_read_slots(S.sh[1]->key,S.sh[1]->out_locs,S.chmask.mask);
     if (!slots || shader_wmem(S.sh[0]) || shader_wmem(S.sh[1]) || shader_wmem(S.sh[2])) return 0;
     for (unsigned i=0;i<8;i++) if (slots&(1u<<i)) {
