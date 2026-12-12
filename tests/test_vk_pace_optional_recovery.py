@@ -111,6 +111,8 @@ static int g_pace_source_recovery, accept=1, calls;
 static _Atomic int g_fg_images;
 static uint64_t g_committed_last_present_ns;
 static double seen_period;
+static uint64_t source_age;
+static uint64_t mono_ns(void){return 1000000000+source_age;}
 typedef struct { int img; } Image;
 static int present_one(Image *source,int img,const int *rect,int picture,int flip_y,
                        double period,uint64_t ticket,int with_meta,uint64_t source_ticket,
@@ -123,7 +125,8 @@ static void batch(int ng,int accepted_generated,int fg_capacity_check) {
     Image im={1},*source=&im;
     int rect[4]={0},picture=0,flip_y=0,source_dependency=0;
     double period=.025,hold=.0125;
-    uint64_t ticket=42;
+    struct {unsigned period_us;} cadence={25000};
+    uint64_t source_ns=1000000000,ticket=42;
     calls=0;atomic_store(&g_fg_images,ng+1);g_committed_last_present_ns=123;
 '''+block+r'''
     assert(accepted_real==(ng==accepted_generated && accept));
@@ -140,6 +143,13 @@ int main(void) {
     batch(0,0,0); assert(!seen_cutoff && seen_period==.025);
     accept=0; batch(0,0,1); assert(g_pace_source_recovery);
     accept=1; batch(0,0,1); assert(!g_pace_source_recovery);
+    assert(seen_cutoff==DM_PRESENT_RECOVERY_BATCH && seen_period==.025);
+    source_age=62000000; batch(0,0,1);
+    assert(seen_cutoff==DM_PRESENT_RECOVERY_BATCH && seen_period==.025);
+    // Even an old source cannot shorten an already committed generated batch.
+    batch(1,1,1); assert(seen_cutoff==DM_PRESENT_COMMITTED_BATCH && seen_period==.0125);
+    source_age=0; batch(0,0,1);
+    assert(seen_cutoff==DM_PRESENT_COMMITTED_BATCH && seen_period==.025);
     return 0;
 }
 '''

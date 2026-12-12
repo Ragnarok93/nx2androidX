@@ -186,9 +186,10 @@ int main(void) {
     def test_presentation_preserves_critical_pressure_through_headroom(self):
         p=(ANDROID/'gfx_vk_present.c').read_text()
         self.assertIn('if (dm_recon_pressure_critical(&pressure)) return DM_FLOW_PRESSURE_CRITICAL;',p)
-        self.assertIn('if(limit.stressed)g_spatial.flow_pressure|=DM_FLOW_PRESSURE_CADENCE;',p)
+        self.assertIn('if(limit.stressed)g_spatial.flow_pressure|=DM_FLOW_PRESSURE_CADENCE|DM_FLOW_PRESSURE_GPU;',p)
         s=(ANDROID/'gfx_vk_spatial.h').read_text()
         self.assertIn('g_spatial.flow_pressure & DM_FLOW_PRESSURE_CRITICAL',s)
+        self.assertIn('dm_flow_quality_pressure(g_spatial.flow_pressure)',s)
         self.assertIn('int budget_allows = wants_flow && !critical_block && g_flow.policy.valid',s)
         self.assertLess(s.index('int critical_block ='),s.index('spatial_flow_ready(iw, ih, w, h, format, crop, flip_y, physical != NULL, ticket)'))
         self.assertIn('reason = "temporal critical memory pressure"',s)

@@ -64,7 +64,8 @@ static int vk_replay_failure(void) { return 0; }
 static int g_present_failed,g_want=37,g_sfmt=37,spatial_requested,spatial_active;
 static const char *spatial_reason;
 static _Atomic uint64_t g_fg_out_ns,g_hud_last_ns;
-static uint64_t g_committed_last_present_ns;
+static uint64_t g_committed_last_present_ns, fake_now;
+static uint64_t mono_ns(void){return fake_now;}
 static uint64_t g_pace_target,g_pace_ideal,g_pace_anchor;
 static uint32_t g_pace_id,g_pace_anchor_first;
 static vk_native_fifo_guard g_native_fifo;
@@ -180,7 +181,7 @@ static int present_one(vkimg_t *im,VkImage src,const int *crop,VkExtent2D pictur
 }
 '''+code[start:end]+r'''
 static vkimg_t src={1920,1080,37,11,NULL};
-static void real(uint64_t ticket,int docked){present_calls=0;early_source=0;present_window(&src,NULL,1.0/30,ticket,0,ticket*33333333,docked,1,0,0,NULL);}
+static void real(uint64_t ticket,int docked){present_calls=0;early_source=0;fake_now=ticket*33333333ull;present_window(&src,NULL,1.0/30,ticket,0,fake_now,docked,1,0,0,NULL);}
 int main(void){
     real(1,1);
     assert(fg_cancelled==1&&temporal_cancelled==1&&!g_pace_source_recovery);
@@ -264,6 +265,7 @@ int main(void){
     dm_recon_cost_row *cost;
     // A seed-only submit has no optional present but retains its query identity.
     reject_generated=0;gen_count=0;real(23,1);
+    assert(present_calls==1&&observed[0].deadline==DM_PRESENT_RECOVERY_BATCH);
     cost=&g_recon_headroom.rows[23%DM_RECON_COST_SLOTS];
     assert(cost->ticket==23&&cost->serial==123&&!cost->generated&&!cost->known&&!cost->prospective_full);
     // Fully suppressed FG is known zero even though the graph remains enabled.
@@ -329,6 +331,13 @@ int main(void){
     assert(fg_capacity_seen==3&&present_calls==4&&observed[0].slot==2&&observed[3].slot==5);
     assert(cap.generated_accepted==3&&cap.present_accepted);
     assert(atomic_load(&g_fg_images)==4);
+    // Age is measured on the original source clock; an overdue real-only
+    // source uses recovery even without a previous rejected real present.
+    gen_count=0;present_calls=0;early_source=0;fake_now=615*33333333ull+62000000ull;
+    assert(!g_pace_source_recovery);
+    present_window(&src,NULL,1.0/30,615,0,615*33333333ull,1,1,0,0,NULL);
+    assert(present_calls==1&&observed[0].deadline==DM_PRESENT_RECOVERY_BATCH);
+    real(616,1);assert(present_calls==1&&observed[0].deadline==DM_PRESENT_COMMITTED_BATCH);
     return 0;
 }
 '''

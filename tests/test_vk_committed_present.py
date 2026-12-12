@@ -79,7 +79,7 @@ static int sleep_at(int c,int mode,const struct timespec *at,void *unused){
 #define pthread_mutex_unlock unlock
 #define pthread_mutex_lock lock
 #define clock_nanosleep sleep_at
-static void cadence(int committed,double period){
+static void cadence(int committed,int recovering,double period){
 '''+block+r'''
     assert(locked);
     if(committed)assert(committed_due==now);
@@ -87,11 +87,15 @@ static void cadence(int committed,double period){
 }
 int main(void){
     g_committed_last_present_ns=1000000000;now=1001000000;
-    cadence(1,1./60);
+    cadence(1,0,1./60);
     assert(now==1016666667&&waits==2&&releases==1&&acquires==1);
-    now=1040000000;cadence(1,1./60);
+    now=1040000000;cadence(1,0,1./60);
     assert(waits==2&&releases==1&&acquires==1);
-    cadence(0,1./60);assert(!g_committed_last_present_ns&&locked);
+    // An overdue real-only source retains the lock but never sleeps.
+    g_committed_last_present_ns=1050000000;now=1051000000;
+    cadence(1,1,1./30);
+    assert(now==1051000000&&waits==2&&releases==1&&acquires==1&&locked);
+    cadence(0,0,1./60);assert(!g_committed_last_present_ns&&locked);
 }
 '''
         with tempfile.TemporaryDirectory() as d:
