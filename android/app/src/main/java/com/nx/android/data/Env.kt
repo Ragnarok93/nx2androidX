@@ -126,7 +126,7 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
      * @param onStep what is being unpacked, for the screen
      */
     override fun unpack(onStep: (String) -> Unit) {
-        var rootfsDone = false
+        var rootfsDone = python.exists()
         try {
             unpackNow(onStep) { rootfsDone = true }
         } catch (e: Exception) {
@@ -147,6 +147,7 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
             patchInterpreters()
             step("the check")
             check()
+            refreshTools()
             return
         }
         if (!python.exists()) {
@@ -184,16 +185,128 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
         patchInterpreters()
         step("the check")
         check()
+        checkCompiler()
+        storeToolchainId()
+        storeBuildId()
         marker.writeText("1")
     }
 
     /** The mark that says the environment is unpacked (so an update does not do it again) */
     private val marker: File get() = File(files, ".nx2a-unpacked")
+    private val toolchainMark: File get() = File(files, ".nx2a-toolchain-id")
+    private var compilerChecked = false
+
+    private fun toolchainId(): String = try {
+        ctx.assets.open("toolchain-id").bufferedReader().use { it.readText().trim() }
+    } catch (_: IOException) { "" }
+
+    private fun storeToolchainId() {
+        val id = toolchainId()
+        if (id.isNotEmpty()) toolchainMark.writeText(id)
+    }
+
+    private fun toolchainChanged(): Boolean {
+        val want = toolchainId()
+        return want.isNotEmpty() && (!toolchainMark.isFile || toolchainMark.readText().trim() != want)
+    }
+
+    // The same compiler invocation that build.py uses, inside the app's
+    // actual Linux guest environment. An executable file alone is not readiness.
+    private fun checkCompiler() {
+        val script = """
+            import os, pathlib, subprocess, tempfile
+            tc = pathlib.Path(os.environ["NX2A_NDK"]).parent
+            clang = tc / "clang/bin/clang"
+            ndk = pathlib.Path(os.environ["NX2A_NDK"])
+            sysroot = next(ndk.glob("toolchains/llvm/prebuilt/*/sysroot"))
+            resource = next(iter(sorted(ndk.glob("toolchains/llvm/prebuilt/*/lib/clang/*"))))
+            env = dict(os.environ)
+            env["LD_LIBRARY_PATH"] = str(tc / "lib") + ":" + env.get("LD_LIBRARY_PATH", "")
+            with tempfile.TemporaryDirectory(prefix="compiler-check-") as d:
+                obj = pathlib.Path(d) / "probe.o"
+                cmd = [str(clang), "--target=aarch64-linux-android31", "--sysroot="+str(sysroot),
+                       "-resource-dir="+str(resource), "-x", "c", "-fPIC", "-c", "-", "-o", str(obj)]
+                r = subprocess.run(cmd, input=b"#include <stdint.h>\\nuint32_t probe(void){return 1;}\\n",
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=45)
+                print("clang exit", r.returncode, r.stdout.decode(errors="replace"))
+                if r.returncode or not obj.is_file() or not obj.stat().st_size:
+                    raise SystemExit(1)
+            print("compiler ok")
+        """.trimIndent()
+        val p = startGuest(listOf("-c", script))
+        val output = p.inputStream.bufferedReader().use { it.readText() }
+        if (p.waitFor() != 0 || !output.contains("compiler ok")) {
+            compilerChecked = false
+            throw IOException("Android compiler verification failed: ${output.trim().takeLast(1600)}")
+        }
+        compilerChecked = true
+    }
+
+    // Keep the installed compiler until the complete replacement has been
+    // copied and its packaged clang digest checked. A failed probe restores
+    // the old tree and never certifies the replacement.
+    private fun replaceToolchain() {
+        val current = File(tool, "toolchain")
+        val stage = File(files, ".nx2a-toolchain-stage")
+        val backup = File(files, ".nx2a-toolchain-backup")
+        if (backup.exists()) {
+            if (!current.exists()) {
+                if (!backup.renameTo(current)) throw IOException("Cannot recover the previous compiler")
+            } else {
+                // A prior refresh was interrupted after publishing its stage.
+                // Keep the old tree available until the current one is tested.
+                current.deleteRecursively()
+                if (!backup.renameTo(current)) throw IOException("Cannot recover the previous compiler")
+            }
+        }
+        stage.deleteRecursively()
+        var moved = false
+        var published = false
+        try {
+            copyAssets("toolchain", stage)
+            val clang = File(stage, "clang/bin/clang")
+            val expected = ctx.assets.open("toolchain-clang.sha256").bufferedReader().use { it.readText().trim() }
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            clang.inputStream().use { input ->
+                val buf = ByteArray(1024 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            val got = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+            if (got != expected) throw IOException("Packaged ARM64 compiler checksum mismatch")
+            if (current.exists()) {
+                if (!current.renameTo(backup)) throw IOException("Cannot retain previous compiler")
+                moved = true
+            }
+            if (!stage.renameTo(current)) throw IOException("Cannot publish staged compiler")
+            published = true
+            patchInterpreters()
+            checkCompiler()
+            storeToolchainId()
+            backup.deleteRecursively()
+        } catch (e: Exception) {
+            compilerChecked = false
+            if (published) current.deleteRecursively()
+            if (moved && !backup.renameTo(current)) {
+                throw IOException("Compiler repair failed; previous compiler retained at ${backup.absolutePath}", e)
+            }
+            throw e
+        } finally {
+            stage.deleteRecursively()
+        }
+    }
 
     /** Throws the environment away: the next unpack does everything again */
     override fun reset() {
         standaloneSigningKey()
         marker.delete()
+        compilerChecked = false
+        toolchainMark.delete()
+        File(files, ".nx2a-toolchain-stage").deleteRecursively()
+        File(files, ".nx2a-toolchain-backup").deleteRecursively()
         File(files, ".nx2a-tool").delete()
         File(files, ".nx2a-toolchain").delete()
         // the whole environment goes: what was unpacked with the wrong permissions stays wrong
@@ -290,22 +403,31 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
             // (build.py globs dm/android/*.c), so a file the new payload no longer has - a renamed one -
             // would be compiled next to its replacement, and the link would die on duplicate symbols.
             // The stamp is written after the copy, so a copy cut short (the process died) is done again.
-            if (buildIdChanged()) {
-                Log.i(TAG, "the assets are newer than the tree: it goes and comes again")
+            val sourceChanged = buildIdChanged()
+            if (sourceChanged) {
+                Log.i(TAG, "the source assets are newer: refreshing without removing the compiler")
                 wipeTree()
                 copyAssets("tool", tool)
-                File(tool, "toolchain").deleteRecursively()
-                copyAssets("toolchain", File(tool, "toolchain"))
-            } else {
-                return
+                fixGlobalization()
+                patchInterpreters()
+                check()
             }
-            fixGlobalization()
-            patchInterpreters()
-            check()
-            storeBuildId()
-            Log.i(TAG, "the tools were refreshed")
+            if (toolchainChanged() || File(files, ".nx2a-toolchain-backup").exists()) {
+                replaceToolchain()
+            } else if (!compilerChecked || sourceChanged) {
+                try {
+                    checkCompiler()
+                } catch (failure: IOException) {
+                    Log.w(TAG, "compiler probe failed, redeploying the bundled toolchain", failure)
+                    replaceToolchain()
+                }
+            }
+            if (sourceChanged) storeBuildId()
+            Log.i(TAG, "the tools were verified")
         } catch (e: Exception) {
+            compilerChecked = false
             Log.e(TAG, "the tools were not refreshed: ${e.message}")
+            throw IOException("The build environment could not be verified: ${e.message}", e)
         }
     }
 

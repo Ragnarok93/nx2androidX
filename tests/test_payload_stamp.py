@@ -30,6 +30,35 @@ class PayloadStampTest(unittest.TestCase):
             self.assertNotEqual(after, (root / 'build-id').read_text())
             self.assertIn('libhook_impl.so', (root / 'modes.json').read_text())
 
+    def test_toolchain_identity_is_independent_of_source_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'tool/porter/revision.py'
+            compiler = root / 'toolchain/clang/bin/clang'
+            for path in (source, compiler):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b'old')
+            assets.finalize_metadata(root)
+            before = (root / 'toolchain-id').read_text()
+            build = (root / 'build-id').read_text()
+            source.write_bytes(b'new')
+            assets.finalize_metadata(root)
+            self.assertEqual(before, (root / 'toolchain-id').read_text())
+            self.assertNotEqual(build, (root / 'build-id').read_text())
+            compiler.write_bytes(b'new')
+            assets.finalize_metadata(root)
+            self.assertNotEqual(before, (root / 'toolchain-id').read_text())
+
+    def test_toolchain_repair_checks_before_publishing(self):
+        env = (Path(__file__).resolve().parents[1] /
+               'android/app/src/main/java/com/nx/android/data/Env.kt').read_text()
+        self.assertIn('toolchain-id', env)
+        repair = env.split('private fun replaceToolchain(', 1)[1].split('\n    }', 1)[0]
+        self.assertLess(repair.index('copyAssets("toolchain", stage)'), repair.index('current.renameTo(backup)'))
+        self.assertLess(repair.index('checkCompiler()'), repair.index('storeToolchainId()'))
+        self.assertIn('backup.renameTo(current)', repair)
+        self.assertIn('var rootfsDone = python.exists()', env)
+
     def test_runtime_commit_stamp_requires_clean_sources(self):
         commit = '0123456789abcdef0123456789abcdef01234567'
         with tempfile.TemporaryDirectory() as directory:

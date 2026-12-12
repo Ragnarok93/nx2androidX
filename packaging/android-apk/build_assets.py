@@ -264,16 +264,30 @@ def finalize_metadata(out):
     # the build's stamp: the app compares it with the one the tree was unpacked with, and copies the tree again
     # when it changed (the tree is big: the games' profiles alone are a third of it)
     stamp = hashlib.sha256()
+    toolchain_stamp = hashlib.sha256()
     for tree in ('tool', 'toolchain'):
         root = out / tree
         if not root.exists(): continue
         for p in sorted(root.rglob('*')):
             if p.is_file():
-                stamp.update(f'{tree}/{p.relative_to(root)}:{p.stat().st_size}\n'.encode())
+                prefix = f'{tree}/{p.relative_to(root)}:{p.stat().st_size}\n'.encode()
+                stamp.update(prefix)
+                if tree == 'toolchain':
+                    toolchain_stamp.update(prefix)
+                    toolchain_stamp.update(str(p.stat().st_mode & 0o777).encode() + b'\0')
                 with p.open('rb') as source:
                     for chunk in iter(lambda: source.read(1024 * 1024), b''):
                         stamp.update(chunk)
+                        if tree == 'toolchain':
+                            toolchain_stamp.update(chunk)
     (out / 'build-id').write_text(stamp.hexdigest() + '\n')
+    (out / 'toolchain-id').write_text(toolchain_stamp.hexdigest() + '\n')
+    clang = out / 'toolchain/clang/bin/clang'
+    if clang.is_file():
+        with clang.open('rb') as source:
+            digest = hashlib.file_digest(source, 'sha256').hexdigest()
+        (out / 'toolchain-clang.sha256').write_text(digest + '\n')
+        print(f'>> ARM64 clang asset SHA256 {digest}; toolchain {toolchain_stamp.hexdigest()}')
 
 
 
