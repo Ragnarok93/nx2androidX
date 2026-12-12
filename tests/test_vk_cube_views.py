@@ -458,6 +458,36 @@ int main(int argc, char **argv) {
     uint64_t old_gen=g_tex_gen;vk_tex_mark_bound(&image);
     assert(!image.bc4_mask_seq && g_tex_gen==old_gen+1);
     assert(vk_tex_view(&texture,NULL,1,0,0,NULL)!=image.bc4_mask_view && vk_view_fmt==VK_FORMAT_BC4_UNORM_BLOCK);
+    // A certified six-level noise view preserves its entire mip range.
+    format=(vkfmt_t){.vk=VK_FORMAT_R8G8B8A8_UNORM,.kind=1,.bpb=4};
+    reset(1,32,32,1,1);
+    format=(vkfmt_t){.vk=VK_FORMAT_BC4_UNORM_BLOCK,.kind=1,.compressed=1,.bw=4,.bh=4,.bpb=8};
+    texture.d.format=image.nvn_format=0x49;
+    texture.d.levels=image.levels=6;
+    texture.set_swz=1;texture.swz=2|(2<<3)|(2<<6)|(1<<9);
+    uint8_t noise_storage[3072]={0};texture.mem=noise_storage;texture.L.size=sizeof noise_storage;
+    image.fmt=format.vk;image.usage=VK_IMAGE_USAGE_SAMPLED_BIT;
+    image.packaged=1;image.pkg_mem=noise_storage;image.pkg_span=noise_storage;image.pkg_len=sizeof noise_storage;
+    image.content_seq=image.pkg_complete_seq=image.bc4_mask_seq=8;
+    image.bc4_mask=&companion;image.bc4_mask_view=(VkImageView)(uintptr_t)998;
+    assert(vk_tex_view(&texture,NULL,1,0,0,NULL)==image.bc4_mask_view && vk_view_fmt==VK_FORMAT_R8_UNORM);
+    assert(vk_view_range.levelCount==6);
+    // BC5 uses green for alpha, and must keep both decoded components.
+    format=(vkfmt_t){.vk=VK_FORMAT_R8G8B8A8_UNORM,.kind=1,.bpb=4};
+    reset(1,64,64,1,1);
+    format=(vkfmt_t){.vk=VK_FORMAT_BC5_UNORM_BLOCK,.kind=1,.compressed=1,.bw=4,.bh=4,.bpb=16};
+    texture.d.format=image.nvn_format=0x4b;
+    texture.d.levels=image.levels=1;
+    texture.set_swz=1;texture.swz=2|(2<<3)|(2<<6)|(3<<9);
+    uint8_t dual_storage[4096]={0};texture.mem=dual_storage;texture.L.size=sizeof dual_storage;
+    image.fmt=format.vk;image.usage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    image.packaged=1;image.pkg_mem=dual_storage;image.pkg_span=dual_storage;image.pkg_len=sizeof dual_storage;
+    image.content_seq=image.pkg_complete_seq=image.bc4_mask_seq=9;
+    image.bc4_mask=&companion;image.bc4_mask_view=(VkImageView)(uintptr_t)997;
+    assert(vk_tex_view(&texture,NULL,1,0,0,NULL)==image.bc4_mask_view && vk_view_fmt==VK_FORMAT_R8G8_UNORM);
+    assert(vk_view_swizzle.a==VK_COMPONENT_SWIZZLE_G);
+    vk_tex_mark_bound(&image);
+    assert(vk_tex_view(&texture,NULL,1,0,0,NULL)!=image.bc4_mask_view);
     vk_tex_view_drop_all(&image); free(g_views.keys); free(g_views.vals);
 }
 '''

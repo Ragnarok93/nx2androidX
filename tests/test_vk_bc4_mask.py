@@ -19,6 +19,17 @@ int main(void) {
     assert(!vk_bc4_mask_shape(64,64,1,1,1,1,2047));
     assert(!vk_bc4_mask_shape(512,64,1,1,1,1,16384));
     assert(!vk_bc4_mask_shape(64,64,1,1,1,1,65537));
+    /* The original mask policy excludes these captured inputs. */
+    assert(!vk_bc4_mask_shape(32,32,1,1,6,1,3072));
+    assert(vk_bc_mask_input_shape(0x49,32,32,1,1,6,1,3072));
+    assert(!vk_bc_mask_input_shape(0x49,32,32,32,1,6,1,18744));
+    assert(!vk_bc_mask_input_shape(0x49,32,32,1,1,6,1,680));
+    assert(!vk_bc_mask_input_shape(0x49,32,32,1,1,5,1,3072));
+    assert(vk_bc_mask_input_shape(0x4b,64,64,1,1,1,1,4096));
+    assert(vk_bc_mask_input_shape(0x4b,32,32,1,1,1,1,1024));
+    assert(!vk_bc_mask_input_shape(0x4b,64,64,1,1,1,1,4095));
+    assert(!vk_bc_mask_input_shape(0x4b,64,64,1,2,1,1,8192));
+    assert(!vk_bc_mask_input_shape(0x4b,512,512,1,1,1,1,262144));
     assert(vk_bc4_mask_current(7,7,0,0,0));
     assert(!vk_bc4_mask_current(7,6,0,0,0));
     assert(!vk_bc4_mask_current(0,0,0,0,0));
@@ -36,7 +47,9 @@ int main(void) {
         self.assertIn('complete && (batch_color || mask_upload)',s)
         self.assertIn('role==VK_VIEW_SAMPLE && aspect==VK_IMAGE_ASPECT_COLOR_BIT',s)
         self.assertIn('pkg_hash(snapshot,t->L.size)!=im->pkg_hash',s)
-        self.assertIn('nvn_bc_decode(0x49,im->w,im->h,1',s)
+        self.assertIn('nvn_bc_decode(t->d.format,w,h,1',s)
+        self.assertIn('for (unsigned lv=0;lv<nlv;lv++)',s)
+        self.assertIn('VK_FORMAT_R8G8_UNORM',s)
         self.assertIn('bc4_mask_drop(im); bc_cache_charge(im, 0)',s)
         self.assertIn('if (im->bc4_mask_seq) { im->bc4_mask_seq=0; g_tex_gen++; }',s)
-        self.assertIn('swz.a!=VK_COMPONENT_SWIZZLE_R',s)
+        self.assertIn('swz.a==VK_COMPONENT_SWIZZLE_R',s)

@@ -1235,12 +1235,12 @@ finish:
     pkg_copy_flush(cb, im->img, &batch);
     if (defer_init && !recorded_upload) vk_tex_prepare(cb,im);
     if (recorded_upload) vk_tex_note_content_write(im, VK_CONTENT_CPU);
-    // Single-subresource native BC4 uploads also need a complete CPU
-    // ownership certificate for the private alpha-mask sample path.
+    // Small native BC4/BC5 uploads need a complete CPU ownership
+    // certificate for private sample-only mask/noise backings.
     const int mask_upload = recorded_upload && !sparse && !f->dec &&
-        f->vk == VK_FORMAT_BC4_UNORM_BLOCK && im->fmt == f->vk &&
+        (f->vk == VK_FORMAT_BC4_UNORM_BLOCK || f->vk == VK_FORMAT_BC5_UNORM_BLOCK) && im->fmt == f->vk &&
         !im->novl && !im->plain_alias_incomplete && !im->bc_of && !im->bc_draw &&
-        vk_bc4_mask_shape(im->w,im->h,im->d,im->layers,im->levels,im->samples,t->L.size);
+        vk_bc_mask_input_shape(t->d.format,im->w,im->h,im->d,im->layers,im->levels,im->samples,t->L.size);
     if (complete && (batch_color || mask_upload) && !linear && !im->gpu_w) {
         im->pkg_complete_seq=im->content_seq;
         im->pkg_complete_serial=t->serial;
@@ -2725,56 +2725,74 @@ static void report_view_dim_mismatch(view_dim_key key) {
     pthread_mutex_unlock(&mu);
 }
 
-// The capture contains small BC4 textures sampled as (1,1,1,R) by the
-// layout shaders. Bypass only the driver's BC4 carrier for these immutable
-// CPU uploads. Keep the native compressed owner for all writes/transfers,
-// particularly BOTW's GPU-generated 3D noise and block views.
+// Use private uncompressed samples for the exact small CPU-owned masks
+// and the six-mip BC4 input observed in BOTW's shadow resolve. The native
+// compressed owner remains authoritative for every render/copy operation.
 static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
         VkComponentMapping swz,VkImageViewType type,uint32_t lv0,uint32_t nlv,uint32_t ly0,uint32_t nly) {
     static int enabled=-1;
     if (enabled<0) { const char *e=getenv("DM_VK_BC4_ALPHA_R8"); enabled=!e || atoi(e); }
     if (!enabled || !V.radv_bc4_bc3_requested || im->bc4_mask_disabled ||
-        t->d.format!=0x49 || f->vk!=VK_FORMAT_BC4_UNORM_BLOCK || f->dec ||
-        im->fmt!=VK_FORMAT_BC4_UNORM_BLOCK || im->vtype!=VK_IMAGE_VIEW_TYPE_2D ||
-        type!=VK_IMAGE_VIEW_TYPE_2D || lv0 || ly0 || nlv!=1 || nly!=1 ||
-        swz.r!=VK_COMPONENT_SWIZZLE_ONE || swz.g!=VK_COMPONENT_SWIZZLE_ONE ||
-        swz.b!=VK_COMPONENT_SWIZZLE_ONE || swz.a!=VK_COMPONENT_SWIZZLE_R ||
-        (im->usage & (VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) ||
+        f->dec || im->fmt!=f->vk || im->vtype!=VK_IMAGE_VIEW_TYPE_2D ||
+        type!=VK_IMAGE_VIEW_TYPE_2D || lv0 || ly0 || nlv!=im->levels || nly!=1 ||
+        (t->d.flags & NVN_TEXTURE_FLAGS_IMAGE) || (im->usage & VK_IMAGE_USAGE_STORAGE_BIT) ||
         im->bc_of || im->bc_draw || im->rs_backing || im->present_backing || im->pkg_sparse ||
         im->pkg_released || !im->pkg_span || !im->packaged || !t->mem ||
         im->pkg_mem!=t->mem || im->pkg_len!=t->L.size ||
-        !vk_bc4_mask_shape(im->w,im->h,im->d,im->layers,im->levels,im->samples,t->L.size) ||
+        !vk_bc_mask_input_shape(t->d.format,im->w,im->h,im->d,im->layers,im->levels,im->samples,t->L.size) ||
         !vk_bc4_mask_current(im->content_seq,im->pkg_complete_seq,im->gpu_w,
                             im->novl || im->plain_alias_incomplete,im->pkg_upload_pending))
         return VK_NULL_HANDLE;
+    int bc5=t->d.format==0x4b && f->vk==VK_FORMAT_BC5_UNORM_BLOCK;
+    int bc4=t->d.format==0x49 && f->vk==VK_FORMAT_BC4_UNORM_BLOCK;
+    int alpha=bc4 && nlv==1 && swz.r==VK_COMPONENT_SWIZZLE_ONE &&
+        swz.g==VK_COMPONENT_SWIZZLE_ONE && swz.b==VK_COMPONENT_SWIZZLE_ONE &&
+        swz.a==VK_COMPONENT_SWIZZLE_R;
+    int replicate=swz.r==VK_COMPONENT_SWIZZLE_R && swz.g==VK_COMPONENT_SWIZZLE_R &&
+        swz.b==VK_COMPONENT_SWIZZLE_R;
+    int noise=bc4 && nlv==6 && replicate && swz.a==VK_COMPONENT_SWIZZLE_ONE;
+    int dual=bc5 && nlv==1 && replicate && swz.a==VK_COMPONENT_SWIZZLE_G;
+    // Shape and mapping classes are disjoint, so one private view per
+    // owner is sufficient. No alternative swizzle can hit the same view.
+    if (!(alpha || noise || dual)) return VK_NULL_HANDLE;
     if (im->bc4_mask && im->bc4_mask_seq==im->content_seq) return im->bc4_mask_view;
     if (!vk_sub_open() || im->pkg_complete_serial!=t->serial ||
         atomic_load_explicit(&g_bc4_mask_bytes,memory_order_relaxed)>=VK_BC4_MASK_BUDGET)
         return VK_NULL_HANDLE;
 
-    // Snapshot and verify the exact CPU storage used by the completed upload.
-    // No mapping changes, GPU readback, or edits to the native BC4 owner.
-    size_t pitch=((size_t)im->w+3)/4*8, rows=((size_t)im->h+3)/4;
-    uint8_t *snapshot=malloc(t->L.size), *blocks=malloc(pitch*rows);
+    unsigned channels=bc5?2:1, blockbytes=bc5?16:8;
+    unsigned decoded_format=bc5?0x0d:0x01;
+    VkFormat decoded_vk=bc5?VK_FORMAT_R8G8_UNORM:VK_FORMAT_R8_UNORM;
+    const vkfmt_t *decoded_fmt=vk_fmt(decoded_format);
+    if (!decoded_fmt || decoded_fmt->vk!=decoded_vk) return VK_NULL_HANDLE;
+    size_t maxpitch=((size_t)im->w+3)/4*blockbytes, maxrows=((size_t)im->h+3)/4;
+    uint8_t *snapshot=malloc(t->L.size), *blocks=malloc(maxpitch*maxrows);
     if (!snapshot || !blocks) { free(snapshot); free(blocks); return VK_NULL_HANDLE; }
     memcpy(snapshot,t->mem,t->L.size);
-    int invalid=pkg_hash(snapshot,t->L.size)!=im->pkg_hash ||
-        nvn_dirty_since_span(im->pkg_span,t->mem,t->L.size,im->pkg_stamp) ||
-        nvn_deswizzle(&t->d,0,0,snapshot,blocks,pitch);
-    free(snapshot);
-    if (invalid) { free(blocks); return VK_NULL_HANDLE; }
-    const vkfmt_t *r8=vk_fmt(0x01);
-    if (!r8 || r8->vk!=VK_FORMAT_R8_UNORM) { free(blocks); return VK_NULL_HANDLE; }
-    VkBuffer sb; VkDeviceSize so;
-    size_t pixels=(size_t)im->w*im->h;
-    uint8_t *dst=vk_scratch_try(pixels,16,&sb,&so);
-    if (!dst) { free(blocks); return VK_NULL_HANDLE; }
-    int decoded=nvn_bc_decode(0x49,im->w,im->h,1,blocks,pitch*rows,pitch,pitch*rows,
-        dst,pixels,im->w,pixels);
-    free(blocks);
-    if (decoded) return VK_NULL_HANDLE;
-    tex_t ct=*t; ct.d.format=0x01; ct.d.flags=0;
-    vkimg_t *d=img_new(&ct,r8);
+    if (pkg_hash(snapshot,t->L.size)!=im->pkg_hash ||
+        nvn_dirty_since_span(im->pkg_span,t->mem,t->L.size,im->pkg_stamp)) {
+        free(snapshot);free(blocks);return VK_NULL_HANDLE;
+    }
+    // Stage every mip before publishing any replacement view. A failed
+    // decode/allocation leaves the original native texture untouched.
+    VkBuffer buffers[6];
+    VkBufferImageCopy copies[6];
+    int valid=1;
+    for (unsigned lv=0;lv<nlv;lv++) {
+        uint32_t w=im->w>>lv,h=im->h>>lv;
+        size_t pitch=((size_t)w+3)/4*blockbytes,rows=((size_t)h+3)/4;
+        size_t row=(size_t)w*channels,bytes=row*h;
+        VkDeviceSize off;
+        if (nvn_deswizzle(&t->d,lv,0,snapshot,blocks,pitch)) {valid=0;break;}
+        uint8_t *dst=vk_scratch_try(bytes,16,&buffers[lv],&off);
+        if (!dst || nvn_bc_decode(t->d.format,w,h,1,blocks,pitch*rows,pitch,pitch*rows,
+            dst,bytes,row,bytes)) {valid=0;break;}
+        copies[lv]=(VkBufferImageCopy){off,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,lv,0,1},{0,0,0},{w,h,1}};
+    }
+    free(snapshot);free(blocks);
+    if (!valid || nvn_dirty_since_span(im->pkg_span,t->mem,t->L.size,im->pkg_stamp)) return VK_NULL_HANDLE;
+    tex_t ct=*t; ct.d.format=decoded_format; ct.d.flags=0;
+    vkimg_t *d=img_new(&ct,decoded_fmt);
     if (!d) return VK_NULL_HANDLE;
     VkMemoryRequirements req; vkGetImageMemoryRequirements(V.dev,d->img,&req);
     uint64_t live=atomic_load_explicit(&g_bc4_mask_bytes,memory_order_relaxed);
@@ -2783,24 +2801,24 @@ static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
     }
     VkImageViewUsageCreateInfo uci={VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,NULL,VK_IMAGE_USAGE_SAMPLED_BIT};
     VkImageViewCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,&uci,0,d->img,
-        VK_IMAGE_VIEW_TYPE_2D,VK_FORMAT_R8_UNORM,swz,{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+        VK_IMAGE_VIEW_TYPE_2D,decoded_vk,swz,{VK_IMAGE_ASPECT_COLOR_BIT,0,nlv,0,1}};
     VkImageView v=VK_NULL_HANDLE;
     if (vkCreateImageView(V.dev,&ci,NULL,&v)!=VK_SUCCESS) {
         bc4_mask_free_image(d,VK_NULL_HANDLE); return VK_NULL_HANDLE;
     }
     VkCommandBuffer cb=vk_upload_cmd();
     vk_tex_prepare(cb,d);
-    VkBufferImageCopy copy={so,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{im->w,im->h,1}};
-    vkCmdCopyBufferToImage(cb,sb,d->img,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
+    for (unsigned lv=0;lv<nlv;lv++)
+        vkCmdCopyBufferToImage(cb,buffers[lv],d->img,VK_IMAGE_LAYOUT_GENERAL,1,&copies[lv]);
     vk_img_barrier_all(cb);
-    // A new generation gets a new view; the previous one follows the
-    // normal deferred GPU retirement path, never an in-place overwrite.
     bc4_mask_drop(im);
     im->bc4_mask=d; im->bc4_mask_view=v; im->bc4_mask_seq=im->content_seq; im->bc4_mask_bytes=req.size;
     atomic_fetch_add_explicit(&g_bc4_mask_bytes,req.size,memory_order_relaxed);
-    static unsigned logged;
-    if (logged++<24) VKLOG("[bc4-mask] CPU alpha R8 backing %ux%u serial %llu guest %llu allocation %llu",
-        im->w,im->h,(unsigned long long)t->serial,(unsigned long long)t->L.size,(unsigned long long)req.size);
+    static unsigned logged[3];
+    unsigned kind=alpha?0:noise?1:2;
+    if (logged[kind]++<24) VKLOG("[bc-mask] CPU %s backing %ux%u mips %u serial %llu guest %llu allocation %llu",
+        alpha?"BC4 alpha R8":noise?"BC4 noise R8":"BC5 alpha RG8",im->w,im->h,nlv,
+        (unsigned long long)t->serial,(unsigned long long)t->L.size,(unsigned long long)req.size);
     return v;
 }
 
@@ -2895,8 +2913,8 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
     if (role==VK_VIEW_SAMPLE && aspect==VK_IMAGE_ASPECT_COLOR_BIT) {
         VkImageView mask=bc4_mask_sample(im,t,f,swz,type,lv0,nlv,ly0,nly);
         if (mask) {
-            vk_view_fmt=VK_FORMAT_R8_UNORM; vk_view_layers=1;
-            vk_view_range=(VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}; vk_view_swizzle=swz;
+            vk_view_fmt=t->d.format==0x4b?VK_FORMAT_R8G8_UNORM:VK_FORMAT_R8_UNORM; vk_view_layers=1;
+            vk_view_range=(VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT,0,nlv,0,1}; vk_view_swizzle=swz;
             if (vk_rs_tracking()) vk_rs_note(im,NX_RO_VIEW);
             return mask;
         }
