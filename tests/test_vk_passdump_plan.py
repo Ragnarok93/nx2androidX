@@ -38,6 +38,13 @@ int main(void) {
     assert(!vk_pd_depth_prepass_eligible(2,1,91,10,0));
     assert(!vk_pd_depth_prepass_eligible(0,0,91,10,0));
     assert(!vk_pd_depth_prepass_eligible(0,1,91,10,1));
+    assert(vk_pd_shadow_layer(0,3,896,896,0,0,1,1));
+    assert(vk_pd_shadow_layer(0,3,896,896,0,2,1,1));
+    assert(!vk_pd_shadow_layer(1,3,896,896,0,0,1,1));
+    assert(!vk_pd_shadow_layer(0,3,896,896,0,3,1,1));
+    assert(!vk_pd_shadow_layer(0,3,896,896,0,0,0,1));
+    assert(!vk_pd_shadow_layer(0,3,896,896,0,0,1,0));
+    assert(!vk_pd_shadow_layer(0,3,2048,2048,0,0,1,1));
     assert(!vk_pd_effect_color(1,1384,780,0,0)); // before G-buffer
     assert(!vk_pd_effect_color(6,1384,780,1384,780)); // MRT
     assert(vk_pd_effect_color(2,32,32,1384,780)); // small fog volume
@@ -73,6 +80,15 @@ int main(void) {
             subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror",
                             "-I",str(HEADER.parent),str(source),"-o",str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=10)
+
+    def test_shadow_capture_updates_last_stored_pass(self):
+        src=(HEADER.parent/'gfx_vk_exec.c').read_text()
+        body=src.split('static void pass_dump_shadow_latest(void) {',1)[1].split('\n}',1)[0]
+        self.assertIn('d->shadow_image!=im->img',body)
+        self.assertIn('d->pass=g_sub_pass-1',body)
+        self.assertIn('d->submission=g_set_epoch',body)
+        self.assertIn('g_pd_shadow_reads>=3',body)
+        self.assertIn('pass_dump_shadow_latest();',src)
 
 if __name__ == "__main__":
     unittest.main()

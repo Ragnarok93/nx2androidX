@@ -36,6 +36,14 @@ static inline int vk_pd_depth_prepass_eligible(unsigned ncolor,
                                              unsigned min_draws, int already_done) {
     return !ncolor && has_depth && !already_done && draws >= min_draws;
 }
+// BOTW uses a sampled three-layer D16 array for shadow cascades. Keep
+// one rolling full-resolution snapshot per stored layer, not a single
+// early partial pass. Cap the extra diagnostic readback footprint.
+static inline int vk_pd_shadow_layer(unsigned colors, unsigned layers,
+        unsigned w,unsigned h,unsigned level,unsigned layer,int d16,int stored) {
+    return !colors && d16 && stored && layers==3 && layer<layers && !level &&
+        w && h && w==h && w<=1024;
+}
 // Preserve the image budget for composition. Allow smaller two-target
 // effects passes (e.g. layered fog) as well as half-size and larger outputs.
 static inline int vk_pd_effect_color(unsigned colors, uint32_t width, uint32_t height,

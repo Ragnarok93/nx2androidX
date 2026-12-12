@@ -811,7 +811,7 @@ void vk_ubd_land(VkCommandBuffer cb); int vk_ubd_shadow(uint64_t a, uint64_t n, 
 // DM_VK_PASSDUMP_RAW=1: also save exact, unclamped transfer bytes for reference comparisons.
 // Each capture writes pass_dump_manifest.tsv with present/pass, target slot, mip/layer, format, pool and raw byte hash.
 typedef struct { VkBuffer b; VkDeviceMemory m; void *p; uint32_t w, h; VkFormat f, view_fmt; VkDeviceSize bytes;
-    uint64_t present, submission, pool; int pass, target; uint32_t level, layer; int64_t off; int raw_only; int crop[4]; } pdump_t;
+    uint64_t present, submission, pool; int pass, target; uint32_t level, layer; int64_t off; int raw_only; int crop[4]; VkImage shadow_image; } pdump_t;
 enum { PD_MAX = 96 };
 static pdump_t g_pd[PD_MAX]; static int g_npd, g_pd_state, g_pd_skip, g_pd_frames; static char g_pd_size[128], g_pd_from[32];
 static int g_pd_prepass_written; // only the first eligible depth-only pass of a one-shot capture
@@ -1189,6 +1189,42 @@ static void pass_dump_aliases(void) {
     surface_alias_flush();
 }
 
+// Full captures used to retain the first partial depth pass only. Reuse
+// exactly one readback buffer per cascade layer, updating its manifest
+// pass each time that layer is stored. The final copy therefore follows
+// all of its draws. This runs only during an explicitly armed capture.
+static void pass_dump_shadow_latest(void) {
+    const vkimg_t *im=P_att[8].im;
+    if (!im || !P_ri.pDepthAttachment || im->samples!=1 ||
+        im->layout!=VK_IMAGE_LAYOUT_GENERAL || !(im->usage&VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+        !(im->usage&VK_IMAGE_USAGE_SAMPLED_BIT) || im->rs_backing) return;
+    unsigned colors=0;
+    for (int i=0;i<S.ncol && i<8;i++) colors+=!!P_ca[i].imageView;
+    unsigned level=P_att[8].range.baseMipLevel,layer=P_att[8].range.baseArrayLayer;
+    if (P_att[8].range.layerCount!=1 ||
+        !vk_pd_shadow_layer(colors,im->layers,im->w,im->h,level,layer,
+            im->fmt==VK_FORMAT_D16_UNORM,P_ri.pDepthAttachment->storeOp==VK_ATTACHMENT_STORE_OP_STORE)) return;
+    for (int i=0;i<g_npd;i++) {
+        pdump_t *d=&g_pd[i];
+        if (d->target!=-6 || d->shadow_image!=im->img || d->present!=g_tex_frame ||
+            d->level!=level || d->layer!=layer || d->w!=im->w || d->h!=im->h) continue;
+        VkCommandBuffer cb=vk_cmd();
+        vk_img_barrier_all(cb);
+        VkBufferImageCopy copy={0,0,0,{VK_IMAGE_ASPECT_DEPTH_BIT,level,layer,1},
+            {0,0,0},{im->w,im->h,1}};
+        vkCmdCopyImageToBuffer(cb,im->img,VK_IMAGE_LAYOUT_GENERAL,d->b,1,&copy);
+        pass_dump_host_barrier(cb);
+        d->pass=g_sub_pass-1;
+        d->submission=g_set_epoch;
+        return;
+    }
+    if (g_pd_shadow_reads>=3) return;
+    if (pass_dump_image(im,P_att[8].fmt,VK_IMAGE_ASPECT_DEPTH_BIT,level,layer,g_sub_pass-1,-6,NULL)) {
+        g_pd[g_npd-1].shadow_image=im->img;
+        ++g_pd_shadow_reads;
+    }
+}
+
 static void pass_dump(void) {
     if (g_pd_state == 1 && g_pd_full && g_sc.metadata_only) {
         surface_alias_flush();
@@ -1202,6 +1238,7 @@ static void pass_dump(void) {
         pass_dump_depth_control(VK_FORMAT_D32_SFLOAT);
         pass_dump_aliases();
         surface_pass();
+        pass_dump_shadow_latest();
         pass_dump_full_attachments();
         return;
     }
