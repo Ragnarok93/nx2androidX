@@ -28,7 +28,7 @@ class PresentAdmission(unittest.TestCase):
     def test_generated_wait_is_bounded_and_timeout_never_records(self):
         android = ROOT / 'nxnative/dm/android'
         source = (android / 'gfx_vk_present.c').read_text()
-        start = source.index('static int present_one(')
+        start = source.index('static VkResult present_acquire_slot(')
         end = source.index('    int turned =', start)
         body = source[start:end]
         reset = source.index('g_present_fence_ready &= ~fence_bit;', end)
@@ -72,6 +72,7 @@ static dm_present_acquire_history g_acquire_history;
 static unsigned g_pi, g_present_fence_ready;
 static VkExtent2D g_sext={1920,1080};
 static uint64_t now=1000000000, fence_timeout, fence_delay, acquire_timeout, acquire_delay, retire_delay;
+static unsigned timed_slices;
 static unsigned acquire_calls, fence_calls, recreates, retired, transient_acquires;
 static int g_native_consumers;
 static int wait_result, acquire_result, last_rejection;
@@ -117,6 +118,7 @@ static void present_acquire_rejected(uint64_t source, int real, uint64_t start,
 static int vkAcquireNextImageKHR(int d,int sw,uint64_t timeout,int s,int f,uint32_t *idx){
     (void)d;(void)sw;(void)s;(void)f;if(lose_on_acquire) loss=1;
     acquire_calls++;acquire_timeout=timeout;now+=acquire_delay;
+    if(timed_slices){--timed_slices;now+=timeout;return VK_TIMEOUT;}
     if(transient_acquires){--transient_acquires;return VK_NOT_READY;}
     if(acquire_result==VK_SUCCESS||acquire_result==VK_SUBOPTIMAL_KHR)*idx=0;
     return acquire_result;
@@ -173,8 +175,17 @@ int main(void){
     acquire_result=VK_SUBOPTIMAL_KHR;
     assert(attempt(1,deadline,&why));
     acquire_result=VK_TIMEOUT;
-    assert(!attempt(0,0,NULL)&&acquire_timeout>=50000000&&acquire_timeout<=100000000);
+    assert(!attempt(0,0,NULL)&&acquire_timeout==20000000);
     acquire_result=VK_SUCCESS;
+    // Preserve the total required wait, including its final partial slice.
+    uint64_t before=now;called=acquire_calls;timed_slices=3;
+    assert(!attempt(0,0,NULL)&&acquire_calls==called+3&&rejected_attempts==3);
+    assert(now-before==50000000&&acquire_timeout==10000000);
+    timed_slices=1;called=acquire_calls;
+    assert(attempt(0,0,NULL)&&acquire_calls==called+2);
+    lose_on_acquire=1;timed_slices=1;called=acquire_calls;
+    assert(!attempt(0,0,NULL)&&acquire_calls==called+1&&loss);
+    lose_on_acquire=loss=0;
     assert(attempt(0,0,NULL));
 #ifdef NEW_ADMISSION
     assert(dm_present_optional_deadline(now,1./120.,1)>now);
@@ -209,7 +220,7 @@ int main(void){
     acquire_delay=0; called=acquire_calls; fences=fence_calls;
     assert(!attempt(1,now+5000000,&why) && acquire_calls==called && fence_calls==fences);
     assert(!strcmp(why,"generated RADV acquire cooldown"));
-    assert(attempt(0,0,NULL) && acquire_timeout>=50000000);
+    assert(attempt(0,0,NULL) && acquire_timeout==20000000);
     now+=150000000;
     assert(attempt(1,now+5000000,&why) && acquire_timeout==0);
     acquire_delay=30000000;
@@ -234,12 +245,12 @@ int main(void){
     assert(!attempt(1,now+5000000,&why) && acquire_calls==called);
     assert(!strcmp(why,"generated deadline after fence"));
     retire_delay=0;
-    assert(attempt(0,0,NULL) && acquire_timeout>=50000000);
+    assert(attempt(0,0,NULL) && acquire_timeout==20000000);
     // Committed images ignore the legacy optional cooldown and wait on
     // the same slot until transient acquisition pressure clears.
     acquire_result=VK_SUCCESS;transient_acquires=6;called=acquire_calls;
     uint64_t begin=now;
-    assert(attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&acquire_calls==called+7&&acquire_timeout>=50000000);
+    assert(attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&acquire_calls==called+7&&acquire_timeout==20000000);
     assert(now-begin==6000000);
     lose_on_acquire=1;transient_acquires=1;called=acquire_calls;
     assert(!attempt(1,DM_PRESENT_COMMITTED_BATCH,&why)&&acquire_calls==called+1);

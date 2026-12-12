@@ -214,7 +214,7 @@ int main(void) {
 
     def test_out_of_date_retry_refits_destination(self):
         src = SOURCE.read_text(encoding='utf-8')
-        a = src.index('    uint32_t idx; VkResult r = vkAcquireNextImageKHR')
+        a = src.index('    uint32_t idx; VkResult r = present_acquire_slot')
         block = src[a:src.index('\n    }',a)+7]
         harness = r'''
 #include <assert.h>
@@ -223,7 +223,8 @@ int main(void) {
 #include "gfx_vk_reconstruction_limits.h"
 typedef struct {uint32_t width,height;} VkExtent2D;
 typedef int VkResult;
-enum {VK_SUCCESS=0,VK_ERROR_OUT_OF_DATE_KHR=-1,VK_NULL_HANDLE=0};
+enum {VK_SUCCESS=0,VK_ERROR_OUT_OF_DATE_KHR=-1,VK_NULL_HANDLE=0,VK_TIMEOUT=2};
+static uint64_t mono_ns(void){return 1;}
 static int window_retiring(void){return 0;}
 static struct{int dev;} V;
 static int g_swap=1,g_acq[1]={1};
@@ -236,11 +237,12 @@ static VkExtent2D picture_extent(int w,int h){
     return (VkExtent2D){dw,dh};
 }
 static VkResult vkAcquireNextImageKHR(int dev,int swap,uint64_t wait,int sem,int fence,uint32_t *idx){(void)dev;(void)swap;(void)wait;(void)sem;(void)fence;*idx=0;return ++attempts==1?first_result:VK_SUCCESS;}
+''' + src[src.index('static VkResult present_acquire_slot('):src.index('static void present_source_submitted(uint64_t ticket);')] + r'''
 static void swap_destroy(void){destroys++;g_swap=0;}
 static int swap_make(void){makes++;if(!make_ok)return 0;g_sext=next;g_swap=1;return 1;}
 static void present_acquire_rejected(uint64_t source,int meta,uint64_t start,unsigned n,int r){assert(source&&meta&&start&&n==1&&r==VK_ERROR_OUT_OF_DATE_KHR);rejections++;}
 static unsigned out_w,out_h;static int out_x,out_y;
-static int run(int optional){int cw=1920,ch=1080;VkExtent2D picture=picture_extent(cw,ch);uint32_t dw=picture.width,dh=picture.height;int dx=((int)g_sext.width-(int)dw)/2,dy=((int)g_sext.height-(int)dh)/2;uint64_t acquire_wait=50000000,source_ticket=1,acquire_start=1;int with_meta=1,k=0;double period=1./60;unsigned acquire_attempts=1;
+static int run(int optional){int cw=1920,ch=1080;VkExtent2D picture=picture_extent(cw,ch);uint32_t dw=picture.width,dh=picture.height;int dx=((int)g_sext.width-(int)dw)/2,dy=((int)g_sext.height-(int)dh)/2;uint64_t acquire_wait=50000000,source_ticket=1,acquire_start=1;int with_meta=1,k=0;double period=1./60;unsigned acquire_attempts=0;
 ''' + block + r'''
     if(r!=VK_SUCCESS)return 0;
     assert(acquire_attempts==attempts);

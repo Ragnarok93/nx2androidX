@@ -1858,6 +1858,23 @@ static void present_cpu_report(void) {
               (unsigned long long)w.ns,(unsigned long long)w.max_ns,w.last_result);
     }
 }
+// A timeout leaves the semaphore unsignalled. Check teardown between
+// bounded waits on that same slot, never after a successful acquisition.
+// Immediate NOT_READY or early TIMEOUT still use the outer retry policy.
+static VkResult present_acquire_slot(unsigned k,uint64_t budget,uint32_t *idx,unsigned *attempts) {
+    const uint64_t slice=20000000ull;
+    uint64_t start=budget?mono_ns():0,elapsed=0;
+    for (;;) {
+        if (window_retiring()) return VK_TIMEOUT;
+        uint64_t left=budget-elapsed,wait=left<slice?left:slice;
+        ++*attempts;
+        VkResult result=vkAcquireNextImageKHR(V.dev,g_swap,wait,g_acq[k],VK_NULL_HANDLE,idx);
+        if (result!=VK_TIMEOUT || left<=slice) return result;
+        uint64_t spent=mono_ns()-start;
+        if (spent>=budget || spent-elapsed<1000000ull) return result;
+        elapsed=spent;
+    }
+}
 static void present_source_submitted(uint64_t ticket);
 static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D picture,
                         int flip_y, double period, uint64_t ticket, int with_meta,
@@ -1929,12 +1946,12 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // of driver. A successful acquire must still be consumed.
     uint64_t acquire_wait = optional ? 0 : dm_present_required_wait(vk_refresh_cycle_ns());
     if (window_retiring()) return 0;
-    unsigned acquire_attempts = 1;
+    unsigned acquire_attempts = 0;
     uint64_t acquire_start = mono_ns();
-    uint32_t idx; VkResult r = vkAcquireNextImageKHR(V.dev, g_swap, acquire_wait, g_acq[k], VK_NULL_HANDLE, &idx);
+    uint32_t idx; VkResult r = present_acquire_slot(k,acquire_wait,&idx,&acquire_attempts);
     if (r == VK_ERROR_OUT_OF_DATE_KHR && !optional && !window_retiring()) {
         swap_destroy();
-        if (!swap_make()) {
+        if (window_retiring() || !swap_make()) {
             if (period >= 0) present_acquire_rejected(source_ticket, with_meta, acquire_start, acquire_attempts, r);
             return 0;
         }
@@ -1945,8 +1962,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         if (!dw || !dh) return 0;
         dx = ((int)g_sext.width - (int)dw) / 2;
         dy = ((int)g_sext.height - (int)dh) / 2;
-        ++acquire_attempts;
-        r = vkAcquireNextImageKHR(V.dev, g_swap, acquire_wait, g_acq[k], VK_NULL_HANDLE, &idx);
+        r = present_acquire_slot(k,acquire_wait,&idx,&acquire_attempts);
     }
     // Keep the same acquired-image transaction and source ownership.
     // A transient lack of a WSI image is backpressure, not permission to
@@ -1966,8 +1982,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         if (sleep_result && sleep_result!=EINTR) break;
         uint64_t retry_wait=dm_present_committed_wait(acquire_wait,mono_ns()-acquire_start);
         if (!retry_wait || window_retiring()) break;
-        ++acquire_attempts;
-        r=vkAcquireNextImageKHR(V.dev,g_swap,retry_wait,g_acq[k],VK_NULL_HANDLE,&idx);
+        r=present_acquire_slot(k,retry_wait,&idx,&acquire_attempts);
     }
     // A committed batch cannot be shortened. Protect the next two real
     // sources after a multi-refresh acquire, irrespective of driver ID.

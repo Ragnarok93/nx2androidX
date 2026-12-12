@@ -30,7 +30,7 @@ int main(void){query_result=-1;turn=8;check();assert(!destroyed&&!failed);query_
             subprocess.run([str(exe)],check=True,timeout=5)
     def test_device_loss_latched_before_acquire_resources_used(self):
         s=(A/'gfx_vk_present.c').read_text()
-        i=s.index('uint32_t idx; VkResult r = vkAcquireNextImageKHR')
+        i=s.index('uint32_t idx; VkResult r = present_acquire_slot')
         e=s.index('VkImage tgt =',i)
         self.assertIn('present_fence_failure("presentation acquire",r);',s[i:e])
         self.assertIn('if (r == VK_ERROR_DEVICE_LOST) present_fence_failure("queue present",r);',s)
