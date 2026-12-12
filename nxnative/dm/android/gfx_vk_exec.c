@@ -4,6 +4,7 @@
 // buffers) and the draw. Render passes open lazily at the first draw or clear after SetRenderTargets and close before anything that is not drawing.
 // Version 1 orders everything with whole-pipeline barriers around passes, copies and dispatches.
 #include "gfx_vk.h"
+#include "gfx_vk_spv_position.h"
 #include "gfx_vk_format_properties.h"
 #include "gfx_vk_replay_config.h"
 #include "gfx_vk_view_ranges.h"
@@ -2949,7 +2950,21 @@ static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshade
         int c = fragment_attachment_class(k->cfmt[a]);
         if (c == 1) fu |= 1u << a; else if (c == 2) fi |= 1u << a;
     }
-    for (int i = 0; i < 3; i++) if (stg[i] && !(i == 1 && k->raster_discard)) ss[ns++] = (VkPipelineShaderStageCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, vk_sg_pin(fl[i], NULL), 0, fl[i], vk_shader_module(stg[i], k->um[i], k->im[i], k->r32[i], k->alt && !k->um[i] && !k->im[i] && !k->r32[i] && !xo[i] ? 1u << 31 : xo[i], i == 1 ? (k->fdz ? 1 : 0) | (k->dual ? 2 : 0) | (int)(fu << 8) | (int)(fi << 16) : 0), "main", NULL};   // (pNext: DM_VK_SUBGROUP_PIN)
+    // Apply the transform only at the last rasterizing stage. Captured
+    // transform-feedback positions must remain in guest coordinates.
+    int last=stg[2]?2:0;
+    unsigned pos=k->raster_discard?0:k->clip_neg1&(V.has_depth_clip_ctl?0x1ffeu:0x1fffu);
+    if (pos && stg[last] && stg[last]->xfb) {
+        VKRED_ONCE(81,"viewport transform unavailable on transform-feedback output");
+        pos=0;
+    }
+    for (int i=0;i<3;i++) if (stg[i] && !(i==1 && k->raster_discard)) {
+        int variant=i==1 ? (k->fdz?1:0)|(k->dual?2:0)|(int)(fu<<8)|(int)(fi<<16) :
+            i==last?(int)(pos<<2):0;
+        unsigned outputs=k->alt && !k->um[i] && !k->im[i] && !k->r32[i] && !xo[i]?1u<<31:xo[i];
+        ss[ns++]=(VkPipelineShaderStageCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            vk_sg_pin(fl[i],NULL),0,fl[i],vk_shader_module(stg[i],k->um[i],k->im[i],k->r32[i],outputs,variant),"main",NULL};
+    }
     for (uint32_t i = 0; i < ns; ++i) if (!ss[i].module) { build_end(bs); return (VkPipeline)1; }
     VkSpecializationMapEntry guest_mode = {0, 0, sizeof k->guest_filter};
     VkSpecializationInfo guest_spec = {1, &guest_mode, sizeof k->guest_filter, &k->guest_filter};
@@ -2978,8 +2993,8 @@ static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshade
     VkPipelineVertexInputDivisorStateCreateInfoEXT dvs = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT, NULL, ndd, dd};
     VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, ndd ? &dvs : NULL, 0, k->nbind, bd, k->nattr, ad};
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, (VkPrimitiveTopology)k->topo, k->restart};
-    VkPipelineViewportDepthClipControlCreateInfoEXT dcc = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT, NULL, k->clip_neg1};
-    VkPipelineViewportStateCreateInfo vs = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, k->clip_neg1 && V.has_depth_clip_ctl ? &dcc : NULL, 0, 1, NULL, 1, NULL};
+    VkPipelineViewportDepthClipControlCreateInfoEXT dcc = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT, NULL, k->clip_neg1&1u};
+    VkPipelineViewportStateCreateInfo vs = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, (k->clip_neg1&1u) && V.has_depth_clip_ctl ? &dcc : NULL, 0, 1, NULL, 1, NULL};
     VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, NULL, 0, k->depth_clamp & 1, k->raster_discard,
         k->mode == 0 ? VK_POLYGON_MODE_POINT : k->mode == 1 ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL, k->cull, k->front ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE,
         k->bias_en, 0, 0, 0, 1.0f};
@@ -4052,12 +4067,10 @@ static void set_dynamic(VkCommandBuffer cb, int depth_bounds) {
     VkViewport vp = {x, y, w, h, S.dnear, S.dfar};
     if (g_lower_left && !g_flipy) { vp.y = (float)S.pass_h - y; vp.height = -h; }   // lower-left viewports count y from the bottom
     else if (!g_lower_left && g_flipy) { vp.y = y + h; vp.height = -h; }        // clip space y up over the same top-left rectangle
-    if (!g_depth_zero && !V.has_depth_clip_ctl) { /* GL depth convention without clip control: left as is (rare) */ }
-    // Viewport swizzle (Absolum's FNA3D sets NEGATIVE_Y every frame; Advance Wars 1+2's Unity sets it too): NEGATIVE_Y negates clip y, the same as the viewport flipped about
-    // its centre; facing is decided after the viewport transform in Vulkan as on NVN, so the winding stays. Other swizzles are drawn unswizzled (nvn_mtl.m does the same)
-    { uint32_t sw; memcpy(&sw, S.vp_sw[0], 4);
-      if (sw == 0x100) { vp.y += vp.height; vp.height = -vp.height; }
-      else if (sw) VKRED_ONCE(81, "viewport swizzle %d,%d,%d,%d not implemented (drawn unswizzled)", S.vp_sw[0][0], S.vp_sw[0][1] ^ 2, S.vp_sw[0][2] ^ 4, S.vp_sw[0][3] ^ 6); }
+    // Pure negative Y is equivalent to a dynamic viewport flip. Other
+    // selectors are handled by the final pre-raster shader variant.
+    uint32_t sw; memcpy(&sw,S.vp_sw[0],4);
+    if (sw==0x100) { vp.y+=vp.height; vp.height=-vp.height; }
     if (g_rs_pass_scaled) {
         nx_rs_viewport r={vp.x,vp.y,vp.width,vp.height}; nx_rs_scale_viewport(&g_rs_raster,&r);
         vp.x=r.x; vp.y=r.y; vp.width=r.w; vp.height=r.h;
@@ -5040,7 +5053,7 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
     #define SRC1F(x) ((x) >= 0x10 && (x) <= 0x13)
     k.dual = (k.blend_en & 1) && S.sh[1] && !k.raster_discard && (SRC1F(k.bl[0].src) || SRC1F(k.bl[0].dst) || SRC1F(k.bl[0].srca) || SRC1F(k.bl[0].dsta));
     #undef SRC1F
-    k.clip_neg1 = !g_depth_zero;
+    k.clip_neg1 = dm_position_key(S.vp_sw[0],!g_depth_zero);
     // layout and pipeline
     VkDescriptorSetLayout dsl[5] = {0}; int nsets = 0;
     for (int st = 0; st < 3; st++) if (S.sh[st] && !(st == 1 && k.raster_discard)) { dsl[S.sh[st]->set] = S.sh[st]->dsl; if (S.sh[st]->set + 1 > nsets) nsets = S.sh[st]->set + 1; }
@@ -5207,7 +5220,7 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
                       g_sub_pass - 1, (unsigned long long)g_pass_draws,
                       (unsigned long long)k.key[0], (unsigned long long)k.key[1],
                       k.ncol, k.dfmt, k.dt, k.dw, k.df, k.st, k.cull,
-                      k.front, k.raster_discard, k.clip_neg1, S.dnear, S.dfar,
+                      k.front, k.raster_discard, k.clip_neg1&1u, S.dnear, S.dfar,
                       S.vp[0][0], S.vp[0][1], S.vp[0][2], S.vp[0][3],
                       S.sc.x, S.sc.y, (unsigned)S.sc.w, (unsigned)S.sc.h);
             }

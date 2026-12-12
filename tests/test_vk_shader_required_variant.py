@@ -9,7 +9,7 @@ class RequiredVariant(unittest.TestCase):
         sig='static VkShaderModule vk_shader_module_(vkshader_t *s,'
         start=s.index(sig,s.index('VkShaderModule vk_shader_module(vkshader_t *s'))
         body=s[start:s.index('// Static support, zero',start)]
-        code=r'''
+        code=(A/'gfx_vk_spv_position.h').read_text().replace('#pragma once','')+r'''
 #include <stdint.h>
 #include <stdlib.h>
 #include <stddef.h>

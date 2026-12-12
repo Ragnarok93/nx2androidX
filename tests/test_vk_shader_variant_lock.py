@@ -11,7 +11,7 @@ class ShaderVariantLock(unittest.TestCase):
         source=(A/"gfx_vk_shader.c").read_text()
         a=source.index("static VkShaderModule vk_shader_module_(",source.index("VkShaderModule vk_shader_module(vkshader_t *s"))
         body=source[a:source.index("\n}",a)+2]
-        code=r'''
+        code=(A/'gfx_vk_spv_position.h').read_text().replace('#pragma once','')+r'''
 #include <stdint.h>
 #include <stdlib.h>
 #include <stddef.h>

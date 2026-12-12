@@ -5,6 +5,7 @@
 // geometry 2, tessellation 3 / 4; compute 0) by rewriting the DescriptorSet decorations, so a program's stages never collide.
 #include "gfx_vk.h"
 #include "gfx_vk_spv_fout.h"
+#include "gfx_vk_spv_position.h"
 #include "gfx_vk_spv_texel.h"
 #include "gfx_vk_guest_filter.h"
 #include "gfx_vk_resolution_support.h"
@@ -754,12 +755,13 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
 VkShaderModule vk_shader_module(vkshader_t *s, uint64_t um, uint64_t im, uint64_t r32, uint32_t xo, int fd) { extern int g_prof_on; extern uint64_t g_prof_ns[8]; struct timespec a, b; if (g_prof_on) clock_gettime(CLOCK_MONOTONIC, &a);
     VkShaderModule m = vk_shader_module_(s, um, im, r32, xo, fd); if (g_prof_on) { clock_gettime(CLOCK_MONOTONIC, &b); g_prof_ns[3] += (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)); } return m; }
 static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im, uint64_t r32, uint32_t xo, int fd) {
+    unsigned position=(s->stage==0 || s->stage==2)?((unsigned)fd>>2)&0x1fff:0;
     uint32_t fu = (uint32_t)fd >> 8 & 255u, fi = (uint32_t)fd >> 16 & 255u;
     int dual = fd >> 1 & 1; fd &= 1;   // bits 8..23: integer attachment locations
     if (s->stage != 1) fu = fi = 0;
     const uint64_t typed=um|im|r32;
     if (dual && s->stage != 1) dual = 0;
-    if (!s->spv) return (typed || dual || fu || fi) ? VK_NULL_HANDLE : s->mod;
+    if (!s->spv) return (typed || dual || fu || fi || position) ? VK_NULL_HANDLE : s->mod;
     if (fu | fi) {
         uint32_t fm;
         // An unavailable classification is not proof of integer outputs.
@@ -769,10 +771,10 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
     }
     if (fu | fi) xo &= ~(1u << 31); // never use an unchecked alternate module for an integer target
     if (fd && (s->stage != 1 || s->depth_repl)) fd = 0;
-    if (fd || dual || typed) xo &= ~(1u << 31); // required variants take precedence over debug alternate code
-    const int required=!!(typed || dual || fu || fi);
-    if (!(um | im | r32 | xo | (uint32_t)fd | (uint32_t)dual | fu | fi)) return s->mod;
-    int variant = fd | (dual << 1) | (int)(fu << 8) | (int)(fi << 16);
+    if (fd || dual || typed || position) xo &= ~(1u << 31); // required variants take precedence over debug alternate code
+    const int required=!!(typed || dual || fu || fi || position);
+    if (!(um | im | r32 | xo | (uint32_t)fd | (uint32_t)dual | fu | fi | position)) return s->mod;
+    int variant = (int)(position<<2) | fd | (dual << 1) | (int)(fu << 8) | (int)(fi << 16);
     if (xo == 1u << 31) {   // DM_VK_SPV_ALT
         pthread_mutex_lock(&g_variant_mu);
         VkShaderModule m;
@@ -802,6 +804,12 @@ static VkShaderModule vk_shader_module_(vkshader_t *s, uint64_t um, uint64_t im,
     VkShaderModule m = required ? VK_NULL_HANDLE : s->mod;
     if (xo && (w || !nb)) { uint32_t n2 = 0, *w2 = spv_add_outputs(w ? w : s->spv, nw, xo, &n2); free(w); w = w2; nw = n2;
         if (w && s->stage == 0) { uint32_t n3 = 0, *w3 = spv_vs_init(w, nw, &n3); if (w3) { free(w); w = w3; nw = n3; } } }   // the added outputs start as (0, 0, 0, 1) too
+    if (position && (w || !(nb || xo))) {
+        uint32_t n2=0,*w2=dm_spv_position(w?w:s->spv,nw,position,&n2);
+        free(w); w=w2; nw=n2;
+        if (!w) VKLOG("[RED] shader %016llx: unsupported Position interface for transform %#x",
+                      (unsigned long long)s->key,position);
+    }
     if (fd && (w || !(nb || xo))) {
         uint32_t n2=0,*w2=spv_frag_depth(w?w:s->spv,nw,&n2);
         if (w2) {free(w);w=w2;nw=n2;}
