@@ -75,6 +75,15 @@ int main(void){
     s.spv=NULL;assert(!vk_shader_module_(&s,1,0,0,0,0));
     assert(!vk_shader_module_(&s,0,0,0,0,1<<8));
     assert(vk_shader_module_(&s,0,0,0,0,0)==99);
+    for (int stage=0;stage<=2;stage+=2) {
+        s.stage=stage;
+        assert(!vk_shader_module_(&s,0,0,0,0,1<<2)); // depth remap
+        assert(!vk_shader_module_(&s,0,0,0,0,0x1ffe<<2)); // selector map
+        assert(vk_shader_module_(&s,0,0,0,0,0)==99);
+        s.spv=&w; // malformed module cannot fall back to untransformed Position
+        assert(!vk_shader_module_(&s,0,0,0,1u<<31,1<<2)&&!alt_calls);
+        s.spv=NULL;
+    }
     assert(typed_calls>=5);
     return 0;
 }
