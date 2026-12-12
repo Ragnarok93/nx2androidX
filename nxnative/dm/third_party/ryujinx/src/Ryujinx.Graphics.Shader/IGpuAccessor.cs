@@ -178,6 +178,13 @@ namespace Ryujinx.Graphics.Shader
             return 0;
         }
 
+        // Opt-in guest subtexel coordinate quantization for normalized 2D
+        // gathers and eligible vertex samples. Other hosts retain their ABI.
+        bool QueryHostMaxwellCoordSnap()
+        {
+            return false;
+        }
+
         /// <summary>
         /// Queries host about whether to reduce precision to improve performance.
         /// </summary>

@@ -22,6 +22,11 @@ gpu_timestamps	segment
 # patches.py FRAME_STEP); 30 when 60 does not hold, game time = real time. DM_FPS_TARGET=30 (Documents/env.txt on the iPhone) saves power; 0 runs the game's own
 # interval controller (with the 60 fps cuts, which also serve while the game's VFR override is set)
 fps_target	60
+# Android shader rebuild: Maxwell's 8-bit subtexel grid for gather and
+# eligible vertex samples (BOTWRecompAndroid 1ff912a and vertex snap).
+# Keep the legacy gather-only bias on other games; this key participates
+# in the shader profile input digest.
+shader_maxwell_coord_snap	on
 
 # ---- Versions ----
 # 1.6.0 Android experimental: exact main/subsdk0/sdk, private full-scan tables checked against donor union.

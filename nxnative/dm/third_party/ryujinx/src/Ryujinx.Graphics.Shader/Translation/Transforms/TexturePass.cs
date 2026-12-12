@@ -23,6 +23,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
                 {
                     node = InsertCoordNormalization(context.Hfm, node, context.ResourceManager, context.GpuAccessor, context.Stage);
                     node = InsertCoordGatherBias(node, context.ResourceManager, context.GpuAccessor);
+                    node = InsertVertexCoordSnap(node, context.ResourceManager, context.GpuAccessor, context.Stage);
                     node = InsertConstOffsets(node, context.ResourceManager, context.GpuAccessor, context.Stage);
 
                     if (texOp.Type == SamplerType.TextureBuffer && !context.GpuAccessor.QueryHostSupportsSnormBufferTextureFormat())
@@ -229,6 +230,13 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
             int coordsCount = texOp.Type.Dimensions;
             int coordsIndex = isBindless || isIndexed ? 1 : 0;
 
+            // Cube coordinates are directions, not normalized texel UVs.
+            // Preserve the existing bias on other texture types.
+            bool snap = gpuAccessor.QueryHostMaxwellCoordSnap() &&
+                (texOp.Type & SamplerType.Mask) == SamplerType.Texture2D &&
+                (texOp.Type & SamplerType.Multisample) == 0 &&
+                (texOp.Flags & TextureFlags.IntCoords) == 0;
+
             int normCoordsCount = (texOp.Type & SamplerType.Mask) == SamplerType.TextureCube ? 2 : coordsCount;
 
             for (int index = 0; index < normCoordsCount; index++)
@@ -259,6 +267,14 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
                     [coordSize],
                     texSizeSources));
 
+                if (snap)
+                {
+                    resourceManager.SetUsageFlagsForTextureQuery(texOp.Binding, texOp.Type);
+                    texOp.SetSource(coordsIndex + index, SnapCoord(node,
+                        texOp.GetSource(coordsIndex + index), GenerateI2f(node, coordSize), true));
+                    continue;
+                }
+
                 node.List.AddBefore(node, new Operation(
                     Instruction.FP32 | Instruction.Multiply,
                     scaledSize,
@@ -275,6 +291,61 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
                 texOp.SetSource(coordsIndex + index, coordBiased);
             }
 
+            return node;
+        }
+
+        // Match Maxwell's subtexel grid in texel space, not normalized
+        // space. A gather additionally moves a quarter of a subtexel past
+        // the tie. Force precise products/adds so contraction cannot undo
+        // the rounding at integer boundaries.
+        private static Operand SnapCoord(LinkedListNode<INode> node, Operand coord, Operand size, bool gather)
+        {
+            Operand scale = Local(), texel = Local(), rounded = Local(), snapped = Local(), result = Local();
+            node.List.AddBefore(node, new Operation(Instruction.FP32 | Instruction.Multiply, scale, size, ConstF(256f)) { ForcePrecise = true });
+            node.List.AddBefore(node, new Operation(Instruction.FP32 | Instruction.Multiply, texel, coord, scale) { ForcePrecise = true });
+            node.List.AddBefore(node, new Operation(Instruction.FP32 | Instruction.Add, rounded, texel, ConstF(0.5f)) { ForcePrecise = true });
+            node.List.AddBefore(node, new Operation(Instruction.FP32 | Instruction.Floor, snapped, rounded));
+            if (gather)
+            {
+                Operand biased = Local();
+                node.List.AddBefore(node, new Operation(Instruction.FP32 | Instruction.Add, biased, snapped, ConstF(0.25f)) { ForcePrecise = true });
+                snapped = biased;
+            }
+            node.List.AddBefore(node, new Operation(Instruction.FP32 | Instruction.Divide, result, snapped, scale) { ForcePrecise = true });
+            return result;
+        }
+
+        private static LinkedListNode<INode> InsertVertexCoordSnap(LinkedListNode<INode> node,
+            ResourceManager resourceManager, IGpuAccessor gpuAccessor, ShaderStage stage)
+        {
+            TextureOperation texOp = (TextureOperation)node.Value;
+            // Only ordinary normalized 2D base-LOD samples. Integer fetches,
+            // comparison, arrays, offsets, derivatives and nonzero/dynamic
+            // LOD retain their existing semantics.
+            if (!gpuAccessor.QueryHostMaxwellCoordSnap() || stage != ShaderStage.Vertex ||
+                texOp.Type != SamplerType.Texture2D ||
+                (texOp.Flags & ~TextureFlags.LodLevel) != 0 ||
+                resourceManager.IsArrayOfTexturesOrImages(texOp.Binding, isImage: false))
+            {
+                return node;
+            }
+            if ((texOp.Flags & TextureFlags.LodLevel) != 0)
+            {
+                Operand lod = texOp.GetSource(2);
+                if (lod.Type != OperandType.Constant || lod.AsFloat() != 0f)
+                {
+                    return node;
+                }
+            }
+            for (int index = 0; index < 2; index++)
+            {
+                Operand size = Local();
+                node.List.AddBefore(node, new TextureOperation(Instruction.TextureQuerySize,
+                    texOp.Type, texOp.Format, TextureFlags.None, texOp.Set, texOp.Binding,
+                    index, [size], [Const(0)]));
+                resourceManager.SetUsageFlagsForTextureQuery(texOp.Binding, texOp.Type);
+                texOp.SetSource(index, SnapCoord(node, texOp.GetSource(index), GenerateI2f(node, size), false));
+            }
             return node;
         }
 
