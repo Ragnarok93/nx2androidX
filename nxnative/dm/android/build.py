@@ -5,7 +5,7 @@
 # --release: no debug information, the library stripped, DM_RELEASE defined (the app ignores DM_CTL), outputs in dm/android/out/<title ID>-release.
 # Outputs in <out> (default dm/android/out/<title ID>): dmhost (an executable for adb shell runs: headless, no window) and libdmhost.so (the app's NativeActivity).
 # Objects are rebuilt when a source or a header it includes changed (content hashes of clang dependency files).
-import argparse, concurrent.futures as cf, functools, hashlib, os, platform, re, subprocess, sys
+import argparse, concurrent.futures as cf, functools, hashlib, os, platform, re, signal, subprocess, sys
 from pathlib import Path
 
 DM = Path(__file__).resolve().parent.parent          # dm/
@@ -159,6 +159,43 @@ def refresh_generated(path, command):
         temporary.unlink(missing_ok=True)
 
 
+def compiler_output(result):
+    output = '\n'.join(part.strip() for part in (result.stdout, result.stderr) if part and part.strip())
+    if not result.returncode:
+        return output
+    rc = result.returncode
+    if rc < 0:
+        try:
+            status = f'signal {signal.Signals(-rc).name} ({-rc})'
+        except ValueError:
+            status = f'signal {-rc}'
+    else:
+        status = f'exit {rc}'
+    return f'compiler {status}: {output or "(no compiler output)"}'
+
+
+def compiler_preflight(cc, extra, target, out):
+    # Test the actual target compiler, not merely Python or clang --version.
+    # The same sysroot/resource directory must be usable by every C unit.
+    probe = out / 'compiler-preflight.o'
+    command = [cc, *extra, target, '-x', 'c', '-fPIC', '-c', '-', '-o', str(probe)]
+    try:
+        result = subprocess.run(command, input='#include <stdint.h>\nuint32_t nx2a_probe(void) { return 1; }\n',
+                                capture_output=True, text=True, errors='replace')
+        if result.returncode or not probe.is_file() or not probe.stat().st_size:
+            detail = compiler_output(result) if result.returncode else 'compiler returned success without an object'
+            raise RuntimeError(f'Android compiler preflight failed: {detail}\nCompiler: {cc}\nTarget: {target}\nOptions: {extra!r}')
+    except OSError as error:
+        raise RuntimeError(f'Cannot execute Android compiler {cc}: {error}') from error
+    finally:
+        probe.unlink(missing_ok=True)
+
+
+try:
+    compiler_preflight(CC, CC_EXTRA, TARGET, out)
+except RuntimeError as error:
+    sys.exit(str(error))
+
 compiler_key = digest(Path(CC))
 rebuilt = set()
 
@@ -197,14 +234,14 @@ def compile_one(s):
     finally:
         staged_o.unlink(missing_ok=True)
         staged_d.unlink(missing_ok=True)
-    return s, o, r.returncode, r.stderr
+    return s, o, r.returncode, compiler_output(r)
 
 def build(files):
     objs, failed = [], []
     with cf.ThreadPoolExecutor(a.jobs) as ex:
         for s, o, rc, err in ex.map(compile_one, files):
             objs.append(o)
-            if rc: failed.append(s); print(f'--- {s.relative_to(DM)}\n{err.strip()}\n', file=sys.stderr)
+            if rc: failed.append(s); print(f'--- {s.relative_to(DM)}\n{err.strip()}\n', file=sys.stderr, flush=True)
             elif err.strip() and '--verbose' in sys.argv: print(err, file=sys.stderr)
     return objs, failed
 
