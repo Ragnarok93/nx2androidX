@@ -1202,12 +1202,19 @@ static void pass_dump_shadow_latest(void) {
     unsigned colors=0;
     for (int i=0;i<S.ncol && i<8;i++) colors+=!!P_ca[i].imageView;
     unsigned level=P_att[8].range.baseMipLevel,layer=P_att[8].range.baseArrayLayer;
-    if (P_att[8].range.layerCount!=1 ||
-        !vk_pd_shadow_layer(colors,im->layers,im->w,im->h,level,layer,
-            im->fmt==VK_FORMAT_D16_UNORM,P_ri.pDepthAttachment->storeOp==VK_ATTACHMENT_STORE_OP_STORE)) return;
+    if (P_att[8].range.layerCount!=1) return;
+    int d16=im->fmt==VK_FORMAT_D16_UNORM;
+    int stored=P_ri.pDepthAttachment->storeOp==VK_ATTACHMENT_STORE_OP_STORE;
+    int cascade=vk_pd_shadow_layer(colors,im->layers,im->w,im->h,level,layer,d16,stored);
+    int receiver=vk_pd_shadow_receiver(colors,im->layers,im->w,im->h,
+        g_pd_scene_w,g_pd_scene_h,level,layer,d16,stored);
+    if (!cascade && !receiver) return;
+    int target=cascade?-6:-7;
+    int receiver_written=0;
     for (int i=0;i<g_npd;i++) {
         pdump_t *d=&g_pd[i];
-        if (d->target!=-6 || d->shadow_image!=im->img || d->present!=g_tex_frame ||
+        if (d->target==-7) receiver_written=1;
+        if (d->target!=target || d->shadow_image!=im->img || d->present!=g_tex_frame ||
             d->level!=level || d->layer!=layer || d->w!=im->w || d->h!=im->h) continue;
         VkCommandBuffer cb=vk_cmd();
         vk_img_barrier_all(cb);
@@ -1219,10 +1226,10 @@ static void pass_dump_shadow_latest(void) {
         d->submission=g_set_epoch;
         return;
     }
-    if (g_pd_shadow_reads>=3) return;
-    if (pass_dump_image(im,P_att[8].fmt,VK_IMAGE_ASPECT_DEPTH_BIT,level,layer,g_sub_pass-1,-6,NULL)) {
+    if ((cascade && g_pd_shadow_reads>=3) || (receiver && receiver_written)) return;
+    if (pass_dump_image(im,P_att[8].fmt,VK_IMAGE_ASPECT_DEPTH_BIT,level,layer,g_sub_pass-1,target,NULL)) {
         g_pd[g_npd-1].shadow_image=im->img;
-        ++g_pd_shadow_reads;
+        if (cascade) ++g_pd_shadow_reads;
     }
 }
 

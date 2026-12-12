@@ -45,6 +45,13 @@ int main(void) {
     assert(!vk_pd_shadow_layer(0,3,896,896,0,0,0,1));
     assert(!vk_pd_shadow_layer(0,3,896,896,0,0,1,0));
     assert(!vk_pd_shadow_layer(0,3,2048,2048,0,0,1,1));
+    assert(vk_pd_shadow_receiver(0,1,800,450,1600,900,0,0,1,1));
+    assert(vk_pd_shadow_receiver(0,1,720,405,1440,810,0,0,1,1));
+    assert(!vk_pd_shadow_receiver(0,3,800,450,1600,900,0,0,1,1));
+    assert(!vk_pd_shadow_receiver(1,1,800,450,1600,900,0,0,1,1));
+    assert(!vk_pd_shadow_receiver(0,1,800,450,1600,900,0,0,0,1));
+    assert(!vk_pd_shadow_receiver(0,1,800,450,1600,900,0,0,1,0));
+    assert(!vk_pd_shadow_receiver(0,1,400,225,1600,900,0,0,1,1));
     assert(!vk_pd_effect_color(1,1384,780,0,0)); // before G-buffer
     assert(!vk_pd_effect_color(6,1384,780,1384,780)); // MRT
     assert(vk_pd_effect_color(2,32,32,1384,780)); // small fog volume
@@ -88,6 +95,8 @@ int main(void) {
         self.assertIn('d->pass=g_sub_pass-1',body)
         self.assertIn('d->submission=g_set_epoch',body)
         self.assertIn('g_pd_shadow_reads>=3',body)
+        self.assertIn('receiver && receiver_written',body)
+        self.assertIn('target=cascade?-6:-7',body)
         self.assertIn('pass_dump_shadow_latest();',src)
 
 if __name__ == "__main__":

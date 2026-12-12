@@ -44,6 +44,15 @@ static inline int vk_pd_shadow_layer(unsigned colors, unsigned layers,
     return !colors && d16 && stored && layers==3 && layer<layers && !level &&
         w && h && w==h && w<=1024;
 }
+// Capture the single-layer half-resolution depth receiver as well as
+// the sampled cascades. It is used for depth rejection by the resolve.
+static inline int vk_pd_shadow_receiver(unsigned colors,unsigned layers,
+        unsigned w,unsigned h,unsigned scene_w,unsigned scene_h,
+        unsigned level,unsigned layer,int d16,int stored) {
+    return !colors && d16 && stored && layers==1 && !layer && !level &&
+        scene_w && scene_h && w && h && w==(scene_w+1u)/2u &&
+        h==(scene_h+1u)/2u && w<=1280 && h<=720;
+}
 // Preserve the image budget for composition. Allow smaller two-target
 // effects passes (e.g. layered fog) as well as half-size and larger outputs.
 static inline int vk_pd_effect_color(unsigned colors, uint32_t width, uint32_t height,
