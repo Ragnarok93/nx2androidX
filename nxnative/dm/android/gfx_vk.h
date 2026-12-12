@@ -174,6 +174,10 @@ struct vkimg {
     VkImageView full;              // a view of the whole image as created
     VkBufferView tbuf;              // buffer textures: a texel buffer view of the pool
     uint64_t last_use;              // submission fence of the last use
+    vkimg_t *bc4_mask;              // private, CPU-proven R8 alpha sample backing; never a render/copy target
+    VkImageView bc4_mask_view;
+    uint64_t bc4_mask_seq, bc4_mask_bytes;
+    int bc4_mask_disabled;
     vkimg_t *bc_draw;               // a block-compressed image drawn into through an uncompressed view: the image in that format, its size in blocks, that the passes
                                     // draw into in its place (gfx_vk_tex.c vk_tex_view_as), copied into it at each pass's end (gfx_vk_exec.c bc_draw_back)
     vkimg_t *bc_of;                 // such a stand-in: the block-compressed image it is drawn for
