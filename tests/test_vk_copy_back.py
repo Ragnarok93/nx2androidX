@@ -102,7 +102,7 @@ static int checked_mprotect(void *a, size_t n, int prot) {
 }
 #define mprotect checked_mprotect
 /* DIRTY */
-typedef struct { uint64_t lo, hi, mem; uint8_t *shadow; int synced, flags, baseline_complete, baseline_disabled, noncoherent; uint8_t *baseline; uint64_t stamp, stamp0; const void *span; } vkpool_t;
+typedef struct { uint64_t lo, hi, mem; uint8_t *shadow; int synced, flags, baseline_complete, baseline_disabled, noncoherent; uint8_t *baseline,**baseline_parts; uint64_t stamp, stamp0; const void *span; } vkpool_t;
 static vkpool_t g_pool[5]; static int g_npool = 5;
 static unsigned g_nshadow_pool = 5;
 static uint16_t g_pool_shadow[5] = {0,1,2,3,4};
@@ -166,7 +166,13 @@ static int vkInvalidateMappedMemoryRanges(int dev, unsigned n, const VkMappedMem
 }
 CACHE_SYNC
 static int fail_baseline_alloc;
-static void *baseline_malloc(size_t n) { return fail_baseline_alloc ? NULL : malloc(n); }
+static int part_attempts;
+static void *baseline_malloc(size_t n) {
+    if(fail_baseline_alloc==1)return NULL;
+    if(fail_baseline_alloc>=2&&n>(1u<<20))return NULL;
+    if(fail_baseline_alloc==3&&++part_attempts==3)return NULL;
+    return malloc(n);
+}
 #define malloc baseline_malloc
 #define VKRED_ONCE(id, ...) VKLOG(__VA_ARGS__)
 BASELINE_CODE
@@ -215,6 +221,7 @@ int main(int argc, char **argv) {
     sigemptyset(&sa.sa_mask); assert(sigaction(SIGSEGV, &sa, NULL) == 0);
     assert(sigaction(SIGBUS, &sa, NULL) == 0); // macOS reports protected-page writes as SIGBUS
     size_t pg = (size_t)getpagesize(), size = pg * (argc>1 && atoi(argv[1])>=10 ? 40 : 4);
+    if(argc>1&&atoi(argv[1])==22)size=2*POOL_BASELINE_PART+pg;
     uint8_t *mem = mmap(NULL, size * 5, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(mem != MAP_FAILED); memset(mem, 11, size * 5);
     if (argc > 1) {
@@ -250,6 +257,30 @@ int main(int argc, char **argv) {
             free(baseline); free(shadow); assert(!munmap(mem,size*5)); return 0;
         }
         nvn_dirty_add_range(mem, size); nvn_dirty_protect(mem, size);
+        if (mode==22) {
+            vkpool_t *p=&g_pool[0];
+            pool_baseline_release(p);
+            p->synced=0;fail_baseline_alloc=3;
+            assert(!vk_pools_sync_(NULL));
+            assert(!vk_pools_sync_(NULL)&&part_attempts==3);
+            assert(!p->baseline_parts&&!p->synced&&shadow[0]==23);
+            fail_baseline_alloc=2;
+            assert(vk_pools_sync_(NULL)&&p->baseline_parts&&!p->baseline&&!p->baseline_disabled);
+            size_t at=POOL_BASELINE_PART;
+            assert(!memcmp(mem,shadow,size));
+            dm_guest_write_prepare(mem+at-1,1); mem[at-1]=77;
+            shadow[at-2]=88;shadow[at]=99;shadow[size-1]=64;
+            assert(pool_merge_back(p,p->lo+at-7,p->lo+at+5)==2);
+            assert(mem[at-2]==88&&mem[at-1]==77&&mem[at]==99);
+            struct vksub sub={0};pools_copy_back(&sub);assert(mem[size-1]==64);
+            assert(vk_pools_sync_(NULL)&&!memcmp(mem,shadow,size));
+            assert(vk_pools_sync_(NULL)&&!memcmp(mem,shadow,size));
+            for(size_t i=0;i<3;i++)
+                assert(!memcmp(p->baseline_parts[i],mem+i*at,i==2?pg:at));
+            pool_baseline_release(p);assert(!p->baseline_parts);
+            fail_baseline_alloc=0;assert(vk_pools_sync_(NULL)&&p->baseline&&!memcmp(p->baseline,mem,size));
+            pool_baseline_release(p);free(shadow);assert(!munmap(mem,size*5));return 0;
+        }
         if (mode==21) {
             unsigned rng=0x82d39137u;
             for (unsigned round=0; round<192; ++round) {
@@ -525,7 +556,7 @@ int main(int argc, char **argv) {
             subprocess.run(['cc', '-std=gnu11', '-pthread', '-Wall', '-Wextra', '-Werror',
                             '-Wno-misleading-indentation', str(c), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True, timeout=15)
-            for case in ('4', '5', '6', '7', '8', '9', '10', '11', '12', '15', '16', '17', '18', '19', '20', '21'):
+            for case in ('4', '5', '6', '7', '8', '9', '10', '11', '12', '15', '16', '17', '18', '19', '20', '21', '22'):
                 subprocess.run([str(exe), case], check=True, timeout=15)
             for case in ('13', '14'):
                 result = subprocess.run([str(exe), case], capture_output=True, text=True, timeout=15)

@@ -1662,6 +1662,7 @@ static int pool_back(vkpool_t *p, uint64_t serial) {
 // Plan only on a local snapshot after removing the original entry. A failed
 // lazy placement can leave a prefix mapped even without an imported buffer.
 // Use that same ownership-aware restoration path, not an unconditional remap.
+static void pool_baseline_release(vkpool_t *p);
 static int pool_restore_plan_locked(vkpool_t *p,int *nested,int *inlazy) {
     *nested=*inlazy=0;
     if (!p->zero_copy) {
@@ -1705,7 +1706,7 @@ void mtl_pool_del(const void *mem) {
         uint64_t mapped = trace ? pool_ns() - t0 : 0;
         if (nested) pthread_mutex_unlock(&g_nest_mu);
         if (inlazy) pthread_mutex_unlock(&g_lazy_mu);
-        free(p.baseline);
+        pool_baseline_release(&p);
         { void vk_tbuf_drop_pool(uint64_t); vk_tbuf_drop_pool(p.serial); }   // the texel buffer views over its buffer (gfx_vk_tex.c), before the buffer itself goes or is kept
         if (p.slab) slab_give(p.slab, p.slot, pool_retire_fence());   // the slot goes back to its slab (the GPU may still read it until that submission is done)
         else if (p.buf && !(p.zero_copy && p.ahb && zcf_put(p.ahb, p.buf, p.mem, p.hi - p.lo, p.allocation_bytes))) {   // (kept for the next pool of its size; a lazy pool may have no buffer)
@@ -1826,10 +1827,49 @@ static _Atomic uint64_t g_pool_baseline_failures;
 uint64_t vk_pool_baseline_failures(void) {
     return atomic_load_explicit(&g_pool_baseline_failures, memory_order_relaxed);
 }
+// Keep the ordinary contiguous path. After pressure relief a large pool
+// may fit as independent allocations even if the address space is fragmented.
+enum { POOL_BASELINE_PART = 1u << 20 };
+static inline uint8_t *pool_baseline_span(vkpool_t *p,uint64_t off,size_t *n) {
+    if (p->baseline) return p->baseline+off;
+    size_t within=off%POOL_BASELINE_PART;
+    if (*n>POOL_BASELINE_PART-within) *n=POOL_BASELINE_PART-within;
+    return p->baseline_parts[off/POOL_BASELINE_PART]+within;
+}
+static void pool_baseline_release(vkpool_t *p) {
+    if (p->baseline_parts) {
+        uint64_t count=1+(p->hi-p->lo-1)/POOL_BASELINE_PART;
+        for (uint64_t i=0;i<count;++i) free(p->baseline_parts[i]);
+        free(p->baseline_parts);
+        p->baseline_parts=NULL;
+    }
+    free(p->baseline);
+    p->baseline=NULL;
+}
+static uint8_t **pool_baseline_split(uint64_t size) {
+    uint64_t count=1+(size-1)/POOL_BASELINE_PART;
+    if (count>SIZE_MAX/sizeof(uint8_t *)) return NULL;
+    uint8_t **parts=malloc(count*sizeof *parts);
+    if (!parts) return NULL;
+    for (uint64_t i=0;i<count;++i) {
+        size_t n=size<POOL_BASELINE_PART?size:POOL_BASELINE_PART;
+        parts[i]=malloc(n);
+        if (!parts[i]) {
+            while (i) free(parts[--i]);
+            free(parts);
+            return NULL;
+        }
+        size-=n;
+    }
+    return parts;
+}
 static void pool_baseline_prepare(vkpool_t *p, uint64_t size) {
-    if (p->baseline) return;
+    if (p->baseline || p->baseline_parts) return;
     p->baseline = malloc(size);
-    if (!p->baseline) {
+    if (!p->baseline && size>POOL_BASELINE_PART &&
+        __atomic_load_n(&p->baseline_disabled,__ATOMIC_ACQUIRE))
+        p->baseline_parts=pool_baseline_split(size);
+    if (!p->baseline && !p->baseline_parts) {
         __atomic_store_n(&p->baseline_disabled, 1, __ATOMIC_RELEASE);
         atomic_fetch_add_explicit(&g_pool_baseline_failures, 1, memory_order_relaxed);
         VKRED_ONCE(198, "copied-pool baseline allocation failed (%llu bytes); withholding submission",
@@ -1930,7 +1970,7 @@ static int vk_pools_sync_(VkCommandBuffer cb) {
         if (!p->shadow) continue;
         uint8_t *lo = (uint8_t *)(uintptr_t)p->lo; uint64_t size = p->hi - p->lo, st = nvn_dirty_now();
         pool_baseline_prepare(p, size);
-        if (!p->baseline) {
+        if (!p->baseline && !p->baseline_parts) {
             pthread_rwlock_unlock(&g_pool_mu);
             return 0;
         }
@@ -1938,7 +1978,21 @@ static int vk_pools_sync_(VkCommandBuffer cb) {
         if (!p->synced || !p->span) {   // untracked: every sync copies all of it, as before
             if (diag) { int reason = !p->synced ? 0 : 1; reason_count[reason]++; reason_bytes[reason] += size; }
             if (p->span) SYNC_MEASURE(1, size, nvn_dirty_protect(lo, size));
-            SYNC_MEASURE(2, size, memcpy(p->shadow, lo, size)); if (p->baseline) SYNC_MEASURE(3, size, { memcpy(p->baseline, p->shadow, size); baseline_bytes += size; }); pool_cache_sync(p, 0, 0, size); sync_bytes += size; g_sync_full++; p->synced = 1; p->baseline_complete = 0; p->stamp0 = p->stamp = st; continue; }
+            // Snapshot CPU bytes once. Upload from that exact snapshot
+            // while hot instead of reading back a write-combined mapping.
+            for (uint64_t off=0;off<size;) {
+                size_t n=size-off<BLK?size-off:BLK;
+                uint8_t *base=pool_baseline_span(p,off,&n);
+                SYNC_MEASURE(3,n,memcpy(base,lo+off,n));
+                SYNC_MEASURE(2,n,memcpy(p->shadow+off,base,n));
+                off+=n;
+            }
+            baseline_bytes+=size;
+            pool_cache_sync(p, 0, 0, size);
+            sync_bytes+=size;g_sync_full++;p->synced=1;p->baseline_complete=0;
+            p->stamp0=p->stamp=st;
+            continue;
+        }
         // judged against the sync before the last: a write whose fault took its generation before the last sync's stamp but stored it after that sync looked
         // at its block would otherwise never count (its page is writable from then on, and clean by every later stamp). A dirty block is copied twice
         pool_flush_batch flush = {0};
@@ -1951,16 +2005,30 @@ static int vk_pools_sync_(VkCommandBuffer cb) {
             uint64_t n = size - off < BLK ? size - off : BLK;
             if (!indexed && !nvn_dirty_since_span(p->span, lo + off, n, p->stamp0)) continue;
             SYNC_MEASURE(1, n, nvn_dirty_protect(lo + off, n));
-            SYNC_MEASURE(2, n, memcpy(p->shadow + off, lo + off, n)); sync_bytes += n;
+            const uint8_t *src=lo+off;
+            if (p->baseline_complete) {
+                // Both partitions are multiples of the dirty block size.
+                _Static_assert(POOL_BASELINE_PART%BLK==0,"baseline must hold whole dirty blocks");
+                size_t len=n;
+                uint8_t *base=pool_baseline_span(p,off,&len);
+                SYNC_MEASURE(3,n,memcpy(base,src,n));
+                baseline_bytes+=n;
+                src=base;
+            }
+            SYNC_MEASURE(2, n, memcpy(p->shadow + off, src, n)); sync_bytes += n;
             pool_flush_add(&flush,p,off,off+n);
-            if (p->baseline && p->baseline_complete)
-                SYNC_MEASURE(3, n, { memcpy(p->baseline + off, p->shadow + off, n); baseline_bytes += n; });
         }
         // A full merge already refreshed the baseline; only uploaded blocks changed. A pool synced again with no merge since (no completion) takes a full snapshot.
         if (diag) { ns[0] += mem_diag_ns() - scan_start - (ns[1] + ns[2] + ns[3] - work_start); amount[0] += size; }
-        if (p->baseline && !p->baseline_complete) {
+        if (!p->baseline_complete) {
             if (diag) { int reason = p->flags & 0x2 ? 2 : 3; reason_count[reason]++; reason_bytes[reason] += size; }
-            SYNC_MEASURE(3, size, { memcpy(p->baseline, p->shadow, size); baseline_bytes += size; });
+            for (uint64_t off=0;off<size;) {
+                size_t n=size-off;
+                uint8_t *base=pool_baseline_span(p,off,&n);
+                SYNC_MEASURE(3,n,memcpy(base,p->shadow+off,n));
+                off+=n;
+            }
+            baseline_bytes+=size;
         }
         pool_flush_finish(&flush,p);
         p->baseline_complete = 0;
@@ -2037,8 +2105,9 @@ static uint64_t pool_merge_back(vkpool_t *p, uint64_t lo, uint64_t hi) {
     for (uint64_t off = lo - p->lo, end = hi - p->lo; off < end; ) {
         size_t n = end - off < sizeof after ? (size_t)(end - off) : sizeof after;
         // Direct scans of mapped memory reached 1 s on Mali; stage once so byte comparisons use CPU memory.
+        uint8_t *base=pool_baseline_span(p,off,&n);
         memcpy(after, p->shadow + off, n);
-        const uint8_t *src = after; uint8_t *base = p->baseline + off, *dst = (uint8_t *)(uintptr_t)(p->lo + off);
+        const uint8_t *src = after; uint8_t *dst = (uint8_t *)(uintptr_t)(p->lo + off);
         if (memcmp(base, src, n)) {
             dm_guest_write_prepare(dst, n);
             for (size_t i = 0; i < n; ) {
@@ -2146,7 +2215,7 @@ static void pools_copy_back(const struct vksub *s) {
     unsigned count = indexed ? g_nshadow_pool : (unsigned)g_npool;
     for (unsigned i = 0; i < count; ++i) {
         vkpool_t *p = &g_pool[indexed ? g_pool_shadow[i] : i];
-        if (!p->shadow || !p->synced || !p->baseline) continue;
+        if (!p->shadow || !p->synced || (!p->baseline && !p->baseline_parts)) continue;
         // Mali: full invalidation took 13 ms per submission. Only certified
         // range submissions may skip untouched cache atoms; unknown writers
         // retain the full allocation invalidate and original merge policy.

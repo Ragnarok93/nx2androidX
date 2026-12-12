@@ -10,7 +10,8 @@ class CopybackWordSkip(unittest.TestCase):
     def test_sparse_and_dense_merge(self):
         source=(ROOT/"nxnative/dm/android/gfx_vk_core.c").read_text()
         i=source.index("static uint64_t pool_merge_back(")
-        body=source[i:source.index("\n}",i)+2]
+        helper=source[source.index("enum { POOL_BASELINE_PART"):source.index("static void pool_baseline_release(vkpool_t *p) {")]
+        body=helper+source[i:source.index("\n}",i)+2]
         body=body.replace("            for (size_t i = 0; i < n; ) {","            for (size_t i = 0; i < n; ) {\n                ++scans;")
         body=body.replace("                while (i < n) {","                while (i < n) {\n                    ++dense_probes;")
         code=r'''
@@ -19,7 +20,7 @@ class CopybackWordSkip(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-typedef struct {uint64_t lo;uint8_t *shadow,*baseline;} vkpool_t;
+typedef struct {uint64_t lo;uint8_t *shadow,*baseline,**baseline_parts;} vkpool_t;
 static uint64_t scans,prep,dense_probes;
 static int mem_diag_on(void){return 0;}
 static uint64_t mem_diag_ns(void){return 0;}
@@ -27,7 +28,7 @@ static void mem_diag_note(int k,uint64_t t,uint64_t n){(void)k;(void)t;(void)n;}
 static void dm_guest_write_prepare(void *p,size_t n){(void)p;(void)n;prep++;}
 ''' + body + r'''
 static uint32_t rng=4193;static uint32_t rnd(void){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return rng;}
-int main(void){uint8_t base[8193],shadow[8193],dst[8193],expected[8193],expected_base[8193];vkpool_t p={(uintptr_t)dst,shadow,base};memset(base,3,sizeof base);memcpy(shadow,base,sizeof base);memset(dst,7,sizeof dst);shadow[2048]=9;uint64_t got=pool_merge_back(&p,p.lo,p.lo+4096);printf("sparse merge loop iterations: %llu\n",(unsigned long long)scans);fflush(stdout);assert(got==1&&dst[2048]==9&&dst[2047]==7&&scans<=520&&prep==1);
+int main(void){uint8_t base[8193],shadow[8193],dst[8193],expected[8193],expected_base[8193];vkpool_t p={(uintptr_t)dst,shadow,base,NULL};memset(base,3,sizeof base);memcpy(shadow,base,sizeof base);memset(dst,7,sizeof dst);shadow[2048]=9;uint64_t got=pool_merge_back(&p,p.lo,p.lo+4096);printf("sparse merge loop iterations: %llu\n",(unsigned long long)scans);fflush(stdout);assert(got==1&&dst[2048]==9&&dst[2047]==7&&scans<=520&&prep==1);
 memset(base,0,sizeof base);memset(shadow,0xff,sizeof shadow);memset(dst,7,sizeof dst);dense_probes=0;
 assert(pool_merge_back(&p,p.lo,p.lo+4096)==4096);
 printf("dense changed-run probes: %llu\n",(unsigned long long)dense_probes);

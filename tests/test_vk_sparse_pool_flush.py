@@ -14,8 +14,8 @@ class SparsePoolFlush(unittest.TestCase):
         body=source[start:end]
         sync=source.split("static int vk_pools_sync_(VkCommandBuffer cb) {",1)[1].split("\n}",1)[0]
         self.assertIn("pool_cache_sync(p, 0, 0, size);",sync)
-        self.assertLess(sync.index("memcpy(p->shadow + off, lo + off, n)"),sync.index("pool_flush_add(&flush,p,off,off+n);"))
-        self.assertLess(sync.index("if (p->baseline && !p->baseline_complete)"),sync.index("pool_flush_finish(&flush,p);"))
+        self.assertLess(sync.index("memcpy(p->shadow + off, src, n)"),sync.index("pool_flush_add(&flush,p,off,off+n);"))
+        self.assertLess(sync.index("if (!p->baseline_complete)"),sync.index("pool_flush_finish(&flush,p);"))
         self.assertLess(sync.index("pool_flush_finish(&flush,p);"),sync.index("p->stamp0 = p->stamp;"))
         code=r'''
 #include <stdint.h>
