@@ -101,6 +101,14 @@ static inline int dm_present_generation_fits_composed(uint64_t now,uint64_t dead
 // The sentinel distinguishes committed outputs from pre-generation budget
 // calculations and from ordinary, non-FG presentation.
 #define DM_PRESENT_COMMITTED_BATCH UINT64_MAX
+// A real-only overdue source keeps committed WSI ownership/retry semantics
+// but must not reserve another whole source interval while draining backlog.
+#define DM_PRESENT_RECOVERY_BATCH (UINT64_MAX - UINT64_C(1))
+static inline int dm_present_recovery_needed(uint64_t source,uint64_t now,double period) {
+    if (!source || now<source || !isfinite(period)||period<=0||period>1.)return 0;
+    uint64_t span=(uint64_t)(period*1e9),reserve=span/4<2000000?span/4:2000000;
+    return now-source>=span-reserve;
+}
 #define DM_PRESENT_COMMITTED_BUDGET UINT64_C(200000000)
 static inline int dm_present_committed_retry(int transient,unsigned attempts,uint64_t elapsed) {
     return transient && attempts<201 && elapsed<DM_PRESENT_COMMITTED_BUDGET;

@@ -922,7 +922,7 @@ static spatial_image *spatial_reconstruct(vkimg_t *src, const int crop[4], int f
     int critical_block = wants_flow && dm_flow_budget_block_critical(&g_flow.policy, ticket,
         g_spatial.flow_pressure & DM_FLOW_PRESSURE_CRITICAL);
     if (wants_flow && !critical_block)
-        dm_flow_budget_pressure(&g_flow.policy, ticket, g_spatial.flow_pressure);
+        dm_flow_budget_pressure(&g_flow.policy, ticket, dm_flow_quality_pressure(g_spatial.flow_pressure));
     if (critical_block && g_flow.ctx) {
         // Zero-timeout retirement probes only. Retain the overload cooldown,
         // but do not keep idle optional images while memory is critical.

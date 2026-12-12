@@ -70,3 +70,26 @@ static inline const dm_display_output *dm_display_record(dm_display_feedback *f,
     }
     return r;
 }
+
+/* Actual scanout timestamps, not feedback-arrival timestamps. Require a
+ * covered half-second window and recent feedback; incomplete/stale history
+ * must be explicitly presented as an accepted-rate estimate instead. */
+typedef struct { unsigned real,generated; int valid; } dm_display_rate;
+static inline dm_display_rate dm_display_rate_sample(const dm_display_feedback *f,uint64_t now) {
+    const uint64_t window=UINT64_C(500000000);
+    uint64_t oldest=UINT64_MAX,latest=0;
+    for(unsigned i=0;i<DM_DISPLAY_FEEDBACK_SLOTS;i++){
+        const dm_display_output *r=&f->rows[i];
+        if(!r->valid||!r->source||!r->actual_ns||r->actual_ns>now)continue;
+        if(r->actual_ns<oldest)oldest=r->actual_ns;
+        if(r->actual_ns>latest)latest=r->actual_ns;
+    }
+    if(latest<window||now-latest>window||oldest>latest-window)return (dm_display_rate){0};
+    dm_display_rate rate={.valid=1};
+    for(unsigned i=0;i<DM_DISPLAY_FEEDBACK_SLOTS;i++){
+        const dm_display_output *r=&f->rows[i];
+        if(!r->valid||!r->source||r->actual_ns<=latest-window||r->actual_ns>latest)continue;
+        if(r->ticket)rate.real+=2;else rate.generated+=2;
+    }
+    return rate;
+}

@@ -521,7 +521,7 @@ static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImage
 // With a theme in the APK (overlay_theme.c), the gamepad is its sprites instead: an atlas per layout in a texture of its own (g_tt), uploaded once, every
 // control drawn from it on each present; the procedural layer is then only the menu's panel and the dimming.
 enum { SP_DISC = OV_N, SP_BLACK, SP_WHITE, SP_ACCENT, SP_N };   // (black, white, accent: solid blocks, the dimming and the layout editor's frames)
-#define OV_FPS_CHARS "0123456789 FPS-CBATO"   // (the temperature rows: "SOC 52C", "BAT 38C")
+#define OV_FPS_CHARS "0123456789 FPS-CBATORELGN"   // (the temperature rows: "SOC 52C", "BAT 38C")
 static struct { VkImage img; VkDeviceMemory mem; VkImageView view; VkSampler samp; VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkDescriptorPool pool; VkDescriptorSet set;
                 VkPipeline pipe; VkFormat pfmt; uint32_t w, h, sh, pw, ph, gh, gs; VkBuffer up; VkDeviceMemory upm; uint8_t *px; int uploaded, panel, panel_scroll, lay, cver; float sp[SP_N][4];
                 VkRenderPass rp; VkFramebuffer fb[8]; VkImageView fbview[8]; VkExtent2D fbext[8]; } g_ov;
@@ -1169,11 +1169,23 @@ static void ov_fps_glyphs(void) {   // the characters into the rows under the pa
 __attribute__((weak)) void dm_android_temps(int *soc, int *bat) { (void)soc; (void)bat; }   // (front_android.c; absent in other builds)
 static void ov_fps(VkCommandBuffer cb, int64_t now) {   // one value a row: FPS, then the chip's and the battery's temperature where the device gives them
     static uint64_t n0; static int64_t t0; static int fps = -1;
+    static dm_display_rate display;
     uint64_t n = atomic_load(&g_fps_frames);
-    if (!t0 || now - t0 > 2000000000ll) { t0 = now; n0 = n; fps = -1; }   // the first frame, or after a pause in the presents (the menu, the background): measure anew
-    else if (now - t0 >= 500000000ll) { fps = (int)((double)(n - n0) * 1e9 / (double)(now - t0) + 0.5); t0 = now; n0 = n; }
-    char rows[3][16]; int nr = 0, hot[3] = {0};
-    if (fps < 0) snprintf(rows[nr++], 16, "FPS --"); else snprintf(rows[nr++], 16, "FPS %d", fps > 999 ? 999 : fps);
+    if (!t0 || now - t0 > 2000000000ll) {
+        t0 = now; n0 = n; fps = -1; display=(dm_display_rate){0};
+    } else if (now - t0 >= 500000000ll) {
+        fps = (int)((double)(n - n0) * 1e9 / (double)(now - t0) + 0.5);
+        t0 = now; n0 = n;
+        // Overlay recording and feedback collection share the present owner.
+        display=dm_display_rate_sample(&g_pres_ids,(uint64_t)now);
+    }
+    char rows[5][16]; int nr = 0, hot[5] = {0};
+    if (display.valid) {
+        snprintf(rows[nr++],16,"FPS %u",display.real+display.generated);
+        snprintf(rows[nr++],16,"REAL %u",display.real);
+        snprintf(rows[nr++],16,"GEN %u",display.generated);
+    } else if (fps < 0) snprintf(rows[nr++], 16, "FPS --");
+    else snprintf(rows[nr++], 16, "FPS EST %d", fps > 999 ? 999 : fps);
     int soc = -1000, bat = -1000; dm_android_temps(&soc, &bat);   // front_android.c: the chip's hottest CPU / GPU zone and the battery, whole degrees C (-1000: not known)
     // red from where it is dangerously hot: the chip at 80 C (phones throttle hard in the high 80s), the battery at 45 C (Android's warnings and charging limits)
     if (soc > -100 && soc < 1000) { hot[nr] = soc >= 80; snprintf(rows[nr++], 16, "SOC %dC", soc); }
@@ -1879,7 +1891,8 @@ static void present_source_submitted(uint64_t ticket);
 static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D picture,
                         int flip_y, double period, uint64_t ticket, int with_meta,
                         uint64_t source_ticket,uint64_t optional_deadline_ns, const char **optional_reason, VkFence source_dependency) {
-    int committed = optional_deadline_ns==DM_PRESENT_COMMITTED_BATCH;
+    int recovering = optional_deadline_ns==DM_PRESENT_RECOVERY_BATCH;
+    int committed = optional_deadline_ns==DM_PRESENT_COMMITTED_BATCH || recovering;
     int optional = optional_reason != NULL && !committed;
     if (committed && optional_reason) *optional_reason="committed output failed";
     const char *native_fifo = V.driver_id == VK_DRIVER_ID_MESA_RADV ? getenv("DM_VK_NATIVE_FIFO_RECOVERY") : NULL;
@@ -2195,7 +2208,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // replay can submit while composition runs. Reacquire before WSI.
     uint64_t committed_due=0;
     if (committed) {
-        uint64_t now=mono_ns(),due=dm_present_committed_due(g_committed_last_present_ns,now,period);
+        uint64_t now=mono_ns(),due=recovering?now:dm_present_committed_due(g_committed_last_present_ns,now,period);
         committed_due=due;
         if (due>now) {
             pthread_mutex_unlock(&g_vk_queue_mu);
@@ -2458,7 +2471,9 @@ static int reconstruction_pressure(dm_flow_cadence cadence, uint64_t ticket) {
     // Only affirmative source-matched work can add pressure. Missing GPU
     // measurements never increase the prospective headroom allowance.
     (void)vk_replay_source_load_us(ticket,&cpu_us,&gpu_us);
-    return dm_flow_frame_stressed(cadence.period_us,cpu_us,gpu_us,queued,missed);
+    int pressure=dm_flow_frame_stressed(cadence.period_us,cpu_us,gpu_us,queued,missed)?DM_FLOW_PRESSURE_CADENCE:0;
+    if(dm_flow_gpu_stressed(cadence.period_us,gpu_us))pressure|=DM_FLOW_PRESSURE_GPU;
+    return pressure;
 }
 
 static void present_window(vkimg_t *im, const int *crop, double period, uint64_t ticket, int redraw,
@@ -2542,7 +2557,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         g_spatial.flow_cadence_us = ((cadence.period_us + 500u) / 1000u) * 1000u;
         g_spatial.flow_budget_ms = cadence.budget_ms;
         g_spatial.flow_pressure = reconstruction_pressure(cadence, ticket);
-        int guest_pressure=g_spatial.flow_pressure;
+        int guest_pressure=g_spatial.flow_pressure & (DM_FLOW_PRESSURE_CADENCE|DM_FLOW_PRESSURE_CRITICAL);
         vk_pipeline_prewarm_source(ticket,lifecycle_epoch,guest_pressure||source_reset||!cadence.period_us);
         // Only the separate present reconstruction can consume this allowance.
         // For a replay-integrated pass the replay total already includes GSR2.
@@ -2570,7 +2585,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
                 dm_recon_limit limit=dm_recon_headroom_limit(&g_recon_headroom,ticket,&headroom_key,
                     cadence.period_us/1000.0,cadence.budget_ms,vk_replay_source_ms);
                 g_spatial.flow_budget_ms=limit.ms;
-                if(limit.stressed)g_spatial.flow_pressure|=DM_FLOW_PRESSURE_CADENCE;
+                if(limit.stressed)g_spatial.flow_pressure|=DM_FLOW_PRESSURE_CADENCE|DM_FLOW_PRESSURE_GPU;
             }
         }
         vk_guest_flow_feedback(ticket,lifecycle_epoch,cadence.period_us,guest_pressure);
@@ -2758,8 +2773,15 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     // cadence. Use the whole source period, not a second pacing policy.
     int accepted_real=0;
     if (accepted_generated==ng) {
+        // Keep original source time for motion/cadence and FG freshness.
+        // If the optional deadline has already passed, let real-only
+        // output drain the queue rather than sleeping for another period.
+        double source_period=cadence.period_us?cadence.period_us/1e6:period;
+        int recover_real=!ng && fg_capacity_check &&
+            (g_pace_source_recovery || dm_present_recovery_needed(source_ns,mono_ns(),source_period));
         accepted_real=present_one(source,source->img,rect,picture,flip_y,
             ng?hold:period,ticket,1,ticket,
+            recover_real?DM_PRESENT_RECOVERY_BATCH:
             (ng || fg_capacity_check)?DM_PRESENT_COMMITTED_BATCH:0,NULL,source_dependency);
         if (ng && !accepted_real)
             VKLOG("[RED] committed LSFG real output failed source=%llu generated=%d",

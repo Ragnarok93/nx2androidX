@@ -7,7 +7,15 @@
  * This is an estimate of source period, not a GPU headroom measurement. */
 typedef struct { uint32_t period_us; float budget_ms; } dm_flow_cadence;
 // Preserve critical pressure independently of ordinary cadence stress.
-enum { DM_FLOW_PRESSURE_CADENCE=1, DM_FLOW_PRESSURE_CRITICAL=2 };
+enum { DM_FLOW_PRESSURE_CADENCE=1, DM_FLOW_PRESSURE_CRITICAL=2, DM_FLOW_PRESSURE_GPU=4 };
+// Queue/CPU/display pressure is useful to the scheduler but is not proof
+// that demoting a GPU reconstruction pass will improve the bottleneck.
+static inline int dm_flow_gpu_stressed(uint32_t period_us,uint32_t gpu_us) {
+    return period_us && (uint64_t)gpu_us*10 >= (uint64_t)period_us*9;
+}
+static inline int dm_flow_quality_pressure(int flags) {
+    return (flags & (DM_FLOW_PRESSURE_GPU|DM_FLOW_PRESSURE_CRITICAL)) != 0;
+}
 static inline unsigned dm_flow_waiting_sources(unsigned occupied, int processing) {
     return occupied && processing ? occupied - 1 : occupied;
 }
