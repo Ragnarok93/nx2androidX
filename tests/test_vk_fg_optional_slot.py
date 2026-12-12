@@ -115,7 +115,7 @@ static struct {
 } F;
 static double now;
 static double mono_s(void){return now;}
-static int result_value, begins;
+static int result_value, begins,target;
 static VkResult begin_slot(fg_slot *s){(void)s;begins++;return result_value;}
 static int try_batch_with_compose_cost(unsigned ng, double period, int fixed_base, uint64_t rns,
                                       uint64_t present_compose_ns){
@@ -124,6 +124,7 @@ static int try_batch_with_compose_cost(unsigned ng, double period, int fixed_bas
     (void)period;(void)fixed_base;(void)rns;
     (void)mono_s;
 ''' + body + r'''
+    if(admission_reason&&ng){assert(ng==F.pacer.issued&&target);return 10+ng;}
     if(admission_reason){assert(!ng&&!F.pacer.issued&&F.count==4&&F.warm_streak==3);return 2;}
     return 1;
 report:
@@ -172,6 +173,16 @@ int main(void){
     assert(try_batch_with_compose_cost(1,1./60.,60,8333333,1000000)==1&&begins==14);
     now=1.020;reset_history();result_value=VK_TIMEOUT;
     assert(try_batch(1,1./60.,60,8333333)==0&&begins==15);
+    result_value=0;now=1.019;reset_history();F.timing_latest.generated=3;
+    // 30 Hz source, 120 Hz panel, ~12 ms left. 2 ms graph plus
+    // 4 ms per output permits two, with a hold recomputed for three images.
+    target=120;
+    assert(try_batch_with_compose_cost(3,1./30.,30,8333333,4000000)==12);
+    assert(try_batch_with_compose_cost(3,1./30.,30,8333333,6000000)==11);
+    target=0;reset_history();
+    assert(try_batch_with_compose_cost(3,1./30.,30,8333333,4000000)==2);
+    target=120;now=1.034;reset_history();
+    assert(try_batch_with_compose_cost(3,1./30.,30,8333333,4000000)==2);
 }
 '''
         with tempfile.TemporaryDirectory() as d:

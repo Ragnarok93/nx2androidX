@@ -1255,12 +1255,21 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
             F.graph.phase == LSFG_GRAPH_EMPTY && !F.cold_init)
             cost_ms = timing.total_ms;
         if (!dm_present_generation_fits_composed(now,deadline,cost_ms,(unsigned)ng,present_compose_ns)) {
-            admission_reason = now >= deadline ? "generated GPU deadline expired" :
-                "generated GPU cost exceeds deadline";
-            // Preserve chronological input/alpha history when the slot
-            // is ready. No generated output has been committed yet.
-            F.pacer.issued = 0;
-            ng = 0;
+            // Adaptive targets can still fit a smaller chronological batch.
+            // Retain the entire measured graph cost as a conservative bound
+            // and recompute the hold before recording any interpolated image.
+            size_t fit=target>0 && now<deadline ? ng-1 : 0;
+            while (fit) {
+                double hold_candidate=dm_fg_output_hold(period,F.pacer.smoothed_interval,
+                                                        fixed_base,(unsigned)fit,rns);
+                uint64_t cutoff=dm_present_optional_deadline(F.source_ns,hold_candidate,(unsigned)fit);
+                if (cutoff && dm_present_generation_fits_composed(now,cutoff,cost_ms,
+                        (unsigned)fit,present_compose_ns)) break;
+                --fit;
+            }
+            admission_reason=fit?"generated reduced batch":
+                now>=deadline?"generated GPU deadline expired":"generated GPU cost exceeds deadline";
+            F.pacer.issued=ng=fit;
         }
     }
     // A busy poll did not consume a submission slot. Retry the oldest

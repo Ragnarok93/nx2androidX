@@ -130,6 +130,7 @@ static unsigned g_present_fence_ready;
 // transactions can yield. Successful acquisitions must still be consumed.
 static unsigned g_window_losses;
 static unsigned g_fg_wsi_relief;
+static dm_present_acquire_history g_acquire_history;
 static int window_retiring(void) {
     return __atomic_load_n(&g_window_losses, __ATOMIC_ACQUIRE) != 0;
 }
@@ -320,6 +321,7 @@ static void present_cost_close(uint64_t ticket) {
     present_cost_publish(ticket);
 }
 static void present_cost_reset(void) {
+    g_acquire_history=(dm_present_acquire_history){0};
     dm_present_gpu_clear(&g_pres_cost);
     memset(&g_compose_cost, 0, sizeof g_compose_cost);
 #ifdef __ANDROID__
@@ -2009,6 +2011,9 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { VKRED_ONCE(90, "vkAcquireNextImageKHR: %d", r); return 0; }
     // An acquired image must now be consumed even if the deadline expires.
     uint64_t stall_acquire = mono_ns();
+    if (committed && source_ticket && period>0)
+        dm_present_acquire_note(&g_acquire_history,source_ticket,vk_refresh_cycle_ns(),
+                                stall_acquire-acquire_start);
     if (vk_pass_dump_user_active() && source_ticket && period >= 0 && stall_acquire - acquire_start >= 25000000ull) {
         static uint64_t window;
         static unsigned reports;
@@ -2631,7 +2636,8 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         if (fg_capacity_check) fg_capacity=0;
     }
     dm_fg_set_present_capacity(fg_capacity);
-    dm_fg_set_present_compose_ns(fg_capacity_check?present_fg_compose_cost(rect[2],rect[3],picture):0);
+    dm_fg_set_present_compose_ns(fg_capacity_check?dm_present_service_ns(
+        &g_acquire_history,ticket,vk_refresh_cycle_ns(),present_fg_compose_cost(rect[2],rect[3],picture)):0);
     int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence);
     vk_quality_recovery_fg_busy(dm_fg_quality_busy());
     if (fg_fence && fg_source &&

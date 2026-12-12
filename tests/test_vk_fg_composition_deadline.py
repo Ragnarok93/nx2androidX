@@ -9,6 +9,24 @@ class FgCompositionDeadline(unittest.TestCase):
 #include "gfx_vk_pace_policy.h"
 #include "gfx_vk_present_admission.h"
 int main(void){
+    dm_present_acquire_history w={0};
+    uint64_t r=8333333;
+    dm_present_acquire_note(&w,1,r,r+5000000);
+    dm_present_acquire_note(&w,1,r,r+6000000);
+    assert(dm_present_service_ns(&w,2,r,1000000)==1000000);
+    dm_present_acquire_note(&w,2,r,r+4000000);
+    dm_present_acquire_note(&w,2,r,0);
+    assert(dm_present_service_ns(&w,3,r,1000000)==4000000);
+    assert(dm_present_service_ns(&w,3,r,5000000)==5000000);
+    assert(!dm_present_service_ns(&w,3,r*2,0));
+    assert(!dm_present_service_ns(&w,4,r,0));
+    dm_present_acquire_note(&w,3,r,r);
+    assert(!dm_present_service_ns(&w,4,r,0));
+    dm_present_acquire_note(&w,4,r,UINT64_MAX);
+    dm_present_acquire_note(&w,5,r,UINT64_MAX);
+    assert(dm_present_service_ns(&w,6,r,0)==r);
+    dm_present_acquire_note(&w,6,0,1);
+    assert(!dm_present_service_ns(&w,7,r,0));
     vk_pace_cost_history h={0};
     uint32_t geo[]={1280,720,1920,1080,2400,1080};
     vk_pace_cost_key k={{1280,720,1920,1080,2400,1080,37,37,1,0,0,0}};

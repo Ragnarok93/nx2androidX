@@ -68,6 +68,7 @@ static const char *fake_getenv(const char *name){return radv_opt_in && !strcmp(n
 static unsigned g_fg_wsi_relief,loss,lose_on_acquire,lose_on_wait;
 static int window_retiring(void){return loss;}
 static int g_present_failed,g_swap=1,g_pfence[8],g_acq[8];
+static dm_present_acquire_history g_acquire_history;
 static unsigned g_pi, g_present_fence_ready;
 static VkExtent2D g_sext={1920,1080};
 static uint64_t now=1000000000, fence_timeout, fence_delay, acquire_timeout, acquire_delay, retire_delay;

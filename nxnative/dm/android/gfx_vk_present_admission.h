@@ -2,6 +2,34 @@
 #include <math.h>
 #include <stdint.h>
 
+// One peak per real source, not one vote per generated output. Treat a
+// refresh interval as normal FIFO service. Two consecutive overruns give
+// a lower bound on sustained WSI contention. Ignore isolated spikes and
+// never add an overlapping GPU composition interval to the same wait.
+typedef struct {
+    uint64_t ticket, refresh, peak, previous;
+} dm_present_acquire_history;
+static inline void dm_present_acquire_note(dm_present_acquire_history *h,
+        uint64_t ticket,uint64_t refresh,uint64_t elapsed) {
+    if (!ticket || refresh<4000000 || refresh>40000000) {
+        *h=(dm_present_acquire_history){0};
+        return;
+    }
+    if (ticket!=h->ticket || refresh!=h->refresh) {
+        uint64_t previous=refresh==h->refresh && ticket-1==h->ticket?h->peak:0;
+        *h=(dm_present_acquire_history){ticket,refresh,0,previous};
+    }
+    uint64_t excess=elapsed>refresh?elapsed-refresh:0;
+    if (excess>refresh) excess=refresh;
+    if (excess>h->peak) h->peak=excess;
+}
+static inline uint64_t dm_present_service_ns(const dm_present_acquire_history *h,
+        uint64_t ticket,uint64_t refresh,uint64_t compose) {
+    if (!ticket || ticket-1!=h->ticket || h->refresh!=refresh) return compose;
+    uint64_t pressure=h->peak<h->previous?h->peak:h->previous;
+    return pressure>compose?pressure:compose;
+}
+
 // Reserve time for the real image; a delayed optional image must not
 // consume the whole batch's source cadence. All times are monotonic ns.
 static inline uint64_t dm_present_optional_deadline(uint64_t source, double hold, unsigned count) {
