@@ -30,6 +30,7 @@ class ClearPublication(unittest.TestCase):
 #define VK_ATTACHMENT_LOAD_OP_DONT_CARE 2
 #define VK_ATTACHMENT_STORE_OP_STORE 0
 #define VK_ATTACHMENT_STORE_OP_DONT_CARE 1
+#define VK_ATTACHMENT_STORE_OP_NONE 1000301000
 #define VKLOG(...) ((void)0)
 #define VKRED_ONCE(...) ((void)0)
 typedef struct {struct {uint32_t width,height;} extent;} VkRect2D;
@@ -56,6 +57,7 @@ static int dladdr(void *p,Dl_info *di){(void)p;(void)di;return 0;} /* unreachabl
 static void list_reads(const char *s){(void)s;}
 static int capture_level_timeline(int n){return n;}
 static int begin_pass(void){return 1;}
+void vk_end_pass(void);
 static int pass_commit(void){if(!commit_ok)return 0;S.pass_open=1;return 1;}
 static int pass_whole(VkRect2D r){return whole && r.extent.width!=0;}
 static VkRect2D scissor_rect(void){return (VkRect2D){{empty?0:32,32}};}

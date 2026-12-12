@@ -14,6 +14,9 @@ class DepthStore(unittest.TestCase):
         replay = (DM / "android/gfx_vk_exec.c").read_text()
         plan = replay[replay.index("static int depth_stencil_read_only("):
                       replay.index("static VkRect2D scissor_rect(")]
+        start=plan.index("// Avoid a color attachment STORE")
+        finish=plan.index("static int prepare_draw_pass(")
+        plan=plan[:start]+plan[finish:]
         clear = replay[replay.index("static void clear_ds("):
                        replay.index("// ---------------- formats and enums")]
         source = r'''
@@ -47,6 +50,10 @@ static int begin_pass(void) {
     }
     return 1;
 }
+static unsigned color_read_only_slots(void) {return 0;}
+static unsigned color_store_none_slots(void) {return 0;}
+static int color_read_clear_pending(unsigned slots) {(void)slots;return 0;}
+static void color_store_read_only(unsigned slots) {(void)slots;}
 static int pass_commit(void) {
     if (S.pass_open == 2) {
         assert(P_da.storeOp == P_sa.storeOp && begins < 16);

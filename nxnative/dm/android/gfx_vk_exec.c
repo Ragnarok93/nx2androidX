@@ -29,6 +29,7 @@
 #include "gfx_vk_set_cache.h"
 #include "gfx_vk_passdump_plan.h"
 #include "gfx_vk_shadow_depth_policy.h"
+#include "gfx_vk_color_read_policy.h"
 #include "gfx_vk_resolution_plan.h"
 #include "gfx_vk_resolution_raster.h"
 #include "gfx_vk_resolution_ownership.h"
@@ -2115,10 +2116,53 @@ static int depth_stencil_read_only(void) {
     return 1;
 }
 
+// Avoid a color attachment STORE racing its sampled read when the
+// captured composition shader does not write that slot. This is not an
+// implementation of writable feedback loops.
+static int shader_wmem(vkshader_t *s);
+static unsigned color_read_only_slots(void) {
+    if (V.props.apiVersion<VK_API_VERSION_1_3 || V.driver_id!=VK_DRIVER_ID_MESA_RADV ||
+        !V.has_dynrender || rp_on() || !S.sh[1] || g_x_nflat || g_bis_on ||
+        g_bis_trace>=0 || g_spv_alt || S.rast_discard || g_rs_pass_scaled) return 0;
+    unsigned slots=vk_color_read_slots(S.sh[1]->key,S.sh[1]->out_locs,S.chmask.mask);
+    if (!slots || shader_wmem(S.sh[0]) || shader_wmem(S.sh[1]) || shader_wmem(S.sh[2])) return 0;
+    for (unsigned i=0;i<8;i++) if (slots&(1u<<i)) {
+        vkimg_t *im=P_att[i].im;
+        if (i>=(unsigned)S.ncol || !im || !P_ca[i].imageView || P_alias[i]!=i ||
+            im->bc_of || im->bc_draw || im->rs_backing || im->plain_alias_layout.bpb ||
+            !(im->usage&VK_IMAGE_USAGE_SAMPLED_BIT) || im->samples!=1 ||
+            P_ca[i].resolveImageView || (P_alias_slots&(1u<<(4*i)))) slots&=~(1u<<i);
+    }
+    return slots;
+}
+static unsigned color_store_none_slots(void) {
+    unsigned slots=0;
+    for (unsigned i=0;i<8;i++) if (P_ca[i].imageView &&
+        P_ca[i].storeOp==VK_ATTACHMENT_STORE_OP_NONE) slots|=1u<<i;
+    return slots;
+}
+static void color_store_read_only(unsigned slots) {
+    for (unsigned i=0;i<8;i++) {
+        if (!P_ca[i].imageView) continue;
+        if (P_ca[i].loadOp!=VK_ATTACHMENT_LOAD_OP_LOAD || (P_color_cleared&(1u<<i))) slots&=~(1u<<i);
+        if (slots&(1u<<i)) P_ca[i].storeOp=VK_ATTACHMENT_STORE_OP_NONE;
+        else if (P_ca[i].storeOp==VK_ATTACHMENT_STORE_OP_NONE) P_ca[i].storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+    }
+    static unsigned logged;
+    if (slots && logged++<12) VKLOG("[composition-feedback] read-only color stores omitted %#x shader %016llx",
+        slots,(unsigned long long)S.sh[1]->key);
+}
+static int color_read_clear_pending(unsigned slots) {
+    return !!(slots&P_color_cleared);
+}
+
 static int prepare_draw_pass(int defer) {
     if (!begin_pass()) return 0;
     int read_only = depth_stencil_read_only();
-    if ((S.pass_open == 1 && read_only != (P_da.storeOp == VK_ATTACHMENT_STORE_OP_NONE ||
+    unsigned color_ro=color_read_only_slots();
+    if ((S.pass_open==1 && color_store_none_slots()!=color_ro) ||
+        (S.pass_open==2 && color_read_clear_pending(color_ro)) ||
+        (S.pass_open == 1 && read_only != (P_da.storeOp == VK_ATTACHMENT_STORE_OP_NONE ||
                                            P_sa.storeOp == VK_ATTACHMENT_STORE_OP_NONE)) ||
         (S.pass_open == 2 && read_only && (P_da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ||
                                           P_sa.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR))) {
@@ -2126,8 +2170,11 @@ static int prepare_draw_pass(int defer) {
         // draw still sees that clear via the next pass's LOAD.
         vk_end_pass();
         if (!begin_pass()) return 0;
+        color_ro=color_read_only_slots();
+        read_only=depth_stencil_read_only();
     }
     if (S.pass_open == 2) {
+        color_store_read_only(color_ro);
         if (read_only) {
             if (P_da.imageView) P_da.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
             if (P_sa.imageView) P_sa.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
@@ -2313,6 +2360,14 @@ static void clear_color(const p_clear_color *c) {
     if (!(c->mask & 0xf) || !begin_pass()) return;
     if (c->index < 0 || c->index >= S.ncol) return;
     p_clear_color mapped=*c;mapped.index=P_alias[c->index];c=&mapped;
+    if (P_ca[c->index].storeOp == VK_ATTACHMENT_STORE_OP_NONE) {
+        // A clear is a write even when the preceding draw was read-only.
+        if (S.pass_open==1) {
+            vk_end_pass();
+            if (!begin_pass()) return;
+        }
+        P_ca[c->index].storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+    }
     if (S.cfmt[c->index] == VK_FORMAT_UNDEFINED || P_att[c->index].im == &g_s0_image || !(c->mask & 0xf)) return;   // (slot 0's scratch is the game's empty slot: nothing to clear)
     if ((c->mask & 0xf) != 0xf) { VkRect2D r = scissor_rect(); if (!r.extent.width || !r.extent.height) return;
         if (clear_masked(c, r)) { P_color_cleared |= 1u << c->index; return; }
