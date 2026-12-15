@@ -471,6 +471,25 @@ int main(int argc, char **argv) {
     image.bc4_mask=&companion;image.bc4_mask_view=(VkImageView)(uintptr_t)998;
     assert(vk_tex_view(&texture,NULL,1,0,0,NULL)==image.bc4_mask_view && vk_view_fmt==VK_FORMAT_R8_UNORM);
     assert(vk_view_range.levelCount==6);
+    // Deferred lighting uses the same mapping on longer chains.
+    static uint8_t lighting[701440];
+    texture.mem=lighting;image.pkg_mem=lighting;image.pkg_span=lighting;
+    texture.L.size=image.pkg_len=sizeof lighting;
+    image.w=image.h=texture.d.width=texture.d.height=1024;
+    texture.d.levels=image.levels=11;
+    assert(vk_tex_view(&texture,NULL,1,0,0,NULL)==image.bc4_mask_view);
+    assert(vk_view_fmt==VK_FORMAT_R8_UNORM && vk_view_range.levelCount==11);
+    view_t partial_light={.set_levels=1,.base_level=1,.nlevels=10};
+    assert(vk_tex_view(&texture,&partial_light,1,0,0,NULL)!=image.bc4_mask_view);
+    assert(vk_view_fmt==VK_FORMAT_BC4_UNORM_BLOCK && vk_view_range.levelCount==10);
+    image.w=image.h=texture.d.width=texture.d.height=64;
+    texture.L.size=image.pkg_len=5120;
+    texture.d.levels=image.levels=7;
+    assert(vk_tex_view(&texture,NULL,1,0,0,NULL)==image.bc4_mask_view);
+    assert(vk_view_fmt==VK_FORMAT_R8_UNORM && vk_view_range.levelCount==7);
+    vk_tex_mark_bound(&image);
+    assert(vk_tex_view(&texture,NULL,1,0,0,NULL)!=image.bc4_mask_view);
+    assert(vk_view_fmt==VK_FORMAT_BC4_UNORM_BLOCK);
     // BC5 uses green for alpha, and must keep both decoded components.
     format=(vkfmt_t){.vk=VK_FORMAT_R8G8B8A8_UNORM,.kind=1,.bpb=4};
     reset(1,64,64,1,1);

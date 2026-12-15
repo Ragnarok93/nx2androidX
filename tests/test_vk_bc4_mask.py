@@ -33,6 +33,16 @@ int main(void) {
     assert(vk_bc_mask_input_shape(0x4b,256,256,1,1,9,1,89600));
     assert(!vk_bc_mask_input_shape(0x4b,64,64,1,1,8,1,7680));
     assert(!vk_bc_mask_input_shape(0x4b,256,64,1,1,9,1,1024));
+    assert(vk_bc_mask_input_shape(0x49,64,64,1,1,7,1,5120));
+    assert(vk_bc_mask_input_shape(0x49,1024,1024,1,1,11,1,701440));
+    assert(!vk_bc_mask_input_shape(0x49,1024,1024,1,1,10,1,701440));
+    assert(!vk_bc_mask_input_shape(0x49,1024,1024,1,1,12,1,701440));
+    assert(!vk_bc_mask_input_shape(0x49,1024,1024,1,1,11,1,699055));
+    assert(!vk_bc_mask_input_shape(0x49,1024,1024,1,1,11,1,701441));
+    assert(!vk_bc_mask_input_shape(0x49,1024,512,1,1,11,1,701440));
+    assert(!vk_bc_mask_input_shape(0x49,1024,1024,1,2,11,1,701440));
+    assert(!vk_bc_mask_input_shape(0x49,1024,1024,1,1,11,4,701440));
+    assert(!vk_bc_mask_input_shape(0x49,512,512,1,1,10,1,177152));
     assert(vk_bc_mask_bytes_current(17,17,17));
     assert(!vk_bc_mask_bytes_current(17,18,17));
     assert(!vk_bc_mask_bytes_current(17,17,18));

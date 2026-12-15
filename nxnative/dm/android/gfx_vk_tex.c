@@ -1235,7 +1235,7 @@ finish:
     pkg_copy_flush(cb, im->img, &batch);
     if (defer_init && !recorded_upload) vk_tex_prepare(cb,im);
     if (recorded_upload) vk_tex_note_content_write(im, VK_CONTENT_CPU);
-    // Small native BC4/BC5 uploads need a complete CPU ownership
+    // Eligible native BC4/BC5 uploads need a complete CPU ownership
     // certificate for private sample-only mask/noise backings.
     const int mask_upload = recorded_upload && !sparse && !f->dec &&
         (f->vk == VK_FORMAT_BC4_UNORM_BLOCK || f->vk == VK_FORMAT_BC5_UNORM_BLOCK) && im->fmt == f->vk &&
@@ -2726,7 +2726,7 @@ static void report_view_dim_mismatch(view_dim_key key) {
 }
 
 // Use private uncompressed samples for the exact small CPU-owned masks
-// and the six-mip BC4 input observed in BOTW's shadow resolve. The native
+// and BC4 chains used in shadow resolve and deferred lighting. The native
 // compressed owner remains authoritative for every render/copy operation.
 static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
         VkComponentMapping swz,VkImageViewType type,uint32_t lv0,uint32_t nlv,uint32_t ly0,uint32_t nly) {
@@ -2759,7 +2759,7 @@ static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
         swz.a==VK_COMPONENT_SWIZZLE_R;
     int replicate=swz.r==VK_COMPONENT_SWIZZLE_R && swz.g==VK_COMPONENT_SWIZZLE_R &&
         swz.b==VK_COMPONENT_SWIZZLE_R;
-    int noise=bc4 && nlv==6 && replicate && swz.a==VK_COMPONENT_SWIZZLE_ONE;
+    int noise=bc4 && vk_bc4_lighting_chain(im->w,im->h,nlv) && replicate && swz.a==VK_COMPONENT_SWIZZLE_ONE;
     int dual=bc5 && replicate && swz.a==VK_COMPONENT_SWIZZLE_G;
     // Shape and mapping classes are disjoint, so one private view per
     // owner is sufficient. No alternative swizzle can hit the same view.
@@ -2784,8 +2784,8 @@ static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
     }
     // Stage every mip before publishing any replacement view. A failed
     // decode/allocation leaves the original native texture untouched.
-    VkBuffer buffers[9];
-    VkBufferImageCopy copies[9];
+    VkBuffer buffers[VK_BC_MASK_MAX_LEVELS];
+    VkBufferImageCopy copies[VK_BC_MASK_MAX_LEVELS];
     int valid=1;
     for (unsigned lv=0;lv<nlv;lv++) {
         uint32_t w=im->w>>lv,h=im->h>>lv;

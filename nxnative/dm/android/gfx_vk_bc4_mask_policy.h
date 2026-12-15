@@ -7,15 +7,23 @@ static inline int vk_bc4_mask_shape(uint32_t w,uint32_t h,uint32_t d,
     return w && h && w <= 256 && h <= 256 && d == 1 && layers == 1 &&
            levels == 1 && samples == 1 && bytes >= ((w+3u)/4u)*((h+3u)/4u)*8u && bytes <= 65536;
 }
-// Scope to the observed small CPU-owned 2D shader inputs. The mip chain
+// BOTW samples replicated BC4 in both shadow resolve and deferred lighting.
+// Require the captured square extents and their complete mip chains.
+#define VK_BC_MASK_MAX_LEVELS 11u
+static inline int vk_bc4_lighting_chain(uint32_t w,uint32_t h,uint32_t levels) {
+    return w==h && ((w==32 && levels==6) || (w==64 && levels==7) ||
+                   (w==1024 && levels==11));
+}
+// Scope to the observed CPU-owned 2D shader inputs. The mip chain
 // must be complete; no array, volume, oversized or partial view.
 static inline int vk_bc_mask_input_shape(unsigned format,uint32_t w,uint32_t h,uint32_t d,
         uint32_t layers,uint32_t levels,uint32_t samples,uint64_t bytes) {
     if (format==0x49 && vk_bc4_mask_shape(w,h,d,layers,levels,samples,bytes)) return 1;
-    if (d!=1 || layers!=1 || samples!=1 || !w || !h || !levels) return 0;
+    if (levels>VK_BC_MASK_MAX_LEVELS || d!=1 || layers!=1 || samples!=1 || !w || !h || !levels) return 0;
     unsigned blockbytes;
     if (format==0x4b && w<=256 && h<=256 && levels<=9 && bytes<=131072) blockbytes=16;
-    else if (format==0x49 && w==32 && h==32 && levels==6 && bytes<=65536) blockbytes=8;
+    else if (format==0x49 && vk_bc4_lighting_chain(w,h,levels) &&
+             bytes<=(w==1024 ? 701440u : 65536u)) blockbytes=8;
     else return 0;
     unsigned maxlevels=1;
     for (uint32_t x=w>h?w:h;x>1;x>>=1) ++maxlevels;
