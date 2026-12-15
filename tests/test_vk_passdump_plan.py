@@ -112,7 +112,8 @@ int main(void) {
 class LightingCaptureTests(unittest.TestCase):
     def test_replay_lighting_selection(self):
         source = (HEADER.parent/'gfx_vk_exec.c').read_text()
-        body = source.split('static void pass_dump_lighting(void) {',1)[1].split('\n}',1)[0]
+        start = source.index('uint64_t pending=g_pass_light')
+        body = source[start:source.index('\n}', start)]
         code = r'''
 #include <assert.h>
 #include "gfx_vk_passdump_plan.h"

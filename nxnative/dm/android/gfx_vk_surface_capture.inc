@@ -37,6 +37,9 @@ static struct {
     struct { const vkimg_t *im; surface_binding_t binding; } storage[96];
     unsigned alias_count;
     struct { vkimg_t image; surface_binding_t binding; const char *role; } aliases[32];
+    // Pin a copy of the same submission's image metadata, as for aliases.
+    struct { vkimg_t image; surface_binding_t binding; } light_input[2];
+    unsigned light_pending, light_done;
     int alloc_failed, metadata_only;
     // A direct-mapped cache suppresses identical descriptor bindings in the
     // same pass or dispatch. A collision emits the row instead of hiding it.
@@ -142,6 +145,18 @@ static void surface_descriptor(const vkimg_t *im, VkImageView view, int st, int 
             g_sc.storage[i].binding = b;
         } else {
             surface_usage("compute-image", &b, -1, -1, NULL, "binding-limit");
+        }
+    }
+    if (!g_sc.metadata_only && st==1 && !storage && im && view &&
+        !im->rs_backing && !im->bc_of && b.aspect==VK_IMAGE_ASPECT_COLOR_BIT &&
+        !b.layer && !b.mip && b.mips==1 && b.layers==1 && b.d==1 && b.samples==1 &&
+        b.storage_format==b.view_format && (vk_pd_lighting(b.shader)&0xffffu)) {
+        int idx=b.view_format==VK_FORMAT_R16_UNORM && b.w==96 && b.h==96 ? 0 :
+                b.view_format==VK_FORMAT_R8G8_UNORM && b.w==200 && b.h==112 ? 1 : -1;
+        if (idx>=0 && !((g_sc.light_done|g_sc.light_pending)&(1u<<idx))) {
+            g_sc.light_input[idx].image=*im;
+            g_sc.light_input[idx].binding=b;
+            g_sc.light_pending|=1u<<idx;
         }
     }
     uint64_t draw = b.draws;

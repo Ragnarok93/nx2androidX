@@ -1239,6 +1239,20 @@ static void pass_dump_shadow_latest(void) {
 // Called after render-pass end. Use the existing store, range, allocation
 // and present-reservation checks. Never retry a successful stage/slot.
 static void pass_dump_lighting(void) {
+    for (unsigned i=0; i<2 && g_sc.light_pending; ++i) {
+        if (!(g_sc.light_pending&(1u<<i))) continue;
+        const surface_binding_t *b=&g_sc.light_input[i].binding;
+        g_sc.light_pending&=~(1u<<i);
+        if (b->submission!=g_set_epoch || b->pass!=g_sub_pass-1 || !g_pass_light) continue;
+        int slot=g_npd;
+        if (pass_dump_image(&g_sc.light_input[i].image,b->view_format,b->aspect,
+                            b->mip,b->layer,b->pass,-8-(int)i,NULL)) {
+            char status[32];
+            snprintf(status,sizeof status,"full-image:%d",slot);
+            surface_usage("lighting-input",b,-1,-1,NULL,status);
+            g_sc.light_done|=1u<<i;
+        }
+    }
     uint64_t pending=g_pass_light & ~g_pd_light_done;
     for (unsigned stage=0; pending; stage+=8, pending>>=8) {
         for (unsigned i=0; i<8 && i<(unsigned)S.ncol; ++i) {
@@ -3357,6 +3371,21 @@ static VkSampler samp_for(int st, const dmsv_bind *b, uint64_t texh, int nearest
         if (collect) input_capture_descriptor("graphics-sampler", st, b->binding, element,
                                  (VkDescriptorBufferInfo){0}, description);
     } else s = samp_cached(sid, seq, nearest);
+    if (g_pd_state==1 && g_pd_full && !g_sc.metadata_only && st==1 &&
+        S.sh[1] && (vk_pd_lighting(S.sh[1]->key)&0xffffu) && g_sc.rows<SC_ROWS) {
+        // Describe the registration at the bind sequence without changing
+        // sampler selection or replacing a cache hit.
+        void vk_samp_describe_at(int,uint64_t,char *,size_t);
+        char description[320], status[416];
+        vk_samp_describe_at(sid,seq,description,sizeof description);
+        snprintf(status,sizeof status,"forced_nearest=%d;dummy=%d;seq=%llu;%s",
+            nearest,!s,(unsigned long long)seq,description);
+        surface_binding_t row=surface_binding(NULL,VK_NULL_HANDLE,VK_FORMAT_UNDEFINED,
+            (VkImageSubresourceRange){0},b->binding,st,S.sh[1]->key);
+        row.element=element;
+        if (S.pass_open==2) ++row.pass;
+        surface_usage("lighting-sampler",&row,-1,-1,NULL,status);
+    }
     static int nsl; if (g_tracing || (g_x_logfs && S.sh[1] && S.sh[1]->key == g_x_logfs && nsl++ < 60)) { char d[256]; void vk_samp_describe_at(int sid, uint64_t seq, char *out, size_t n); vk_samp_describe_at(sid, seq, d, sizeof d); VKLOG("  %sbinding %d: %s (texture handle %#llx, present %llu, pass %d, thread %d)", g_tracing ? "" : "logfs ", b->binding, d, (unsigned long long)texh, (unsigned long long)g_tex_frame, g_sub_pass - 1, (int)gettid()); }
     return s ? s : nearest ? vk_dummy_sampler_nearest() : vk_dummy_sampler();
 }

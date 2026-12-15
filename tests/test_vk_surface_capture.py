@@ -24,6 +24,8 @@ class SurfaceCapture(unittest.TestCase):
                               replay.index("// Known-value depth transfer control:")]
         full_capture = host_barrier + replay[replay.index("static int pass_dump_color_preview("):
                               replay.index("static void pass_dump_effects(")]
+        light_start = replay.index('static void pass_dump_lighting(void) {')
+        full_capture += replay[light_start:replay.index('static void pass_dump(void) {',light_start)]
         source = r'''
 #define _POSIX_C_SOURCE 200809L
 #define VK_NO_PROTOTYPES
@@ -51,7 +53,7 @@ static VkImageSubresourceRange vk_view_range;
 static uint64_t g_tex_frame = 42, g_set_epoch = 3, g_pd_bytes;
 static int g_sub_pass = 8;
 static unsigned copies, invalidates;
-static VkBufferImageCopy captured[32];
+static VkBufferImageCopy captured[64];
 static VkDeviceSize requested_size;
 static unsigned char memory[16 * 1024 * 1024];
 static const vkfmt_t rgba = {.vk=VK_FORMAT_R8G8B8A8_UNORM, .bpb=4};
@@ -110,6 +112,7 @@ static int g_npd, g_pd_full=1, g_pd_prepass_written, g_pd_mrt_written;
 static int g_pd_effect_passes, g_pd_small_effect_passes;
 static int g_pd_composition_base_written, g_pd_composition_passes;
 static uint32_t g_pd_scene_w, g_pd_scene_h;
+static uint64_t g_pass_light,g_pd_light_done;
 static uint64_t g_pass_draws=12, g_pass_blended_draws;
 static char g_pd_size[128];
 static int pass_dump_limit(void) { return 96; }
@@ -267,6 +270,25 @@ int main(int argc, char **argv) {
     assert(g_pd[9].target == 0 && g_pd[10].target == 1);
     assert(g_pd[9].w == 96 && g_pd[10].h == 48);
 
+    // Track a sampled lookup across descriptor collection and pass end.
+    vkimg_t lookup=color;
+    lookup.w=lookup.h=96; lookup.fmt=vk_view_fmt=VK_FORMAT_R16_UNORM;
+    lookup.layers=lookup.levels=lookup.d=lookup.samples=1;
+    vk_view_range=(VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+    S.sh[1]=calloc(1,sizeof *S.sh[1]); S.sh[1]->key=UINT64_C(0x3d63fd0962f02eb6);
+    g_pass_light=vk_pd_lighting(S.sh[1]->key); S.ncol=0; S.pass_open=1;
+    g_sc.metadata_only=1;
+    surface_descriptor(&lookup,(VkImageView)(uintptr_t)7,1,3,0,0,mapping);
+    assert(!g_sc.light_pending);
+    g_sc.metadata_only=0;
+    surface_descriptor(&lookup,(VkImageView)(uintptr_t)8,1,3,0,0,mapping);
+    assert(g_sc.light_pending==1);
+    pass_dump_lighting();
+    assert(g_sc.light_done==1 && !g_sc.light_pending && g_npd==12 && g_pd[11].target==-8);
+    pass_dump_lighting();
+    assert(g_npd==12);
+    free(S.sh[1]); S.sh[1]=NULL;
+    S.ncol=2;
     // Scene images must leave space for a source image and its reported crop.
     g_pd_bytes = pass_dump_budget() - 16u*1024u*1024u;
     assert(!pass_dump_color(0));
@@ -275,8 +297,8 @@ int main(int argc, char **argv) {
     assert(!pass_dump_image(&color,color.fmt,color.aspect,0,0,-202,-4,crop));
     color.rs_backing = NULL;
     assert(pass_dump_image(&color,color.fmt,color.aspect,0,0,-202,-4,crop));
-    assert(g_npd == 12 && captured[copies-1].imageExtent.width == 96);
-    assert(g_pd[11].target == -4 && g_pd[11].crop[0] == 2 && g_pd[11].crop[3] == 40);
+    assert(g_npd == 13 && captured[copies-1].imageExtent.width == 96);
+    assert(g_pd[12].target == -4 && g_pd[12].crop[0] == 2 && g_pd[12].crop[3] == 40);
     surface_capture_abort();
 }
 '''
