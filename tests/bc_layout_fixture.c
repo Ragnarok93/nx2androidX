@@ -34,3 +34,40 @@ int test_bc_layouts(void) {
     }
     return cases;
 }
+
+// Exercise both pitches and the padded right/bottom GOB edges of the
+// captured BC1 RGBA input. Alternate opaque red and transparent blocks.
+int test_bc1_shadow_layout(void) {
+    nvn_texdesc d = {1, 0x42, 0, 0, 2000, 1600, 1, 2, 0, 0};
+    nvn_texlayout L;
+    nvn_tex_layout(&d, &L);
+    if (L.size != 2588672) return (int)L.size;
+    unsigned char *storage = calloc(1, L.size), *blocks = malloc(1600000), *out = malloc(12800000);
+    int result = -1;
+    if (!storage || !blocks || !out) goto done;
+    for (unsigned lv=0; lv<2; lv++) {
+        unsigned w=d.width>>lv, h=d.height>>lv;
+        for (unsigned y=0; y<h/4; y++) for (unsigned x=0; x<w/4; x++) {
+            unsigned char *b=blocks+(y*(w/4)+x)*8;
+            memset(b,0,8);
+            if ((x+3*y+lv)%7 < 3) b[1]=0xf8;
+            else memset(b+4,255,4);
+        }
+        if (nvn_swizzle(&d,lv,0,blocks,w*2,storage)) goto done;
+    }
+    for (unsigned lv=0; lv<2; lv++) {
+        unsigned w=d.width>>lv, h=d.height>>lv, n=w*h/2;
+        memset(blocks,0xcc,n);
+        if (nvn_deswizzle(&d,lv,0,storage,blocks,w*2) ||
+            nvn_bc_decode(0x42,w,h,1,blocks,n,w*2,n,out,w*h*4,w*4,w*h*4)) goto done;
+        for (unsigned y=0; y<h; y++) for (unsigned x=0; x<w; x++) {
+            unsigned char *p=out+(y*w+x)*4;
+            unsigned expected=(x/4+3*(y/4)+lv)%7 < 3 ? 255 : 0;
+            if (p[0]!=expected || p[1] || p[2] || p[3]!=expected) goto done;
+        }
+    }
+    result=0;
+done:
+    free(storage); free(blocks); free(out);
+    return result;
+}

@@ -128,6 +128,9 @@ class BCDecode(unittest.TestCase):
             bad = list(args); bad[index] = value
             self.assertEqual(self.decode(*bad), -1)
 
+    def test_bc1_shadow_layout(self):
+        self.assertEqual(self.lib.test_bc1_shadow_layout(), 0)
+
     def test_swizzled_mips_arrays_cubes_and_3d(self):
         self.assertEqual(self.lib.test_bc_layouts(), 115)
 

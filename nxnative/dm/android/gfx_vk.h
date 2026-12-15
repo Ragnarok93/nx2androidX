@@ -177,6 +177,7 @@ struct vkimg {
     vkimg_t *bc4_mask;              // private, CPU-proven R8 alpha sample backing; never a render/copy target
     VkImageView bc4_mask_view;
     uint64_t bc4_mask_seq, bc4_mask_bytes;
+    uint64_t bc1_shadow_attempt_seq;
     int bc4_mask_disabled;
     vkimg_t *bc_draw;               // a block-compressed image drawn into through an uncompressed view: the image in that format, its size in blocks, that the passes
                                     // draw into in its place (gfx_vk_tex.c vk_tex_view_as), copied into it at each pass's end (gfx_vk_exec.c bc_draw_back)
