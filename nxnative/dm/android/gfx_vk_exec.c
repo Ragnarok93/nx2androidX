@@ -122,7 +122,9 @@ static int g_psplit, g_psplit_depth, g_psplit_now, g_ord_parts, g_setsplit;   //
 static int g_var_now;   // the bisection's change for the draw being recorded (see g_bis_var)
 static int g_tracing;   // the draw being recorded is the one the bisection found (its descriptors are logged)
 // replay counters, printed by gfx_vk_present.c every 600 presents (draws done and skipped by reason, passes, clears folded into load ops, dispatches)
-struct { uint64_t draws, skip_prog, skip_rt, skip_pipe, passes, folded, dispatches, pipes_built, rt_kept, ns_exec, ns_desc, ns_pipe, max_pass_draws; } g_vkst; static uint64_t g_pass_draws, g_pass_blended_draws;   // ns_*: time in the replay, its descriptor sets, its pipeline keys and lookups
+struct { uint64_t draws, skip_prog, skip_rt, skip_pipe, passes, folded, dispatches, pipes_built, rt_kept, ns_exec, ns_desc, ns_pipe, max_pass_draws; } g_vkst;
+static uint64_t g_pass_light, g_pd_light_done;
+static uint64_t g_pass_draws, g_pass_blended_draws;   // ns_*: time in the replay, its descriptor sets, its pipeline keys and lookups
 static inline uint64_t tnow(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 void vk_pipeline_prewarm_source(uint64_t ticket,uint64_t epoch,int stressed) {
     vk_prewarm_source(&g_prewarm_admission,ticket,epoch,tnow(),stressed);
@@ -792,7 +794,7 @@ static int pass_commit(void) {
         const char *h = strchr(g_x_tracesize, '#'); size_t l = h ? (size_t)(h - g_x_tracesize) : strlen(g_x_tracesize);   // #n: the (n+1)th such pass
         if (!strncmp(b, g_x_tracesize, l)) { if (h && atoi(h + 1) > 0) { snprintf(g_x_tracesize + l, sizeof g_x_tracesize - l, "#%d", atoi(h + 1) - 1); setenv("DM_VK_TRACE_SIZE", g_x_tracesize, 1); }
             else { g_x_tracepass = g_sub_pass - 1; g_x_tracesize[0] = 0; setenv("DM_VK_TRACE_SIZE", "", 1); } } }
-    if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) VKLOG("=== traced pass %d: %ux%u, colour formats %d %d, depth format %d", g_x_tracepass, S.pass_w, S.pass_h, S.cfmt[0], S.cfmt[1], S.dfmt); g_pass_draws = g_pass_blended_draws = 0; g_pass_bb[0] = g_pass_bb[1] = INT32_MAX; g_pass_bb[2] = g_pass_bb[3] = INT32_MIN;
+    if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) VKLOG("=== traced pass %d: %ux%u, colour formats %d %d, depth format %d", g_x_tracepass, S.pass_w, S.pass_h, S.cfmt[0], S.cfmt[1], S.dfmt); g_pass_light = 0; g_pass_draws = g_pass_blended_draws = 0; g_pass_bb[0] = g_pass_bb[1] = INT32_MAX; g_pass_bb[2] = g_pass_bb[3] = INT32_MIN;
     return 1;
 }
 void vk_ubd_land(VkCommandBuffer cb); int vk_ubd_shadow(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off); void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst);
@@ -1234,6 +1236,18 @@ static void pass_dump_shadow_latest(void) {
     }
 }
 
+// Called after render-pass end. Use the existing store, range, allocation
+// and present-reservation checks. Never retry a successful stage/slot.
+static void pass_dump_lighting(void) {
+    uint64_t pending=g_pass_light & ~g_pd_light_done;
+    for (unsigned stage=0; pending; stage+=8, pending>>=8) {
+        for (unsigned i=0; i<8 && i<(unsigned)S.ncol; ++i) {
+            if ((pending & (1u<<i)) && pass_dump_color(i))
+                g_pd_light_done |= UINT64_C(1)<<(stage+i);
+        }
+    }
+}
+
 static void pass_dump(void) {
     if (g_pd_state == 1 && g_pd_full && g_sc.metadata_only) {
         surface_alias_flush();
@@ -1248,6 +1262,7 @@ static void pass_dump(void) {
         pass_dump_aliases();
         surface_pass();
         pass_dump_shadow_latest();
+        pass_dump_lighting();
         pass_dump_full_attachments();
         return;
     }
@@ -1587,6 +1602,7 @@ static void pass_dump_poll_locked(uint64_t done_fence, vkimg_t *present, const i
         g_pd_effects = effects && atoi(effects);
         g_pd_scene_w = g_pd_scene_h = 0;
         g_pd_capture_id++;
+        g_pd_light_done = 0;
         g_pd_shadow_reads = 0;
         g_pd_mrt_written = g_pd_effect_passes = g_pd_small_effect_passes = g_pd_alias_images = 0;
         g_pd_prepass_written = 0; g_pd_control_written = 0;
@@ -5353,7 +5369,14 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
     texbind(&k);
     // Full diagnostics only: associate pipeline state with the observed draw
     // ordinal. This is evidence, not admission to a replacement path.
-    if (g_sc.usage && g_sc.rows < SC_ROWS && S.ncol == 1 && !S.daspect) {
+    uint64_t lighting = g_pd_state==1 && g_pd_full && !g_sc.metadata_only &&
+        !k.raster_discard ? vk_pd_lighting(k.key[1]) : 0;
+    // The HDR downsample shaders are reused for bloom and small UI images.
+    if (lighting >= (UINT64_C(1)<<24) && (!(g_pd_light_done & 0xffffffu) ||
+        S.pass_w<320 || S.pass_h<180 || k.cfmt[0]!=VK_FORMAT_B10G11R11_UFLOAT_PACK32))
+        lighting=0;
+    if (lighting) g_pass_light |= lighting;
+    if (g_sc.usage && g_sc.rows < SC_ROWS && ((S.ncol == 1 && !S.daspect) || lighting)) {
         surface_binding_t b = surface_binding(NULL, VK_NULL_HANDLE, VK_FORMAT_UNDEFINED,
             (VkImageSubresourceRange){0}, -1, 1, k.key[1]);
         if (S.pass_open == 2) b.pass++;
@@ -5361,14 +5384,15 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
         b.render_x = P_ri.renderArea.offset.x; b.render_y = P_ri.renderArea.offset.y;
         char state[1024];
         snprintf(state, sizeof state,
-            "VS=%016llx;GS=%016llx;topology=%u;indexed=%d;blend=%u;write_mask=%u;depth_test=%u;depth_write=%u;stencil=%u;discard=%u;cull=%u;guest_viewport=%.9g,%.9g,%.9g,%.9g;guest_scissor=%d,%d,%u,%u;pass_draws_before=%llu;blend_rgb=%u,%u,%u;blend_alpha=%u,%u,%u;blend_constant=%.9g,%.9g,%.9g,%.9g;logic=%u,%u;a2c=%u;dual=%u;target_format=%u",
+            "VS=%016llx;GS=%016llx;topology=%u;indexed=%d;blend=%u;write_mask=%u;depth_test=%u;depth_write=%u;stencil=%u;discard=%u;cull=%u;guest_viewport=%.9g,%.9g,%.9g,%.9g;guest_scissor=%d,%d,%u,%u;pass_draws_before=%llu;blend_rgb=%u,%u,%u;blend_alpha=%u,%u,%u;blend_constant=%.9g,%.9g,%.9g,%.9g;logic=%u,%u;a2c=%u;dual=%u;target_format=%u;outputs=%x;mrt_masks=%x;lighting=%llx",
             (unsigned long long)k.key[0], (unsigned long long)k.key[2],
             (unsigned)k.topo, !!indexed, (unsigned)k.blend_en, (unsigned)k.wmask[0],
             (unsigned)k.dt, (unsigned)k.dw, (unsigned)k.st, (unsigned)k.raster_discard, (unsigned)k.cull,
             S.vp[0][0], S.vp[0][1], S.vp[0][2], S.vp[0][3],
             S.sc.x, S.sc.y, (unsigned)S.sc.w, (unsigned)S.sc.h, (unsigned long long)g_pass_draws,
             k.bl[0].src, k.bl[0].dst, k.bl[0].eq, k.bl[0].srca, k.bl[0].dsta, k.bl[0].eqa,
-            S.blendc[0], S.blendc[1], S.blendc[2], S.blendc[3], k.logic_en, k.logic_op, k.a2c, k.dual, k.cfmt[0]);
+            S.blendc[0], S.blendc[1], S.blendc[2], S.blendc[3], k.logic_en, k.logic_op, k.a2c, k.dual, k.cfmt[0],
+            S.sh[1] ? (unsigned)S.sh[1]->out_locs : 0u, (unsigned)S.chmask.mask, (unsigned long long)lighting);
         surface_usage("draw-state", &b, -1, -1, NULL, state);
     }
     if (g_ubolog_key && g_ubolog_n > 0 && S.sh[0] && S.sh[0]->key == g_ubolog_key) {   // DM_VK_UBO_LOG: the pipeline the draw got, and its key's hash

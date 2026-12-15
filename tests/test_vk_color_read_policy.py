@@ -16,6 +16,15 @@ int main(void) {
  assert(vk_color_read_slots(fs,129,0x0000000fu)==128);
  assert(vk_color_read_slots(fs,129,0xf0000000u)==1);
  assert(vk_color_read_slots(0,0,0)==0);
+ uint64_t keys[]={UINT64_C(0x3d63fd0962f02eb6),UINT64_C(0x1c3e5968474e37e6),
+                  UINT64_C(0xc7929b0aa32a66c1),UINT64_C(0x0a56f005e457b9cc)};
+ for(unsigned j=0;j<4;j++){
+   unsigned slot=j==3?1:5, bit=1u<<slot;
+   for(unsigned outputs=0;outputs<256;outputs++) for(unsigned m=0;m<16;m++){
+     unsigned mask=m<<(slot*4);
+     assert(vk_color_read_slots(keys[j],outputs,mask)==((outputs&bit)&&m?0:bit));
+   }
+ }
 }
 '''
         with tempfile.TemporaryDirectory() as d:

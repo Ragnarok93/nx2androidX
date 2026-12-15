@@ -1235,10 +1235,10 @@ finish:
     pkg_copy_flush(cb, im->img, &batch);
     if (defer_init && !recorded_upload) vk_tex_prepare(cb,im);
     if (recorded_upload) vk_tex_note_content_write(im, VK_CONTENT_CPU);
-    // Eligible native BC1/BC4/BC5 uploads need a complete CPU ownership
+    // Eligible native BC4/BC5 uploads need a complete CPU ownership
     // certificate for private sample-only mask/noise backings.
     const int mask_upload = recorded_upload && !sparse && !f->dec &&
-        (f->vk == VK_FORMAT_BC1_RGBA_UNORM_BLOCK || f->vk == VK_FORMAT_BC4_UNORM_BLOCK || f->vk == VK_FORMAT_BC5_UNORM_BLOCK) && im->fmt == f->vk &&
+        (f->vk == VK_FORMAT_BC4_UNORM_BLOCK || f->vk == VK_FORMAT_BC5_UNORM_BLOCK) && im->fmt == f->vk &&
         !im->novl && !im->plain_alias_incomplete && !im->bc_of && !im->bc_draw &&
         vk_bc_mask_input_shape(t->d.format,im->w,im->h,im->d,im->layers,im->levels,im->samples,t->L.size);
     if (complete && (batch_color || mask_upload) && !linear && !im->gpu_w) {
@@ -1825,7 +1825,7 @@ static void bc_cache_charge(const vkimg_t *im, int add) {
     if (bytes > atomic_load_explicit(&g_bc_cache_peak[i], memory_order_relaxed))
         atomic_store_explicit(&g_bc_cache_peak[i], bytes, memory_order_relaxed);
 }
-static _Atomic uint64_t g_bc4_mask_bytes, g_bc1_shadow_bytes;
+static _Atomic uint64_t g_bc4_mask_bytes;
 static void bc4_mask_free_image(vkimg_t *d, VkImageView v) {
     if (v) vk_defer_free_view(v);
     if (d->sub) vk_defer_free_image_sub(d->img,d->sub);
@@ -1836,7 +1836,7 @@ static void bc4_mask_drop(vkimg_t *im) {
     if (!im->bc4_mask) return;
     bc4_mask_invalidate(im);
     bc4_mask_free_image(im->bc4_mask,im->bc4_mask_view);
-    atomic_fetch_sub_explicit(im->fmt==VK_FORMAT_BC1_RGBA_UNORM_BLOCK ? &g_bc1_shadow_bytes : &g_bc4_mask_bytes,im->bc4_mask_bytes,memory_order_relaxed);
+    atomic_fetch_sub_explicit(&g_bc4_mask_bytes,im->bc4_mask_bytes,memory_order_relaxed);
     im->bc4_mask=NULL; im->bc4_mask_view=VK_NULL_HANDLE; im->bc4_mask_bytes=0;
 }
 static void img_drop(vkimg_t *im) { bc4_mask_drop(im); bc_cache_charge(im, 0); if (im->rs_backing) rs_active_drop(im); if (vk_rs_tracking()) { ro_drop(im); if (im->bc_draw) ro_drop(im->bc_draw); } if (im->bc_draw) { vkimg_t *d = im->bc_draw; vk_lrz_forget(d); vk_tex_view_drop_all(d); if (d->sub) vk_defer_free_image_sub(d->img, d->sub); else vk_defer_free_image(d->img, d->mem); free(d); }
@@ -2752,9 +2752,6 @@ static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
             im->gpu_w,im->novl,im->plain_alias_incomplete,im->pkg_upload_pending,im->packaged,im->bc4_mask_disabled,im->usage);
         return VK_NULL_HANDLE;
     }
-    int shadow=t->d.format==0x42 && f->vk==VK_FORMAT_BC1_RGBA_UNORM_BLOCK &&
-        swz.r==VK_COMPONENT_SWIZZLE_R && swz.g==VK_COMPONENT_SWIZZLE_G &&
-        swz.b==VK_COMPONENT_SWIZZLE_B && swz.a==VK_COMPONENT_SWIZZLE_A;
     int bc5=t->d.format==0x4b && f->vk==VK_FORMAT_BC5_UNORM_BLOCK;
     int bc4=t->d.format==0x49 && f->vk==VK_FORMAT_BC4_UNORM_BLOCK;
     int alpha=bc4 && nlv==1 && swz.r==VK_COMPONENT_SWIZZLE_ONE &&
@@ -2766,25 +2763,15 @@ static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
     int dual=bc5 && replicate && swz.a==VK_COMPONENT_SWIZZLE_G;
     // Shape and mapping classes are disjoint, so one private view per
     // owner is sufficient. No alternative swizzle can hit the same view.
-    if (!(alpha || noise || dual || shadow)) return VK_NULL_HANDLE;
+    if (!(alpha || noise || dual)) return VK_NULL_HANDLE;
     if (im->bc4_mask && im->bc4_mask_seq==im->content_seq) return im->bc4_mask_view;
-    _Atomic uint64_t *counter=shadow ? &g_bc1_shadow_bytes : &g_bc4_mask_bytes;
-    uint64_t budget=shadow ? VK_BC1_SHADOW_BUDGET : VK_BC4_MASK_BUDGET;
     if (!vk_sub_open() || im->pkg_complete_serial!=t->serial ||
-        atomic_load_explicit(counter,memory_order_relaxed)>=budget)
+        atomic_load_explicit(&g_bc4_mask_bytes,memory_order_relaxed)>=VK_BC4_MASK_BUDGET)
         return VK_NULL_HANDLE;
 
-    // Never stage 16 MB repeatedly on failure or while another atlas
-    // owns the allowance. A new upload gets a fresh attempt.
-    if (shadow) {
-        if (im->bc1_shadow_attempt_seq==im->content_seq ||
-            atomic_load_explicit(counter,memory_order_relaxed)>im->bc4_mask_bytes)
-            return VK_NULL_HANDLE;
-        im->bc1_shadow_attempt_seq=im->content_seq;
-    }
-    unsigned channels=shadow?4:bc5?2:1, blockbytes=bc5?16:8;
-    unsigned decoded_format=shadow?0x25:bc5?0x0d:0x01;
-    VkFormat decoded_vk=shadow?VK_FORMAT_R8G8B8A8_UNORM:bc5?VK_FORMAT_R8G8_UNORM:VK_FORMAT_R8_UNORM;
+    unsigned channels=bc5?2:1, blockbytes=bc5?16:8;
+    unsigned decoded_format=bc5?0x0d:0x01;
+    VkFormat decoded_vk=bc5?VK_FORMAT_R8G8_UNORM:VK_FORMAT_R8_UNORM;
     const vkfmt_t *decoded_fmt=vk_fmt(decoded_format);
     if (!decoded_fmt || decoded_fmt->vk!=decoded_vk) return VK_NULL_HANDLE;
     size_t maxpitch=((size_t)im->w+3)/4*blockbytes, maxrows=((size_t)im->h+3)/4;
@@ -2819,10 +2806,8 @@ static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
     vkimg_t *d=img_new(&ct,decoded_fmt);
     if (!d) return VK_NULL_HANDLE;
     VkMemoryRequirements req; vkGetImageMemoryRequirements(V.dev,d->img,&req);
-    uint64_t live=atomic_load_explicit(counter,memory_order_relaxed);
-    // Replacement retires the old companion on the same submission.
-    if (shadow && im->bc4_mask && live>=im->bc4_mask_bytes) live-=im->bc4_mask_bytes;
-    if (live>budget || req.size>budget-live) {
+    uint64_t live=atomic_load_explicit(&g_bc4_mask_bytes,memory_order_relaxed);
+    if (live>VK_BC4_MASK_BUDGET || req.size>VK_BC4_MASK_BUDGET-live) {
         bc4_mask_free_image(d,VK_NULL_HANDLE); return VK_NULL_HANDLE;
     }
     VkImageViewUsageCreateInfo uci={VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,NULL,VK_IMAGE_USAGE_SAMPLED_BIT};
@@ -2839,11 +2824,11 @@ static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
     vk_img_barrier_all(cb);
     bc4_mask_drop(im);
     im->bc4_mask=d; im->bc4_mask_view=v; im->bc4_mask_seq=im->content_seq; im->bc4_mask_bytes=req.size;
-    atomic_fetch_add_explicit(counter,req.size,memory_order_relaxed);
-    static unsigned logged[4];
-    unsigned kind=shadow?3:alpha?0:noise?1:2;
+    atomic_fetch_add_explicit(&g_bc4_mask_bytes,req.size,memory_order_relaxed);
+    static unsigned logged[3];
+    unsigned kind=alpha?0:noise?1:2;
     if (logged[kind]++<24) VKLOG("[bc-mask] CPU %s backing %ux%u mips %u serial %llu guest %llu allocation %llu",
-        shadow?"BC1 shadow RGBA8":alpha?"BC4 alpha R8":noise?"BC4 noise R8":"BC5 alpha RG8",im->w,im->h,nlv,
+        alpha?"BC4 alpha R8":noise?"BC4 noise R8":"BC5 alpha RG8",im->w,im->h,nlv,
         (unsigned long long)t->serial,(unsigned long long)t->L.size,(unsigned long long)req.size);
     return v;
 }
@@ -2939,7 +2924,7 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
     if (role==VK_VIEW_SAMPLE && aspect==VK_IMAGE_ASPECT_COLOR_BIT) {
         VkImageView mask=bc4_mask_sample(im,t,f,swz,type,lv0,nlv,ly0,nly);
         if (mask) {
-            vk_view_fmt=t->d.format==0x42?VK_FORMAT_R8G8B8A8_UNORM:t->d.format==0x4b?VK_FORMAT_R8G8_UNORM:VK_FORMAT_R8_UNORM; vk_view_layers=1;
+            vk_view_fmt=t->d.format==0x4b?VK_FORMAT_R8G8_UNORM:VK_FORMAT_R8_UNORM; vk_view_layers=1;
             vk_view_range=(VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT,0,nlv,0,1}; vk_view_swizzle=swz;
             if (vk_rs_tracking()) vk_rs_note(im,NX_RO_VIEW);
             return mask;

@@ -124,7 +124,7 @@ void vk_texdump_note(vkimg_t *im) { (void)im; }
 static void vk_defer_free_view(VkImageView v) { (void)v; }
 // These native-view tests can reuse a certified R8 companion but never stage
 // new CPU texture bytes. Abort if a Vulkan upload escapes that boundary.
-static _Atomic uint64_t g_bc4_mask_bytes, g_bc1_shadow_bytes;
+static _Atomic uint64_t g_bc4_mask_bytes;
 static int vk_sub_open(void) { return 0; }
 static uint64_t pkg_hash(const uint8_t *p,size_t n) {(void)p;(void)n;abort();}
 static int nvn_deswizzle(const nvn_texdesc *d,unsigned lv,unsigned ly,const void *p,void *o,size_t pitch) {(void)d;(void)lv;(void)ly;(void)p;(void)o;(void)pitch;abort();}
@@ -490,24 +490,6 @@ int main(int argc, char **argv) {
     vk_tex_mark_bound(&image);
     assert(vk_tex_view(&texture,NULL,1,0,0,NULL)!=image.bc4_mask_view);
     assert(vk_view_fmt==VK_FORMAT_BC4_UNORM_BLOCK);
-    format=(vkfmt_t){.vk=VK_FORMAT_R8G8B8A8_UNORM,.kind=1,.bpb=4};
-    reset(1,2000,1600,1,1);
-    format=(vkfmt_t){.vk=VK_FORMAT_BC1_RGBA_UNORM_BLOCK,.kind=1,.compressed=1,.bw=4,.bh=4,.bpb=8};
-    texture.d.format=image.nvn_format=0x42;
-    texture.d.levels=image.levels=2;
-    texture.set_swz=1;texture.swz=2|(3<<3)|(4<<6)|(5<<9);
-    view_t partial_atlas={.set_levels=1,.base_level=1,.nlevels=1};
-    static uint8_t atlas[2588672];
-    texture.mem=atlas;texture.L.size=sizeof atlas;
-    image.fmt=format.vk;image.usage=VK_IMAGE_USAGE_SAMPLED_BIT;
-    image.packaged=1;image.pkg_mem=atlas;image.pkg_span=atlas;image.pkg_len=sizeof atlas;
-    image.content_seq=image.pkg_complete_seq=image.bc4_mask_seq=10;
-    image.bc4_mask=&companion;image.bc4_mask_view=(VkImageView)(uintptr_t)996;
-    assert(vk_tex_view(&texture,NULL,1,0,0,NULL)==image.bc4_mask_view);
-    assert(vk_view_fmt==VK_FORMAT_R8G8B8A8_UNORM && vk_view_range.levelCount==2);
-    assert(vk_tex_view(&texture,&partial_atlas,1,0,0,NULL)!=image.bc4_mask_view);
-    texture.swz=2|(3<<3)|(4<<6)|(1<<9);
-    assert(vk_tex_view(&texture,NULL,1,0,0,NULL)!=image.bc4_mask_view);
     // BC5 uses green for alpha, and must keep both decoded components.
     format=(vkfmt_t){.vk=VK_FORMAT_R8G8B8A8_UNORM,.kind=1,.bpb=4};
     reset(1,64,64,1,1);

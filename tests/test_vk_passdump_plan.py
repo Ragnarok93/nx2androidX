@@ -16,6 +16,15 @@ class PassDumpSelectionTests(unittest.TestCase):
 #include <stdint.h>
 #include "gfx_vk_passdump_plan.h"
 int main(void) {
+    assert(!vk_pd_lighting(0));
+    assert(vk_pd_lighting(UINT64_C(0x3d63fd0962f02eb6))==14);
+    assert(vk_pd_lighting(UINT64_C(0x209cb99b78b09950))==(6u<<8));
+    assert(vk_pd_lighting(UINT64_C(0x0a56f005e457b9cc))==(3u<<16));
+    assert(vk_pd_lighting(UINT64_C(0x3e8567da37eb28a1))==(1u<<24));
+    assert(vk_pd_lighting(UINT64_C(0x2aaf0a1ecad7acb8))==(UINT64_C(1)<<32));
+    assert(vk_pd_lighting(UINT64_C(0xecb4242efaf4042b))==(UINT64_C(1)<<40));
+    // Measured frame 1587 plus nine half-size images and one 640x360.
+    assert(vk_pd_budget_allows(50313408,9*800*450*4+640*360*4,64u<<20));
     uint8_t slots[8] = {0};
     const uint8_t sparse[8] = {0,1,0,1,1,0,0,1};
     assert(vk_pd_select_colors(sparse,8,-1,0,8,slots)==1 && slots[0]==1);
@@ -98,6 +107,54 @@ int main(void) {
         self.assertIn('receiver && receiver_written',body)
         self.assertIn('target=cascade?-6:-7',body)
         self.assertIn('pass_dump_shadow_latest();',src)
+
+
+class LightingCaptureTests(unittest.TestCase):
+    def test_replay_lighting_selection(self):
+        source = (HEADER.parent/'gfx_vk_exec.c').read_text()
+        body = source.split('static void pass_dump_lighting(void) {',1)[1].split('\n}',1)[0]
+        code = r'''
+#include <assert.h>
+#include "gfx_vk_passdump_plan.h"
+static struct { int ncol; } S = {6};
+static uint64_t g_pass_light, g_pd_light_done;
+static unsigned calls[8], fail=1;
+static int pass_dump_color(unsigned slot) {
+    assert(slot<8);
+    calls[slot]++;
+    return slot!=2 || !fail;
+}
+static void pass_dump_lighting(void) {
+''' + body + r'''
+}
+int main(void) {
+    g_pass_light=vk_pd_lighting(UINT64_C(0x3d63fd0962f02eb6));
+    pass_dump_lighting();
+    assert(g_pd_light_done==10);
+    fail=0;
+    pass_dump_lighting();
+    pass_dump_lighting();
+    assert(calls[1]==1 && calls[2]==2 && calls[3]==1 && !calls[0]);
+    g_pass_light=vk_pd_lighting(UINT64_C(0x209cb99b78b09950));
+    S.ncol=2;
+    pass_dump_lighting();
+    assert(calls[1]==2 && calls[2]==2);
+    S.ncol=6;
+    pass_dump_lighting();
+    assert(calls[1]==2 && calls[2]==3 && calls[3]==1);
+    g_pass_light=vk_pd_lighting(UINT64_C(0xecb4242efaf4042b));
+    pass_dump_lighting();
+    pass_dump_lighting();
+    assert(calls[0]==1 && (g_pd_light_done & (UINT64_C(1)<<40)));
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            exe=Path(d)/'capture'
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                            '-I',str(HEADER.parent),'-x','c','-','-o',str(exe)],
+                           input=code,text=True,check=True)
+            subprocess.run([exe],check=True)
+
 
 if __name__ == "__main__":
     unittest.main()

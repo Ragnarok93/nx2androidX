@@ -1,8 +1,6 @@
 #ifndef GFX_VK_BC4_MASK_POLICY_H
 #define GFX_VK_BC4_MASK_POLICY_H
 #include <stdint.h>
-// Independent allowance for one 16 MB RGBA8 shadow input plus image alignment.
-#define VK_BC1_SHADOW_BUDGET (18u * 1024u * 1024u)
 #define VK_BC4_MASK_BUDGET (8u * 1024u * 1024u)
 static inline int vk_bc4_mask_shape(uint32_t w,uint32_t h,uint32_t d,
         uint32_t layers,uint32_t levels,uint32_t samples,uint64_t bytes) {
@@ -22,9 +20,6 @@ static inline int vk_bc_mask_input_shape(unsigned format,uint32_t w,uint32_t h,u
         uint32_t layers,uint32_t levels,uint32_t samples,uint64_t bytes) {
     if (format==0x49 && vk_bc4_mask_shape(w,h,d,layers,levels,samples,bytes)) return 1;
     if (levels>VK_BC_MASK_MAX_LEVELS || d!=1 || layers!=1 || samples!=1 || !w || !h || !levels) return 0;
-    // Both levels of the BC1 RGBA input shared by shadow resolve and lighting.
-    // Its padded guest layout has 63 x 512 and 32 x 256 rows of 64-byte units.
-    if (format==0x42) return w==2000 && h==1600 && levels==2 && bytes==2588672u;
     unsigned blockbytes;
     if (format==0x4b && w<=256 && h<=256 && levels<=9 && bytes<=131072) blockbytes=16;
     else if (format==0x49 && vk_bc4_lighting_chain(w,h,levels) &&

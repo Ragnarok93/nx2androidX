@@ -4,6 +4,25 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// The same deferred lighting sequence moved by nine passes across three
+// BOTW snapshots. Use fragment keys, never pass numbers. Each byte holds
+// one stage's requested MRT slots. Later stages are reduced HDR copies.
+static inline uint64_t vk_pd_lighting(uint64_t fs) {
+    switch (fs) {
+    case UINT64_C(0x3d63fd0962f02eb6):
+    case UINT64_C(0x1c3e5968474e37e6):
+    case UINT64_C(0xc7929b0aa32a66c1): return UINT64_C(14);
+    case UINT64_C(0x209cb99b78b09950):
+    case UINT64_C(0x34b0403373974c95):
+    case UINT64_C(0xf6a177ec1bcfe04a): return UINT64_C(6)<<8;
+    case UINT64_C(0x0a56f005e457b9cc): return UINT64_C(3)<<16;
+    case UINT64_C(0x3e8567da37eb28a1): return UINT64_C(1)<<24;
+    case UINT64_C(0x2aaf0a1ecad7acb8): return UINT64_C(1)<<32;
+    case UINT64_C(0xecb4242efaf4042b): return UINT64_C(1)<<40;
+    default: return 0;
+    }
+}
+
 // The default preserves the old single-attachment capture; all_colors captures
 // each actually bound MRT slot in its original order, including sparse slots.
 static inline unsigned vk_pd_select_colors(const uint8_t bound[8], unsigned ncol,
