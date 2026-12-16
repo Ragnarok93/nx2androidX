@@ -53,3 +53,15 @@ int main(void) {
 }
 """)
             subprocess.run([exe],check=True)
+
+    def test_runtime_only_profile_fallback(self):
+        import subprocess
+        import sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            header=Path(d)/"android_profile.h"
+            subprocess.run([sys.executable,SRC.parent/"tools/android_profile.py","header",
+                            "01007EF00011E000",header],check=True)
+            self.assertIn('#define DM_ANDROID_RADV_TAIL_BATCH_DEFAULT "1"',header.read_text())
+        front=(SRC.parent/"front_android.c").read_text()
+        self.assertLess(front.index('setenv("DM_VK_RADV_TAIL_BATCH"'),front.index("env_file(p);"))

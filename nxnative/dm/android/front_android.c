@@ -2143,6 +2143,9 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
 #ifdef DM_ANDROID_NATIVE_FIFO_RECOVERY_DEFAULT
     if (!g_play) setenv("DM_VK_NATIVE_FIFO_RECOVERY", DM_ANDROID_NATIVE_FIFO_RECOVERY_DEFAULT, 0);
 #endif
+#ifdef DM_ANDROID_RADV_TAIL_BATCH_DEFAULT
+    if (!g_play) setenv("DM_VK_RADV_TAIL_BATCH", DM_ANDROID_RADV_TAIL_BATCH_DEFAULT, 0);
+#endif
     snprintf(p, sizeof p, "%s/env.txt", g_root); env_file(p);
     if (!g_play && g_act) apply_fps_update(g_act->assetManager);
     // The per-game private selection wins over the immutable original pack.
