@@ -48,7 +48,7 @@ void lsfg_pacer_resume(lsfg_pacer *p, double now);
 // ---------- The chain (lsfg_chain.c), Vulkan; needs the replay's device (vka.h) ----------
 #ifdef VK_VERSION_1_0
 #include "lsfg_graph_budget.h"
-enum { LSFG_MAX_GENERATIONS = 3, LSFG_GENERATION_SLOTS = LSFG_MAX_GENERATIONS * (LSFG_MAX_GENERATIONS + 1) / 2 };
+enum { LSFG_MOTION_SLOTS = 3, LSFG_MAX_GENERATIONS = 3, LSFG_GENERATION_SLOTS = LSFG_MAX_GENERATIONS * (LSFG_MAX_GENERATIONS + 1) / 2 };
 typedef struct lsfg_chain lsfg_chain;
 // The chain for frames of extent ext (RGBA8 UNORM inputs); flow_scale 0.25..1 is the optical flow's resolution. outs[g] are the images generation g writes (storage, RGBA8)
 // Build a private graph without submitting or waiting. External outputs
@@ -70,9 +70,11 @@ void lsfg_chain_record_init(const lsfg_chain *c,VkCommandBuffer cb);
 void lsfg_chain_free(lsfg_chain *c);   // the GPU must be done with it
 VkImage lsfg_chain_input(lsfg_chain *c, uint64_t count);   // the image game frame count is copied into (GENERAL layout)
 // Seed one real input's mip/alpha history, without beta/generation or output writes.
+VkDescriptorSet lsfg_chain_motion(lsfg_chain *c,unsigned slot,VkImageView view,int native);
+void lsfg_chain_seed_motion(lsfg_chain *c,VkCommandBuffer cb,uint64_t count,VkDescriptorSet motion);
 void lsfg_chain_seed(lsfg_chain *c,VkCommandBuffer cb,uint64_t count);
 void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count);
-void lsfg_chain_shared_timed(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, VkQueryPool queries, uint32_t mip_end);
+void lsfg_chain_shared_timed(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, VkQueryPool queries, uint32_t mip_end, VkDescriptorSet motion);
 void lsfg_chain_generate_timed(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ngen, size_t gen, VkQueryPool queries, uint32_t refine_end);                            // after the copy: mipmaps, alpha, beta of frame count
 void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ngen, size_t gen);  // generation gen of ngen between frames count - 1 and count, into outs[gen]
 #endif

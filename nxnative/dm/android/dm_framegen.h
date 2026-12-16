@@ -21,7 +21,8 @@ enum { DM_FG_OFF = 0, DM_FG_GENERATING = 1, DM_FG_ON_NOT_GENERATING = 2, DM_FG_U
 // next rebuild), *hold is the interval each presented image holds, *out_period the rate the window should ask
 // for. 0 generated = the frame is presented alone.
 int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, unsigned source_reset,
-                double period, VkImage gen[3], double *hold, double *out_period, VkFence *consumer);
+                double period, VkImage gen[3], double *hold, double *out_period, VkFence *consumer,
+                VkImageView motion_view, int motion_native);
 
 // Present-thread-only snapshot of the most recent real-frame decision.
 // Strings are immutable literals, safe to retain in the capture ring.

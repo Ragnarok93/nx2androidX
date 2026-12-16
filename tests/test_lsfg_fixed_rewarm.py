@@ -43,6 +43,20 @@ int main(void) {
     }
     t+=1./30.;
     assert(lsfg_pacer_plan(&p,3,2,0,t).generations==1);
+    // A skipped 30 Hz tick was previously interpolated up to 100 ms.
+    t+=.067;
+    assert(!lsfg_pacer_plan(&p,3,2,0,t).warm);
+    for (unsigned i=1;i<=3;i++) {
+        t+=1./30.;
+        lsfg_plan step=lsfg_pacer_plan(&p,3,2,0,t);
+        assert(step.warm && step.generations==(i==3));
+    }
+    // Sustained slower sources can stabilize without changing x2.
+    for(unsigned i=0;i<30;i++) {
+        t+=.067;
+        lsfg_plan step=lsfg_pacer_plan(&p,3,2,0,t);
+        if(i>=6) assert(step.warm && step.generations==1);
+    }
     // Adaptive target keeps the existing one-second stabilization contract.
     p=(lsfg_pacer){.last_frame=20.,.probe_until=20.5,.limit=2,
         .probe_previous_limit=1,.output_credit=.5f,.smoothed_interval=.016f,.mode_target=120};

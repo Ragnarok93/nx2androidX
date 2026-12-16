@@ -1730,7 +1730,13 @@ static uint64_t pace_desired(double period, uint64_t remaining_ns, uint64_t comp
     decision->grid_ns = t;
     decision->earliest_ns = now + gpu + g_refresh_ns;
     decision->action = VK_PACE_GRID;
-    if (t < decision->earliest_ns) {
+    // Dependency and composition times are estimates. At full refresh a
+    // tiny prediction error otherwise books an entire extra refresh even
+    // when the image is already on the queue. Retain at least 3/4 refresh
+    // of latch allowance. FIFO and the render semaphore still gate display.
+    uint64_t tolerance = fabs(period*1e9 - (double)g_refresh_ns) < g_refresh_ns*.01 ?
+        g_refresh_ns/4 : 0;
+    if (t < decision->earliest_ns && decision->earliest_ns-t > tolerance) {
         decision->action = g_pace_target ? VK_PACE_DEADLINE_REBASE : VK_PACE_INITIAL;
         if (g_pace_target) g_pace_resync++;
         t = pace_snap(now + gpu + g_refresh_ns * 3 / 2);
@@ -2621,6 +2627,13 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     // Both consumers use the display-oriented resolve when it exists.
     // A failed resolve preserves the offscreen real result and skips FG.
     vkimg_t *fg_source = needs_fg_resolve && reconstructed && !resolved ? NULL : source;
+    // Use unsharpened pixels for motion only. The history pair used by
+    // Generate retains the exact displayed color and sharpness. A separate
+    // display resolve changes the grid, so keep its existing matched path.
+    VkImageView motion_view = fg_source && reconstructed && !resolved &&
+        g_spatial.ticket == ticket ? g_spatial.motion_view : VK_NULL_HANDLE;
+    int motion_native = motion_view && g_spatial.motion_native;
+    encoding = encoding * 2u + (motion_view != VK_NULL_HANDLE);
     // Coordinate before FG recording, not after presentation: a pending
     // graph must not activate with evidence from a previous workload.
     unsigned recorded_scale=dm_menu_rs_recorded();
@@ -2668,12 +2681,16 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     dm_fg_set_present_capacity(fg_capacity);
     dm_fg_set_present_compose_ns(fg_capacity_check?dm_present_service_ns(
         &g_acquire_history,ticket,vk_refresh_cycle_ns(),present_fg_compose_cost(rect[2],rect[3],picture)):0);
-    int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence);
+    int ng = dm_fg_frame(fg_source, rect, flip_y, encoding, source_reset, period, gen, &hold, &out_period, &fg_fence,
+                         motion_view, motion_native);
     vk_quality_recovery_fg_busy(dm_fg_quality_busy());
     if (fg_fence && fg_source &&
-        !vk_native_present_submit(&g_native_consumers,fg_fence,fg_source->present_backing))
+        !vk_native_present_submit(&g_native_consumers,fg_fence,
+            motion_native ? im->present_backing : fg_source->present_backing))
         die("[vk] native FG consumer fence invariant");
     if (real_image && fg_fence) real_image->last_use = fg_fence;
+    if (motion_view && !motion_native && fg_fence)
+        g_spatial.image[SP_INTERMEDIATE].last_use = fg_fence;
     // Successful reconstruction owns a separate output. Its submission
     // and any FG input reads are already queued, with the source leases
     // retained. The following WSI batch only consumes the separate

@@ -19,7 +19,7 @@ class ColdReplace(unittest.TestCase):
 #include <stdatomic.h>
 #include <sched.h>
 #define VK_VERSION_1_0 1
-typedef uint64_t VkImage, VkImageView, VkCommandBuffer, VkQueryPool, VkFence;
+typedef uint64_t VkImage, VkImageView, VkDescriptorSet, VkCommandBuffer, VkQueryPool, VkFence;
 typedef struct {uint32_t width,height;} VkExtent2D;
 #define VK_TRUE 1
 #define VK_SUCCESS 0

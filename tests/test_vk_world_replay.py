@@ -100,6 +100,25 @@ int main(void) {
     vk_su_use(CAP()); assert(BIND() && scratch[0]==72);
     su_write(a+127,1); assert(!BIND() && !CAP());
     vk_su_use(NULL); assert(!su_live);
+    // Guest address folds at 4 GiB. Both partial endpoint words and
+    // the complete middle word are covered, but no neighboring pages.
+    memset(su_dirty,0,sizeof su_dirty);
+    uint64_t start=(UINT64_C(1)<<32)-33*4096;
+    su_write(start+4095,67*4096+2);
+    for(int i=-1;i<=69;i++)
+        assert(su_written(start+i*4096,1)==(i>=0 && i<=68));
+    memset(su_dirty,0,sizeof su_dirty);
+    // A spare reused for a different binding cannot expose an old slot,
+    // buffer or offset, even when the scratch epoch has not changed.
+    su_batch *prior=CAP(); assert(prior); vk_su_use(prior); assert(BIND());
+    vk_su_use(NULL);
+    job.u.addr=a+256;
+    su_batch *next=CAP(); assert(next==prior);
+    vk_su_use(next);
+    assert(!BIND());
+    unsigned before=allocs;
+    assert(vk_su_bind(a+256,128,1,&buf,&off) && allocs==before+1);
+    vk_su_use(NULL); assert(!su_live);
 }
 """
 

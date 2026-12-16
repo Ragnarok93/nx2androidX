@@ -38,7 +38,7 @@ struct lsfg_chain {
     limg imgs[MAX_IMAGES]; int nimg;
     limg *frames[2];
     // mipmaps
-    lpass mip_pass; VkDescriptorSet mip_sets[2]; VkExtent2D flow_ext; limg *mip[MIPS];
+    lpass mip_pass; VkDescriptorSet mip_sets[2], motion_sets[LSFG_MOTION_SLOTS]; VkExtent2D flow_ext; limg *mip[MIPS];
     // alpha
     lpass alpha_pass[ALPHA_STAGES];
     struct { limg *input, *t1, *t2, *t3[2], *out[HIST][2]; VkDescriptorSet sets[ALPHA_STAGES - 1], last[HIST]; } alpha[MIPS];
@@ -365,7 +365,7 @@ static lsfg_chain *lsfg_chain_build_internal(const lsfg_modules *mods, VkExtent2
     lwriter w;
     // Descriptor pool, samplers, uniform buffer
     VkDescriptorPoolSize ps[4] = {{S_UBO, DESCRIPTORS_PER_TYPE}, {S_SMP, DESCRIPTORS_PER_TYPE}, {S_TEX, DESCRIPTORS_PER_TYPE}, {S_STO, DESCRIPTORS_PER_TYPE}};
-    VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = FIXED_SETS + SETS_PER_SLOT * LSFG_GENERATION_SLOTS, .poolSizeCount = 4, .pPoolSizes = ps};
+    VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = FIXED_SETS + LSFG_MOTION_SLOTS + SETS_PER_SLOT * LSFG_GENERATION_SLOTS, .poolSizeCount = 4, .pPoolSizes = ps};
     if (vk.vkCreateDescriptorPool(V.dev, &pi, NULL, &c->pool)) { c->pool=VK_NULL_HANDLE; VRED("lsfg: descriptor pool"); c->bad = 1; }
     c->samp = sampler_new(c, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_COMPARE_OP_NEVER, 0);
     c->samp_border = sampler_new(c, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_COMPARE_OP_NEVER, 1);
@@ -392,6 +392,19 @@ static lsfg_chain *lsfg_chain_build_internal(const lsfg_modules *mods, VkExtent2
     for (int i = 0; i < 2; i++) {
         c->mip_sets[i] = set_new(c, &c->mip_pass);
         w_begin(&w, c, c->mip_sets[i]); w_ubo(&w, ubo_get(c, flow_scale, 0, 0, 0)); w_samp(&w, c->samp); w_tex(&w, c->frames[i]); w_stores(&w, c->mip, MIPS); w_end(&w);
+    }
+
+    // Slot-owned variants share immutable constants, sampler and outputs.
+    // Binding 2 is filled after retirement, only when this set is used.
+    for (unsigned i=0;i<LSFG_MOTION_SLOTS && !c->bad;i++) {
+        VkDescriptorSet set=c->motion_sets[i]=set_new(c,&c->mip_pass);
+        if (!set) break;
+        w_begin(&w,c,set);
+        w_ubo(&w,ubo_get(c,flow_scale,0,0,0));
+        w_samp(&w,c->samp);
+        w_tex(&w,c->frames[0]);
+        w_stores(&w,c->mip,MIPS);
+        w_end(&w);
     }
 
     // Alpha (LsfgAlphaPasses, LsfgAlpha per level)
@@ -570,13 +583,25 @@ void lsfg_chain_free(lsfg_chain *c) {
 
 VkImage lsfg_chain_input(lsfg_chain *c, uint64_t count) { return c->frames[count % 2]->img; }
 
+VkDescriptorSet lsfg_chain_motion(lsfg_chain *c,unsigned slot,VkImageView view,int native) {
+    if (!view || slot>=LSFG_MOTION_SLOTS) return VK_NULL_HANDLE;
+    VkDescriptorSet set=c->motion_sets[slot];
+    VkDescriptorImageInfo image={VK_NULL_HANDLE,view,native ?
+        VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet update={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet=set,.dstBinding=2,.descriptorCount=1,
+        .descriptorType=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,.pImageInfo=&image};
+    vk.vkUpdateDescriptorSets(V.dev,1,&update,0,NULL);
+    return set;
+}
+
 // Mipmaps and alpha use only the supplied real source. Pending history
 // must run this part for three consecutive real frames before beta reads
 // all three alpha slots. No external output image is touched.
-static void lsfg_chain_seed_timed(lsfg_chain *c,VkCommandBuffer cb,uint64_t count,VkQueryPool queries,uint32_t mip_end) {
+static void lsfg_chain_seed_timed(lsfg_chain *c,VkCommandBuffer cb,uint64_t count,VkQueryPool queries,uint32_t mip_end,VkDescriptorSet motion) {
     barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    run(cb, &c->mip_pass, c->mip_sets[count % 2], groups(c->flow_ext.width, 6), groups(c->flow_ext.height, 6));
+    run(cb, &c->mip_pass, motion ? motion : c->mip_sets[count % 2], groups(c->flow_ext.width, 6), groups(c->flow_ext.height, 6));
     if (queries) vkCmdWriteTimestamp(cb,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries,mip_end);
     for (int s = 0; s < ALPHA_STAGES; s++) {
         cbar(cb);
@@ -590,12 +615,15 @@ static void lsfg_chain_seed_timed(lsfg_chain *c,VkCommandBuffer cb,uint64_t coun
     }
 }
 void lsfg_chain_seed(lsfg_chain *c,VkCommandBuffer cb,uint64_t count) {
-    lsfg_chain_seed_timed(c,cb,count,VK_NULL_HANDLE,0);
+    lsfg_chain_seed_motion(c,cb,count,VK_NULL_HANDLE);
+}
+void lsfg_chain_seed_motion(lsfg_chain *c,VkCommandBuffer cb,uint64_t count,VkDescriptorSet motion) {
+    lsfg_chain_seed_timed(c,cb,count,VK_NULL_HANDLE,0,motion);
 }
 
 // LsfgChain::DispatchShared: mipmaps, alpha, then beta.
-void lsfg_chain_shared_timed(lsfg_chain *c,VkCommandBuffer cb,uint64_t count,VkQueryPool queries,uint32_t mip_end) {
-    lsfg_chain_seed_timed(c,cb,count,queries,mip_end);
+void lsfg_chain_shared_timed(lsfg_chain *c,VkCommandBuffer cb,uint64_t count,VkQueryPool queries,uint32_t mip_end,VkDescriptorSet motion) {
+    lsfg_chain_seed_timed(c,cb,count,queries,mip_end,motion);
     VkExtent2D e = c->beta_t1[0]->ext; uint32_t gx = groups(e.width, 3), gy = groups(e.height, 3);
     cbar(cb); run(cb, &c->beta_pass[0], c->beta_first[count % HIST], gx, gy);
     for (int s = 1; s < BETA_STAGES - 1; s++) { cbar(cb); run(cb, &c->beta_pass[s], c->beta_sets[s - 1], gx, gy); }
@@ -603,7 +631,7 @@ void lsfg_chain_shared_timed(lsfg_chain *c,VkCommandBuffer cb,uint64_t count,VkQ
 }
 
 void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count) {
-    lsfg_chain_shared_timed(c,cb,count,VK_NULL_HANDLE,0);
+    lsfg_chain_shared_timed(c,cb,count,VK_NULL_HANDLE,0,VK_NULL_HANDLE);
 }
 
 // LsfgChain::DispatchGeneration: gamma at each level (delta at the finest three) for the generation's slot, then generate into its output

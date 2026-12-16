@@ -131,7 +131,9 @@ void dm_fg_shadow_present(int real,int generated,uint64_t ticket,uint64_t worklo
     fg_decision.governor=(dm_fg_governor_report){.status="not compiled",.workload=workload};
 }
 int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, unsigned source_reset,
-                double period, VkImage gen[3], double *hold, double *out_period, VkFence *consumer) {
+                double period, VkImage gen[3], double *hold, double *out_period, VkFence *consumer,
+                VkImageView motion_view, int motion_native) {
+    (void)motion_view; (void)motion_native;
     (void)im; (void)crop; (void)period; (void)gen; (void)flip_y; (void)encoding; (void)source_reset;
     *consumer = VK_NULL_HANDLE;
     settings_init(); *hold = 0; *out_period = 0;
@@ -140,7 +142,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     return fg_skip(atomic_load(&g_on)>0?"not compiled":"disabled");
 }
 #else
-enum { NFG = 3, FG_EXECUTION_QUERY = 10, FG_QUERY_STRIDE = 12 };
+enum { NFG = LSFG_MOTION_SLOTS, FG_EXECUTION_QUERY = 10, FG_QUERY_STRIDE = 12 };
 enum { FG_COLD_DRAIN=4, FG_COLD_BUILD, FG_COLD_RETRY };
 typedef struct { VkCommandBuffer cb; VkFence fence; int pending; } fg_slot;
 static struct {
@@ -981,7 +983,8 @@ static void fg_collect_untimed(void) {
 }
 
 int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, unsigned source_reset,
-                double period, VkImage gen[3], double *hold, double *out_period, VkFence *consumer) {
+                double period, VkImage gen[3], double *hold, double *out_period, VkFence *consumer,
+                VkImageView motion_view, int motion_native) {
     settings_init();
     *hold = 0; *out_period = 0; *consumer = VK_NULL_HANDLE;
     const unsigned present_capacity=fg_present_capacity;
@@ -1316,11 +1319,15 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     fg_timing_stamp(cb,qb);
     fg_record_input(cb, im, lsfg_chain_input(record_chain, record_count), cx, cy, cw, ch, flip_y);
     fg_timing_stamp(cb,qb+1);
-    if (ng) lsfg_chain_shared_timed(record_chain,cb,record_count,F.timing_queries,qb+2);
+    // begin_slot has retired all previous users of this slot, including
+    // pending-graph seeds. Never update either alternating input set.
+    VkDescriptorSet motion = warm && motion_view ?
+        lsfg_chain_motion(record_chain,slot_index,motion_view,motion_native) : VK_NULL_HANDLE;
+    if (ng) lsfg_chain_shared_timed(record_chain,cb,record_count,F.timing_queries,qb+2,motion);
     else {
         // Seed only when generation is suppressed; do not read beta's
         // three history slots until they are all populated.
-        if(warm)lsfg_chain_seed(record_chain,cb,record_count);
+        if(warm)lsfg_chain_seed_motion(record_chain,cb,record_count,motion);
         fg_timing_stamp(cb,qb+2);
     }
     fg_timing_stamp(cb,qb+3);
@@ -1335,7 +1342,8 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         if (!F.graph.history.initialized) lsfg_chain_record_init(F.graph.extra,cb);
         full_barrier(cb);
         fg_record_input(cb, im, lsfg_chain_input(F.graph.extra,index), cx, cy, cw, ch, flip_y);
-        lsfg_chain_seed(F.graph.extra,cb,index);
+        lsfg_chain_seed_motion(F.graph.extra,cb,index,motion_view ?
+            lsfg_chain_motion(F.graph.extra,slot_index,motion_view,motion_native) : VK_NULL_HANDLE);
     }
     full_barrier(cb);   // the outputs for the presents after this
     fg_timing_stamp(cb,qb+FG_EXECUTION_QUERY+1);

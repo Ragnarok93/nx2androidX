@@ -43,6 +43,9 @@ static struct {
     VkQueryPool queries;
     uint32_t timestamp_bits;
     unsigned slot, encoding;
+    // Valid only for the successfully submitted ticket, at SP_OUTPUT extent.
+    VkImageView motion_view;
+    int motion_native;
     float flow_budget_ms;
     uint32_t flow_cadence_us;
     int flow_pressure, explicit_target;
@@ -1296,6 +1299,11 @@ select_backend:;
         g_spatial.temporal_inapplicable_ticket = ticket;
     if (!(g_spatial.replay_flags & SP_REPLAY_SHARPENED))
         g_spatial.report_sharpness_applied = (int)output_sharpness;
+    // The mip pass can sample the same UNORM view as RCAS. A direct
+    // temporal resolve has no separately retained pre-sharpening image.
+    g_spatial.motion_view = native_direct ? native_view :
+        (rcas || (post && !direct_post)) ? intermediate->view : VK_NULL_HANDLE;
+    g_spatial.motion_native = native_direct;
     g_spatial.encoding = (unsigned)mode * 128u + output_sharpness;
     g_spatial.ticket = ticket;
     g_spatial.slot++;

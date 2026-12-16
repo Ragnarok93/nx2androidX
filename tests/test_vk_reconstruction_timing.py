@@ -28,7 +28,7 @@ class ReconstructionTiming(unittest.TestCase):
 #define SP_QUERY_STRIDE 10
 #define SP_PASS_COUNT 4
 #define SP_IMAGE_COUNT 6
-typedef int VkDescriptorSetLayout,VkPipelineLayout,VkDescriptorPool,VkDescriptorSet,VkSampler,VkPipeline,VkFormat,VkCommandPool,VkCommandBuffer,VkFence,VkQueryPool;
+typedef int VkImageView,VkDescriptorSetLayout,VkPipelineLayout,VkDescriptorPool,VkDescriptorSet,VkSampler,VkPipeline,VkFormat,VkCommandPool,VkCommandBuffer,VkFence,VkQueryPool;
 typedef struct { uint32_t width,height; } VkExtent2D;
 typedef uint64_t VkImage;
 typedef int spatial_image, vk_gsr2, vk_rs_variant;

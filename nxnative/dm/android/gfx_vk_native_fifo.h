@@ -70,7 +70,10 @@ static inline int vk_native_fifo_feedback(vk_native_fifo_guard *g, uint32_t id,
     g->have_last = 1;
     // Evidence that the compositor could not offer the requested slot,
     // despite positive ready margin and an actual display at its earliest.
-    int late = earliest > desired && earliest - desired > refresh / 2 &&
+    // pace_desired requests half a refresh BEFORE the target vsync.
+    // An on-time latch therefore has a positive half-period delta plus
+    // grid jitter. Classify by the nearest slot, as for display slips.
+    int late = earliest > desired && earliest - desired >= refresh &&
         actual - earliest < refresh / 4 && margin >= refresh / 2;
     // A late producer is neither proof of a driver mismatch nor proof of
     // recovery. Require positive ready margin for requalification as well.

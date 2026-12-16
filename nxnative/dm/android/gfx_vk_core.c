@@ -3594,8 +3594,17 @@ int vk_ubd_shadow(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) {
     // Reuse exact-range results within one revision. Across revisions only
     // negative or immutable direct-scratch results can survive a proven
     // disjoint update; a landing/drop leaves a missing revision.
-    enum { NC = 64 }; static struct { uint64_t a, n, gen; VkBuffer b; VkDeviceSize o; int overlaps, immutable; } c[NC];
-    unsigned k = (unsigned)((a ^ n * 0x9E3779B97F4A7C15ull) >> 6) % NC;
+    // Page-aligned rings previously mapped every same-size range to
+    // one slot. Mix the page number too, and keep two candidates so a
+    // negative probe cannot evict the only hot materialized binding.
+    enum { NC = 128 };
+    static struct { uint64_t a, n, gen; VkBuffer b; VkDeviceSize o; int overlaps, immutable; } c[NC];
+    uint64_t key=(a>>4) ^ (n*UINT64_C(0x9e3779b97f4a7c15));
+    unsigned k=(unsigned)((key*UINT64_C(0xd6e8feb86659fd93))>>58)*2;
+    if (c[k].a!=a || c[k].n!=n) {
+        if ((c[k+1].a==a && c[k+1].n==n) || c[k].gen>c[k+1].gen ||
+            (c[k].gen==c[k+1].gen && c[k].overlaps && !c[k+1].overlaps)) ++k;
+    }
     extern int g_x_noshc;
     if (!g_x_noshc && c[k].a == a && c[k].n == n &&
         (c[k].gen == g_ubd_gen ||

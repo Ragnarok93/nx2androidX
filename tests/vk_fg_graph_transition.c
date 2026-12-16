@@ -41,9 +41,10 @@ void vka_img_barrier(VkCommandBuffer cb,VkImage img,VkImageAspectFlags aspect,Vk
 #undef __ANDROID__
 #include "lsfg/lsfg_graph_owner.h"
 static lsfg_module noop_mod={.nwords=sizeof(noop_spv)/4,.words=(uint32_t *)noop_spv};
+static lsfg_module mip_mod={.nwords=sizeof(mip_spv)/4,.words=(uint32_t *)mip_spv};
 static lsfg_module gen_mod={.nwords=sizeof(gen_spv)/4,.words=(uint32_t *)gen_spv};
 const lsfg_module *lsfg_module_get(const lsfg_modules *mods,uint32_t id){
-    (void)mods;return id==LSFG_SH_GENERATE?&gen_mod:&noop_mod;
+    (void)mods;return id==LSFG_SH_GENERATE?&gen_mod:id==LSFG_SH_MIPMAPS?&mip_mod:&noop_mod;
 }
 enum { SIDE=32, SLOT_COUNT=3 };
 static const VkExtent2D extent={SIDE,SIDE};
@@ -55,7 +56,7 @@ static VkImageView views[3];
 static VkDeviceMemory output_mem[3];
 static struct {
     VkCommandBuffer cb;VkFence fence;VkBuffer buf;VkDeviceMemory mem;uint8_t *mapped;
-    unsigned pending,expected;
+    unsigned pending,expected,motion;
 } slots[SLOT_COUNT];
 static lsfg_graph_owner owner;
 static lsfg_chain *active;
@@ -87,6 +88,9 @@ static void setup(void){
     const char *ext=VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
     VkDeviceCreateInfo di={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,.pNext=&robust,.queueCreateInfoCount=1,.pQueueCreateInfos=&qi,
         .enabledExtensionCount=1,.ppEnabledExtensionNames=&ext};
+    assert(features.features.shaderStorageImageExtendedFormats);
+    VkPhysicalDeviceFeatures enabled={.shaderStorageImageExtendedFormats=VK_TRUE};
+    di.pEnabledFeatures=&enabled;
     CHECK(vkCreateDevice(V.pd,&di,NULL,&V.dev));
     vkGetDeviceQueue(V.dev,V.qf,0,&V.q);V.qmu=&queue_mu;V.null_desc=1;
     VkPhysicalDeviceProperties props;vkGetPhysicalDeviceProperties(V.pd,&props);V.ub_align=props.limits.minUniformBufferOffsetAlignment;
@@ -96,7 +100,8 @@ static void setup(void){
     for(unsigned i=0;i<3;i++){
         VkImageCreateInfo ci={.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,.imageType=VK_IMAGE_TYPE_2D,.format=VK_FORMAT_R8G8B8A8_UNORM,
             .extent={SIDE,SIDE,1},.mipLevels=1,.arrayLayers=1,.samples=VK_SAMPLE_COUNT_1_BIT,.tiling=VK_IMAGE_TILING_OPTIMAL,
-            .usage=VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+            .usage=VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|
+                   VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT};
         CHECK(vkCreateImage(V.dev,&ci,NULL,&outputs[i]));
         VkMemoryRequirements mr;vkGetImageMemoryRequirements(V.dev,outputs[i],&mr);
         VkMemoryAllocateInfo ma={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=mr.size,
@@ -108,7 +113,7 @@ static void setup(void){
         VkCommandBufferAllocateInfo ai={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,.commandPool=pool,.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY,.commandBufferCount=1};
         CHECK(vkAllocateCommandBuffers(V.dev,&ai,&slots[i].cb));
         VkFenceCreateInfo fi={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};CHECK(vkCreateFence(V.dev,&fi,NULL,&slots[i].fence));
-        VkBufferCreateInfo bi={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=SIDE*SIDE*4,.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        VkBufferCreateInfo bi={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=SIDE*SIDE*4+4,.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT};
         CHECK(vkCreateBuffer(V.dev,&bi,NULL,&slots[i].buf));vkGetBufferMemoryRequirements(V.dev,slots[i].buf,&mr);
         ma.allocationSize=mr.size;ma.memoryTypeIndex=vk_mem_type(mr.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,0);
         CHECK(vkAllocateMemory(V.dev,&ma,NULL,&slots[i].mem));CHECK(vkBindBufferMemory(V.dev,slots[i].buf,slots[i].mem,0));
@@ -119,6 +124,7 @@ static void retire(unsigned i){
     if(!slots[i].pending)return;
     CHECK(vkWaitForFences(V.dev,1,&slots[i].fence,VK_TRUE,UINT64_MAX));
     if(slots[i].expected!=UINT32_MAX){
+        assert(abs((int)slots[i].mapped[SIDE*SIDE*4]-(int)slots[i].motion)<=1);
         for(unsigned p=0;p<SIDE*SIDE;p++){
             assert(abs((int)slots[i].mapped[4*p]-(int)slots[i].expected)<=1);
             assert(slots[i].mapped[4*p+3]==255);
@@ -145,15 +151,33 @@ static void frame(uint64_t epoch,int seed,int switching){
     lsfg_chain *g=switching?owner.extra:active;
     uint64_t index=switching?owner.history.next_index:count;
     if(switching)assert(lsfg_graph_owner_ready(&owner,epoch,ticket));
-    source(cb,g,index,ticket);lsfg_chain_shared(g,cb,index);
+    source(cb,g,index,ticket);
+    // Distinct motion and color inputs. Rotate the same slot through
+    // both legal layouts and the original no-override path.
+    unsigned path=(unsigned)(ticket%5);
+    VkImageLayout layout=path<3?VK_IMAGE_LAYOUT_GENERAL:VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    slots[i].motion=path?229:value(ticket);
+    if(path){
+        VkClearColorValue c={.float32={229.f/255.f,0,0,1}};
+        vkCmdClearColorImage(cb,outputs[2],VK_IMAGE_LAYOUT_GENERAL,&c,1,&color);
+        if(path>=3)vka_img_barrier(cb,outputs[2],VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,layout);
+    }
+    VkDescriptorSet motion=path?lsfg_chain_motion(g,i,views[2],path<3):VK_NULL_HANDLE;
+    assert(!path||motion);
+    lsfg_chain_shared_timed(g,cb,index,VK_NULL_HANDLE,0,motion);
     lsfg_chain_generate(g,cb,index,1,0);
     if(seed){
         assert(owner.phase==LSFG_GRAPH_WARMING);
         if(!owner.history.initialized)lsfg_chain_record_init(owner.extra,cb);
         uint64_t n=lsfg_graph_history_index(&owner.history,ticket);
-        source(cb,owner.extra,n,ticket);lsfg_chain_seed(owner.extra,cb,n);
+        source(cb,owner.extra,n,ticket);
+        lsfg_chain_seed_motion(owner.extra,cb,n,path?
+            lsfg_chain_motion(owner.extra,i,views[2],path<3):VK_NULL_HANDLE);
     }
     all_barrier(cb);
+    if(path>=3)vka_img_barrier(cb,outputs[2],VK_IMAGE_ASPECT_COLOR_BIT,layout,VK_IMAGE_LAYOUT_GENERAL);
+    VkBufferImageCopy one={.bufferOffset=SIDE*SIDE*4,.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},.imageExtent={1,1,1}};
+    vkCmdCopyImageToBuffer(cb,g->mip[0]->img,VK_IMAGE_LAYOUT_GENERAL,slots[i].buf,1,&one);
     VkBufferImageCopy cp={.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},.imageExtent={SIDE,SIDE,1}};
     vkCmdCopyImageToBuffer(cb,outputs[0],VK_IMAGE_LAYOUT_GENERAL,slots[i].buf,1,&cp);
     submit(i,(value(ticket-1)+value(ticket))/2);

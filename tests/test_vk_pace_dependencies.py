@@ -88,6 +88,20 @@ int main(void){
     assert(step(1./120.,1)>now&&g_pace_resync==1);
     assert(decision.action==VK_PACE_DEADLINE_REBASE && decision.grid_ns < decision.earliest_ns);
     assert(!step(0,1)&&!g_pace_target&&!g_pace_ideal&&decision.action==VK_PACE_UNTIMED);
+    // S25 FE source 3167: estimated readiness missed by 59,997 ns.
+    // A full extra vsync was previously reserved despite ample margin.
+    g_refresh_ns=16670649;
+    g_pace_anchor=now;
+    now+=59997;
+    g_pace_target=g_pace_ideal=g_pace_anchor+g_refresh_ns;
+    g_pace_anchor_id=g_pace_id++;
+    assert(pace_desired(1./60.,g_refresh_ns-1900000,1900000,&decision)>now);
+    assert(decision.action==VK_PACE_GRID&&decision.earliest_ns-decision.grid_ns==59997);
+    assert(g_pace_target==g_pace_anchor+2*g_refresh_ns);
+    now+=g_refresh_ns+5000000;
+    g_pace_anchor_id=g_pace_id++;
+    assert(pace_desired(1./60.,g_refresh_ns-1900000,1900000,&decision)>now);
+    assert(decision.action==VK_PACE_DEADLINE_REBASE);
     // Preserve fractional 40 fps scheduling on 60 Hz when the source arrives on time.
     g_refresh_ns=16666667;g_pace_anchor=now;g_pace_target=g_pace_ideal=0;
     uint64_t initial=step(1./40.,1);assert(initial>now);

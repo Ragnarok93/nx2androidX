@@ -10,12 +10,16 @@ typedef struct {
     VkDeviceSize gpu_offset;
 } su_entry;
 typedef struct {
-    su_entry slots[SU_SLOTS];
     uint32_t pool_gen, used, taken, changed;
+    uint64_t occupied[SU_SLOTS/64];
+    su_entry slots[SU_SLOTS];
     uint8_t bytes[SU_BYTES];
 } su_batch;
 static __thread su_batch *su_current;
 static unsigned su_live;
+// Keep one CPU staging allocation between jobs. The exchange transfers
+// exclusive ownership, including when replay and capture run concurrently.
+static su_batch *su_spare;
 static uint32_t su_dirty[SU_PAGES/32];
 static int su_disabled;
 
@@ -30,10 +34,14 @@ static void su_write(uint64_t a, uint64_t n) {
         return;
     }
     uint64_t last=(a+n-1)>>12;
-    for (uint64_t p=a>>12;p<=last;p++) {
-        uint32_t *word=&su_dirty[(p%SU_PAGES)>>5], bit=1u<<(p&31);
-        if (!(__atomic_load_n(word,__ATOMIC_RELAXED)&bit))
-            __atomic_fetch_or(word,bit,__ATOMIC_RELEASE);
+    // Large render-target writes cover thousands of pages. Publish one
+    // mask per word, preserving both partial ends and guest-window wrap.
+    for (uint64_t p=a>>12;p<=last;p=(p|31)+1) {
+        uint32_t *word=&su_dirty[(p%SU_PAGES)>>5];
+        uint32_t mask=UINT32_MAX<<(p&31);
+        if ((p>>5)==(last>>5)) mask&=UINT32_MAX>>(31-(last&31));
+        if ((__atomic_load_n(word,__ATOMIC_RELAXED)&mask)!=mask)
+            __atomic_fetch_or(word,mask,__ATOMIC_RELEASE);
     }
 }
 static int su_written(uint64_t a, uint64_t n) {
@@ -45,13 +53,22 @@ static int su_written(uint64_t a, uint64_t n) {
 static su_entry *su_find(su_batch *b, uint64_t a, uint64_t n) {
     unsigned h=(unsigned)(((a>>4)*UINT64_C(0x9e3779b97f4a7c15))>>52);
     for (unsigned i=0;i<8;i++) {
-        su_entry *e=&b->slots[(h+i)%SU_SLOTS];
-        if (!e->addr || (e->addr==a && e->size==n)) return e;
+        unsigned j=(h+i)%SU_SLOTS;
+        su_entry *e=&b->slots[j];
+        if (!(b->occupied[j/64] & (UINT64_C(1)<<(j%64)))) {
+            e->addr=0;
+            return e;
+        }
+        if (e->addr==a && e->size==n) return e;
     }
     return NULL;
 }
 static void su_drop(su_batch *b) {
-    if (b) { free(b); __atomic_fetch_sub(&su_live,1,__ATOMIC_RELAXED); }
+    if (!b) return;
+    su_batch *empty=NULL;
+    if (!__atomic_compare_exchange_n(&su_spare,&empty,b,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED))
+        free(b);
+    __atomic_fetch_sub(&su_live,1,__ATOMIC_RELAXED);
 }
 void *vk_su_capture(const uint64_t *handles, int count, size_t bytes) {
     const char *id=getenv("DM_GAME_ID"), *opt=getenv("DM_VK_SUBMIT_UNIFORMS");
@@ -74,11 +91,14 @@ void *vk_su_capture(const uint64_t *handles, int count, size_t bytes) {
             a>UINT64_MAX-n || su_written(a,n)) continue;
         if (!b) {
             if (__atomic_fetch_add(&su_live,1,__ATOMIC_RELAXED)>=4 ||
-                !(b=malloc(sizeof *b))) {
+                (!(b=__atomic_exchange_n(&su_spare,NULL,__ATOMIC_ACQUIRE)) &&
+                 !(b=malloc(sizeof *b)))) {
                 __atomic_fetch_sub(&su_live,1,__ATOMIC_RELAXED);
                 return NULL;
             }
-            memset(b,0,offsetof(su_batch,bytes));
+            // Only published slots can be read. Reset 528 bytes instead
+            // of touching all 4096 entries for every short submission.
+            memset(b,0,offsetof(su_batch,slots));
             b->pool_gen=vk_pool_gen();
         }
         su_entry *e=su_find(b,a,n);
@@ -92,6 +112,8 @@ void *vk_su_capture(const uint64_t *handles, int count, size_t bytes) {
             !__atomic_load_n(&pool->has_inner,__ATOMIC_ACQUIRE)) {
             memcpy(b->bytes+b->used,(const void *)(uintptr_t)a,n);
             *e=(su_entry){.addr=a,.size=(uint32_t)n,.offset=b->used};
+            unsigned j=(unsigned)(e-b->slots);
+            b->occupied[j/64]|=UINT64_C(1)<<(j%64);
             b->used+=(uint32_t)n;
         }
         pthread_rwlock_unlock(&g_pool_mu);

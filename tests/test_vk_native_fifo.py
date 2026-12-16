@@ -89,7 +89,15 @@ static int good(vk_native_fifo_guard *g, uint32_t id) {
 int main(void) {
     vk_native_fifo_guard g={0};
     const uint64_t start=1000000000;
-    vk_native_fifo_mode(&g,1,100);
+    vk_native_fifo_mode(&g,1,1);
+    for(unsigned i=1;i<=32;i++) {
+        // On time, with positive jitter on either a 60 or 120 Hz panel.
+        uint64_t cycle=i<=16 ? 16670649 : r;
+        uint64_t actual=d+cycle/2+75000;
+        assert(!vk_native_fifo_feedback(&g,i,d,actual,actual,cycle,cycle));
+    }
+    assert(!g.late_mask && g.good_mask==UINT16_MAX);
+    vk_native_fifo_refresh_epoch(&g,100);
     for(unsigned i=100;i<115;i++) assert(!late(&g,i));
     assert(late(&g,115));
     assert(vk_native_fifo_recover(&g,116,start));

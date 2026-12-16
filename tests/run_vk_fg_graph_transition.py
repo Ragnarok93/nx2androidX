@@ -7,6 +7,15 @@ import os,re,struct,subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[1]
 ANDROID=ROOT/'nxnative/dm/android'
 NOOP='#version 450\nlayout(local_size_x=1) in; void main() {}'
+MIP="""#version 450
+layout(local_size_x=1) in;
+layout(set=0,binding=1) uniform sampler sampleState;
+layout(set=0,binding=2) uniform texture2D motion;
+layout(set=0,binding=3,r8) uniform writeonly image2D levelZero;
+void main(){
+    imageStore(levelZero,ivec2(0),texelFetch(sampler2D(motion,sampleState),ivec2(0),0));
+}
+"""
 GEN="""#version 450
 layout(local_size_x=16,local_size_y=16) in;
 layout(set=0,binding=2) uniform sampler sampleState;
@@ -29,7 +38,7 @@ def main():
         assert entries and all(a==c for a,c in entries)
         (b/'fg_vka_entries.h').write_text('\n'.join(f'.{a}={a},' for a,_ in entries))
         modules=[]
-        for name,source in [('noop',NOOP),('gen',GEN)]:
+        for name,source in [('noop',NOOP),('mip',MIP),('gen',GEN)]:
             p=b/(name+'.comp');p.write_text(source);spv=b/(name+'.spv')
             subprocess.run(['glslc','--target-env=vulkan1.1',p,'-o',spv],check=True)
             subprocess.run(['spirv-val','--target-env','vulkan1.1',spv],check=True)

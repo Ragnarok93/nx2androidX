@@ -79,6 +79,13 @@ int main(void){VkBuffer b=99;VkDeviceSize o=99;
     unsigned prior_copies=copies;
     vk_ubd_change_record(&g_ubd_changes,++g_ubd_gen,500,8);
     assert(vk_ubd_shadow(104,8,&b,&o)&&b==42&&copies==prior_copies+1);
+    // Page-strided negative lookups formerly displaced this mutable
+    // overlay on every call, even in one unchanged revision.
+    prior_copies=copies;
+    for(unsigned i=1;i<=16;i++) {
+        assert(!vk_ubd_shadow(104+i*4096,8,&b,&o));
+        assert(vk_ubd_shadow(104,8,&b,&o)&&copies==prior_copies);
+    }
     assert(actual_overlap(100,0)==-1&&actual_overlap(UINT64_MAX-3,8)==-1);
     return 0;
 }

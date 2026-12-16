@@ -162,6 +162,24 @@ lsfg_plan lsfg_pacer_plan(lsfg_pacer *p, size_t capacity, int multiplier, int ta
             return none;
         }
     }
+    // A fixed source can miss a whole game tick well below the absolute
+    // 100 ms cutoff. Do not interpolate across that gap or let the stale
+    // alpha slot bias the next pair. Track slower sustained rates too:
+    // a real change of cadence must not veto a fixed multiplier forever.
+    if (!target_rate && !p->mode_target && p->fixed_base > 0 &&
+        p->smoothed_interval > 0 && interval <= 1.0f / MINIMUM_BASE_RATE) {
+        float nominal = 1.0f / p->fixed_base;
+        float reference = p->smoothed_interval > nominal ? p->smoothed_interval : nominal;
+        // Allow 10% arrival jitter around two intervals, including
+        // 60->40 and 30->20 fps transitions that are still usable pairs.
+        if (interval >= 1.8f * reference) {
+            p->smoothed_interval += (interval - p->smoothed_interval) * INTERVAL_SMOOTHING;
+            p->fixed_rewarm_interval = reference;
+            p->fixed_rewarm = FIXED_REWARM_INTERVALS;
+            p->output_credit = 0;
+            return none;
+        }
+    }
     if (interval > 1.0f / MINIMUM_BASE_RATE) {
         float reference = p->fixed_rewarm_interval > 0 ? p->fixed_rewarm_interval : p->smoothed_interval;
         if (!(reference > 0) && p->fixed_base > 0) reference = 1.0f / p->fixed_base;

@@ -38,7 +38,7 @@ static dm_recon_menu_status g_menu_recon;
 static dm_fg_menu_status g_menu_fg;
 static struct {int panel;} g_ov;
 typedef struct {uint32_t width,height;} VkExtent2D;
-typedef int VkFormat,VkFence,VkImage;
+typedef int VkFormat,VkFence,VkImage,VkImageView;
 #define VK_NULL_HANDLE 0
 typedef struct {uint32_t w,h;VkFormat fmt;VkImage img;void *present_backing;} vkimg_t;
 typedef struct {vkimg_t texture;VkFence last_use;} spatial_image;
@@ -48,6 +48,7 @@ static dm_source_budget g_source_budget;
 static dm_recon_headroom g_recon_headroom;
 static struct {uint64_t ticket,last_real_ticket;dm_flow_budget policy;} g_flow;
 #define SP_OUTPUT 0
+#define SP_INTERMEDIATE 1
 static struct {
     unsigned replay_flags;
     int flow_pressure, explicit_target, live_sources, encoding, report_physical, measured_mode, report_sharpness_requested, report_sharpness_applied, measured_history_reset;
@@ -58,7 +59,8 @@ static struct {
     uint64_t retry_after, rcas_retry_after, ticket, coordination_deferred_ticket, temporal_inapplicable_ticket, measured_ticket, measured_epoch, measured_history_epoch, report_alloc_wait_ns, report_slot_wait_ns;
     unsigned flow_cadence_us, measured_cadence, report_alloc_attempts, report_allocations, report_alloc_waits;
     double flow_budget_ms, gpu_ms, measured_budget, measured_stage_ms[4];
-    spatial_image image[1];
+    int motion_view, motion_native;
+    spatial_image image[2];
 } g_spatial;
 static int vk_replay_failure(void) { return 0; }
 static int g_present_failed,g_want=37,g_sfmt=37,spatial_requested,spatial_active;
@@ -72,8 +74,9 @@ static vk_native_fifo_guard g_native_fifo;
 static int g_pace_source_recovery;
 static unsigned fg_cancelled,temporal_cancelled;
 static int g_native_consumers;
+static void *expected_backing;
 static int vk_native_present_submit(int *registry,VkFence fence,void *backing) {
-    assert(registry==&g_native_consumers && fence==44 && !backing);
+    assert(registry==&g_native_consumers && fence==44 && backing==expected_backing);
     return 1;
 }
 #define die(...) abort()
@@ -90,6 +93,7 @@ static void pace_poll(uint64_t ticket){assert(ticket && ticket!=polled_ticket);+
 static VkExtent2D rec_target,fg_input,display={1920,1080};
 static VkImage fg_image;
 static int reject_generated, gen_count=1, suppress_fg;
+static int motion_seen,native_seen;
 static unsigned fg_encoding;
 static VkExtent2D g_sext={1920,1080},g_next={1920,1080};
 static uint64_t present_fg_compose_cost(int w,int h,VkExtent2D pic){(void)w;(void)h;(void)pic;return 1000000;}
@@ -150,7 +154,8 @@ static spatial_image *spatial_reconstruct(vkimg_t *im,const int *raw,int flip,ui
         resolved_ticket=ticket;resolve.texture=(vkimg_t){g_spatial.resolve_extent.width,g_spatial.resolve_extent.height,im->fmt,55,NULL};}
     return &g_spatial.image[0];
 }
-static int dm_fg_frame(vkimg_t *im,const int *rect,int flip,unsigned encoding,unsigned reset,double period,VkImage gen[3],double *hold,double *out_period,VkFence *consumer){
+static int dm_fg_frame(vkimg_t *im,const int *rect,int flip,unsigned encoding,unsigned reset,double period,VkImage gen[3],double *hold,double *out_period,VkFence *consumer,VkImageView motion,int native){
+    motion_seen=motion;native_seen=native;
     (void)flip;(void)period;
     fg_encoding=encoding;
     fg_image=im?im->img:0;
@@ -183,7 +188,8 @@ static int present_one(vkimg_t *im,VkImage src,const int *crop,VkExtent2D pictur
 static vkimg_t src={1920,1080,37,11,NULL};
 static void real(uint64_t ticket,int docked){present_calls=0;early_source=0;fake_now=ticket*33333333ull;present_window(&src,NULL,1.0/30,ticket,0,fake_now,docked,1,0,0,NULL);}
 int main(void){
-    real(1,1);
+    g_spatial.motion_view=77;
+    real(1,1);assert(!motion_seen);
     assert(fg_cancelled==1&&temporal_cancelled==1&&!g_pace_source_recovery);
     assert(rec_target.width==3840&&rec_target.height==2160); // must not inherit drawable limit
     assert(poll_calls==1&&polled_ticket==1);
@@ -213,6 +219,7 @@ int main(void){
     real(3,1);assert(!reset_flags&&g_spatial.retry_after==122&&g_spatial.rcas_retry_after==122);
     // An allocation failure keeps native presentation alive, with native FG input.
     test_flow=40;force_fail=1;real(4,1);assert(fg_image==11&&fg_input.width==1920&&fg_input.height==1080&&observed[1].image==11&&observed[1].flip);
+    assert(!motion_seen);
     assert(!cap.reconstruction_submitted&&!cap.actual_w&&!cap.actual_h&&cap.final_source_w==1920);
     assert(!cap.present_accepted&&cap.generated_accepted==1&&g_pace_source_recovery);
     assert(atomic_load(&g_fg_images)==1);
@@ -249,6 +256,7 @@ int main(void){
     configured=720;real(20,1);
     assert(cap.actual_w==1280&&cap.actual_h==720&&cap.active==SP_BILINEAR);
     assert(fg_input.width==1280&&fg_input.height==720&&observed[1].image==fg_image);
+    assert(motion_seen==77&&!native_seen&&g_spatial.image[1].last_use==44);
     unsigned prior_encoding=fg_encoding;
     present_calls=0;
     present_window(&src,NULL,1.0/30,21,0,21*33333333,1,1,
@@ -338,6 +346,12 @@ int main(void){
     present_window(&src,NULL,1.0/30,615,0,615*33333333ull,1,1,0,0,NULL);
     assert(present_calls==1&&observed[0].deadline==DM_PRESENT_RECOVERY_BATCH);
     real(616,1);assert(present_calls==1&&observed[0].deadline==DM_PRESENT_COMMITTED_BATCH);
+    // Native pre-RCAS reads must hold the original lease through FG.
+    expected_backing=src.present_backing=(void*)1;
+    g_spatial.motion_native=1;configured=0;native_rcas=1;mode=SP_NATIVE;gen_count=1;
+    g_spatial.image[1].last_use=0;
+    real(617,1);
+    assert(motion_seen==77&&native_seen&&fg_image==22&&!g_spatial.image[1].last_use);
     return 0;
 }
 '''
