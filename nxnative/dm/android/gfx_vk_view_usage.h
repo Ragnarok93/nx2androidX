@@ -1,7 +1,7 @@
 #pragma once
 // Include after Vulkan declarations. Views expose only the usage needed by
 // their role, and never advertise usage absent on the underlying image.
-enum { VK_VIEW_SAMPLE=0, VK_VIEW_ATTACHMENT=1, VK_VIEW_STORAGE=2 };
+enum { VK_VIEW_SAMPLE=0, VK_VIEW_ATTACHMENT=1, VK_VIEW_STORAGE=2, VK_VIEW_WORLD_R16=3 };
 static inline VkImageUsageFlags vk_view_usage(int role,VkImageUsageFlags image,
                                               VkFormatFeatureFlags features) {
     VkImageUsageFlags wanted=0;

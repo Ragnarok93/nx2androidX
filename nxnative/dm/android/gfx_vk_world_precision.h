@@ -7,10 +7,18 @@
 // the four-mip, eight-layer R16 displacement map, including depth and
 // shadow draws. The fragment programs produce the first tiled lighting MRT.
 static inline int vk_world_shader(int stage, uint64_t key) {
-    if (stage == 1)
-        return key == UINT64_C(0x3d63fd0962f02eb6) ||
-               key == UINT64_C(0x1c3e5968474e37e6) ||
-               key == UINT64_C(0xc7929b0aa32a66c1);
+    if (stage == 1) {
+        switch (key) {
+        case UINT64_C(0x3d63fd0962f02eb6):
+        case UINT64_C(0x1c3e5968474e37e6): return 3;
+        case UINT64_C(0x209cb99b78b09950):
+        case UINT64_C(0x34b0403373974c95): return 2;
+        case UINT64_C(0xc34ca151275add16):
+        case UINT64_C(0x55b3021534e4835b):
+        case UINT64_C(0xaa015823b84bfc4e): return 1;
+        default: return 0;
+        }
+    }
     if (stage != 0) return 0;
     switch (key) {
     case UINT64_C(0x0dc507d359513c64):
@@ -34,43 +42,82 @@ static inline int vk_world_shader(int stage, uint64_t key) {
     }
 }
 
-// shader_vk uses reduced=true. Invariant on gl_Position alone leaves
-// intermediate texture coordinates and world-space reconstruction open
-// to contraction and reassociation. Restore separate rounding in existing
-// bundles, preserving explicit GLSL Fma, type declarations and result IDs.
-static inline uint32_t *vk_world_precise(const uint32_t *w, uint32_t nw, uint32_t *out) {
-    if (!w || nw < 6 || w[0] != 0x07230203 || !w[3] || w[3] > (1u<<22)) return NULL;
-    uint8_t *ids = calloc(w[3], 1);
-    if (!ids) return NULL;
-    uint32_t insert = 0, count = 0;
-    uint32_t *result = NULL;
-    for (uint32_t i=5; i<nw;) {
-        uint32_t op=w[i]&65535, n=w[i]>>16;
+// Xclipse RADV 1fb017bd6f, radv_formats.c: R16_UNORM samples are nearest
+// even with linear min/mag. radv_nir_lower_xclipse_filter.c covers only
+// non-array 3D images. On little-endian Android a compatible RG8 view
+// holds the low and high bytes. Linear/mip interpolation commutes with
+// (lo + 256*hi)/257, so the existing sampler supplies addressing, mip
+// selection and filtering without an extra texture or another pass.
+//
+// Only rewrite ordinary samples and fetches from the selected combined
+// descriptor. Blue is the view tag: one on RG8, zero on the original R001
+// view. This also preserves a native fallback when view creation fails.
+static inline uint32_t *vk_world_r16(const uint32_t *w, uint32_t nw,
+                                     unsigned binding, uint32_t *out) {
+    if (!binding || !w || !out || nw<6 || w[0]!=0x07230203 || !w[3] ||
+        w[3]>(1u<<21) || nw>(1u<<24)) return NULL;
+    uint32_t bound=w[3], next=bound, fn=0, fp=0, v4=0, reads=0, var=0;
+    uint8_t *source=calloc(bound,1);
+    uint32_t *dst=NULL;
+    if (!source) return NULL;
+    for (uint32_t i=5;i<nw;) {
+        const uint32_t *x=w+i;
+        uint32_t op=x[0]&65535, n=x[0]>>16;
         if (!n || n>nw-i) goto done;
-        if (!insert && op>=19 && op<=39) insert=i; // first OpType
-        if (op==71 && n>=3 && w[i+2]==42) {
-            if (w[i+1]>=w[3]) goto done;
-            ids[w[i+1]]=1; // already NoContraction
+        if (op==71 && n==4 && x[2]==33 && x[3]==binding) {
+            if (var || !x[1] || x[1]>=bound) goto done;
+            var=x[1]; source[var]=1;
         }
-        // Reject decoration groups and explicit fast-math contracts.
-        if (op==73 || (op==71 && n>=3 && w[i+2]==40)) goto done;
-        if (op==129 || op==131 || op==133 || op==136) { // FAdd, FSub, FMul, FDiv
-            if (!insert || n!=5 || !w[i+2] || w[i+2]>=w[3]) goto done;
-            if (!ids[w[i+2]]) { ids[w[i+2]]=2; count++; }
+        if (op==22 && n==3 && x[2]==32) fp=x[1];
+        if (op==23 && n==4 && fp && x[2]==fp && x[3]==4) v4=x[1];
+        if (op==54 && !fn) fn=i;
+        if (fn && n>=4 && x[3]<bound && source[x[3]]) {
+            // OpLoad, AccessChain, InBoundsAccessChain, CopyObject,
+            // SampledImage, Image. The original sampled type stays float.
+            if (op==61 || op==65 || op==66 || op==83 || op==86 || op==100) {
+                if (!x[2] || x[2]>=bound) goto done;
+                source[x[2]]=1;
+            } else if (op>=87 && op<=98) {
+                if ((op!=87 && op!=88 && op!=95) || n<5 || !v4 || x[1]!=v4 || ++reads>128)
+                    goto done;
+            }
         }
         i+=n;
     }
-    if (!count || count>(UINT32_MAX-nw)/3) goto done;
-    result=malloc(sizeof(*w)*(size_t)(nw+3*count));
-    if (!result) goto done;
-    memcpy(result,w,insert*sizeof(*w));
-    uint32_t k=insert;
-    for (uint32_t id=1;id<w[3];id++) if (ids[id]==2) {
-        result[k++]=(3u<<16)|71; result[k++]=id; result[k++]=42;
+    if (!reads || !fn || !fp || !v4) goto done;
+    dst=malloc(((size_t)nw+12+42*reads)*sizeof *dst);
+    if (!dst) goto done;
+    uint32_t k=fn, zero=next++, one=next++, weight=next++;
+    memcpy(dst,w,fn*sizeof *dst);
+#define WORLD_EMIT(...) do { const uint32_t ins[]={__VA_ARGS__}; \
+    memcpy(dst+k,ins,sizeof ins); k+=(uint32_t)(sizeof ins/sizeof ins[0]); } while (0)
+    WORLD_EMIT(4u<<16|43,fp,zero,0);
+    WORLD_EMIT(4u<<16|43,fp,one,0x3f800000);
+    WORLD_EMIT(4u<<16|43,fp,weight,0x3f7f00ff); // 256/257
+    for (uint32_t i=fn;i<nw;) {
+        const uint32_t *x=w+i;
+        uint32_t op=x[0]&65535, n=x[0]>>16;
+        memcpy(dst+k,x,n*sizeof *dst);
+        k+=n;
+        if ((op==87 || op==88 || op==95) && n>=5 && x[3]<bound && source[x[3]]) {
+            if (!reads--) { free(dst); dst=NULL; goto done; }
+            uint32_t raw=next++, lo=next++, hi=next++, tag=next++;
+            uint32_t diff=next++, factor=next++, shift=next++, value=next++;
+            dst[k-n+2]=raw;
+            WORLD_EMIT(5u<<16|81,fp,lo,raw,0);
+            WORLD_EMIT(5u<<16|81,fp,hi,raw,1);
+            WORLD_EMIT(5u<<16|81,fp,tag,raw,2);
+            WORLD_EMIT(5u<<16|131,fp,diff,hi,lo);
+            WORLD_EMIT(5u<<16|133,fp,factor,tag,weight);
+            WORLD_EMIT(5u<<16|133,fp,shift,diff,factor);
+            WORLD_EMIT(5u<<16|129,fp,value,lo,shift);
+            WORLD_EMIT(7u<<16|80,v4,x[2],value,zero,zero,one);
+        }
+        i+=n;
     }
-    memcpy(result+k,w+insert,(nw-insert)*sizeof(*w));
-    *out=nw+k-insert;
+#undef WORLD_EMIT
+    dst[3]=next; *out=k;
 done:
-    free(ids);
-    return result;
+    free(source);
+    return dst;
 }

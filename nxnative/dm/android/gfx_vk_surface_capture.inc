@@ -150,9 +150,12 @@ static void surface_descriptor(const vkimg_t *im, VkImageView view, int st, int 
     if (!g_sc.metadata_only && st==1 && !storage && im && view &&
         !im->rs_backing && !im->bc_of && b.aspect==VK_IMAGE_ASPECT_COLOR_BIT &&
         !b.layer && !b.mip && b.mips==1 && b.layers==1 && b.d==1 && b.samples==1 &&
-        b.storage_format==b.view_format && (vk_pd_lighting(b.shader)&0xffffu)) {
-        int idx=b.view_format==VK_FORMAT_R16_UNORM && b.w==96 && b.h==96 ? 0 :
-                b.view_format==VK_FORMAT_R8G8_UNORM && b.w==200 && b.h==112 ? 1 : -1;
+        (vk_pd_lighting(b.shader)&0xffffu)) {
+        // Copy the original bytes while reporting the actual sampled view.
+        int idx=b.storage_format==VK_FORMAT_R16_UNORM && b.w==96 && b.h==96 &&
+                (b.view_format==VK_FORMAT_R16_UNORM || b.view_format==VK_FORMAT_R8G8_UNORM) ? 0 :
+                b.storage_format==b.view_format && b.view_format==VK_FORMAT_R8G8_UNORM &&
+                ((b.w==200 && b.h==112) || (b.w==160 && b.h==90)) ? 1 : -1;
         if (idx>=0 && !((g_sc.light_done|g_sc.light_pending)&(1u<<idx))) {
             g_sc.light_input[idx].image=*im;
             g_sc.light_input[idx].binding=b;

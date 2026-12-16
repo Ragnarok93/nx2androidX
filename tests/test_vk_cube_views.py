@@ -103,7 +103,7 @@ static void surface_alias_add(const char *role, const vkimg_t *im, VkImageView v
     (void)role; (void)im; (void)v; (void)fmt; (void)range; (void)stage; (void)binding; (void)shader;
     abort();
 }
-static struct { struct { uint64_t key; } *sh[2]; int pass_open; } S;
+static struct { struct { uint64_t key; int world_r16; } *sh[2]; int pass_open; } S;
 static vkimg_t image;
 static tex_t texture;
 static view_t subview;
@@ -225,6 +225,31 @@ int main(int argc, char **argv) {
         reset(4,16,16,14,1); has_subview=1; subview=(view_t){.set_layers=1,.min_layer=2,.nlayers=12}; accepted(1,2,12);
         vk_tex_view_drop_all(&image); free(g_views.keys); free(g_views.vals); return 0;
     }
+    for (int array=0;array<2;array++) {
+        format=(vkfmt_t){.vk=VK_FORMAT_R16_UNORM,.kind=1,.bpb=2};
+        int size=array?1024:96, st=array?0:1;
+        reset(array?4:1,size,size,array?8:1,1);
+        texture.d.format=NVN_FORMAT_R16;
+        texture.set_swz=1; texture.swz=2|(1<<9);
+        assert(image.cflags&VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT);
+        assert(!image.fixed_fmt || image.fmt2==VK_FORMAT_R8G8_UNORM);
+        dmsv_bind map={.dim=1,.flags=array,.binding=array?1:3};
+        VkDescriptorImageInfo desc;
+        __typeof__(*S.sh[0]) shader={.world_r16=map.binding};
+        S.sh[st]=&shader;
+        assert(!tex_desc_for(st,&map,1,&desc,0,0));
+        assert(last_view.format==VK_FORMAT_R8G8_UNORM && !image.gpu_w);
+        assert(last_view.components.g==VK_COMPONENT_SWIZZLE_G && last_view.components.b==VK_COMPONENT_SWIZZLE_ONE);
+        assert(last_view.subresourceRange.layerCount==(array?8:1));
+        VkImageView filtered=desc.imageView;
+        shader.world_r16=0;
+        assert(!tex_desc_for(st,&map,1,&desc,0,0));
+        assert(last_view.format==VK_FORMAT_R16_UNORM && filtered!=desc.imageView);
+        shader.world_r16=map.binding;
+        assert(!tex_desc_for(st,&map,1,&desc,0,0) && desc.imageView==filtered);
+        S.sh[st]=NULL;
+    }
+    format=(vkfmt_t){.vk=VK_FORMAT_R8G8B8A8_UNORM,.kind=1,.bpb=4};
     reset(1,32,32,1,1);
     texture.d.flags |= NVN_TEXTURE_FLAGS_IMAGE;
     image.usage |= VK_IMAGE_USAGE_STORAGE_BIT; // mock backing created with storage capability

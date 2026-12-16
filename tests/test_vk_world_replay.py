@@ -1,5 +1,6 @@
 """Run Android's shader transform and submit-time buffer handling on the host."""
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -47,17 +48,26 @@ int main(void) {
     assert(vk_world_shader(0,UINT64_C(0xd623b1591810eab0)));
     assert(!vk_world_shader(1,UINT64_C(0xd623b1591810eab0)));
     assert(!vk_world_shader(0,0));
+    assert(vk_world_shader(1,UINT64_C(0x3d63fd0962f02eb6))==3);
+    assert(vk_world_shader(1,UINT64_C(0x34b0403373974c95))==2);
+    assert(!vk_world_shader(1,UINT64_C(0xc7929b0aa32a66c1)));
     uint32_t w[]={0x07230203,0x10000,0,16,0,
-        3<<16|71,5,42, 3<<16|22,1,32,
-        5<<16|133,1,5,2,3, 5<<16|129,1,6,5,4,
-        8<<16|12,1,7,8,50,2,3,4};
+        4<<16|71,5,33,3, 3<<16|22,1,32,4<<16|23,2,1,4,
+        5<<16|54,3,4,0,6,4<<16|61,7,8,5,
+        7<<16|88,2,9,8,10,2,11};
     unsigned n=sizeof w/4,out=0;
-    uint32_t *r=vk_world_precise(w,n,&out);
-    assert(r && out==n+3 && r[9]==6 && r[10]==42);
-    assert(!memcmp(w,r,8*4) && !memcmp(w+8,r+11,(n-8)*4));
-    assert(!vk_world_precise(r,out,&n));
+    uint32_t *r=vk_world_r16(w,n,3,&out);
+    assert(r && out==n+54 && r[3]==27 && r[out-5]==9);
     free(r);
-    assert(!vk_world_precise(w,n-1,&out));
+    assert(!vk_world_r16(w,n,4,&out));
+    assert(!vk_world_r16(w,n-1,3,&out));
+    w[n-7]=7<<16|96; // a gather needs a different decoder
+    assert(!vk_world_r16(w,n,3,&out));
+    for (unsigned i=0;i<=65535;i++) {
+        float lo=(i&255)/255.f, hi=(i>>8)/255.f;
+        float value=lo+(hi-lo)*(256.f/257.f);
+        assert((unsigned)(value*65535.f+0.5f)==i);
+    }
     struct { uint64_t h; op_hdr hd; p_bind_buf u; } job={0,{OP_BIND_UBO,32},{0,2,(uintptr_t)data+4032,128}};
     uint64_t a=job.u.addr,buf,off;
     setenv("DM_GAME_ID","01007EF00011E000",1);
@@ -92,3 +102,74 @@ int main(void) {
     vk_su_use(NULL); assert(!su_live);
 }
 """
+
+# Exercise real assembled SPIR-V, including OpImage -> OpImageFetch.
+ASSEMBLY = """
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %out
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %out Location 0
+OpDecorate %tex DescriptorSet 1
+OpDecorate %tex Binding 3
+%void = OpTypeVoid
+%func = OpTypeFunction %void
+%float = OpTypeFloat 32
+%int = OpTypeInt 32 1
+%uv = OpTypeVector %float 2
+%coord = OpTypeVector %int 2
+%color = OpTypeVector %float 4
+%image = OpTypeImage %float 2D 0 0 0 1 Unknown
+%combined = OpTypeSampledImage %image
+%ptr = OpTypePointer UniformConstant %combined
+%output = OpTypePointer Output %color
+%tex = OpVariable %ptr UniformConstant
+%out = OpVariable %output Output
+%zero = OpConstant %float 0
+%level = OpConstant %int 0
+%p = OpConstantNull %uv
+%ip = OpConstantNull %coord
+%main = OpFunction %void None %func
+%entry = OpLabel
+%s = OpLoad %combined %tex
+%a = OpImageSampleExplicitLod %color %s %p Lod %zero
+%im = OpImage %image %s
+%b = OpImageFetch %color %im %ip Lod %level
+%result = OpFAdd %color %a %b
+OpStore %out %result
+OpReturn
+OpFunctionEnd
+"""
+
+
+class FilterValidation(unittest.TestCase):
+    def test_interpolation(self):
+        for a, b in [(0, 65535), (255, 256), (53247, 53772), (54000, 49151)]:
+            for f in range(257):
+                t = f / 256
+                lo = (1-t)*(a & 255) + t*(b & 255)
+                hi = (1-t)*(a >> 8) + t*(b >> 8)
+                self.assertAlmostEqual((lo + 256*hi)/65535, ((1-t)*a + t*b)/65535)
+
+    @unittest.skipUnless(shutil.which('spirv-as') and shutil.which('spirv-val'), 'SPIR-V tools')
+    def test_vulkan_modules(self):
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / 'decode'
+            subprocess.run(['cc', '-std=c11', '-I', ANDROID, '-x','c','-', '-o', exe],
+                           text=True, check=True, input=r"""
+#include <stdio.h>
+#include "gfx_vk_world_precision.h"
+int main(void) {
+    uint32_t w[4096],n=fread(w,4,4096,stdin),len=0;
+    uint32_t *r=vk_world_r16(w,n,3,&len);
+    if (!r || len!=n+96) return 1;
+    fwrite(r,4,len,stdout); free(r);
+}
+""")
+            for code in [ASSEMBLY, ASSEMBLY.replace('2D 0 0', '2D 0 1')
+                         .replace('Vector %float 2', 'Vector %float 3')
+                         .replace('Vector %int 2', 'Vector %int 3')]:
+                data = subprocess.check_output(['spirv-as','--target-env','vulkan1.1','-o','-'],
+                                               input=code.encode())
+                result = subprocess.check_output([exe], input=data)
+                subprocess.run(['spirv-val','--target-env','vulkan1.1','-'], input=result, check=True)

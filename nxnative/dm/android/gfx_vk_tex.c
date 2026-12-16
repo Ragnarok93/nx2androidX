@@ -394,6 +394,14 @@ static vkimg_t *img_new_description(const tex_t *t, const vkfmt_t *f, int unboun
         {im->w, im->h, im->d}, im->levels, im->layers, (VkSampleCountFlagBits)im->samples, VK_IMAGE_TILING_OPTIMAL, u, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
     if (im->samples > 1) ci.flags &= ~(VkImageCreateFlags)VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
     VkFormat fl[4] = {f->vk, srgb_twin(f->vk), 0, 0}; uint32_t nfl = fl[1] ? 2 : 1;
+    // A second, compatible 16-bit view lets Xclipse filter the two
+    // bytes independently. All writes and ordinary views remain R16.
+    if (f->vk==VK_FORMAT_R16_UNORM && im->samples==1 && im->w==im->h &&
+        ((im->w==96 && im->layers==1) || (im->w==1024 && im->layers==8)) &&
+        !(format_properties_cached(vkGetPhysicalDeviceFormatProperties,V.pd,f->vk).optimalTilingFeatures &
+          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) {
+        fl[1]=VK_FORMAT_R8G8_UNORM; nfl=2;
+    }
     VkImageFormatListCreateInfo fli = {VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, NULL, nfl, fl};
     if (!f->compressed && (ubwc_mode() & (im->aspect == VK_IMAGE_ASPECT_COLOR_BIT ? 1 : 2))) {   // (a depth format has no twin: a list of itself, no MUTABLE_FORMAT)
         im->fixed_fmt = 1; im->fmt2 = fl[1]; ci.pNext = &fli;
@@ -2834,6 +2842,8 @@ static VkImageView bc4_mask_sample(vkimg_t *im,const tex_t *t,const vkfmt_t *f,
 }
 
 VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arrayed, int as_attachment, vkimg_t **img_out, VkFormat vfmt) {
+    const int world_r16=as_attachment==VK_VIEW_WORLD_R16;
+    if (world_r16) as_attachment=0;
     const int role = as_attachment==VK_VIEW_STORAGE || vfmt ? VK_VIEW_STORAGE : as_attachment ? VK_VIEW_ATTACHMENT : VK_VIEW_SAMPLE;
     as_attachment = role==VK_VIEW_ATTACHMENT;
     const vkfmt_t *base = vfmt ? vk_fmt(t->d.format) : NULL;
@@ -2958,6 +2968,15 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
         fmt=vfmt;swz=(VkComponentMapping){0};
     }
     if (im->fixed_fmt && fmt != im->fmt && fmt != srgb_twin(im->fmt) && fmt != im->fmt_cls[0] && fmt != im->fmt_cls[1]) { fmt = im->fmt; static int n; if (n++ < 8) VKLOG("[RED] view format %d of a format-listed image (%d, DM_VK_UBWC): the image's own used", f->vk, im->fmt); }
+    if (world_r16 && role==VK_VIEW_SAMPLE && fmt==VK_FORMAT_R16_UNORM && im->fmt==fmt &&
+        im->samples==1 && (im->cflags&VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) &&
+        (!im->fixed_fmt || im->fmt2==VK_FORMAT_R8G8_UNORM) &&
+        swz.r==VK_COMPONENT_SWIZZLE_R && swz.g==VK_COMPONENT_SWIZZLE_ZERO &&
+        swz.b==VK_COMPONENT_SWIZZLE_ZERO && swz.a==VK_COMPONENT_SWIZZLE_ONE) {
+        fmt=VK_FORMAT_R8G8_UNORM;
+        swz=(VkComponentMapping){VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_G,
+                                 VK_COMPONENT_SWIZZLE_ONE,VK_COMPONENT_SWIZZLE_ONE};
+    }
     if (vk_rs_tracking()) {
         uint32_t flags=as_attachment ? NX_RO_ATTACH : 0;
         if (type!=VK_IMAGE_VIEW_TYPE_2D || lv0 || ly0 || nlv!=1 || nly!=1 ||

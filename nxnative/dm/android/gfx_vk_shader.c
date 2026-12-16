@@ -437,11 +437,18 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
               if (*x == 37) *x = 79; else if (*x == 40) *x = 80; else if (*x == 43) *x = 81; }
           i += n; } }
     uint32_t *original = NULL, original_nw = nw;
-    if (vk_world_shader(stage,key)) {
-        const char *option = getenv("DM_VK_WORLD_PRECISE");
-        if (!option || atoi(option)) {
-            uint32_t *precise = vk_world_precise(w,nw,&nw);
-            if (precise) { original=w; w=precise; }
+    int binding=vk_world_shader(stage,key);
+    if (binding) {
+        VkFormatProperties r16,rg8;
+        vkGetPhysicalDeviceFormatProperties(V.pd,VK_FORMAT_R16_UNORM,&r16);
+        vkGetPhysicalDeviceFormatProperties(V.pd,VK_FORMAT_R8G8_UNORM,&rg8);
+        const VkFormatFeatureFlags linear=VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        const char *option=getenv("DM_VK_WORLD_R16");
+        if (!(r16.optimalTilingFeatures&linear) && (rg8.optimalTilingFeatures&linear) &&
+            (!option || atoi(option))) {
+            uint32_t *decoded=vk_world_r16(w,nw,(unsigned)binding,&nw);
+            if (decoded) { original=w; w=decoded; }
+            else VKLOG("world R16 %016llx binding %d: no supported read", (unsigned long long)key,binding);
         }
     }
     spv_io_locs(w, nw, &s->in_locs, &s->out_locs);
@@ -449,11 +456,12 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     VkResult vr = vkCreateShaderModule(V.dev, &ci, NULL, &s->mod);
     if (original) {
         if (vr == VK_SUCCESS) {
-            VKLOG("world shader %016llx stage %d: protected %u operations",
-                  (unsigned long long)key,stage,(nw-original_nw)/3);
+            s->world_r16=binding;
+            VKLOG("world R16 %016llx stage %d binding %d: %u filtered reads",
+                  (unsigned long long)key,stage,binding,(nw-original_nw-12)/42);
             free(original);
         } else {
-            VKLOG("world shader %016llx: precision variant refused (%d), using original",
+            VKLOG("world shader %016llx: R16 variant refused (%d), using original",
                   (unsigned long long)key,vr);
             free(w); w=original; nw=original_nw;
             ci.codeSize=(size_t)nw*4; ci.pCode=w;
