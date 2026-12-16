@@ -73,8 +73,9 @@ env	DM_VK_NATIVE_FIFO_RECOVERY=1
 env	DM_PIN_REPLAY=need
 env	DM_VK_X_CUTANY=1
 # Upstream e05da34 (#515): 128 draws reduced GPU frame time on S25 Ultra/Turnip 26.2.3.
-# Local Xclipse 940 and Adreno 650 acceptance remains open; retain the existing cut policy.
+# Keep the first three cuts. Batch later draws on Samsung RADV only.
 env	DM_VK_CB_DRAWS=128
+env	DM_VK_RADV_TAIL_BATCH=1
 env	DM_VK_WINDOW_GAME_RATE=1
 env	DM_VK_BC_DRAW=1
 # Experimental uncompressed alias path: disabled pending graphical and performance A/B evidence.

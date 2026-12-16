@@ -247,7 +247,7 @@ void vk_replay_config_changed(void) {
 
 static void x_read_options(void) { cpu_ready_config(); const char *c = getenv("DM_VK_CB_DRAWS"); g_x_cbdraws = c ? atoi(c) : 128;
     g_x_taildraws=vk_replay_tail_draws(g_x_cbdraws,V.driver_id==VK_DRIVER_ID_MESA_RADV,
-        V.props.vendorID,getenv("DM_GAME_ID"),getenv("DM_VK_RADV_TAIL_BATCH"));
+        V.props.vendorID,getenv("DM_VK_RADV_TAIL_BATCH"));
     const char *fy = getenv("DM_VK_FLIPY"); g_flipy = !(fy && !atoi(fy));   // on unless DM_VK_FLIPY=0
     const char *e;
     g_order_keep = (e = getenv("DM_VK_ORDER_KEEP")) ? atoi(e) != 0 : DM_GAME_ORDER_KEEP;

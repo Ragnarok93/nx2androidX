@@ -27,15 +27,14 @@ class ShadowReplay(unittest.TestCase):
 #include <assert.h>
 #include "gfx_vk_replay_config.h"
 int main(void) {
-    const char *id="01007EF00011E000";
-    int tail=vk_replay_tail_draws(128,1,0x144d,id,NULL);
+    int tail=vk_replay_tail_draws(128,1,0x144d,"1");
     assert(tail==384);
-    assert(vk_replay_tail_draws(128,0,0x144d,id,NULL)==128);
-    assert(vk_replay_tail_draws(128,1,0x1002,id,NULL)==128);
-    assert(vk_replay_tail_draws(128,1,0x144d,"other",NULL)==128);
-    assert(vk_replay_tail_draws(128,1,0x144d,id,"0")==128);
-    assert(vk_replay_tail_draws(0,1,0x144d,id,NULL)==0);
-    assert(vk_replay_tail_draws(32,1,0x144d,id,NULL)==32);
+    assert(vk_replay_tail_draws(128,0,0x144d,"1")==128);
+    assert(vk_replay_tail_draws(128,1,0x1002,"1")==128);
+    assert(vk_replay_tail_draws(128,1,0x144d,NULL)==128);
+    assert(vk_replay_tail_draws(128,1,0x144d,"0")==128);
+    assert(vk_replay_tail_draws(0,1,0x144d,"1")==0);
+    assert(vk_replay_tail_draws(32,1,0x144d,"1")==32);
     assert(vk_replay_draw_limit(128,tail,6,32)==128);
     // Replay pass boundaries from the docked scene. The first three
     // groups are unchanged. Only batch at a subsequent pass boundary.

@@ -1,15 +1,13 @@
 #pragma once
 #include <stdint.h>
-#include <strings.h>
 #include <string.h>
 
 // Keep the initial work flowing during CPU replay, including the cut
-// ahead of BOTW's long terrain pass. Amortize later queue submissions on
+// ahead of long geometry passes. Amortize later queue submissions on
 // Xclipse. Leave custom cut thresholds, disabled cuts and other GPUs alone.
 static inline int vk_replay_tail_draws(int draws, int radv, unsigned vendor,
-                                       const char *game, const char *opt) {
-    if (draws!=128 || !radv || vendor!=0x144d || !game ||
-        strcasecmp(game,"01007EF00011E000") || (opt && !strcmp(opt,"0"))) return draws;
+                                       const char *opt) {
+    if (draws!=128 || !radv || vendor!=0x144d || !opt || strcmp(opt,"1")) return draws;
     return 384;
 }
 static inline int vk_replay_draw_limit(int draws,int tail,int cuts,int pass_split) {
