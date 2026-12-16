@@ -6,6 +6,7 @@
 #include "gfx_vk.h"
 #include "gfx_vk_spv_fout.h"
 #include "gfx_vk_spv_position.h"
+#include "gfx_vk_world_precision.h"
 #include "gfx_vk_spv_texel.h"
 #include "gfx_vk_guest_filter.h"
 #include "gfx_vk_resolution_support.h"
@@ -435,9 +436,31 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
           else if (op == 12 && n >= 5 && glsl && w[i + 3] == glsl) { uint32_t *x = &w[i + 4];   // OpExtInst: FMin 37 → NMin 79, FMax 40 → NMax 80, FClamp 43 → NClamp 81
               if (*x == 37) *x = 79; else if (*x == 40) *x = 80; else if (*x == 43) *x = 81; }
           i += n; } }
+    uint32_t *original = NULL, original_nw = nw;
+    if (vk_world_shader(stage,key)) {
+        const char *option = getenv("DM_VK_WORLD_PRECISE");
+        if (!option || atoi(option)) {
+            uint32_t *precise = vk_world_precise(w,nw,&nw);
+            if (precise) { original=w; w=precise; }
+        }
+    }
     spv_io_locs(w, nw, &s->in_locs, &s->out_locs);
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, (size_t)nw * 4, w};
-    VkResult vr = vkCreateShaderModule(V.dev, &ci, NULL, &s->mod); s->spv = w; s->nspv = nw;
+    VkResult vr = vkCreateShaderModule(V.dev, &ci, NULL, &s->mod);
+    if (original) {
+        if (vr == VK_SUCCESS) {
+            VKLOG("world shader %016llx stage %d: protected %u operations",
+                  (unsigned long long)key,stage,(nw-original_nw)/3);
+            free(original);
+        } else {
+            VKLOG("world shader %016llx: precision variant refused (%d), using original",
+                  (unsigned long long)key,vr);
+            free(w); w=original; nw=original_nw;
+            ci.codeSize=(size_t)nw*4; ci.pCode=w;
+            vr=vkCreateShaderModule(V.dev,&ci,NULL,&s->mod);
+        }
+    }
+    s->spv = w; s->nspv = nw;
     if (vr) { VKLOG("[RED] shader %016llx: vkCreateShaderModule %d", (unsigned long long)key, vr); free(w); free(s); nvn_hm_put(&g_shaders, &hk, (void *)1); pthread_mutex_unlock(&g_sh_mu); return NULL; }
     // descriptor set layout: one entry per binding
     // The game's constant buffers and the driver segment are dynamic uniform buffers: their offset is given when the set is bound, so a set matches any draw's

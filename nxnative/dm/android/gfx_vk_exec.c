@@ -3248,6 +3248,10 @@ static uint32_t ubo_word(int st, int reg, int64_t off) {
     uint64_t extent=u->size ? u->size : 4, pos=(uint64_t)off;
     if (extent<4 || pos>extent-4 || pos>UINT64_MAX-4 || u->addr>UINT64_MAX-pos-4) return 0;
     uint64_t addr=u->addr+pos;
+#ifdef __ANDROID__
+    int vk_su_word(uint64_t,uint64_t,uint64_t,uint32_t *);
+    if ((unsigned)st<2 && vk_su_word(u->addr,u->size,pos,&v)) return v;
+#endif
     if (vk_pool_of(addr,4)) vk_ubd_read(addr,4,(uint8_t *)&v);
     return v;
 }
@@ -3841,6 +3845,12 @@ static int cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescript
     }
     ubo_log(s, st, b->reg, u->addr, n);
     if (vk_ubd_shadow(u->addr, n, &buf, &off)) { *bi = (VkDescriptorBufferInfo){buf, off, n}; return 1; }   // deferred updates in it: their shadow
+#ifdef __ANDROID__
+    int vk_su_bind(uint64_t,uint64_t,uint64_t,VkBuffer *,VkDeviceSize *);
+    if ((unsigned)st<2 && n==u->size && vk_su_bind(u->addr,n,g_set_epoch,&buf,&off)) {
+        *bi=(VkDescriptorBufferInfo){buf,off,n}; return 1;
+    }
+#endif
     VkDeviceSize al = V.props.limits.minUniformBufferOffsetAlignment; if (off % al) VKRED_ONCE(40, "uniform buffer at an offset not aligned to %llu", (unsigned long long)al);
     *bi = (VkDescriptorBufferInfo){buf, p->boff + off - off % al, n + off % al};   // (off is from the pool's start, its buffer starts boff before it)
     return 2; // original pool binding, not a materialized shadow

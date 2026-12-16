@@ -3015,10 +3015,21 @@ static void begin_segment(int continuing) {
     g_npass[g_cur] = 0; if (pass_times_on()) vkCmdResetQueryPool(s->main, g_pq, (uint32_t)(g_cur * PASSQ * 2), PASSQ * 2);
     if (continuing) vk_exec_resume(); else vk_exec_reset();
 }
+#ifdef __ANDROID__
+#include <strings.h>
+#include "gfx_vk_submit_uniforms.inc"
+#endif
 void mtl_sub_begin(void) { begin_segment(0); }
 void vk_sub_resume(void) { begin_segment(1); }
-void mtl_sub_event(volatile uint32_t *val, uint32_t mode, uint32_t v) { post((post_op){1, val, mode, v, 0, 0, -1}); }
+void mtl_sub_event(volatile uint32_t *val, uint32_t mode, uint32_t v) {
+#ifdef __ANDROID__
+    su_write((uintptr_t)val,4);
+#endif
+    post((post_op){1, val, mode, v, 0, 0, -1}); }
 void mtl_sub_counter(uint64_t addr, uint32_t type) {
+#ifdef __ANDROID__
+    su_write(addr,16);
+#endif
     vksub_t *s = cur(); int q = -1;
     if (g_cq && (type == 0 || type == 0x10) && s->ncq < CQ) { q = g_cur * CQ + s->ncq++; vkCmdWriteTimestamp(vk_cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_cq, (uint32_t)q); }
     post((post_op){2, NULL, 0, 0, addr, type, q});
@@ -3065,6 +3076,9 @@ int vk_ubd_range_unchanged(uint64_t prior,uint64_t a,uint64_t n) {
 }
 void vk_end_pass_land(void);
 void vk_sub_update(uint64_t dst, const void *data, uint64_t n) {
+#ifdef __ANDROID__
+    su_write(dst,n);
+#endif
     VkBuffer db, sb; VkDeviceSize dof, so;
     if (!n) return;
     if (!vk_buf_at(dst, n, &db, &dof)) { VKRED_ONCE(3, "uniform update outside the memory pools"); return; }
@@ -3278,6 +3292,9 @@ static void sub_gpu_wrote(uint64_t a, uint64_t n) {   // into the open submissio
     else { s->gw[s->ngw].lo = lo; s->gw[s->ngw].hi = hi; s->ngw++; }
 }
 void vk_gpu_wrote(uint64_t a, uint64_t n) {
+#ifdef __ANDROID__
+    su_write(a,n);
+#endif
     if (!n || a > UINT64_MAX - n) return;
     uint64_t f = g_fence + 1;
     // Same-fence ranges are pairwise disjoint and non-touching on entry.

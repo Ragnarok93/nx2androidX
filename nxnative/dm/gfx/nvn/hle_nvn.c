@@ -1556,9 +1556,23 @@ enum { JOB_SUBMIT, JOB_PRESENT }; enum { JOB_RING = 4096 };
 #define ASYNC_FENCE (1ull << 63)
 typedef struct { int kind, n; uint64_t *h; NVNqueue *q; tex_t tex; double period; int crop[4]; uint64_t *ticket; uint64_t t_enq;
 #ifdef __ANDROID__
+    void *submit_uniforms;
     dm_perf_work_sample perf_work;
 #endif
 } nvn_job;
+#ifdef __ANDROID__
+// WaitEvent can make later CPU writes visible, even across submissions.
+// The Android backend lacks a completion watermark for external events.
+// Conservatively retire submit snapshots after the first such command.
+static int su_external_wait;
+extern void *vk_su_capture(const uint64_t *,int,size_t) __attribute__((weak));
+extern void vk_su_use(void *) __attribute__((weak));
+static void job_uniforms(nvn_job *j) {
+    if (vk_su_use) vk_su_use(j ? j->submit_uniforms : NULL);
+}
+#else
+static void job_uniforms(nvn_job *j) { (void)j; }
+#endif
 #ifdef __ANDROID__
 // Weak defaults for host graphics harnesses; Android perf_android.c owns the implementation.
 __attribute__((weak)) dm_perf_work_sample dm_perf_frame_take(void) { return (dm_perf_work_sample){0}; }
@@ -1646,7 +1660,9 @@ static void *replay_main(void *arg) {
                 g_rs_window_last_job=g_job_done+2;
                 uint64_t ts=now_ns();
                 __atomic_store_n(&g_replaying,g_job_done+1,__ATOMIC_RELAXED);
+                job_uniforms(&j);
                 submit_now_window(j.q,j.n,(const NVNcommandHandle *)window,(int)window_n,1);
+                job_uniforms(NULL);
                 __atomic_store_n(&g_replaying,0,__ATOMIC_RELAXED);
                 free(prev.h); // one owner for the handle vector and all flattened streams
                 prev=j;uint64_t te=now_ns();fs_racc+=te-ts;g_tl_enq=j.t_enq;g_tl_start=ts;g_tl_end=te;
@@ -1659,7 +1675,9 @@ static void *replay_main(void *arg) {
                 if (live) {
                     ts=now_ns();
                     __atomic_store_n(&g_replaying,g_job_done+1,__ATOMIC_RELAXED);
+                    job_uniforms(&next);
                     submit_now_window(next.q,next.n,(const NVNcommandHandle *)(window+j.n),next.n,1);
+                    job_uniforms(NULL);
                     __atomic_store_n(&g_replaying,0,__ATOMIC_RELAXED);
                     free(prev.h);
                     prev=next;te=now_ns();fs_racc+=te-ts;g_tl_enq=next.t_enq;g_tl_start=ts;g_tl_end=te;
@@ -1671,7 +1689,9 @@ static void *replay_main(void *arg) {
             }
 #endif
             uint64_t ts=now_ns();__atomic_store_n(&g_replaying,g_job_done+1,__ATOMIC_RELAXED);
+            job_uniforms(&j);
             submit_now(j.q,j.n,(const NVNcommandHandle *)j.h);__atomic_store_n(&g_replaying,0,__ATOMIC_RELAXED);
+            job_uniforms(NULL);
             free(prev.h); // one owner for the handle vector and all flattened streams
             prev=j;uint64_t te=now_ns();fs_racc+=te-ts;g_tl_enq=j.t_enq;g_tl_start=ts;g_tl_end=te;
         } else {
@@ -1900,7 +1920,12 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
             uint64_t total = atomic_exchange_explicit(&window_bytes, 0, memory_order_relaxed);
             LOG("[nvn] submissions copied for the replay thread: %.2f MB each (last 600)", total / 600.0 / 1048576);
         }
-        job_push((nvn_job){.kind=JOB_SUBMIT,.n=n,.h=c,.q=q}); return;
+        nvn_job job={.kind=JOB_SUBMIT,.n=n,.h=c,.q=q};
+#ifdef __ANDROID__
+        if (vk_su_capture && vk_su_use && !__atomic_load_n(&su_external_wait,__ATOMIC_ACQUIRE))
+            job.submit_uniforms=vk_su_capture(c,n,bytes);
+#endif
+        job_push(job); return;
     }
     submit_now(q, n, h);
 }
@@ -1989,6 +2014,7 @@ static const NVNT_nvnCommandBufferWaitSync g_check_wait __attribute__((unused)) 
 #ifdef __ANDROID__
 static void trace_cmd_wait_event(NVNcommandBuffer *c, const NVNevent *event,
                                  NVNeventWaitMode mode, uint32_t value) {
+    __atomic_store_n(&su_external_wait,1,__ATOMIC_RELEASE);
     if (!seq_on()) return;
     uint64_t address = (uintptr_t)((const ev_t *)event)->val;
     uint32_t m = mode;

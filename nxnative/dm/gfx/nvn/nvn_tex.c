@@ -100,6 +100,21 @@ static uint64_t level_offset(const nvn_texdesc *d, unsigned level, unsigned dpl,
     return level_walk(d, level, dpl, w, h, z, tileH, tileD, t, 0);
 }
 
+static uint64_t layer_bytes(const nvn_texdesc *d, unsigned dpl, int layered, uint32_t w, uint32_t h, uint32_t z,
+                            unsigned tileH, unsigned tileD, fmt_t t) {
+    unsigned levels = d->levels ? d->levels : 1;
+    uint64_t ls = level_offset(d, levels, dpl, w, h, z, tileH, tileD, t);
+    if (sparse_of(d)) ls = (ls + SPARSE_TILE - 1) & ~(uint64_t)(SPARSE_TILE - 1);
+    if (layered) {                                                    // Layer size is aligned to the block
+        uint32_t hh = blk(h, t.bh); unsigned th = tileH, td = tileD;
+        while (th && hh <= (8u << (th - 1))) th--;
+        while (td && z <= (1u << (td - 1))) td--;
+        unsigned sh = th + td + 9; uint64_t g = ls >> sh;
+        if (ls != g << sh) ls = (g + 1) << sh;
+    }
+    return ls;
+}
+
 void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
     fmt_t t = fmt_of(d->format);
     unsigned dpl; int layered; uint32_t w, h, z;
@@ -126,17 +141,15 @@ void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
     if (sth >= 0) tileH = (unsigned)sth;
     else if (dpl == 2) { uint32_t ah = blk(h * sy, t.bh); tileH = d->pkg_block_h ? (unsigned)d->pkg_block_h - 1 : pick_tile(ah * 3 / 16); }
     else if (dpl == 3) tileD = pick_tile(z + z / 2);
-    o->tileH = tileH; o->tileD = tileD;
-    unsigned levels = d->levels ? d->levels : 1;
-    uint64_t ls = level_offset(d, levels, dpl, w, h, z, tileH, tileD, t);
-    if (sparse_of(d)) ls = (ls + SPARSE_TILE - 1) & ~(uint64_t)(SPARSE_TILE - 1);
-    if (layered) {                                                    // Layer size is aligned to the block
-        uint32_t hh = blk(h, t.bh); unsigned th = tileH, td = tileD;
-        while (th && hh <= (8u << (th - 1))) th--;
-        while (td && z <= (1u << (td - 1))) td--;
-        unsigned sh = th + td + 9; uint64_t g = ls >> sh;
-        if (ls != g << sh) ls = (g + 1) << sh;
+    uint64_t ls = layer_bytes(d, dpl, layered, w, h, z, tileH, tileD, t);
+    // NVN MINIMAL_LAYOUT (seedds/nxnative 49c752fcd). Compare the complete
+    // aligned mip chain. Keep automatic tiling on ties. Ignoring this flag
+    // lets TOTK's 320x320 packed textures overwrite adjacent mesh data.
+    if ((d->flags & 0x200) && !d->pkg_block_h && !sparse_of(d) && (tileH || tileD)) {
+        uint64_t compact = layer_bytes(d, dpl, layered, w, h, z, 0, 0, t);
+        if (compact < ls) { tileH = tileD = 0; ls = compact; }
     }
+    o->tileH = tileH; o->tileD = tileD;
     o->layer_size = ls;
     o->size = layered ? ls * z : ls;
     o->align = sparse_of(d) ? SPARSE_TILE : 512;
