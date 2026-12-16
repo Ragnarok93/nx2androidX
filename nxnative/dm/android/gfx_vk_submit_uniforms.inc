@@ -106,9 +106,10 @@ void *vk_su_capture(const uint64_t *handles, int count, size_t bytes) {
         pthread_rwlock_rdlock(&g_pool_mu);
         int across=0;
         vkpool_t *pool=pool_lookup_locked(a,n,&across);
-        // Only plain CPU_UNCACHED mapped upload pools. No CPU_NO_ACCESS,
+        // Only plain mapped upload pools, including CPU_CACHED | GPU_CACHED. No CPU_NO_ACCESS,
         // physical, virtual, shader, compressible, copied or nested pools.
-        if (pool && !across && pool->zero_copy && (pool->flags & ~0x30)==2 &&
+        if (pool && !across && pool->zero_copy &&
+            ((pool->flags & ~0x30)==2 || pool->flags==0x24) &&
             !__atomic_load_n(&pool->has_inner,__ATOMIC_ACQUIRE)) {
             memcpy(b->bytes+b->used,(const void *)(uintptr_t)a,n);
             *e=(su_entry){.addr=a,.size=(uint32_t)n,.offset=b->used};

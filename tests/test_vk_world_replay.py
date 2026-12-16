@@ -48,6 +48,9 @@ int main(void) {
     assert(vk_world_shader(0,UINT64_C(0xd623b1591810eab0)));
     assert(!vk_world_shader(1,UINT64_C(0xd623b1591810eab0)));
     assert(!vk_world_shader(0,0));
+    assert(vk_world_cascade(1,UINT64_C(0x34b0403373974c95))==6);
+    assert(vk_world_cascade(5,UINT64_C(0x182564512706efcd))==4);
+    assert(!vk_world_cascade(0,UINT64_C(0x182564512706efcd)));
     assert(vk_world_shader(1,UINT64_C(0x3d63fd0962f02eb6))==3);
     assert(vk_world_shader(1,UINT64_C(0x34b0403373974c95))==2);
     assert(!vk_world_shader(1,UINT64_C(0xc7929b0aa32a66c1)));
@@ -89,6 +92,12 @@ int main(void) {
     vk_su_use(NULL);
     pool.flags=1; assert(!CAP());
     pool.flags=0x102; assert(!CAP());
+    pool.flags=0x24;
+    vk_su_use(CAP()); memset(data,42,sizeof data);
+    assert(BIND() && scratch[0]==72);
+    vk_su_use(NULL);
+    memset(data,72,sizeof data);
+    pool.flags=0x124; assert(!CAP());
     pool.flags=0x22;
     job.hd.op=OP_TRACE_WAIT_EVENT; assert(!CAP());
     job.hd.op=OP_BIND_UBO; job.u.size=4097; assert(!CAP());

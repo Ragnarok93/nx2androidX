@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// BOTW 1.6 handheld. Identify the vertex programs which actually sample
+// BOTW 1.6 handheld and docked. Identify the vertex programs which actually sample
 // the four-mip, eight-layer R16 displacement map, including depth and
 // shadow draws. The fragment programs produce the first tiled lighting MRT.
 static inline int vk_world_shader(int stage, uint64_t key) {
@@ -40,6 +40,30 @@ static inline int vk_world_shader(int stage, uint64_t key) {
         return 1;
     default: return 0;
     }
+}
+
+// The docked captures show a second filtered map on two lighting
+// shaders already consuming the 96x96 map. Track the two independently.
+// Other readers of the same three-layer 448x448 map include vertex
+// and compute passes. Keep each guest sampler's original filtering.
+static inline int vk_world_cascade(int stage, uint64_t key) {
+    if (stage==0) switch (key) {
+        case UINT64_C(0x11f9b0b9d493adec):
+        case UINT64_C(0x26c9a746e73de72d):
+        case UINT64_C(0x2f22dcdf50e336c8): return 2;
+        case UINT64_C(0xfb88bf95a4b0eff6):
+        case UINT64_C(0xcc1bbe084eadf014): return 3;
+    }
+    if (stage==1) switch (key) {
+        case UINT64_C(0x7a8bb7784aec9536):
+        case UINT64_C(0xecb4242efaf4042b): return 1;
+        case UINT64_C(0xf6a177ec1bcfe04a):
+        case UINT64_C(0x209cb99b78b09950):
+        case UINT64_C(0x34b0403373974c95): return 6;
+    }
+    if (stage==5 && (key==UINT64_C(0x182564512706efcd) ||
+                     key==UINT64_C(0x78e80cf67d011b87))) return 4;
+    return 0;
 }
 
 // Xclipse RADV 1fb017bd6f, radv_formats.c: R16_UNORM samples are nearest

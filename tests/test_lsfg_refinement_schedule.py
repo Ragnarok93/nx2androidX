@@ -30,7 +30,7 @@ typedef struct {VkExtent2D ext;} limg;
 typedef struct {int stage,kind;} lpass;
 typedef struct { VkDescriptorSet first[HIST],sixth[HIST],sets[8]; } slot_sets;
 typedef struct {limg *t1[3];slot_sets g[LSFG_GENERATION_SLOTS];} refinement;
-typedef struct {int serial_refinement; refinement gamma[MIPS],delta[DELTA_N]; lpass gamma_pass[GAMMA_STAGES],delta_pass[DELTA_STAGES],gen_pass; VkDescriptorSet gen_sets[LSFG_GENERATION_SLOTS][LSFG_MAX_GENERATIONS][2]; VkExtent2D out_ext;} lsfg_chain;
+typedef struct {int serial_refinement; lpass consensus; VkDescriptorSet consensus_set; refinement gamma[MIPS],delta[DELTA_N]; lpass gamma_pass[GAMMA_STAGES],delta_pass[DELTA_STAGES],gen_pass; VkDescriptorSet gen_sets[LSFG_GENERATION_SLOTS][LSFG_MAX_GENERATIONS][2]; VkExtent2D out_ext;} lsfg_chain;
 static unsigned groups(unsigned x,unsigned shift){return (x+(1u<<shift)-1)>>shift;}
 static size_t gen_slot(size_t n,size_t g){return n*(n-1)/2+g;}
 // Set identities encode level, stage, generation slot and history selector.
@@ -44,6 +44,11 @@ static void vkCmdWriteTimestamp(VkCommandBuffer cb,unsigned stage,VkQueryPool q,
 static void run(VkCommandBuffer cb,const lpass *p,VkDescriptorSet set,uint32_t gx,uint32_t gy){
     assert(cb==1&&barrier_count);dispatches++;
     unsigned kind=p->kind,k=p->stage;
+    if(kind==3){
+        assert(dispatches==67&&set==77&&want_slot==0);
+        assert(gx==groups(chain.out_ext.width,4)&&gy==groups(chain.out_ext.height,3));
+        return;
+    }
     if(kind==2){
         assert(set==ident(2,want_gen,0,want_slot,want_parity));
         assert(gx==groups(chain.out_ext.width,4)&&gy==groups(chain.out_ext.height,4));
@@ -66,6 +71,7 @@ static void run(VkCommandBuffer cb,const lpass *p,VkDescriptorSet set,uint32_t g
 ''' + function + r'''
 int main(void){
     chain.out_ext=(VkExtent2D){1920,1080};
+    chain.consensus=(lpass){0,3};chain.consensus_set=77;
     chain.gen_pass=(lpass){0,2};
     for(unsigned k=0;k<GAMMA_STAGES;k++)chain.gamma_pass[k]=(lpass){(int)k,0};
     for(unsigned k=0;k<DELTA_STAGES;k++)chain.delta_pass[k]=(lpass){(int)k,1};
@@ -87,12 +93,12 @@ int main(void){
         barrier_count=dispatches=stamps=0;memset(seen,0,sizeof seen);memset(last,0,sizeof last);
         want_slot=gen_slot(n,g);want_history=count%3;want_parity=count%2;want_gen=g;want_query=q;
         lsfg_chain_generate_timed(&chain,1,count,n,g,q?2:0,9);
-        assert(dispatches==66&&stamps==q);
+        assert(dispatches==66u+(n==1)&&stamps==q);
         for(unsigned l=0;l<MIPS;l++)for(unsigned k=0;k<5;k++)assert(seen[0][l][k]);
         for(unsigned l=4;l<MIPS;l++)for(unsigned k=0;k<10;k++)assert(seen[1][l][k]);
-        if(barrier_count!=(serial?66:51)){printf("serial=%u dispatches=%u barriers=%u expected=%u\n",serial,dispatches,barrier_count,serial?66:51);return 6;}
+        if(barrier_count!=(serial?66u:51u)+(n==1)){printf("serial=%u dispatches=%u barriers=%u expected=%u\n",serial,dispatches,barrier_count,serial?66:51);return 6;}
     }
-    printf("144 cases: 66 dispatches, grouped 51 / serial 66 barriers, dependency and descriptor trace PASS\n");
+    printf("144 cases: 66 refinement/generation dispatches plus x2 edge validation, dependency and descriptor trace PASS\n");
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:

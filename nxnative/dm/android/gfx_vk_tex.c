@@ -397,7 +397,8 @@ static vkimg_t *img_new_description(const tex_t *t, const vkfmt_t *f, int unboun
     // A second, compatible 16-bit view lets Xclipse filter the two
     // bytes independently. All writes and ordinary views remain R16.
     if (f->vk==VK_FORMAT_R16_UNORM && im->samples==1 && im->w==im->h &&
-        ((im->w==96 && im->layers==1) || (im->w==1024 && im->layers==8)) &&
+        (((im->w==96 || im->w==192) && im->layers==1) ||
+         (im->w==448 && im->layers==3) || (im->w==1024 && im->layers==8)) &&
         !(format_properties_cached(vkGetPhysicalDeviceFormatProperties,V.pd,f->vk).optimalTilingFeatures &
           VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) {
         fl[1]=VK_FORMAT_R8G8_UNORM; nfl=2;

@@ -1,0 +1,43 @@
+#version 450
+// At reduced flow resolution the background vector can pull a moving
+// silhouette through a screen-stable foreground. Only correct an outlier
+// where the two full-resolution colors AND a local edge agree. In
+// particular, a uniform background on either side of a moving thin object
+// is not sufficient evidence to erase its interpolated position.
+layout(local_size_x=16,local_size_y=8) in;
+layout(set=0,binding=0,rgba8) readonly uniform image2D frameA;
+layout(set=0,binding=1,rgba8) readonly uniform image2D frameB;
+layout(set=0,binding=2,rgba8) uniform image2D midpoint;
+
+float peak(vec3 x) {
+    vec3 v=abs(x);
+    return max(max(v.r,v.g),v.b);
+}
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    ivec2 limit=imageSize(midpoint)-1;
+    if(any(greaterThan(p,limit))) return;
+    vec3 a=imageLoad(frameA,p).rgb, b=imageLoad(frameB,p).rgb;
+    float drift=peak(a-b);
+    if(drift>=0.09) return;
+    vec4 g=imageLoad(midpoint,p);
+    vec3 center=(a+b)*0.5;
+    float error=peak(g.rgb-center);
+    if(error<=0.045+drift) return;
+    const ivec2 offsets[4]=ivec2[4](ivec2(-2,0),ivec2(2,0),ivec2(0,-2),ivec2(0,2));
+    float edge=0.0, support=0.0;
+    for(int i=0;i<4;i++){
+        ivec2 q=clamp(p+offsets[i],ivec2(0),limit);
+        vec3 x=imageLoad(frameA,q).rgb, y=imageLoad(frameB,q).rgb;
+        // Compare oriented color differences, not just edge magnitude.
+        vec3 da=x-a, db=y-b;
+        float match=1.0-smoothstep(0.04,0.18,peak(da-db));
+        edge=max(edge,match*smoothstep(0.07,0.22,min(peak(da),peak(db))));
+        support+=match;
+    }
+    float trust=edge*smoothstep(1.0,2.5,support)*(1.0-smoothstep(0.02,0.09,drift));
+    float weight=trust*smoothstep(0.045,0.16,error-drift);
+    // Each invocation owns one output texel. Neighbors come only from
+    // immutable real images. Do not feed this result back into history.
+    if(weight>0.0) imageStore(midpoint,p,vec4(mix(g.rgb,center,weight),g.a));
+}

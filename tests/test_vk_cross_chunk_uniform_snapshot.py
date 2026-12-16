@@ -14,7 +14,7 @@ class CrossChunkUniformSnapshot(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 typedef uint64_t VkBuffer,VkDeviceSize;
-typedef struct {int reg;} dmsv_bind;typedef struct {int unused;} vkshader_t;
+typedef struct {int reg;} dmsv_bind;typedef struct {dmsv_bind *b;uint16_t cbuf_extent[96];} vkshader_t;
 typedef struct {uint64_t addr,size;} p_bind_buf;
 typedef struct {uint64_t lo,hi,end,boff;VkBuffer buf;} vkpool_t;
 typedef struct {VkBuffer buffer;VkDeviceSize offset,range;} VkDescriptorBufferInfo;
@@ -34,7 +34,7 @@ static int vk_ubd_shadow(uint64_t a,uint64_t n,VkBuffer *b,VkDeviceSize *o){(voi
 #define VKRED_ONCE(...) ((void)0)
 '''+fn+r'''
 int main(int argc,char **argv){
- (void)argv;(void)vk_pool_gen;dmsv_bind b={0};vkshader_t s={0};VkDescriptorBufferInfo d;
+ (void)argv;(void)vk_pool_gen;dmsv_bind b={0};vkshader_t s={.b=&b};VkDescriptorBufferInfo d;
  if(argc>1){
     pool=(vkpool_t){UINT64_MAX-4095,UINT64_MAX-1023,UINT64_MAX,0,42};
     S.ubo[0][0]=(p_bind_buf){UINT64_MAX-2047,4096};

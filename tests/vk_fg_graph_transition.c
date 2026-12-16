@@ -239,6 +239,40 @@ int main(void){
     assert(start(50,128u*1024u*1024u,8));assert(collect_job(8)==1);
     frame(8,1,0);lsfg_graph_owner_cancel(&owner);assert(owner.phase==LSFG_GRAPH_RETIRING);
     drain();assert(owner.phase==LSFG_GRAPH_EMPTY);frame(8,0,0);drain();
+    // Synthetic pan. Both real images have a stationary bright rectangle
+    // on a changing dark background. A corrupted green midpoint must be
+    // repaired at its edge, without clamping a moving color on flat ground.
+    begin(0);
+    VkCommandBuffer cb=slots[0].cb;
+    VkClearColorValue bright={.float32={1,1,1,1}},bad={.float32={0,1,0,.5f}};
+    vkCmdClearColorImage(cb,outputs[1],VK_IMAGE_LAYOUT_GENERAL,&bright,1,&color);
+    vkCmdClearColorImage(cb,outputs[0],VK_IMAGE_LAYOUT_GENERAL,&bad,1,&color);
+    for(unsigned j=0;j<2;j++){
+        source(cb,active,j,j);
+        all_barrier(cb);
+        VkImageCopy region={.srcSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
+            .dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},.dstOffset={8,8,0},.extent={16,16,1}};
+        vkCmdCopyImage(cb,outputs[1],VK_IMAGE_LAYOUT_GENERAL,lsfg_chain_input(active,j),VK_IMAGE_LAYOUT_GENERAL,1,&region);
+        region.dstOffset=(VkOffset3D){2+(int)j*6,2,0};
+        region.extent=(VkExtent3D){3,3,1};
+        vkCmdCopyImage(cb,outputs[1],VK_IMAGE_LAYOUT_GENERAL,lsfg_chain_input(active,j),VK_IMAGE_LAYOUT_GENERAL,1,&region);
+    }
+    all_barrier(cb);
+    run(cb,&active->consensus,active->consensus_set,2,4);
+    all_barrier(cb);
+    VkBufferImageCopy cp={.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},.imageExtent={SIDE,SIDE,1}};
+    vkCmdCopyImageToBuffer(cb,outputs[0],VK_IMAGE_LAYOUT_GENERAL,slots[0].buf,1,&cp);
+    submit(0,UINT32_MAX);retire(0);
+    uint8_t *edge=slots[0].mapped+(12*SIDE+8)*4;
+    assert(edge[0]>=250&&edge[1]==255&&edge[2]>=250&&abs((int)edge[3]-128)<=1);
+    assert(slots[0].mapped[0]==0 && slots[0].mapped[1]==255);
+    // The separate moving square has inconsistent endpoints. Neither its
+    // old nor its new location may override the interpolator.
+    for(int x=2;x<=8;x+=6) {
+        uint8_t *moving=slots[0].mapped+(3*SIDE+x)*4;
+        assert(!moving[0] && moving[1]==255 && !moving[2]);
+    }
+    puts("LSFG edge consensus and flat-region preservation PASS");
     lsfg_graph_owner_clear_idle(&owner);lsfg_chain_free(active);
     for(unsigned i=0;i<3;i++){
         vkUnmapMemory(V.dev,slots[i].mem);vkDestroyBuffer(V.dev,slots[i].buf,NULL);vkFreeMemory(V.dev,slots[i].mem,NULL);

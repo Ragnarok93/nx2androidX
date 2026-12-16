@@ -13,6 +13,7 @@
 #if defined(__ANDROID__)
 #include "../vka.h"
 #include "lsfg.h"
+#include "lsfg_consensus_comp.spv.h"
 #include "lsfg_graph_budget.h"
 #include "lsfg_graph_history.h"
 #include <stdlib.h>
@@ -52,6 +53,7 @@ struct lsfg_chain {
     lpass delta_pass[DELTA_STAGES];
     struct { limg *t1[3], *t2[2], *out1, *out2; struct { VkDescriptorSet first[HIST], sixth[HIST], sets[DELTA_STAGES - 2]; } g[LSFG_GENERATION_SLOTS]; } delta[DELTA_N];
     // generate
+    lpass consensus; VkDescriptorSet consensus_set;
     lpass gen_pass; VkDescriptorSet gen_sets[LSFG_GENERATION_SLOTS][LSFG_MAX_GENERATIONS][2]; VkExtent2D out_ext;
 };
 
@@ -193,7 +195,8 @@ static void pass_new(lsfg_chain *c, lpass *p, const lsfg_modules *mods, uint32_t
     VkResult r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &p->dsl);
     VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &p->dsl};
     if (!r) r = vk.vkCreatePipelineLayout(V.dev, &li, NULL, &p->pl);
-    const lsfg_module *m = lsfg_module_get(mods, id);
+    const lsfg_module local={.nwords=sizeof lsfg_consensus_comp_spv/4,.words=(uint32_t *)lsfg_consensus_comp_spv};
+    const lsfg_module *m = id==UINT32_MAX ? &local : lsfg_module_get(mods, id);
     VkShaderModule sm = VK_NULL_HANDLE;
     VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = m ? m->nwords * 4u : 0, .pCode = m ? m->words : NULL};
     if (!r) r = m ? vk.vkCreateShaderModule(V.dev, &mi, NULL, &sm) : VK_ERROR_INITIALIZATION_FAILED;
@@ -201,14 +204,14 @@ static void pass_new(lsfg_chain *c, lpass *p, const lsfg_modules *mods, uint32_t
         .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = sm, .pName = "main"}, .layout = p->pl};
     if (!r) r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &pi, NULL, &p->pipe);
     if (sm) vk.vkDestroyShaderModule(V.dev, sm, NULL);
-    if (r) { VRED("lsfg: pipeline of shader %u: %d", id, r); c->bad = 1; }
+    if (r) { VRED("lsfg: pipeline of shader %u: %d", id, r); if (p!=&c->consensus) c->bad = 1; }
 }
 static VkDescriptorSet set_new(lsfg_chain *c, const lpass *p) {
     if (chain_stopped(c)) return VK_NULL_HANDLE;
     VkDescriptorSet s = VK_NULL_HANDLE;
     VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = c->pool, .descriptorSetCount = 1, .pSetLayouts = &p->dsl};
     VkResult r = vk.vkAllocateDescriptorSets(V.dev, &ai, &s);
-    if (r) { VRED("lsfg: descriptor set: %d", r); c->bad = 1; }
+    if (r) { VRED("lsfg: descriptor set: %d", r); if (p!=&c->consensus) c->bad = 1; }
     return s;
 }
 
@@ -520,6 +523,17 @@ static lsfg_chain *lsfg_chain_build_internal(const lsfg_modules *mods, VkExtent2
         }
     }
 
+    // Symmetric x2 midpoint. Additional descriptor storage only, no
+    // history images or host waits. Other multipliers keep their own times.
+    if (!chain_stopped(c)) {
+        PASS(&c->consensus, UINT32_MAX, {3, S_STO});
+        if (c->consensus.pipe) c->consensus_set=set_new(c,&c->consensus);
+        if (c->consensus_set) {
+            w_begin(&w,c,c->consensus_set);
+            w_store(&w,c->frames[0]); w_store(&w,c->frames[1]);
+            w_view(&w,out_views[0]); w_end(&w);
+        }
+    }
     if (chain_stopped(c)) { lsfg_chain_free(c); return NULL; }
     c->cancel=NULL;
     VLOG("lsfg: graph %ux%u, flow %ux%u (scale %.2f): %d images, %d constant blocks, %llu allocated bytes",
@@ -567,7 +581,7 @@ void lsfg_chain_free(lsfg_chain *c) {
         if (c->imgs[i].img) vk.vkDestroyImage(V.dev, c->imgs[i].img, NULL);
         if (c->imgs[i].mem) vk.vkFreeMemory(V.dev, c->imgs[i].mem, NULL);
     }
-    pass_free(&c->mip_pass); pass_free(&c->gen_pass);
+    pass_free(&c->mip_pass); pass_free(&c->gen_pass); pass_free(&c->consensus);
     for (int i = 0; i < ALPHA_STAGES; i++) pass_free(&c->alpha_pass[i]);
     for (int i = 0; i < BETA_STAGES; i++) pass_free(&c->beta_pass[i]);
     for (int i = 0; i < GAMMA_STAGES; i++) pass_free(&c->gamma_pass[i]);
@@ -669,6 +683,10 @@ void lsfg_chain_generate_timed(lsfg_chain *c, VkCommandBuffer cb, uint64_t count
     cbar(cb);
     if (queries) vkCmdWriteTimestamp(cb,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries,refine_end);
     run(cb, &c->gen_pass, c->gen_sets[slot][gen][count % 2], groups(c->out_ext.width, 4), groups(c->out_ext.height, 4));
+    if (ngen==1 && !gen && c->consensus_set) {
+        cbar(cb);
+        run(cb,&c->consensus,c->consensus_set,groups(c->out_ext.width,4),groups(c->out_ext.height,3));
+    }
 }
 
 void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ngen, size_t gen) {

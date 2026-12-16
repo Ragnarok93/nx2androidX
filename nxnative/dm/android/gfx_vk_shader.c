@@ -7,6 +7,7 @@
 #include "gfx_vk_spv_fout.h"
 #include "gfx_vk_spv_position.h"
 #include "gfx_vk_world_precision.h"
+#include "gfx_vk_cbuf_extent.h"
 #include "gfx_vk_spv_texel.h"
 #include "gfx_vk_guest_filter.h"
 #include "gfx_vk_resolution_support.h"
@@ -437,8 +438,9 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
               if (*x == 37) *x = 79; else if (*x == 40) *x = 80; else if (*x == 43) *x = 81; }
           i += n; } }
     uint32_t *original = NULL, original_nw = nw;
-    int binding=vk_world_shader(stage,key);
-    if (binding) {
+    int bindings[]={vk_world_shader(stage,key),vk_world_cascade(stage,key)};
+    unsigned rewritten=0;
+    if (bindings[0] || bindings[1]) {
         VkFormatProperties r16,rg8;
         vkGetPhysicalDeviceFormatProperties(V.pd,VK_FORMAT_R16_UNORM,&r16);
         vkGetPhysicalDeviceFormatProperties(V.pd,VK_FORMAT_R8G8_UNORM,&rg8);
@@ -446,9 +448,17 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
         const char *option=getenv("DM_VK_WORLD_R16");
         if (!(r16.optimalTilingFeatures&linear) && (rg8.optimalTilingFeatures&linear) &&
             (!option || atoi(option))) {
-            uint32_t *decoded=vk_world_r16(w,nw,(unsigned)binding,&nw);
-            if (decoded) { original=w; w=decoded; }
-            else VKLOG("world R16 %016llx binding %d: no supported read", (unsigned long long)key,binding);
+            for (int j=0;j<2;j++) {
+                int binding=bindings[j];
+                if (!binding) continue;
+                uint32_t *decoded=vk_world_r16(w,nw,(unsigned)binding,&nw);
+                if (decoded) {
+                    if (original) free(w);
+                    else original=w;
+                    w=decoded;
+                    rewritten|=1u<<binding;
+                } else VKLOG("world R16 %016llx binding %d: no supported read", (unsigned long long)key,binding);
+            }
         }
     }
     spv_io_locs(w, nw, &s->in_locs, &s->out_locs);
@@ -456,9 +466,9 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     VkResult vr = vkCreateShaderModule(V.dev, &ci, NULL, &s->mod);
     if (original) {
         if (vr == VK_SUCCESS) {
-            s->world_r16=binding;
-            VKLOG("world R16 %016llx stage %d binding %d: %u filtered reads",
-                  (unsigned long long)key,stage,binding,(nw-original_nw-12)/42);
+            s->world_r16=rewritten;
+            VKLOG("world R16 %016llx stage %d binding mask %#x: %u filtered reads",
+                  (unsigned long long)key,stage,rewritten,(nw-original_nw-12*__builtin_popcount(rewritten))/42);
             free(original);
         } else {
             VKLOG("world shader %016llx: R16 variant refused (%d), using original",
@@ -469,6 +479,7 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
         }
     }
     s->spv = w; s->nspv = nw;
+    if (stage==0) vk_cb_extents(w,nw,s->b,s->nbind,s->cbuf_extent);
     if (vr) { VKLOG("[RED] shader %016llx: vkCreateShaderModule %d", (unsigned long long)key, vr); free(w); free(s); nvn_hm_put(&g_shaders, &hk, (void *)1); pthread_mutex_unlock(&g_sh_mu); return NULL; }
     // descriptor set layout: one entry per binding
     // The game's constant buffers and the driver segment are dynamic uniform buffers: their offset is given when the set is bound, so a set matches any draw's

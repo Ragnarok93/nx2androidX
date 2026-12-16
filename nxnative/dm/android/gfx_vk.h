@@ -331,10 +331,11 @@ typedef struct {
     int nbind; const dmsv_bind *b;
     const uint8_t *c1; uint32_t c1_len, refl_extra_len; VkBuffer c1_buf; VkDeviceSize c1_off;
     uint32_t local[3];
+    uint16_t cbuf_extent[96]; // proven read prefix in bytes, zero means entire binding
     uint8_t tbuf_numeric[96];          // runtime-only scalar class recovered from original SPIR-V (0 unknown)
     uint8_t dyn[96]; int ndyn;          // bindings of uniform buffers bound with a dynamic offset (gfx_vk_exec.c stage_set), and their count
     int xfb; uint32_t xfb_stride[4];    // a vertex shader that captures transform feedback (its SPIR-V has the Xfb execution mode), and each buffer's stride
-    int world_r16; // binding rewritten to decode the sampled RG8 byte pair, 0 if native
+    uint32_t world_r16; // bit per binding rewritten to decode the sampled RG8 byte pair, 0 if native
     VkShaderModule guest_bilinear;
     int guest_filter_certified, guest_bilinear_attempted;
     uint32_t *spv, nspv;                // its SPIR-V as the module was made from it, for the variants below

@@ -3570,8 +3570,8 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
     // Different declared formats of the same class must not share a view.
     int cache_class = storage ? 5+(int)b->fmt : separate ? 4 : 0;
     // Never share an RG8 descriptor with an ordinary R16 reader.
-    if (!storage && !separate && b->binding && (unsigned)st<2 && S.sh[st] &&
-        S.sh[st]->world_r16==b->binding) cache_class=3;
+    if (!storage && !separate && (unsigned)b->binding<32 && (unsigned)st<6 && S.sh[st] &&
+        (S.sh[st]->world_r16 & (1u<<b->binding))) cache_class=3;
     int trace_surface = g_pd_state == 1 && g_pd_full;
     int trace_alias = !storage && g_pd_state == 1 && (g_pd_effects || g_pd_full);
     unsigned ck = ((unsigned)tid * 2654435761u ^ (unsigned)b->dim * 97u ^ (unsigned)(b->flags & 3) ^ (unsigned)cache_class * 0x9E37u) % TVC;
@@ -3618,7 +3618,8 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         // shader bindings before allocation, then confirm the resolved backing.
         if ((!sc || vf) && (t->d.samples > 1) == !!(b->flags & 2)) {
             if (cache_class==3 && t->d.format==NVN_FORMAT_R16 && t->d.width==t->d.height &&
-                ((t->d.width==96 && t->d.target==1) ||
+                (((t->d.width==96 || t->d.width==192) && t->d.target==1) ||
+                 (t->d.width==448 && t->d.target==4 && t->d.depth==3) ||
                  (t->d.width==1024 && t->d.target==4 && t->d.depth==8)))
                 ii->imageView=vk_tex_view(t,v,b->dim,b->flags&1,VK_VIEW_WORLD_R16,&im);
             if (!ii->imageView)
@@ -3854,7 +3855,14 @@ static int cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescript
         n = p->hi - p->lo - off;
     }
     ubo_log(s, st, b->reg, u->addr, n);
-    if (vk_ubd_shadow(u->addr, n, &buf, &off)) { *bi = (VkDescriptorBufferInfo){buf, off, n}; return 1; }   // deferred updates in it: their shadow
+    // Only shrink deferred copies. Unchanged pool descriptors, cross-chunk
+    // snapshots and submit-time reads keep their guest range and identity.
+    uint64_t copy=n;
+    if (st==0 && n>4096 && s->b && b>=s->b && b-s->b<96) {
+        unsigned end=s->cbuf_extent[b-s->b];
+        if (end && end<n) copy=end;
+    }
+    if (vk_ubd_shadow(u->addr, copy, &buf, &off)) { *bi = (VkDescriptorBufferInfo){buf, off, copy}; return 1; }   // deferred updates in it: their shadow
 #ifdef __ANDROID__
     int vk_su_bind(uint64_t,uint64_t,uint64_t,VkBuffer *,VkDeviceSize *);
     if ((unsigned)st<2 && n==u->size && vk_su_bind(u->addr,n,g_set_epoch,&buf,&off)) {

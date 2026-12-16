@@ -38,11 +38,14 @@ def main():
         assert entries and all(a==c for a,c in entries)
         (b/'fg_vka_entries.h').write_text('\n'.join(f'.{a}={a},' for a,_ in entries))
         modules=[]
-        for name,source in [('noop',NOOP),('mip',MIP),('gen',GEN)]:
+        for name,source in [('noop',NOOP),('mip',MIP),('gen',GEN),('lsfg_consensus_comp',(ANDROID/'shaders/lsfg_consensus.comp').read_text())]:
             p=b/(name+'.comp');p.write_text(source);spv=b/(name+'.spv')
             subprocess.run(['glslc','--target-env=vulkan1.1',p,'-o',spv],check=True)
             subprocess.run(['spirv-val','--target-env','vulkan1.1',spv],check=True)
             words=', '.join(hex(v[0]) for v in struct.iter_unpack('<I',spv.read_bytes()))
+            if name=='lsfg_consensus_comp':
+                (b/(name+'.spv.h')).write_text(f'static const uint32_t {name}_spv[]={{ {words} }};')
+                continue
             modules.append(f'static const uint32_t {name}_spv[]={{ {words} }};')
         (b/'fg_shader_modules.h').write_text('\n'.join(modules))
         exe=b/'fg-probe'
