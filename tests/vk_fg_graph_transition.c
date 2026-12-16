@@ -264,6 +264,7 @@ int main(void){
     vkCmdCopyImageToBuffer(cb,outputs[0],VK_IMAGE_LAYOUT_GENERAL,slots[0].buf,1,&cp);
     submit(0,UINT32_MAX);retire(0);
     uint8_t *edge=slots[0].mapped+(12*SIDE+8)*4;
+    fprintf(stderr,"stable contour rgba %u %u %u %u\n",edge[0],edge[1],edge[2],edge[3]);
     assert(edge[0]>=250&&edge[1]==255&&edge[2]>=250&&abs((int)edge[3]-128)<=1);
     assert(slots[0].mapped[0]==0 && slots[0].mapped[1]==255);
     // The separate moving square has inconsistent endpoints. Neither its

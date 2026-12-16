@@ -156,7 +156,7 @@ static inline uint64_t tick(void) {
 }
 // Measurement switches, read again at every submission so DM_CTL "env" lines change them while the game runs (never for normal play: they draw wrong):
 // DM_VK_X_NOBAR=1 no barrier before a pass, DM_VK_X_DEPTH=1 depth neither loaded nor stored, DM_VK_X_COLOR=1 colour not loaded unless cleared
-static int g_x_nobar, g_x_depth, g_x_color, g_x_cbdraws, g_x_tracepass = -1, g_sub_pass;   // DM_VK_TRACE_PASS=n: log every draw of the submission's pass n (once)
+static int g_x_nobar, g_x_depth, g_x_color, g_x_cbdraws, g_x_taildraws, g_x_tracepass = -1, g_sub_pass;   // DM_VK_TRACE_PASS=n: log every draw of the submission's pass n (once)
 static int g_x_listpasses;
 uint64_t vk_replay_ns(void) { return g_vkst.ns_exec; }   // the replay time so far (gfx_vk_present.c: a frame's cost for the adaptive rate)
 // flicker experiments (DM_CTL env lines, read every submission): DM_VK_X_NOSETC no descriptor set reuse, DM_VK_X_NODRVC no driver segment reuse, DM_VK_X_LANDCUT deferred
@@ -246,6 +246,8 @@ void vk_replay_config_changed(void) {
 }
 
 static void x_read_options(void) { cpu_ready_config(); const char *c = getenv("DM_VK_CB_DRAWS"); g_x_cbdraws = c ? atoi(c) : 128;
+    g_x_taildraws=vk_replay_tail_draws(g_x_cbdraws,V.driver_id==VK_DRIVER_ID_MESA_RADV,
+        V.props.vendorID,getenv("DM_GAME_ID"),getenv("DM_VK_RADV_TAIL_BATCH"));
     const char *fy = getenv("DM_VK_FLIPY"); g_flipy = !(fy && !atoi(fy));   // on unless DM_VK_FLIPY=0
     const char *e;
     g_order_keep = (e = getenv("DM_VK_ORDER_KEEP")) ? atoi(e) != 0 : DM_GAME_ORDER_KEEP;
@@ -2100,7 +2102,8 @@ static int begin_pass(void) {
     // CUTANY was tuned on Adreno and bypasses the depth continuity guard.
     const int radv_shadow_array = V.driver_id == VK_DRIVER_ID_MESA_RADV && dim &&
         dim->fmt == VK_FORMAT_D16_UNORM && dim->layers > 1 && (dim->usage & VK_IMAGE_USAGE_SAMPLED_BIT);
-    if (psplit || (g_x_cbdraws > 0 && g_cb_draws >= g_x_cbdraws && (!dim || dim->depth_sub != g_set_epoch || (g_x_cutany && !radv_shadow_array)))) {   // (a pass split: prepare_draw checked the depth rule and the part budget)
+    int cut_limit=vk_replay_draw_limit(g_x_cbdraws,g_x_taildraws,g_ord_parts,g_psplit);
+    if (psplit || (cut_limit > 0 && g_cb_draws >= cut_limit && (!dim || dim->depth_sub != g_set_epoch || (g_x_cutany && !radv_shadow_array)))) {   // (a pass split: prepare_draw checked the depth rule and the part budget)
         void vk_cmd_split(void); if (g_x_landcut) vk_ubd_land(vk_cmd());
         if (psplit) vk_cmd_split(); else if (g_ord_parts < 15) { vk_cmd_split(); g_ord_parts++; }   // ordinary cuts as before MAIN_CBS 32 (refused past 15; g_cuts still counts, as it did)
         g_cb_draws = 0; cb = vk_cmd(); g_cuts++;   // no pass is open here; deferred uniform updates stay deferred (draws read their shadows)

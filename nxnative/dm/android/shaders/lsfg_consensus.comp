@@ -31,8 +31,13 @@ void main() {
         vec3 x=imageLoad(frameA,q).rgb, y=imageLoad(frameB,q).rgb;
         // Compare oriented color differences, not just edge magnitude.
         vec3 da=x-a, db=y-b;
-        float match=1.0-smoothstep(0.04,0.18,peak(da-db));
-        edge=max(edge,match*smoothstep(0.07,0.22,min(peak(da),peak(db))));
+        float match=1.0-smoothstep(0.06,0.18,peak(da-db));
+        // A pan changes the far side of a silhouette. Accept aligned
+        // contrast even if its magnitude changes, but only with stable
+        // neighbors elsewhere. Opposite contrast is never supporting.
+        float aligned=smoothstep(0.80,0.98,dot(da,db) *
+            inversesqrt(max(1e-8,dot(da,da)*dot(db,db))));
+        edge=max(edge,aligned*smoothstep(0.07,0.22,min(peak(da),peak(db))));
         support+=match;
     }
     float trust=edge*smoothstep(1.0,2.5,support)*(1.0-smoothstep(0.02,0.09,drift));
