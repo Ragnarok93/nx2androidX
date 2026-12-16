@@ -48,6 +48,19 @@ int main(void) {
     assert(vk_world_shader(0,UINT64_C(0xd623b1591810eab0)));
     assert(!vk_world_shader(1,UINT64_C(0xd623b1591810eab0)));
     assert(!vk_world_shader(0,0));
+    // Same slot, different draws. The copy shader also reads HDR, RGBA8
+    // and A2B10G10R10. The two reduction shaders also read packed HDR.
+    // Rewriting even one of these modules strips the other inputs' G/B.
+    const uint64_t mixed[]={
+        UINT64_C(0xecb4242efaf4042b), UINT64_C(0xaa015823b84bfc4e),
+        UINT64_C(0x55b3021534e4835b)
+    };
+    for (unsigned j=0;j<sizeof mixed/sizeof *mixed;j++) {
+        assert(!vk_world_shader(1,mixed[j]));
+        assert(!vk_world_cascade(1,mixed[j]));
+    }
+    assert(vk_world_shader(1,UINT64_C(0xc34ca151275add16))==1);
+    assert(vk_world_cascade(1,UINT64_C(0x7a8bb7784aec9536))==1);
     assert(vk_world_cascade(1,UINT64_C(0x34b0403373974c95))==6);
     assert(vk_world_cascade(5,UINT64_C(0x182564512706efcd))==4);
     assert(!vk_world_cascade(0,UINT64_C(0x182564512706efcd)));

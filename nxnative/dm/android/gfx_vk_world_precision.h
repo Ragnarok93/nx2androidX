@@ -5,7 +5,11 @@
 
 // BOTW 1.6 handheld and docked. Identify the vertex programs which actually sample
 // the four-mip, eight-layer R16 displacement map, including depth and
-// shadow draws. The fragment programs produce the first tiled lighting MRT.
+// shadow draws. Only specialize bindings whose sampled values always
+// have R001 semantics. This rewrite is per module, before descriptor
+// resolution. A shared copy or reduction shader may also sample RGB at
+// the same slot. Its blue channel is data, and even a zero blue would
+// still lose green and alpha in the reconstructed vector.
 static inline int vk_world_shader(int stage, uint64_t key) {
     if (stage == 1) {
         switch (key) {
@@ -13,9 +17,7 @@ static inline int vk_world_shader(int stage, uint64_t key) {
         case UINT64_C(0x1c3e5968474e37e6): return 3;
         case UINT64_C(0x209cb99b78b09950):
         case UINT64_C(0x34b0403373974c95): return 2;
-        case UINT64_C(0xc34ca151275add16):
-        case UINT64_C(0x55b3021534e4835b):
-        case UINT64_C(0xaa015823b84bfc4e): return 1;
+        case UINT64_C(0xc34ca151275add16): return 1;
         default: return 0;
         }
     }
@@ -55,8 +57,7 @@ static inline int vk_world_cascade(int stage, uint64_t key) {
         case UINT64_C(0xcc1bbe084eadf014): return 3;
     }
     if (stage==1) switch (key) {
-        case UINT64_C(0x7a8bb7784aec9536):
-        case UINT64_C(0xecb4242efaf4042b): return 1;
+        case UINT64_C(0x7a8bb7784aec9536): return 1;
         case UINT64_C(0xf6a177ec1bcfe04a):
         case UINT64_C(0x209cb99b78b09950):
         case UINT64_C(0x34b0403373974c95): return 6;
