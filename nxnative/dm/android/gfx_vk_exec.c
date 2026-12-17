@@ -3873,7 +3873,8 @@ static int cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescript
     // Only shrink deferred copies. Unchanged pool descriptors, cross-chunk
     // snapshots and submit-time reads keep their guest range and identity.
     uint64_t copy=n;
-    if (st==0 && n>4096 && s->b && b>=s->b && b-s->b<96) {
+    if ((unsigned)st<2 && n>4096 && s->b && b>=s->b && b-s->b<96 &&
+        !(off & (V.props.limits.minUniformBufferOffsetAlignment-1))) {
         unsigned end=s->cbuf_extent[b-s->b];
         if (end && end<n) copy=end;
     }

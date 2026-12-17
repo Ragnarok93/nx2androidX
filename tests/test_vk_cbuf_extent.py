@@ -7,7 +7,7 @@ ANDROID = Path(__file__).resolve().parents[1] / "nxnative/dm/android"
 
 
 class CbufExtent(unittest.TestCase):
-    def test_only_static_vertex_ranges(self):
+    def test_only_static_graphics_ranges(self):
         with tempfile.TemporaryDirectory() as d:
             exe = Path(d) / "extent"
             subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", ANDROID,

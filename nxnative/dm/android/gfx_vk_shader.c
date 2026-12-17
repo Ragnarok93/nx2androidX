@@ -479,7 +479,9 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
         }
     }
     s->spv = w; s->nspv = nw;
-    if (stage==0) vk_cb_extents(w,nw,s->b,s->nbind,s->cbuf_extent);
+    // Use the final module, including any fragment rewrites. Unknown
+    // accesses retain the full range, as do compute and other stages.
+    if ((unsigned)stage<2) vk_cb_extents(w,nw,s->b,s->nbind,s->cbuf_extent);
     if (vr) { VKLOG("[RED] shader %016llx: vkCreateShaderModule %d", (unsigned long long)key, vr); free(w); free(s); nvn_hm_put(&g_shaders, &hk, (void *)1); pthread_mutex_unlock(&g_sh_mu); return NULL; }
     // descriptor set layout: one entry per binding
     // The game's constant buffers and the driver segment are dynamic uniform buffers: their offset is given when the set is bound, so a set matches any draw's

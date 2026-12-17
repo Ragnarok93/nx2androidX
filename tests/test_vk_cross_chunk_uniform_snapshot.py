@@ -30,7 +30,11 @@ static void *vk_scratch(uint64_t n,uint64_t al,VkBuffer *b,VkDeviceSize *o){asse
 static void vk_ubd_read(uint64_t a,uint64_t n,uint8_t *d){assert(a<=UINT64_MAX-n);memset(d,payload,n);}
 static void vk_cross(int k,uint64_t a,uint64_t n,vkpool_t *p){assert(k==0&&a+n<=p->end);}
 static void ubo_log(const vkshader_t *s,int st,int reg,uint64_t a,uint64_t n){(void)s;(void)st;(void)reg;(void)a;(void)n;}
-static int vk_ubd_shadow(uint64_t a,uint64_t n,VkBuffer *b,VkDeviceSize *o){(void)a;(void)n;(void)b;(void)o;return 0;}
+static int shadow;
+static int vk_ubd_shadow(uint64_t a,uint64_t n,VkBuffer *b,VkDeviceSize *o){
+    (void)a;assert(n);if(!shadow)return 0;
+    *b=151;*o=64;return 1;
+}
 #define VKRED_ONCE(...) ((void)0)
 '''+fn+r'''
 int main(int argc,char **argv){
@@ -51,7 +55,27 @@ int main(int argc,char **argv){
  assert(cbuf_desc(0,&s,&b,&d)==1&&d.buffer==102&&scratch[2][0]==3&&copies==3);
  g_set_epoch++;payload=4;
  assert(cbuf_desc(0,&s,&b,&d)==1&&d.buffer==103&&scratch[3][0]==4&&copies==4);
- puts("cross-chunk pool generation invalidation and cache reuse PASS");return 0;
+ puts("cross-chunk pool generation invalidation and cache reuse PASS");
+ pool.hi=pool.end=4096+131072;
+ s.cbuf_extent[0]=1536;
+ for(int stage=0;stage<=2;stage++){
+    S.ubo[stage][0]=(p_bind_buf){4096,65536};
+    shadow=1;
+    assert(cbuf_desc(stage,&s,&b,&d)==1 && d.buffer==151 && d.offset==64);
+    assert(d.range==(stage==2?65536u:1536u));
+    shadow=0;
+    assert(cbuf_desc(stage,&s,&b,&d)==2 && d.range==65536 && d.buffer==42);
+ }
+ shadow=1;
+ S.ubo[1][0].size=1024;
+ assert(cbuf_desc(1,&s,&b,&d)==1 && d.range==1024);
+ S.ubo[1][0].size=65536;
+ S.ubo[1][0].addr+=4;
+ assert(cbuf_desc(1,&s,&b,&d)==1 && d.range==65536);
+ S.ubo[1][0].addr-=4;
+ s.cbuf_extent[0]=0;
+ assert(cbuf_desc(1,&s,&b,&d)==1 && d.range==65536);
+ puts("only proven static graphics uniform shadows shrink PASS");return 0;
 }
 '''
         with tempfile.TemporaryDirectory() as d:
