@@ -4075,7 +4075,17 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             else if (b->kind == RK_UBO_PTR && b->reg >= 0 && b->reg < 16) { a = S.ubo[st][b->reg].addr; n = S.ubo[st][b->reg].size; }
             else if (b->kind == RK_SBUF_UBO) { a = (uint64_t)ubo_word(st, b->reg, b->off) | (uint64_t)ubo_word(st, b->reg, (int64_t)b->off + 4) << 32; }
             vkpool_t *p = a ? vk_pool_of(a, 1) : NULL;
-            if (p) { buf = p->buf; off = a - p->lo; 
+            if (a && n && (unsigned)st<3 && b->desc==RD_SSBO &&
+                (!p || (n>p->hi-a && p->hi<p->end)) && !(b->flags&4)) {
+                // Revisit pages and pending writers even if the next draw
+                // keeps the same register and shader.
+                memo=0;
+                uint64_t prefix=a%SB_ALIGN;
+                if (n<=UINT64_MAX-prefix && !shader_wmem(S.sh[0]) &&
+                    !shader_wmem(S.sh[1]) && !shader_wmem(S.sh[2]) &&
+                    vk_bridge_storage(a-prefix,n+prefix,!p,g_set_epoch,&bi[nw])) break;
+            }
+            if (p) { buf = p->buf; off = a - p->lo;
                 uint64_t remaining = p->hi - a;   // vk_pool_of(a, 1) proved a is inside the chunk
                 if (n > remaining && p->hi < p->end) vk_cross(1, a, n, p);
                 if (!n || n > remaining) n = remaining;

@@ -94,6 +94,9 @@ class IndirectCompute(unittest.TestCase):
             with self.subTest(dynamic=dynamic):
                 subprocess.run([str(self.exe), case, str(dynamic)], check=True, timeout=15)
 
+    def test_sparse_storage_is_read_only_graphics_only(self):
+        self.run_case('storage-bridge')
+
     def test_gpu_counts_and_cache_isolation(self):
         self.run_case('counts')
 

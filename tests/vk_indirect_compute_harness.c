@@ -129,7 +129,14 @@ static uint32_t ubo_word(int a, int b, int64_t c) { abort(); }
 static int cbuf_desc(int a, const vkshader_t *s, const dmsv_bind *b, VkDescriptorBufferInfo *d) { abort(); }
 void vk_shader_c1(vkshader_t *s, VkBuffer *b, VkDeviceSize *o, VkDeviceSize *n) { abort(); }
 VkBuffer vk_support_buffer(void) { abort(); }
-VkBuffer vk_zero_buffer(void) { abort(); }
+static int bridge_test, bridge_calls, zero_calls;
+VkBuffer vk_zero_buffer(void) { assert(bridge_test); zero_calls++; return (VkBuffer)77; }
+int vk_bridge_storage(uint64_t a,uint64_t n,int sparse,uint64_t epoch,VkDescriptorBufferInfo *out) {
+    assert(bridge_test && sparse && a==0x100000 && n==512);
+    bridge_calls++;
+    *out=(VkDescriptorBufferInfo){(VkBuffer)76,0,n};
+    return 1;
+}
 static void vk_cross(int k, uint64_t a, uint64_t n, const vkpool_t *p) { abort(); }
 static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImageInfo *i, unsigned element, int storage) { abort(); }
 VkSampler vk_samp_by_id(int id) { abort(); }
@@ -477,6 +484,33 @@ int main(int argc, char **argv) {
         g_pool[1].boff=128; g_pool[1].end=addr+8; g_pool_gen++; invoke(addr); assert(!ndispatch && !ncopies);
         assert(g_compute_attempts==8 && g_compute_failed==8 && g_vkst.dispatches==0);
         assert(alias_flush_calls==0);
+    } else if (!strcmp(argv[1], "storage-bridge")) {
+        bridge_test=1;
+        dmsv_bind binding={.binding=1,.kind=RK_SBUF,.reg=0,.desc=RD_SSBO,.count=1};
+        vkshader_t storage={.key=9,.nbind=1,.dsl=(VkDescriptorSetLayout)1,.b=&binding,.wmem=2};
+        vkshader_t writer={.wmem=1};
+        S.sh[0]=&storage;
+        S.ssbo[0][0].addr=0x100020;
+        S.ssbo[0][0].size=480;
+        uint32_t offsets[96]={0};
+        assert(cached_stage(0,&storage,offsets));
+        assert(cached_stage(0,&storage,offsets));
+        assert(bridge_calls==2 && !zero_calls);
+        S.sh[1]=&writer;
+        assert(cached_stage(0,&storage,offsets));
+        assert(bridge_calls==2 && zero_calls==1);
+        S.sh[1]=NULL;
+        assert(cached_stage(0,&storage,offsets));
+        assert(bridge_calls==3 && zero_calls==1);
+        binding.flags=4;
+        g_bind_gen[0]++;
+        assert(cached_stage(0,&storage,offsets));
+        assert(bridge_calls==3 && zero_calls==2);
+        binding.flags=0;
+        S.ssbo[5][0]=S.ssbo[0][0];
+        S.sh[5]=&storage;
+        assert(cached_stage(5,&storage,offsets));
+        assert(bridge_calls==3 && zero_calls==3);
     } else if (!strcmp(argv[1], "storage-texel")) {
         const dmsv_bind binding = {.binding = 1, .kind = RK_IMG_TBUF, .reg = 0};
         vkshader_t storage = {.key = 9, .nbind = 1, .dsl = (VkDescriptorSetLayout)1, .b = &binding};

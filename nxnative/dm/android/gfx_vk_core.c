@@ -2936,6 +2936,7 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
 }
 
 // ---------------- submissions: begin, CPU-visible effects, commit ----------------
+#include "gfx_vk_read_bridge.inc"
 #include "gfx_vk_minimal_back.inc"
 
 static void post(post_op o) {

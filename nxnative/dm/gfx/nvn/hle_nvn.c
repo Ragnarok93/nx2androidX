@@ -3491,6 +3491,39 @@ static struct vpool *vpool_at(const void *pool, uint64_t a) {   // caller holds 
     struct vpool *v = vpool_live(pool);
     return v && a >= (uint64_t)(uintptr_t)v->base && a < (uint64_t)(uintptr_t)v->base + v->size ? v : NULL;
 }
+// Resolve a complete read-only buffer in one page-table transaction. The
+// caller holds replay ownership, so mappings and their physical pools stay
+// alive while the Vulkan copy commands are recorded. Never dereference the
+// virtual address, which may be PROT_NONE even with valid page entries.
+int nvn_sparse_buffer_runs(uint64_t a,uint64_t n,uint64_t *src,uint64_t *len,int cap) {
+    if (!a || !n || n>UINT64_MAX-a || cap<=0) return 0;
+    pthread_mutex_lock(&g_vp_mu);
+    int count=0;
+    for (int i=0;i<g_nvp;i++) {
+        struct vpool *v=g_vp[i];
+        uint64_t base=(uintptr_t)v->base;
+        if (a<base || a-base>=v->len) continue;
+        uint64_t pos=a-base;
+        if (pos>=v->size || n>v->size-pos || n>v->len-pos) break;
+        while (n) {
+            const vpte *e=vpt_get(v,pos);
+            uint64_t skip=pos&4095, take=4096-skip;
+            if (take>n) take=n;
+            if (!e || !e->phys || (uintptr_t)e->phys>UINT64_MAX-skip-take) { count=0; break; }
+            uint64_t address=(uintptr_t)e->phys+skip;
+            if (count && src[count-1]+len[count-1]==address) len[count-1]+=take;
+            else {
+                if (count==cap) { count=0; break; }
+                src[count]=address; len[count++]=take;
+            }
+            pos+=take; n-=take;
+        }
+        break;
+    }
+    pthread_mutex_unlock(&g_vp_mu);
+    return count;
+}
+
 int nvn_sparse_pool(const void *pool) { return vpool_live(pool) != NULL; }   // no lock: set at Initialize, cleared at the first mapping (an aliased pool) or Finalize; called per texture lookup
 uint64_t nvn_sparse_gen(void) { return atomic_load(&g_vp_gen); }
 uint64_t nvn_sparse_copy(const void *pool, void *dst, uint64_t a, uint64_t n) {
