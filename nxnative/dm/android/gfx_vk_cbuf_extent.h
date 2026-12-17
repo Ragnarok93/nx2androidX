@@ -4,9 +4,9 @@
 
 // Android counterpart to gfx/tools/cb_extent.py. Work on the actual
 // Vulkan module. Only certify a Block { vec4 data[N]; } with direct,
-// statically indexed reads. A missing proof leaves the guest range intact.
+// provably bounded reads. A missing proof leaves the guest range intact.
 typedef struct {
-    uint32_t def, binding, stride, high;
+    uint32_t def, binding, stride, high, end;
     uint8_t block, offset_zero, candidate, unsafe;
 } vk_cb_id;
 
@@ -19,6 +19,55 @@ static inline int vk_cb_constant(const uint32_t *w,const vk_cb_id *ids,
     if (t[0]!=((4u<<16)|21) || t[2]!=32) return 0;
     *value=c[3];
     return 1;
+}
+
+// A bounded index is an unsigned upper bound, never a presumed constant.
+// Store max+1 so calloc, unsupported operations, forward edges and cycles
+// all mean "unknown". Evaluate scalar SSA definitions once, in module order.
+// Unlike rewriting the shader, this only affects the size of its CPU copy.
+static inline uint32_t vk_cb_max(const vk_cb_id *ids,uint32_t bound,uint32_t id) {
+    return id && id<bound ? ids[id].end-1u : UINT32_MAX;
+}
+static inline void vk_cb_record(const uint32_t *w,vk_cb_id *ids,uint32_t bound,
+                                const uint32_t *x,uint32_t n,uint32_t op) {
+    if (n<4 || !x[2] || x[2]>=bound || !x[1] || x[1]>=bound || !ids[x[1]].def) return;
+    const uint32_t *type=w+ids[x[1]].def;
+    if (type[0]!=((4u<<16)|21) || type[2]!=32) return;
+    uint32_t a=vk_cb_max(ids,bound,x[3]), b=n>=5?vk_cb_max(ids,bound,x[4]):UINT32_MAX;
+    uint32_t m=UINT32_MAX,c;
+    switch (op) {
+    case 43: if (n==4) m=x[3]; break; // Constant
+    case 83: case 124: if (n==4) m=a; break; // CopyObject, bit-preserving Bitcast
+    case 128: if (n==5 && a<=UINT32_MAX-b) m=a+b; break;
+    case 132: if (n==5 && b && a<=UINT32_MAX/b) m=a*b; break;
+    case 134: // UDiv
+    case 137: // UMod
+        if (n==5 && vk_cb_constant(w,ids,bound,x[4],&c) && c)
+            m=op==134?a/c:c-1;
+        break;
+    case 169: // Select: both arms must be bounded
+        if (n==6) { c=vk_cb_max(ids,bound,x[5]); m=b>c?b:c; }
+        break;
+    case 194: case 196: // ShiftRightLogical / ShiftLeftLogical
+        if (n==5 && vk_cb_constant(w,ids,bound,x[4],&c) && c<32) {
+            if (op==194) m=a>>c;
+            else if (a<=(UINT32_MAX>>c)) m=a<<c;
+        }
+        break;
+    case 199: if (n==5) m=a<b?a:b; break; // BitwiseAnd
+    case 203: // BitFieldUExtract
+        if (n==6 && vk_cb_constant(w,ids,bound,x[5],&c) && c<32) m=(1u<<c)-1u;
+        break;
+    case 245: // Phi: reject any as-yet unseen loop back edge
+        if (n<5 || !(n&1)) break;
+        m=0;
+        for (uint32_t j=3;j<n;j+=2) {
+            c=vk_cb_max(ids,bound,x[j]); if (c>m) m=c;
+        }
+        break;
+    default: return;
+    }
+    ids[x[2]].end=m+1u;
 }
 
 static inline void vk_cb_extents(const uint32_t *w,uint32_t nw,
@@ -69,6 +118,7 @@ static inline void vk_cb_extents(const uint32_t *w,uint32_t nw,
                 }
             }
         }
+        if (fn || op==43) vk_cb_record(w,ids,bound,x,n,op);
         if (fn) {
             // Unknown uses (whole block loads, pointer arguments, copies)
             // invalidate only that binding. Literal collisions fail closed.
@@ -78,7 +128,7 @@ static inline void vk_cb_extents(const uint32_t *w,uint32_t nw,
                 uint32_t member,index,lane;
                 if (j!=3 || (op!=65 && op!=66) || (n!=6 && n!=7) ||
                     !vk_cb_constant(w,ids,bound,x[4],&member) || member ||
-                    !vk_cb_constant(w,ids,bound,x[5],&index) || index>=4095 ||
+                    (index=vk_cb_max(ids,bound,x[5]))>=4095 ||
                     (n==7 && (!vk_cb_constant(w,ids,bound,x[6],&lane) || lane>=4))) {
                     v->unsafe=1;
                 } else if ((index+1)*16>v->high) v->high=(index+1)*16;

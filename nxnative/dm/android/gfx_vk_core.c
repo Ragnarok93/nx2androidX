@@ -56,6 +56,14 @@ static PFN_vkGetInstanceProcAddr p_vkGetInstanceProcAddr;
 // driver was imported into the builder. The string is immutable after publish.
 static char g_vk_driver_status[128] = "Initializing";
 static _Atomic int g_vk_driver_status_ready;
+// The standalone host creates this private directory before Vulkan starts.
+// Mesa's own driver cache is separate from our serialized pipeline cache.
+// Honor existing driver-specific or XDG paths (BOTWRecompAndroid #783).
+static void mesa_driver_cache(const char *dir) {
+    if (!dir || *dir!='/' || getenv("MESA_SHADER_CACHE_DIR") ||
+        getenv("MESA_GLSL_CACHE_DIR") || getenv("XDG_CACHE_HOME")) return;
+    if (access(dir, W_OK | X_OK)==0) setenv("MESA_SHADER_CACHE_DIR", dir, 0);
+}
 const char *dm_vk_driver_status(void) {
     return atomic_load_explicit(&g_vk_driver_status_ready, memory_order_acquire)
         ? g_vk_driver_status : "Initializing";
@@ -294,6 +302,7 @@ void vk_init(void) {
         void *at = dlopen("libadrenotools.so", RTLD_NOW | RTLD_LOCAL);
         void *(*open_vk)(int, int, const char *, const char *, const char *, const char *, const char *, void **) =
             at ? (void *(*)(int, int, const char *, const char *, const char *, const char *, const char *, void **))dlsym(at, "adrenotools_open_libvulkan") : NULL;
+        if (open_vk && *dir) mesa_driver_cache(getenv("DM_VK_PCACHE_DIR"));
         if (!open_vk || !*dir) VKLOG("[RED] DM_VK_DRIVER %s: no libadrenotools in the APK (%s); the system's driver instead", drv, at ? "no adrenotools_open_libvulkan" : dlerror());
         else if (!(lib = open_vk(RTLD_NOW | RTLD_LOCAL, 1 /* ADRENOTOOLS_DRIVER_CUSTOM */, NULL, dir, drvdir, drvname, NULL, NULL)))
             VKLOG("[RED] DM_VK_DRIVER %s: adrenotools could not load it from %s; the system's driver instead", drv, drvdir);
