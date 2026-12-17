@@ -113,6 +113,7 @@ static void state_reset(void) {
     for (int i = 0; i < 8; i++) { S.blend[i].target = i; S.blend[i].src_rgb = S.blend[i].src_a = 2; S.blend[i].dst_rgb = S.blend[i].dst_a = 1; S.blend[i].eq_rgb = S.blend[i].eq_a = 1; }
 }
 static void prewarm_start(void); static void compute_warm_start(void); static void build_dump(void);
+static void compute_fault_init(void);
 static vk_prewarm_admission g_prewarm_admission=VK_PREWARM_ADMISSION_INIT;
 extern uint64_t dm_front_lifecycle_epoch(void);
 static uint64_t g_set_epoch = 1;   // the submission the descriptor set cache belongs to (stage_set)
@@ -166,7 +167,7 @@ int g_pool_slots = 1;   // DM_VK_POOL_SLOTS=0 (live): gfx_vk_core.c vk_pool_of l
 int g_x_inflkeep;   // DM_VK_UBD_KEEP=1 (live): every landed uniform update stays listed until its submission completes, as before (gfx_vk_core.c vk_ubd_land), for A/B runs
 static int g_fdz = 1;  // DM_VK_FDZ (live): fragment-depth variants for draws on depth written by fragment shaders (pipeline key fdz)
 enum { LRZ_READ = 2, LRZ_SWITCH = 4, LRZ_CUT = 8, LRZ_ALL = 14, LRZ_CUT_RD = 16, LRZ_CORNER = 32 };   /* LRZ_CUT_RD: only read at a cut; LRZ_CORNER: the last texel, not the first (tests) */   // DM_VK_LRZ_TOUCH bits: the read before a load pass, the write-back on a depth switch, the write-back at a cut
-static int g_vb_coalesce = 1;
+static int g_vb_coalesce = 1, g_cache_probe;
 static int g_x_nosetc, g_x_nodrvc, g_x_landcut, g_x_nokeep, g_x_nobc, g_x_cutany, g_lrz_touch, g_xfb_on = 1, g_x_nogs, g_spv_alt, g_x_nodispbar; int g_x_noshc;   // g_xfb_on: DM_VK_XFB=0 captures no transform feedback (A/B)
 static int g_x_nosetmemo, g_x_setverify;   // DM_VK_X_NOSETMEMO=1 (live, A/B): no per-stage set memo; DM_VK_X_SETVERIFY=1 (live): one memo hit in 64 checked (see stage_set)
 static int g_vbound = 1;   // DM_VK_VBOUND (see vbuf_bound)
@@ -174,6 +175,7 @@ static int g_vbound = 1;   // DM_VK_VBOUND (see vbuf_bound)
 // packaged uploads, the latter also apart), the copied pools' sync before it, shader modules, and the rest
 int g_prof_on; uint64_t g_prof_ns[8]; static uint64_t g_prof_t0, g_prof_pkg0, g_prof_npkg0, g_prof_pipes0;
 static int g_async_pipe = 1;   // DM_VK_ASYNC_PIPE (see async_pipe)
+static int g_minimal_back;
 static int g_lin_back = 1;   // DM_VK_LIN_BACK (see lin_back)
 static int g_samp_snap = 1;   // DM_NVN_SAMP_SNAP=0 (live): samplers as registered now, not as the bind saw them (gfx_vk_tex.c vk_samp_at)
 static uint64_t g_x_flat[8]; static int g_x_flat_mode[8], g_x_nflat;   // DM_VK_X_FLAT_VS=<vertex shader key>[:mode][,...] (debugging; pipelines made after it is set): mode bits 1 solid magenta pixel shader, 2 no depth test, 4 no blending (7 when left out)
@@ -256,6 +258,9 @@ static void x_read_options(void) { cpu_ready_config(); const char *c = getenv("D
     g_x_nobar = (e = getenv("DM_VK_X_NOBAR")) && atoi(e); g_x_depth = (e = getenv("DM_VK_X_DEPTH")) && atoi(e); g_x_color = (e = getenv("DM_VK_X_COLOR")) && atoi(e);
     g_x_nosetc = (e = getenv("DM_VK_X_NOSETC")) && atoi(e); g_x_nodrvc = (e = getenv("DM_VK_X_NODRVC")) && atoi(e); g_x_landcut = (e = getenv("DM_VK_X_LANDCUT")) && atoi(e);
     g_x_nodispbar = (e = getenv("DM_VK_X_NODISPBAR")) && atoi(e);
+    g_minimal_back = (e = getenv("DM_VK_MINIMAL_BACK")) && atoi(e);
+    g_cache_probe = V.driver_id==VK_DRIVER_ID_MESA_RADV && V.pipeline_cache_control && V.pcache &&
+        (!(e=getenv("DM_VK_RADV_CACHE_PROBE")) || atoi(e));
     g_vb_coalesce = !(e = getenv("DM_VK_VB_COALESCE")) || atoi(e);
     g_x_nokeep = (e = getenv("DM_VK_X_NOKEEP")) && atoi(e); g_x_nobc = (e = getenv("DM_VK_X_NOBC")) && atoi(e); g_x_noshc = (e = getenv("DM_VK_X_NOSHC")) && atoi(e); g_x_cutany = (e = getenv("DM_VK_X_CUTANY")) && atoi(e); g_x_nogs = (e = getenv("DM_VK_X_NOGS")) && atoi(e); g_spv_alt = (e = getenv("DM_VK_SPV_ALT")) && atoi(e); g_rd_touch = !((e = getenv("DM_VK_RD_TOUCH")) && !atoi(e));
     g_lrz_touch = (e = getenv("DM_VK_LRZ_TOUCH")) ? atoi(e) : (V.driver_id == VK_DRIVER_ID_MESA_RADV ? 0 : 1); if (g_lrz_touch == 1) g_lrz_touch = LRZ_ALL;   /* 0 none, 1 all, else LRZ_* bits */ g_fdz = !((e = getenv("DM_VK_FDZ")) && !atoi(e)); g_xfb_on = !((e = getenv("DM_VK_XFB")) && !atoi(e));
@@ -439,7 +444,7 @@ static void exec_begin(int continuing) {   // internal segments retain the curre
             (g_rs_audit?VK_RS_TRACK_GRAPH:0)|(g_rs_scopes?VK_RS_TRACK_PROVENANCE:0),__ATOMIC_RELAXED);
         const char *compute_probe=getenv("DM_VK_RESOLUTION_COMPUTE_PROBE");
         if (compute_probe && atoi(compute_probe)) resolution_probe_compute();
-        state_reset(); crash_add_note_hook(build_dump); prewarm_start(); compute_warm_start();
+        state_reset(); compute_fault_init(); crash_add_note_hook(build_dump); prewarm_start(); compute_warm_start();
     }
     if (!continuing) { g_rc_npend = 0; g_rc_skip = 0; }
     { void vk_tex_release_drain(void); vk_tex_release_drain(); }   // Finalized textures' CPU-written marks that no queued job needs any more (gfx_vk_tex.c)
@@ -1729,6 +1734,9 @@ static void lin_back(unsigned written) {
     for (int i = 0; i < S.ncol && i < 8; i++) {
         if (!(written & (1u << i)) || P_ca[i].storeOp != VK_ATTACHMENT_STORE_OP_STORE) continue;
         vkimg_t *im = P_att[i].im; const tex_t *t = S.rt_has_col[i] ? &S.rt_col[i] : NULL; const vkfmt_t *f = t ? vk_fmt(t->d.format) : NULL;
+        if (g_minimal_back && im && im!=&g_s0_image && t && t->mem && !g_rs_pass_scaled &&
+            (t->d.flags & NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT) && P_att[i].range.levelCount==1)
+            vk_minimal_store(im,t,P_att[i].range.baseMipLevel);
         if (!im || im == &g_s0_image || !t || !t->mem || !(t->d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET) || !f || !f->bpb || f->bw > 1 || im->levels != 1 || im->layers != 1 || im->d != 1) continue;
         size_t stride, len; VkBuffer b; VkDeviceSize o;
         if (!vk_linear_span((uint64_t)im->w * f->bpb, t->d.stride,
@@ -2658,6 +2666,9 @@ static int async_pipe_allowed(const pkey *k) {
         const vkfmt_t *f = vk_fmt(S.rt_has_cview[i] && S.rt_cview[i].set_format ? S.rt_cview[i].format : S.rt_col[i].d.format);
         if (f && f->is_int) return 0; // persistent integer tables/compressed blocks cannot skip writes
     }
+    if (g_minimal_back)
+        for (int i=0;i<S.ncol && i<8;i++)
+            if (S.rt_has_col[i] && (S.rt_col[i].d.flags & NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT)) return 0;
     int natt = 0; for (int i = 0; i < 9; i++) { const vkimg_t *a = P_att[i].im; if (!a) continue; natt++; if (a->rt_frames < 3) {
             if (g_prof_on) { static int n; if (n++ < 300) VKLOG("pipeline built here: attachment %d %ux%u nvn format %#x drawn in %llu presents in a row (shaders %016llx %016llx)", i, a->w, a->h, a->nvn_format, (unsigned long long)a->rt_frames, (unsigned long long)k->key[0], (unsigned long long)k->key[1]); }
             return 0; } }   // (counted in this present too)
@@ -2730,6 +2741,37 @@ void mtl_create_ns(uint64_t *libs, uint64_t *pipelines) {
     *libs = 0;
     *pipelines = atomic_load_explicit(&g_demand_build_ns, memory_order_relaxed);
 }
+static VkPipeline build_pipeline_mode(const pkey *,VkPipelineLayout,vkshader_t *const [3],int);
+
+// Bound the time spent trying cache hits before sending optional draws to
+// workers. A cache miss must release its claim without recording a failure.
+typedef struct { uint64_t frame, ns; unsigned attempts; } cache_probes;
+static int cache_probe_allow(cache_probes *b,uint64_t frame) {
+    if (b->frame!=frame) *b=(cache_probes){.frame=frame};
+    if (b->attempts>=4 || b->ns>=1000000) return 0;
+    b->attempts++;
+    return 1;
+}
+static VkPipeline try_cached_graphics(const pkey *k,VkPipelineLayout layout) {
+    static cache_probes budget;
+    if (!cache_probe_allow(&budget,g_tex_frame)) return VK_NULL_HANDLE;
+    uint64_t start=tick();
+    pthread_mutex_lock(&g_pipe_mu);
+    int owner=vk_pipe_reserve_locked(&g_pipes,k,VK_PIPE_BUILDING);
+    pthread_mutex_unlock(&g_pipe_mu);
+    if (!owner) return VK_NULL_HANDLE;
+    vkshader_t *stg[3]={S.sh[0],S.sh[1],S.sh[2]};
+    VkPipeline p=build_pipeline_mode(k,layout,stg,1);
+    pthread_mutex_lock(&g_pipe_mu);
+    int published=vk_pipe_finish_locked(&g_pipes,k,&g_pipe_ready,VK_PIPE_BUILDING,p,1);
+    if (p && p!=(VkPipeline)1) {
+        if (published) { pipe_record(k); graphics_remember(k,p); }
+        else { vkDestroyPipeline(V.dev,p,NULL); p=VK_NULL_HANDLE; }
+    }
+    pthread_mutex_unlock(&g_pipe_mu);
+    budget.ns+=tick()-start;
+    return p==(VkPipeline)1?VK_NULL_HANDLE:p;
+}
 static VkPipeline graphics_pipeline(const pkey *k, VkPipelineLayout layout) {
     if (g_last_p && !memcmp(k, g_last_k, sizeof *k)) return g_last_p == (void *)1 ? VK_NULL_HANDLE : g_last_p;
     const vk_pkey_memo_entry *cached = vk_pkey_memo_find(&g_graphics_memo, k);
@@ -2737,6 +2779,10 @@ static VkPipeline graphics_pipeline(const pkey *k, VkPipelineLayout layout) {
     pthread_mutex_lock(&g_pipe_mu); VkPipeline p=graphics_lookup_locked(k); pthread_mutex_unlock(&g_pipe_mu);
     if (p == PIPE_PENDING) return VK_NULL_HANDLE;
     if (p) { graphics_remember(k, p); return p == (void *)1 ? VK_NULL_HANDLE : p; }
+    if (g_cache_probe && async_pipe_allowed(k)) {
+        p=try_cached_graphics(k,layout);
+        if (p) return p;
+    }
     if (async_pipe(k)) return VK_NULL_HANDLE;
     // Recheck after the queue attempt: a prewarm worker may have reserved
     // this key since the first lookup.
@@ -2925,16 +2971,18 @@ static void prewarm_start(void) {
 // ---- what each thread is building, for the crash dump. Issue #64: Super Mario Bros. Wonder crashed in the Adreno 750's shader compiler (libllvm-qgl.so, driver 512.762)
 // at its title scene, with no log line to say which pipeline or which thread; and a pipeline that crashes is never recorded for the prewarm, so every run met it again.
 // A slot per thread in a build: the crash dump prints each (the crashing thread's marked), with the shaders and the state that pick the driver's compile
+#include "gfx_vk_compute_recovery.inc"
 enum { NBUILD = 16 };
-static struct { _Atomic int tid; volatile int phase; char what[400]; } g_build[NBUILD];   // phase 0: claimed, 1: making shader modules, 2: in the driver's pipeline compile
+static struct { _Atomic int tid; volatile int phase; compute_fault fault; char what[400]; } g_build[NBUILD];   // phase 0: claimed, 1: making shader modules, 2: in the driver's pipeline compile
 static int build_begin(void) {   // the slot, or -1 when all are taken (nothing noted)
-    int me = gettid(); for (int i = 0; i < NBUILD; i++) { int z = 0; if (atomic_compare_exchange_strong(&g_build[i].tid, &z, me)) { g_build[i].phase = 0; return i; } }
+    int me = gettid(); for (int i = 0; i < NBUILD; i++) { int z = 0; if (atomic_compare_exchange_strong(&g_build[i].tid, &z, me)) { g_build[i].phase = 0; g_build[i].fault.shader=0; return i; } }
     return -1;
 }
 static void build_end(int i) { if (i >= 0) { g_build[i].phase = 0; atomic_store(&g_build[i].tid, 0); } }
 static void build_dump(void) {   // (the crash handler: no locks, no allocation)
     int me = gettid(), n = 0;
     for (int i = 0; i < NBUILD; i++) { int t = atomic_load(&g_build[i].tid); if (!t || !g_build[i].phase) continue; n++;
+        if (t==me && g_build[i].phase==2) compute_fault_note(&g_build[i].fault);
         char nm[64]; crash_thread_name((unsigned)t, nm, sizeof nm);
         fprintf(stderr, "[dm] [vk] %s thread %#x '%s' was %s: %s\n", t == me ? "this (the crashing)" : "another", (unsigned)t, nm,
                 g_build[i].phase == 1 ? "making its shader modules" : "in the driver's pipeline compile", g_build[i].what); }
@@ -3064,6 +3112,9 @@ static int fragment_attachment_class(VkFormat fmt) {
     }
 }
 static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshader_t *const stg_in[3]) {
+    return build_pipeline_mode(k,layout,stg_in,0);
+}
+static VkPipeline build_pipeline_mode(const pkey *k, VkPipelineLayout layout, vkshader_t *const stg_in[3],int cache_only) {
     VkShaderModule guest_fragment = VK_NULL_HANDLE;
     if (k->guest_filter == SP_BILINEAR)
         guest_fragment = vk_shader_guest_bilinear(stg_in[1]);
@@ -3189,10 +3240,12 @@ static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshade
     VkRenderPass prp = rp_on() ? rp_compat(k->ncol, k->cfmt, k->dfmt, k->samples) : VK_NULL_HANDLE;   // with render passes, pipelines are made against a compatible one
     if (!prp && !V.has_dynrender) { build_end(bs); return (VkPipeline)1; }   // no compatible render pass and no dynamic rendering: no valid pipeline (pass_commit skips such passes)
     VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, prp ? NULL : &rci, 0, ns, ss, &vi, &ia, NULL, &vs, &rs, &ms, &ds, &cb, &dy, layout, prp, 0, VK_NULL_HANDLE, -1};
+    if (cache_only) ci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
     if (bs >= 0) g_build[bs].phase = 2;
     VkResult r = vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &p);
-    vk_pipeline_cache_changed();
     build_end(bs);
+    if (cache_only && r==VK_PIPELINE_COMPILE_REQUIRED) return VK_NULL_HANDLE;
+    if (r==VK_SUCCESS) vk_pipeline_cache_changed();
     static uint64_t n; uint64_t c = __atomic_add_fetch(&n, 1, __ATOMIC_RELAXED);
     if (r) { LOG("[RED] [vk] graphics pipeline failed (%d): shaders %016llx %016llx %016llx", r, (unsigned long long)k->key[0], (unsigned long long)k->key[1], (unsigned long long)k->key[2]); p = (VkPipeline)1; }
     else if (c % 200 == 0) VKLOG("%llu graphics pipelines", (unsigned long long)c);
@@ -6038,6 +6091,11 @@ static uint64_t g_cpipe_warm_key[4], g_cpipe_demand_key[4];
 static int g_cpipe_warming, g_cpipe_demand;
 uint64_t g_compute_attempts, g_compute_failed, g_compute_compile_ns, g_compute_wait_ns;
 static VkPipeline compute_build(vkshader_t *cs, uint64_t um, uint64_t im, uint64_t r32) {   // (VkPipeline)1 when it fails
+    compute_fault fault={0};
+    if (!g_spv_alt && compute_fault_match(&fault,cs,um,im,r32)) {
+        VKLOG("[RED] suppressing previously crashed compute variant %016llx on this driver (DM_VK_COMPUTE_CRASH_SKIP=0 retries)",(unsigned long long)cs->key);
+        return (VkPipeline)1;
+    }
     VkDescriptorSetLayout dsl[5] = {cs->dsl}; VkPipeline p;
     int bs = build_begin();   // (the crash dump's note: build_pipeline)
     if (bs >= 0) { snprintf(g_build[bs].what, sizeof g_build[bs].what, "compute pipeline, shader %016llx, integer-texel views %#llx/%#llx", (unsigned long long)cs->key, (unsigned long long)um, (unsigned long long)im); g_build[bs].phase = 1; }
@@ -6047,7 +6105,7 @@ static VkPipeline compute_build(vkshader_t *cs, uint64_t um, uint64_t im, uint64
         LOG("[RED] [vk] compute shader variant unavailable: %016llx", (unsigned long long)cs->key);
         build_end(bs);return (VkPipeline)1;
     }
-    if (bs >= 0) g_build[bs].phase = 2;
+    if (bs >= 0) { g_build[bs].fault=fault; g_build[bs].phase = 2; }
     VkResult r = vkCreateComputePipelines(V.dev, V.pcache, 1, &ci, NULL, &p); build_end(bs);
     if (!r) vk_pipeline_cache_changed();
     if (r) { LOG("[RED] [vk] compute pipeline failed: %016llx", (unsigned long long)cs->key); p = (VkPipeline)1; }

@@ -2143,6 +2143,9 @@ static void host_start_common(JNIEnv *E, JavaVM *vm, jobject actctx, const char 
 #ifdef DM_ANDROID_NATIVE_FIFO_RECOVERY_DEFAULT
     if (!g_play) setenv("DM_VK_NATIVE_FIFO_RECOVERY", DM_ANDROID_NATIVE_FIFO_RECOVERY_DEFAULT, 0);
 #endif
+#ifdef DM_ANDROID_MINIMAL_BACK_DEFAULT
+    if (!g_play) setenv("DM_VK_MINIMAL_BACK", DM_ANDROID_MINIMAL_BACK_DEFAULT, 0);
+#endif
 #ifdef DM_ANDROID_RADV_TAIL_BATCH_DEFAULT
     if (!g_play) setenv("DM_VK_RADV_TAIL_BATCH", DM_ANDROID_RADV_TAIL_BATCH_DEFAULT, 0);
 #endif

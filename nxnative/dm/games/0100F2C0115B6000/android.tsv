@@ -30,6 +30,8 @@ package	org.nx2a.zeldatearsofthekingdom
 orientation	landscape
 graphics	nvn
 setting	docked=0
+# Publish the stored mip of RG8 grass tiles before CPU terrain-pool compaction.
+env	DM_VK_MINIMAL_BACK=1
 env	DM_VK_FDZ=0
 env	DM_NVN_ASYNC=1
 env	DM_PIN_REPLAY=prime

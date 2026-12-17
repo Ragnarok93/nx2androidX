@@ -54,6 +54,7 @@ typedef struct {
     VkPhysicalDeviceProperties props; VkPhysicalDeviceMemoryProperties mem;
     VkPipelineCache pcache;
     int driver_id;
+    int pipeline_cache_control;
     unsigned bc_cpu_mask; // selected guest BC families; immutable after device setup
     int radv_bc4_bc3_requested; // startup input for native BC4 UNORM backing negotiation
     int has_memory_budget;
@@ -145,6 +146,8 @@ static inline int vk_view_selects_stencil(const vkfmt_t *format, const tex_t *te
 }
 void vk_bc_decode(const vkfmt_t *f, const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint32_t z, uint8_t *dst);   // (f->dec) gfx_vk_tex.c bc_decode
 typedef struct vkimg vkimg_t;
+void vk_minimal_store(const vkimg_t *im,const tex_t *t,unsigned lv);
+void vk_gpu_wrote(uint64_t a,uint64_t n);
 struct vkimg {
     VkImageUsageFlags usage; VkImageCreateFlags cflags;   // as created (an imageless framebuffer names them)
     VkImage img; VkDeviceMemory mem; void *sub; VkFormat fmt; VkImageViewType vtype; VkImageAspectFlags aspect;

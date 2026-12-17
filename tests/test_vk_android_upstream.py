@@ -91,3 +91,86 @@ int main(void){
     }
 }
 """)
+
+    def test_compute_recovery_scope(self):
+        helper = (SRC / "gfx_vk_compute_recovery.inc").read_text()
+        self.run_c(r"""
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <unistd.h>
+#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#define VK_UUID_SIZE 16
+typedef struct { uint64_t key; uint32_t *spv,nspv; } vkshader_t;
+static struct { unsigned driver_id;struct { unsigned vendorID, deviceID, driverVersion;
+    unsigned char pipelineCacheUUID[VK_UUID_SIZE]; } props; } V;
+""" + helper + r"""
+int main(void){
+    uint32_t code[]={17,3};
+    vkshader_t shader={42,code,2};
+    V.props.driverVersion=17;
+    char dir[1024];assert(getcwd(dir,sizeof dir));
+    setenv("DM_VK_PCACHE_DIR",dir,1);
+    setenv("DM_VK_COMPUTE_CRASH_SKIP","0",1);
+    compute_fault_init();assert(compute_fault_fd<0);
+    unsetenv("DM_VK_COMPUTE_CRASH_SKIP");compute_fault_init();
+    assert(compute_fault_fd>=0);
+    compute_fault record={0};compute_fault_note(&record);
+    assert(lseek(compute_fault_fd,0,SEEK_END)==0);
+    assert(!compute_fault_match(&record,&shader,1,2,3));
+    compute_fault_note(&record);
+    close(compute_fault_fd);compute_fault_fd=-1;
+    compute_fault_init();
+    assert(compute_fault_count==1 && compute_fault_match(&record,&shader,1,2,3));
+    assert(!compute_fault_match(&record,&shader,1,2,4));
+    code[1]++;assert(!compute_fault_match(&record,&shader,1,2,3));code[1]--;
+    V.props.pipelineCacheUUID[2]++;assert(!compute_fault_match(&record,&shader,1,2,3));
+    V.props.pipelineCacheUUID[2]--;V.props.driverVersion++;
+    assert(!compute_fault_match(&record,&shader,1,2,3));close(compute_fault_fd);
+}
+""")
+
+    def test_radv_budget_and_miss(self):
+        src=(SRC / "gfx_vk_exec.c").read_text()
+        a=src.index("typedef struct { uint64_t frame, ns; unsigned attempts; } cache_probes;")
+        b=src.index("static VkPipeline graphics_pipeline(",a)
+        self.run_c(r"""
+#include <assert.h>
+#include <stdint.h>
+#include <pthread.h>
+typedef void *VkPipeline, *VkPipelineLayout;
+typedef int pkey,vkshader_t;
+static struct {vkshader_t *sh[3];} S;
+static pthread_mutex_t g_pipe_mu=PTHREAD_MUTEX_INITIALIZER;
+static int can_reserve=1,claimed,hits,attempts;
+static uint64_t g_tex_frame,now;
+static VkPipeline response;
+#define VK_NULL_HANDLE NULL
+#define VK_PIPE_BUILDING 2
+#define vk_pipe_reserve_locked(m,k,v) (claimed=can_reserve)
+#define vk_pipe_finish_locked(m,k,c,v,p,s) (assert(claimed && (s)),claimed=0,1)
+#define pipe_record(k) (++hits)
+#define graphics_remember(k,p) assert(p==response)
+#define vkDestroyPipeline(...) assert(0)
+static uint64_t tick(void){return now;}
+static VkPipeline build_pipeline_mode(const pkey *k,VkPipelineLayout layout,vkshader_t *const stg[3],int probe){
+    assert(k && layout && stg && probe);attempts++;now+=500000;return response;
+}
+""" + src[a:b] + r"""
+int main(void){
+    cache_probes budget={0};
+    for(int i=0;i<4;i++)assert(cache_probe_allow(&budget,0));
+    assert(!cache_probe_allow(&budget,0) && cache_probe_allow(&budget,1));
+    pkey k=1;
+    assert(!try_cached_graphics(&k,&k) && !claimed && !hits);
+    response=&k;
+    assert(try_cached_graphics(&k,&k)==response && hits==1 && !claimed);
+    assert(!try_cached_graphics(&k,&k) && attempts==2);
+    g_tex_frame++;can_reserve=0;
+    assert(!try_cached_graphics(&k,&k) && attempts==2);
+    can_reserve=1;response=(VkPipeline)1;
+    assert(!try_cached_graphics(&k,&k) && attempts==3 && !claimed && hits==1);
+}
+""")

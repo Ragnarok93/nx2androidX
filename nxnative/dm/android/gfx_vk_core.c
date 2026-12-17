@@ -548,6 +548,8 @@ void vk_init(void) {
     f12.bufferDeviceAddressCaptureReplay = 0; f12.bufferDeviceAddressMultiDevice = 0;
     featx(xf, nxf, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES)[1] = featx(xf, nxf, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES)[2] = 0;   // (its extension's: the same two)
     f13.robustImageAccess = 0;
+    // The queried 1.3 feature chain is also the enabled device chain.
+    V.pipeline_cache_control = v13 && f13.pipelineCreationCacheControl;
     fcb.pNext = NULL; fr2.pNext = V.has_custom_border ? (void *)&fcb : NULL; fdc.pNext = V.has_robust2 ? (void *)&fr2 : (V.has_custom_border ? (void *)&fcb : NULL);
     fu8.pNext = V.has_depth_clip_ctl ? (void *)&fdc : fdc.pNext;
     fxf.pNext = &fu8;
@@ -2934,6 +2936,8 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
 }
 
 // ---------------- submissions: begin, CPU-visible effects, commit ----------------
+#include "gfx_vk_minimal_back.inc"
+
 static void post(post_op o) {
     vksub_t *s=cur();
     if (s->npost==s->cappost) {
@@ -2987,6 +2991,7 @@ static void begin_segment(int continuing) {
     vk_retire_begin(&g_df, g_fence + 1);
     g_cur = slot;
     pthread_mutex_unlock(&g_df_mu);
+    tile_slots[slot].count=tile_slots[slot].bytes=0;
     s->npost = 0; s->up_used = 0; s->ngw = 0;
     { const char *e = getenv("DM_VK_POOL_READBACK_RANGES"); s->readback_ranges = e && atoi(e); }
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
@@ -3932,6 +3937,7 @@ static void *completion_main(void *a) {
             dm_crash_trace_record(DM_TRACE_REPLAY_COMPLETE, mem_diag_ns(),
                                   c->source_ticket, c->fence, 0);
 #endif
+        tile_complete(c->rslot);
         if (c->copied_pools) pools_copy_back(&g_slot[c->rslot]);
         // With no guest post-operations, copyback is the last guest
         // dependency. A slow driver timing query must not delay SyncWait
@@ -4137,6 +4143,7 @@ uint64_t mtl_sub_commit(void) {
     budget_main_end(s);
     if (g_tsq) vkCmdWriteTimestamp(s->main, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_tsq, 2 * (uint32_t)g_cur + 1);
     VkResult er = vkEndCommandBuffer(s->main); if (s->cb_err && er >= 0) er = VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (er < 0) tile_slots[g_cur].count=0;
     if (er < 0) {   // the driver refused something recorded in it: logged with what the submission held, then it is dropped and the game goes on
         extern uint32_t g_sub_ops[64]; char ops[600]; int o = 0;
         for (int i = 0; i < 64 && o < (int)sizeof ops - 16; i++) if (g_sub_ops[i]) o += snprintf(ops + o, sizeof ops - (size_t)o, " %d:%u", i, g_sub_ops[i]);
