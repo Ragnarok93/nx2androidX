@@ -33,7 +33,7 @@ static struct { struct { struct { unsigned minUniformBufferOffsetAlignment; } li
 static pthread_rwlock_t g_pool_mu=PTHREAD_RWLOCK_INITIALIZER;
 static vkpool_t pool={0x22,1,0};
 static unsigned gen=100,pending,allocs;
-static unsigned char data[8192] __attribute__((aligned(4096))), scratch[4096];
+static unsigned char data[65536*6] __attribute__((aligned(4096))), scratch[65536];
 static vkpool_t *pool_lookup_locked(uint64_t a,uint64_t n,int *cross) {
     return a>=(uintptr_t)data && a+n<=(uintptr_t)data+sizeof data ? &pool : NULL;
 }
@@ -114,6 +114,17 @@ int main(void) {
     pool.flags=0x22;
     job.hd.op=OP_TRACE_WAIT_EVENT; assert(!CAP());
     job.hd.op=OP_BIND_UBO; job.u.size=4097; assert(!CAP());
+    // Large vertex windows must retain their tail as well as their header.
+    job.u.size=65536;
+    job.u.stage=1; assert(!CAP()); job.u.stage=0;
+    b=CAP(); assert(b && b->used==65536);
+    vk_su_use(b);
+    data[4032+65535]=21;
+    assert(vk_su_bind(a,65536,9,&buf,&off) && scratch[65535]==72);
+    assert(vk_su_word(a,65536,65532,&val) && val==0x48484848);
+    assert(!vk_su_word(a,65536,65533,&val));
+    pending=1; assert(!vk_su_bind(a,65536,9,&buf,&off)); pending=0;
+    vk_su_use(NULL);
     job.u.size=128;
     void *jobs[4];
     for(int i=0;i<4;i++) { jobs[i]=CAP(); assert(jobs[i]); }

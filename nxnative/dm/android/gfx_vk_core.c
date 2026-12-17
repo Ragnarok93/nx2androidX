@@ -3372,6 +3372,17 @@ int vk_gpu_pending(uint64_t a, uint64_t n) {
     for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence > done;) if (g_gw[i].lo < a + n && a < g_gw[i].hi) return 1;
     return 0;
 }
+// Raw tile snapshots cannot apply pending inline writes like vk_ubd_read.
+// Leave overlapping copies on the ordered GPU path until their fences retire.
+int vk_tile_cpu_readable(uint64_t a, uint64_t n) {
+    if (!a || !n || n > UINT64_MAX-a || vk_ubd_overlaps(a,n) || vk_gpu_pending(a,n)) return 0;
+    if (g_ninfl) {
+        uint64_t done = guest_memory_done();
+        for (int i = g_ninfl - 1; i >= 0 && g_infl[i].fence > done; --i)
+            if (g_infl[i].lo < a+n && a < g_infl[i].hi) return 0;
+    }
+    return 1;
+}
 // Replay owns the write history; completion only advances the visibility watermark.
 int vk_cpu_has_pending_writes(void) {
     if (!g_ngw && !g_infl_racy_fence) return 0;

@@ -1,6 +1,6 @@
 // Android adaptation of seedds/nxnative 17af146f1. The async replay
 // worker owns command bytes, but the Vulkan zero-copy buffers they point
-// into remain writable by the guest. Freeze small CPU uniforms at submit.
+// into remain writable by the guest. Freeze CPU uniforms at submit.
 // The job owns CPU bytes until replay, then fence-owned scratch takes over.
 enum { SU_SLOTS=4096, SU_BYTES=2*1024*1024, SU_PAGES=1<<20 };
 typedef struct {
@@ -74,6 +74,10 @@ void *vk_su_capture(const uint64_t *handles, int count, size_t bytes) {
     const char *id=getenv("DM_GAME_ID"), *opt=getenv("DM_VK_SUBMIT_UNIFORMS");
     if (!id || (strcasecmp(id,"01007EF00011E000") && strcasecmp(id,"0100F2C0115B6000")) ||
         (opt && !atoi(opt)) || count<=0 || !bytes || __atomic_load_n(&su_disabled,__ATOMIC_ACQUIRE)) return NULL;
+    // Protect full-size read-only vertex windows as well as small blocks.
+    // Reserve the rest of the fixed arena for the small bindings even if
+    // the game cycles through many different windows in one submission.
+    unsigned windows=0;
     su_batch *b=NULL;
     const uint8_t *p=(const uint8_t *)(handles+count);
     while (bytes) {
@@ -87,7 +91,9 @@ void *vk_su_capture(const uint64_t *handles, int count, size_t bytes) {
         if (hd.op!=OP_BIND_UBO || hd.size!=sizeof hd+sizeof(p_bind_buf)) continue;
         p_bind_buf u; memcpy(&u,payload,sizeof u);
         uint64_t a=u.addr,n=u.size;
-        if ((unsigned)u.stage>1 || (unsigned)u.index>=16 || !a || !n || n>4096 ||
+        int window=u.stage==0 && n==65536;
+        if ((unsigned)u.stage>1 || (unsigned)u.index>=16 || !a || !n ||
+            (n>4096 && !window) || (window && windows>=4) ||
             a>UINT64_MAX-n || su_written(a,n)) continue;
         if (!b) {
             if (__atomic_fetch_add(&su_live,1,__ATOMIC_RELAXED)>=4 ||
@@ -116,6 +122,7 @@ void *vk_su_capture(const uint64_t *handles, int count, size_t bytes) {
             unsigned j=(unsigned)(e-b->slots);
             b->occupied[j/64]|=UINT64_C(1)<<(j%64);
             b->used+=(uint32_t)n;
+            windows+=window;
         }
         pthread_rwlock_unlock(&g_pool_mu);
     }
@@ -138,7 +145,7 @@ void vk_su_use(void *batch) {
 }
 static su_entry *su_get(uint64_t a, uint64_t n) {
     su_batch *b=su_current;
-    if (!b || !a || !n || n>4096 || n>UINT64_MAX-a || b->pool_gen!=vk_pool_gen()) return NULL;
+    if (!b || !a || !n || (n>4096 && n!=65536) || n>UINT64_MAX-a || b->pool_gen!=vk_pool_gen()) return NULL;
     su_entry *e=su_find(b,a,n);
     if (!e || !e->addr || su_written(a,n) || vk_gpu_pending(a,n)) return NULL;
     return e;
@@ -157,7 +164,7 @@ int vk_su_bind(uint64_t a,uint64_t n,uint64_t epoch,VkBuffer *buf,VkDeviceSize *
         void *dst=vk_scratch(n,V.props.limits.minUniformBufferOffsetAlignment,&e->buffer,&e->gpu_offset);
         memcpy(dst,data,n);
         e->epoch=epoch;
-        if (su_current->taken++<32 && memcmp((const void *)(uintptr_t)a,data,n)) su_current->changed++;
+        if (su_current->taken++<32 && n<=4096 && memcmp((const void *)(uintptr_t)a,data,n)) su_current->changed++;
     }
     *buf=e->buffer; *off=e->gpu_offset;
     return 1;

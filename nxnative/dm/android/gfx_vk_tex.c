@@ -2512,6 +2512,34 @@ static int linear_tex(const tex_t *t) { return t->pool && (t->d.flags & (NVN_TEX
 // cleared or copied linear texture, until the CPU writes its storage again. The packaged path (linear_tex) still leaves them out: a re-upload there would replace a drawing
 static int linear_storage(const tex_t *t) { return t->pool && (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)); }
 extern uint64_t g_up_gen;
+// A linear height tile can be refilled by the CPU while the upload
+// command is waiting in the queue. Freeze the validated span at first
+// consumption. GPU-owned images and writes still use the ordered GPU path.
+// The scratch lease is retired by the same fence as the upload command.
+static int linear_tile_snapshot(const tex_t *t, size_t len, VkBuffer *buf, VkDeviceSize *off) {
+    if (t->d.format!=NVN_FORMAT_R16 || t->d.width!=t->d.height ||
+        (t->d.width!=256 && t->d.width!=64) ||
+        t->d.flags!=NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET ||
+        !len || len>256u*1024) return 0;
+    uint64_t addr=(uintptr_t)t->mem;
+    vkpool_t *pool=vk_pool_of(addr,len);
+    if (!pool || pool->buf!=*buf || !pool->zero_copy || pool->noncoherent ||
+        (pool->flags!=0x22 && pool->flags!=0x24) ||
+        __atomic_load_n(&pool->has_inner,__ATOMIC_ACQUIRE) ||
+        !vk_tile_cpu_readable(addr,len)) return 0;
+    static uint64_t frame;
+    static size_t used;
+    if (frame!=g_tex_frame) { frame=g_tex_frame; used=0; }
+    if (len>1024u*1024-used) return 0;
+    VkBuffer staging;
+    VkDeviceSize offset;
+    void *dst=vk_scratch_try(len,16,&staging,&offset);
+    if (!dst) return 0;
+    memcpy(dst,t->mem,len);
+    used+=len;
+    *buf=staging; *off=offset;
+    return 1;
+}
 static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {   // 1 = the image holds its storage as of this upload buffer
     if (!linear_storage(t) || im->levels != 1 || im->d != 1 || im->layers != 1 || f->bw > 1 || f->bh > 1 || !f->bpb || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return 0;
     size_t stride,len; VkBuffer b; VkDeviceSize o;
@@ -2525,6 +2553,7 @@ static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {   // 1 = th
     VkCommandBuffer cb = vk_upload_cmd();
     if (im->lin_gen == g_up_gen) return 1;
     im->lin_gen = g_up_gen;
+    linear_tile_snapshot(t,len,&b,&o);
     im->guest_clear_write = 0;
     vk_img_barrier_all(cb);   // after the reads of earlier submissions
     linear_upload_prepare(cb,im,f,stride / f->bpb);

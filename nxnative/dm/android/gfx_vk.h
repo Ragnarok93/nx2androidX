@@ -382,6 +382,7 @@ int vk_cpu_has_pending_writes(void);
 void vk_cpu_ready(uint64_t addr, uint64_t size);
 void vk_cpu_ready_words(uint64_t addr, uint32_t count);
 int vk_gpu_pending(uint64_t addr, uint64_t size);
+int vk_tile_cpu_readable(uint64_t addr, uint64_t size);
 int vk_rc_operand(uint64_t addr, uint64_t *value);
 int vk_ubd_has_pending(void);
 int vk_ubd_overlaps(uint64_t addr, uint64_t size);

@@ -1906,6 +1906,18 @@ void vk_end_pass(void) {
 // a pass end before something that reads or writes pool memory other than through a uniform binding (copies, fills, dispatches, buffer ↔ texture
 // copies, the submission's end): the deferred uniform updates land first (draws read them through their shadows, so ordinary pass ends keep them)
 void vk_end_pass_land(void) { vk_end_pass(); if (vk_sub_open()) vk_ubd_land(vk_cmd()); }
+// Invalidation may consume a clear through a different backing. Materialize
+// such clears before that barrier, including compressed and linear aliases.
+static int deferred_clear_needs_store(void) {
+    if (!P_cleared) return 0;
+    if (P_plain_alias_active || g_rs_pass_scaled) return 1;
+    for (unsigned i=0;i<8;i++) if (P_color_cleared & (1u<<i)) {
+        const vkimg_t *im=P_att[i].im;
+        if (!im || im->bc_of || im->bc_draw || im->plain_alias_layout.bpb ||
+            (im->flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) return 1;
+    }
+    return 0;
+}
 static int pass_whole(VkRect2D r) { return !r.offset.x && !r.offset.y && r.extent.width >= P_ri.renderArea.extent.width && r.extent.height >= P_ri.renderArea.extent.height; }
 // An empty colour slot 0 (DM_VK_SLOT0_FILL; opt-in, any GPU). A pass whose colour attachments start past slot 0 (slot 0 a null view, VK_ATTACHMENT_UNUSED in a render
 // pass) hung the GPU of an Adreno 830 and lost the device every frame: a OnePlus Pad 3 (driver 0x8032004a) whose pass bound a target in slot 5 with slots 0-4 empty, which a
@@ -8104,8 +8116,16 @@ static void exec_ops(const uint8_t *p) {
         case OP_BARRIER: {   // the pass ends at every barrier: kept across XC3's fragment- and primitive-order barriers (0x1 0x2 0x4) its characters drew torn in some frames
             int32_t bits = *(const int32_t *)a;
             if (g_x_listpasses) VKLOG("    barrier %#x%s", bits, g_order_keep && S.pass_open == 1 && !(bits & ~0x7) ? " (order only: decided at the next draw)" : "");
-            // Deferred passes contain only load-op clears; order-only barriers need no split.
-            if (S.pass_open == 2 && !(bits & ~0x7)) break;
+            // Upstream 4032aba81. Even an order-only barrier can protect
+            // earlier dispatches or indirect data. There is no Vulkan pass
+            // yet, so order those writes here without running a clear-only
+            // pass and reloading its targets. Preserve special writebacks.
+            if (S.pass_open == 2 && (!(bits & ~0x7) ||
+                (!(bits & ~0x7f) && !deferred_clear_needs_store()))) {
+                vk_img_barrier_all(vk_cmd());
+                g_order_pending = 0;
+                break;
+            }
             if (g_order_keep && S.pass_open == 1 && !(bits & ~0x7)) { g_order_pending = 1; break; }   // (g_order_keep)
             vk_end_pass(); vk_img_barrier_all(vk_cmd()); g_order_pending = 0; break; }
         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: {
