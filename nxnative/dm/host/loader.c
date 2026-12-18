@@ -48,9 +48,14 @@ static void tsd_check(void) {
 #else
 // Android: bionic owns tpidr_el0 (its TLS) and 64-bit tasks read 0 from tpidrro_el0. Each thread that runs guest code gets a block of slots whose address
 // sits in bionic's TLS_SLOT_APP (tpidr_el0[2], reserved for app use); the "keys" are indices 1..4 into it (0 stays unused: the loader takes a 0 key page
-// entry as a missing key), and the rewriter (DM_TARGET=android) reads a slot as tpidr_el0[2] + key page entry. The block is freed when the thread exits.
+// entry as a missing key), and new Android stubs encode the index directly. Older images still use the key page. The block is freed when the thread exits.
 #define TLS_SLOT_APP 2
 #define TSD_SLOTS 8
+enum { SLOT_X18 = 1, SLOT_TLS = 2, SLOT_TLR = 3, SLOT_GATE = 4 };
+// read_layout runs before create_keys. Compare the declared indices against
+// the constants used to create the actual slots, including for dynamic NROs.
+static const uint64_t android_tsd_layout = ((uint64_t)TLS_SLOT_APP << 32) |
+    (SLOT_X18 << 24) | (SLOT_TLS << 16) | (SLOT_TLR << 8) | SLOT_GATE;
 static pthread_key_t g_tsd_free;
 static uint64_t **tp_now(void) { uint64_t **tp; __asm__ volatile("mrs %0, tpidr_el0" : "=r"(tp)); return tp; }
 static void tsd_block_free(void *b) { uint64_t **tp = tp_now(); if (tp[TLS_SLOT_APP] == b) tp[TLS_SLOT_APP] = NULL; free(b); }
@@ -68,7 +73,7 @@ static void create_keys(void) {
     if (pthread_key_create(&g_tsd_free, tsd_block_free)) die("cannot create the slot block key");
     uint64_t **tp = tp_now();
     if (tp[TLS_SLOT_APP]) die("bionic's TLS_SLOT_APP is already in use on this thread (%p): the guest thread slots cannot live there", (void *)tp[TLS_SLOT_APP]);
-    g_key18 = 1; g_keytls = 2; g_keytlr = 3; g_keygate = 4;
+    g_key18 = SLOT_X18; g_keytls = SLOT_TLS; g_keytlr = SLOT_TLR; g_keygate = SLOT_GATE;
     LOG("guest thread slots in TLS_SLOT_APP blocks: K18=%lu KTLS=%lu KTLR=%lu KGATE=%lu", (unsigned long)g_key18, (unsigned long)g_keytls, (unsigned long)g_keytlr, (unsigned long)g_keygate);
 }
 // K slot check: the slot the rewritten code reads (tpidr_el0[2] + the key page entry) is the one dm_tsd_set wrote
@@ -235,6 +240,10 @@ static void read_layout(module_t *m, const char *dir) {
     while (fgets(line, sizeof line, f)) {
         if (!strncmp(line, "# TARGET", 8)) { sscanf(line + 8, "%15s", target); continue; }
         if (sscanf(line, "# %31s %lx", key, &v) != 2) die("%s: the output comes from an old rewriter; rewrite the modules again with dm/tools/patch_nso.py", path);
+#if !defined(__APPLE__)
+        if (!strcmp(key, "ANDROID_TSD") && v != android_tsd_layout)
+            die("%s: incompatible guest thread slots, recompile the game", path);
+#endif
         if (!strcmp(key, "PATCH_OFF")) m->patch_off = strtoll(line + 2 + strlen(key), NULL, 16);   // may be negative (patch area before the base)
         else if (!strcmp(key, "IMAGE_SIZE")) m->image_size = v;
         else if (!strcmp(key, "FILE_IMAGE_LEN")) m->file_image_len = v;

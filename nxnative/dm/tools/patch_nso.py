@@ -9,7 +9,7 @@
 #   spin wait loops     → a copy whose back-edges pass a spin gate (the host yields there; a busy poll costs nothing on the Switch, see "Spin waits")
 #   Registered cuts (CUTS of the patch files, restricted by NSO build ID, see "Registered patches"): before rewriting, the original bytes are asserted one by one and any mismatch aborts; results are listed in <name>.cuts.tsv
 #   Registered observation gates (OBS of the patch files, restricted by build ID): one instruction at the entry is replaced with "enter the host observation callback → execute the original instruction → jump back", so diagnostics modify zero code at runtime; listed in <name>.obs.tsv
-# The key page only stores "actual key number × 8" at the end of the data segment, and patch code fetches thread slots indirectly through the key page: the loader may use any key number.
+# Apple stubs read the runtime key offsets from the key page. Android uses fixed guest slots (see host/loader.c).
 # Output: <name>.patched.bin (key page and patch area appended after the image at PATCH_OFF; when that would start beyond 112 MB the patch area sits before the base, see FAR), <name>.fixups.tsv (layout and key page index header), <name>.gates.tsv, <name>.sites.tsv, <name>.cuts.tsv, <name>.obs.tsv
 import struct, re, sys, os, glob, types, importlib.util
 from itertools import combinations
@@ -155,18 +155,25 @@ def emit(w, kind=None):
     patch.extend(struct.pack('<I', w & 0xFFFFFFFF))
 
 # Where a thread's slots are (DM_TARGET). apple: Darwin's TSD, slot = tpidrro_el0 + key number * 8. android: tpidrro_el0 reads 0 for 64-bit Linux tasks and
-# bionic owns tpidr_el0, so each guest thread's slot block hangs off bionic's TLS_SLOT_APP (tpidr_el0[2], reserved for app use) and the key page holds offsets
-# into that block (the Android host's dm_tsd_*): one more load per slot access
+# bionic owns tpidr_el0. TLS_SLOT_APP points to our own array. Android's create_keys
+# fixes its indices at 1..4, so fold them into scaled LDR/STR offsets. Keep
+# emitting the key page for the loader and for compatibility with older images.
 TARGET = os.environ.get('DM_TARGET', 'apple'); assert TARGET in ('apple', 'android'), f'DM_TARGET {TARGET}: apple or android'
+TLS_SLOT_APP = 2
 def emit_tp(t):
-    if TARGET == 'android': emit(MRS_TPIDR(t)); emit(LDRX(t, t, 2))
+    if TARGET == 'android': emit(MRS_TPIDR(t)); emit(LDRX(t, t, TLS_SLOT_APP))
     else: emit(MRS_TPIDRRO(t))
 
 def emit_key_addr(reg, kind):
     fix.append((len(patch), kind)); emit(ADRP(reg, here(), KEY_PAGE_OFF)); emit(LDRX(reg, reg, KEY_INDEX[kind]))
 
-def emit_slot_addr(base, key_reg, kind):
+def emit_slot_base(base, key_reg, kind):
+    """Emit the base and return the scaled displacement for LDRX/STRX."""
+    emit_tp(base)
+    if TARGET == 'android':
+        return KEY_INDEX[kind] + 1
     emit_key_addr(key_reg, kind); emit(ADDR(base, base, key_reg))
+    return 0
 
 # ---- Encoders: dm/tools/nso_asm.py (imported above) ----
 
@@ -213,14 +220,38 @@ def sp_delta(ins):
     return 0
 
 def site_plain(ins):
+    if TARGET == 'android':
+        # MOV Xd, X18 (ORR Xd, XZR, X18 with no shift). The destination
+        # itself can address the slot. Exclude XZR (base 31 means SP)
+        # and self-copies. Do not infer read/write roles from Capstone.
+        word = struct.unpack('<I', ins.bytes)[0]
+        dst = word & 31
+        if (word & 0x7fffffe0) == (MOVX(0, 18) & 0x7fffffff) and dst not in (18, 31):
+            start = here()
+            slot = emit_slot_base(dst, None, 'K18')
+            if word >> 31: emit(LDRX(dst, dst, slot))
+            else: emit(0xb9400000 | (2 * slot << 10) | (dst << 5) | dst)   # ldr Wd, [Xd, #8]
+            emit(B(here(), ins.address + 4))
+            return start
+        # Full-width MOV X18, Xn. A W18 write has to zero the high half
+        # and stays on the ordinary path. XZR is a valid store source.
+        src = (word >> 16) & 31
+        if src != 18 and word == MOVX(18, src):
+            (base,) = pick({src}, 1)
+            start = here()
+            emit(STUR(base, 31, -16))
+            slot = emit_slot_base(base, None, 'K18')
+            emit(STRX(src, base, slot)); emit(LDUR(base, 31, -16))
+            emit(B(here(), ins.address + 4))
+            return start
     S, T = pick(regs_in(ins))
     dlt = sp_delta(ins)
     save = -16 if dlt == 0 else -112          # Instructions that modify sp write below sp, so the scratch save is placed deep in the reserved area
     assert dlt == 0 or dlt >= -96, f'sp delta {dlt} at {ins.address:x}'
     start = here()
-    emit(STP(S, T, 31, save)); emit_tp(T); emit_slot_addr(T, S, 'K18'); emit(LDRX(S, T))
+    emit(STP(S, T, 31, save)); slot = emit_slot_base(T, S, 'K18'); emit(LDRX(S, T, slot))
     emit(subst(ins, S))
-    emit(STRX(S, T))                 # Always write back: capstone can miss reporting a write (the adds w18 instance)
+    emit(STRX(S, T, slot))                 # Always write back: capstone can miss reporting a write (the adds w18 instance)
     emit(LDP(S, T, 31, save - dlt)); emit(B(here(), ins.address + 4))
     return start
 
@@ -229,7 +260,7 @@ def site_sp(ins):
     copy the old sp into T first, and after the instruction restore S / T relative to T (without writeback, ldp may use the base register as a destination). x18 is not written, so the slot is not written back"""
     S, T = pick(regs_in(ins))
     start = here()
-    emit(STP(S, T, 31, -16)); emit_tp(T); emit_slot_addr(T, S, 'K18'); emit(LDRX(S, T))
+    emit(STP(S, T, 31, -16)); slot = emit_slot_base(T, S, 'K18'); emit(LDRX(S, T, slot))
     emit(ADDI(T, 31, 0))             # mov T, sp (in add immediate, 31 is sp)
     emit(subst(ins, S))
     emit(LDP(S, T, T, -16)); emit(B(here(), ins.address + 4))
@@ -250,7 +281,7 @@ def site_cond(ins):
     S, T = pick(regs_in(ins))
     tgt = ins.operands[-1].imm
     start = here()
-    emit(STP(S, T, 31, -16)); emit_tp(T); emit_slot_addr(T, S, 'K18'); emit(LDRX(S, T))
+    emit(STP(S, T, 31, -16)); slot = emit_slot_base(T, S, 'K18'); emit(LDRX(S, T, slot))
     m = ins.mnemonic
     taken = here() + 4 * 3
     off = (taken - here()) >> 2
@@ -266,18 +297,20 @@ def site_pcrel(ins):
     tgt = ins.operands[1].imm
     S, T = pick(set())
     start = here()
-    emit(STP(S, T, 31, -16)); emit_tp(T); emit_slot_addr(T, S, 'K18')   # S first serves as a temporary for the key page offset; the next instruction then loads the target value
+    emit(STP(S, T, 31, -16)); slot = emit_slot_base(T, S, 'K18')
     pc = here(); emit(ADRP(S, pc, tgt))
     if ins.mnemonic == 'adr': emit(ADDI(S, S, tgt & 0xFFF))
-    emit(STRX(S, T))
+    emit(STRX(S, T, slot))
     emit(LDP(S, T, 31, -16)); emit(B(here(), ins.address + 4))
     return start
 
 def site_br(ins, base, count):
     """Jump table br x18: target = base + 4i. Stash x16 in the red zone → equally spaced landing pads → restore x16 → original target."""
     start = here()
-    emit(STUR(16, 31, -16)); emit(STUR(17, 31, -24))   # x16 / x17 are temporary registers that can stay live within a function; save them to the red zone before borrowing
-    emit_tp(16); emit_slot_addr(16, 17, 'K18'); emit(LDRX(16, 16)); emit(LDUR(17, 31, -24))
+    emit(STUR(16, 31, -16))
+    if TARGET != 'android': emit(STUR(17, 31, -24))
+    slot = emit_slot_base(16, 17, 'K18'); emit(LDRX(16, 16, slot))
+    if TARGET != 'android': emit(LDUR(17, 31, -24))
     padbase = start + 4 * 24
     delta = padbase - base
     op = ADDI if delta >= 0 else SUBI; dl = abs(delta)
@@ -299,22 +332,28 @@ def site_br_tab(ins, targets):
     """Offset-table br x18 (ldrsw x18,[xB,x18,lsl #2]; add x18,x18,xB): target = table base + signed entry; the table is constant, so all targets are read at rewrite time.
     x16 = guest x18, compared with each target in turn (adrp + add put the target address in x17); on a match restore x16 / x17 and jump to the original target; no match → brk (the original bounds check already stops out-of-range indices)"""
     start = here()
-    emit(STUR(16, 31, -16)); emit(STUR(17, 31, -24))   # as in site_br: save x16 / x17 to the red zone before borrowing
-    emit_tp(16); emit_slot_addr(16, 17, 'K18'); emit(LDRX(16, 16))
+    # BR preserves flags. Save NZCV before the comparison ladder and
+    # restore it on every landing pad, including the final match.
+    emit(STP(16, 17, 31, -16))
+    emit(0xD53B4211)   # mrs x17, nzcv
+    emit(STUR(17, 31, -24))
+    slot = emit_slot_base(16, 17, 'K18'); emit(LDRX(16, 16, slot))
     uniq = sorted(set(targets))
     pads = here() + 4 * (4 * len(uniq) + 1)
     for k, t in enumerate(uniq):
-        emit(ADRP(17, here(), t)); emit(ADDI(17, 17, t & 0xFFF)); emit(CMPR(16, 17)); emit(BEQ(here(), pads + 12 * k))
+        emit(ADRP(17, here(), t)); emit(ADDI(17, 17, t & 0xFFF)); emit(CMPR(16, 17)); emit(BEQ(here(), pads + 16 * k))
     emit(BRK(0x18))
     for t in uniq:
-        emit(LDUR(16, 31, -16)); emit(LDUR(17, 31, -24)); emit(B(here(), t))
+        emit(LDUR(17, 31, -24))
+        emit(0xD51B4211)   # msr nzcv, x17
+        emit(LDP(16, 17, 31, -16)); emit(B(here(), t))
     return start
 
 def site_blr(ins):
     """blr x18 (Engage main+0x9ff324): x16 = guest x18, x30 = the instruction after the original blr, br x16. At a call site x16 / x17 are intra-procedure-call temporaries under the calling convention, so they need no saving;
     the return address is the original one, so the callee returns straight there (IL2CPP's C++ exceptions look up unwind tables by return address and must not stop in the patch area)"""
     start = here()
-    emit_tp(16); emit_slot_addr(16, 17, 'K18'); emit(LDRX(16, 16))
+    slot = emit_slot_base(16, 17, 'K18'); emit(LDRX(16, 16, slot))
     ret = ins.address + 4
     emit(ADRP(30, here(), ret)); emit(ADDI(30, 30, ret & 0xFFF)); emit(BR(16))
     return start
@@ -322,16 +361,22 @@ def site_blr(ins):
 def site_br_call(ins):
     """br x18 as an indirect tail call (tail_call): x16 = guest x18, br x16. As at site_blr, x16 / x17 are intra-procedure-call temporaries at a call, and x30 keeps the caller's return address"""
     start = here()
-    emit_tp(16); emit_slot_addr(16, 17, 'K18'); emit(LDRX(16, 16)); emit(BR(16))
+    slot = emit_slot_base(16, 17, 'K18'); emit(LDRX(16, 16, slot)); emit(BR(16))
     return start
 
 def site_sysreg_read(ins, kind):
     """mrs xN, tpidr_el0 / tpidrro_el0 → xN = thread slot value."""
     N = ins.bytes[0] & 31
     if N == 18: return site_slot_copy(ins, kind, 'K18')
-    tmp = 16 if N != 16 else 17
     start = here()
-    emit(STUR(tmp, 31, -16)); emit_tp(N); emit_slot_addr(N, tmp, kind); emit(LDRX(N, N)); emit(LDUR(tmp, 31, -16))   # tmp is saved by borrowing the red zone
+    if N == 31:   # MRS XZR discards the result. Never use 31 as a load base (SP).
+        emit(B(here(), ins.address + 4))
+        return start
+    tmp = 16 if N != 16 else 17
+    if TARGET != 'android': emit(STUR(tmp, 31, -16))
+    slot = emit_slot_base(N, tmp, kind)
+    emit(LDRX(N, N, slot))
+    if TARGET != 'android': emit(LDUR(tmp, 31, -16))
     emit(B(here(), ins.address + 4))
     return start
 
@@ -342,8 +387,15 @@ def site_slot_copy(ins, src, dst):
     x18 (on Android bionic's shadow call stack pointer), and the load after it took the K18 slot's old value as its base and faulted (GitHub issue #176)"""
     S, T = pick(set())
     start = here()
-    emit(STP(S, T, 31, -16)); emit_tp(T); emit_slot_addr(T, S, src); emit(LDRX(S, T)); emit(STUR(S, 31, -24))
-    emit_tp(T); emit_slot_addr(T, S, dst); emit(LDUR(S, 31, -24)); emit(STRX(S, T))
+    emit(STP(S, T, 31, -16))
+    slot = emit_slot_base(T, S, src)
+    emit(LDRX(S, T, slot))
+    if TARGET == 'android':
+        emit(STRX(S, T, KEY_INDEX[dst] + 1))
+    else:
+        emit(STUR(S, 31, -24))
+        slot = emit_slot_base(T, S, dst)
+        emit(LDUR(S, 31, -24)); emit(STRX(S, T, slot))
     emit(LDP(S, T, 31, -16)); emit(B(here(), ins.address + 4))
     return start
 
@@ -354,7 +406,10 @@ def site_tpidr_write(ins):
     start = here()
     emit(0xF81F0000 | (31 << 5) | T)           # stur xT,[sp,#-16]
     tmp = next(x for x in (16, 17) if x not in (N, T))
-    emit(STUR(tmp, 31, -24)); emit_tp(T); emit_slot_addr(T, tmp, 'KTLS'); emit(STRX(N, T)); emit(LDUR(tmp, 31, -24))
+    if TARGET != 'android': emit(STUR(tmp, 31, -24))
+    slot = emit_slot_base(T, tmp, 'KTLS')
+    emit(STRX(N, T, slot))
+    if TARGET != 'android': emit(LDUR(tmp, 31, -24))
     emit(0xF85F0000 | (31 << 5) | T)           # ldur xT,[sp,#-16]
     emit(B(here(), ins.address + 4))
     return start
@@ -363,18 +418,35 @@ def emit_gate_call():
     """Common section of a gate block (right after stp x29,x30,[sp,#-16]! and before blr x30): x30 = the gate address in thread slot KGATE.
         Fetching the slot through the key page needs a second register to be borrowed; x29 is borrowed and then immediately restored from the stack: the x29 saved by _dm_gate must be
         the guest's original value, since the crash backtrace walks the x29 chain."""
-    emit_tp(30); emit_slot_addr(30, 29, 'KGATE'); emit(LDRX(30, 30)); emit(LDRX(29, 31))
+    slot = emit_slot_base(30, 29, 'KGATE')
+    emit(LDRX(30, 30, slot))
+    if TARGET != 'android': emit(LDRX(29, 31))
 
 def site_gate(ins, kind, arg):
     """svc / mrs cntpct_el0 → host gate. The gate address is taken from thread slot KGATE; the gate looks up gates.tsv by return point (the address of this block's ldp)."""
     start = here()
+    # dm_gate never restores platform x18. The outer LDP restores FP/LR,
+    # and index 31 denotes XZR, not a saved register. Route those counter
+    # results via x0 and publish them only after restoring the outer frame.
+    via_x0 = kind in ('cntpct', 'cntvct') and arg in (18, 29, 30, 31)
+    if via_x0: emit(STP_PRE(0, 1, 31, -16))
     emit(STP_PRE(29, 30, 31, -16))
     emit_gate_call()
     emit(BLR(30))
     ret = here()
     emit(LDP_POST(29, 30, 31, 16))
+    if via_x0:
+        if arg == 18:
+            # Apple needs an additional scratch register for its dynamic key.
+            if TARGET != 'android': emit(STUR(2, 31, -16))
+            slot = emit_slot_base(1, 2, 'K18')
+            emit(STRX(0, 1, slot))
+            if TARGET != 'android': emit(LDUR(2, 31, -16))
+        elif arg != 31:
+            emit(MOVX(arg, 0))
+        emit(LDP_POST(0, 1, 31, 16))
     emit(B(here(), ins.address + 4))
-    gates.append((ret, kind, arg, ins.address))
+    gates.append((ret, kind, 0 if via_x0 else arg, ins.address))
     return start
 
 def site_obs(off, oid, word, kind='obs'):
@@ -418,7 +490,7 @@ def site_window(seg):
     S, T = pick(used)
     lo, hi = seg[0].address, seg[-1].address + 4
     start = here()
-    emit(STP(S, T, 31, -16)); emit_tp(T); emit_slot_addr(T, S, 'K18'); emit(LDRX(S, T))
+    emit(STP(S, T, 31, -16)); slot = emit_slot_base(T, S, 'K18'); emit(LDRX(S, T, slot))
     copy0 = here(); n = len(seg)
     # Exit stubs: the first stub right after the window must be the fall-through one (after the last window instruction, hi); targets of branches leaving the window come after it.
     # Previously the fall-through stub came last: as soon as a window contains a conditional branch out (e.g. ldxr; cmp; b.ne out; stxr; cbnz), a successful stxr fell into the
@@ -440,7 +512,7 @@ def site_window(seg):
         elif m == 'b':   # an unconditional branch inside a CAS window (e.g. ldaxrb; cbz <store>; clrex; b <after>; stlxrb; cbz)
             tgt = x.operands[-1].imm
             if lo <= tgt < hi: newt = copy0 + (tgt - lo)
-            elif tgt == hi: newt = exits
+            elif tgt == hi: newt = copy0 + 4 * n   # first stub, before the other exits
             else:
                 if tgt not in ex_targets: ex_targets.append(tgt)
                 newt = exits + 16 * ex_targets.index(tgt)
@@ -451,7 +523,7 @@ def site_window(seg):
         words.append(w)
     for w in words: emit(w)
     for t in [hi] + ex_targets:   # fall-through first
-        emit(STRX(S, T)); emit(LDP(S, T, 31, -16)); emit(B(here(), t)); emit(NOP)
+        emit(STRX(S, T, slot)); emit(LDP(S, T, 31, -16)); emit(B(here(), t)); emit(NOP)
     return start, lo, hi
 
 def retry_block(insl, k, wseg):
@@ -478,7 +550,7 @@ def site_retry_window(parts):
         for x in seg: used |= regs_in(x)
     S, T = pick(used)
     start = here()
-    emit(STP(S, T, 31, -16)); emit_tp(T); emit_slot_addr(T, S, 'K18'); emit(LDRX(S, T))
+    emit(STP(S, T, 31, -16)); slot = emit_slot_base(T, S, 'K18'); emit(LDRX(S, T, slot))
     pos, at = {}, here()
     for seg, _ in parts:
         for x in seg: pos[x.address] = at; at += 4
@@ -500,9 +572,9 @@ def site_retry_window(parts):
             else:
                 assert m not in ('adr', 'adrp', 'b', 'bl', 'br', 'blr', 'ret') and not (m == 'ldr' and '[' not in x.op_str), hex(x.address)
             emit(w)
-        emit(STRX(S, T)); emit(LDP(S, T, 31, -16)); emit(B(here(), ft)); emit(NOP)
+        emit(STRX(S, T, slot)); emit(LDP(S, T, 31, -16)); emit(B(here(), ft)); emit(NOP)
     for t in ex_targets:
-        emit(STRX(S, T)); emit(LDP(S, T, 31, -16)); emit(B(here(), t)); emit(NOP)
+        emit(STRX(S, T, slot)); emit(LDP(S, T, 31, -16)); emit(B(here(), t)); emit(NOP)
     return start
 
 # ---- Function boundaries (eh_frame_hdr) ----
@@ -1244,6 +1316,10 @@ with open(P('fixups.tsv'), 'w') as f:
     if UE_CALLS: f.write(f'# UE_MALLOC_VT\t{UE_VT:#x}\n# UE_MALLOC_SLOT\t{UE_SLOT:#x}\n')
     if FS_STATE_OFF: f.write(f'# FPS_STATE_OFF\t{FS_STATE_OFF:#x}\n')   # frame step state page (FRAME_STEP): the loader writes the target fps there
     if RENDER_SCALE: f.write('# RENDER_SCALE\t1\n')   # a render-scale stub reads state +0x10 (the loader ignores the key; dm/games/settings.py offers the setting by it)
+    if TARGET == 'android':
+        # Register the inlined TLS_SLOT_APP index followed by the four slot indices.
+        layout = (TLS_SLOT_APP, *(KEY_INDEX[k] + 1 for k in ('K18', 'KTLS', 'KTLR', 'KGATE')))
+        f.write('# ANDROID_TSD\t' + ''.join(f'{v:02x}' for v in layout) + '\n')
     f.write(f'# TARGET\t{TARGET}\n')   # the slot access differs per OS: the host refuses an image rewritten for the other one
     f.write(f'# BUILD_ID\t{BUILD_ID}\n')   # the host identifies the build by it: features with hard-coded addresses only run on the build they belong to
 with open(P('gates.tsv'), 'w') as f:

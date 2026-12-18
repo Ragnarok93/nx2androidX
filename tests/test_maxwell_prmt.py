@@ -84,6 +84,19 @@ class MaxwellPrmt(unittest.TestCase):
                                       0xf0c8000000070000 | (0x22 << 20) | 2,
                                       inst, 0xef5c000000070000 | 4 | 255 << 8 | 12 << 20, EXIT))
                 jobs.append(dict(key=name,stage='cs',code=str(path),tex={},img={},attr={},fout={},local=[8,4,1],debug=True,shared=512))
+            # Maxwell TXQ.DIMENSIONS writes width and height from a single
+            # binding. Keep both live with two stores. RZ means constant LOD 0,
+            # S2R provides a dynamic LOD that must not enter the size cache.
+            for dynamic in (0, 1):
+                name = f'txq_{dynamic}'
+                path = work / (name + '.bin')
+                txq = (int('1101111101001', 2) << 51) | (3 << 31) | (1 << 22) | (7 << 16)
+                store = 0xef5c000000070000 | (255 << 8)
+                path.write_bytes(code(0xf0c8000000070000 | (0x21 << 20) | 1,
+                                      txq | ((1 if dynamic else 255) << 8) | 4,
+                                      store | 4, store | (4 << 20) | 5, EXIT))
+                jobs.append(dict(key=name,stage='cs',code=str(path),tex={'0':'2d'},img={},
+                                 attr={},fout={},local=[32,1,1],debug=True,shared=512))
             manifest = work / 'jobs.json'
             manifest.write_text(json.dumps(jobs))
             out = work / 'out'
@@ -99,6 +112,22 @@ class MaxwellPrmt(unittest.TestCase):
                 self.assertEqual(spv.read_bytes()[:4],b'\x03\x02\x23\x07')
                 if validator := shutil.which('spirv-val'):
                     subprocess.run([validator,'--target-env','vulkan1.3',str(spv)],check=True)
+            for dynamic in (0, 1):
+                raw = (out / f'txq_{dynamic}.spv').read_bytes()
+                words = struct.unpack(f'<{len(raw)//4}I', raw)
+                queries = set()
+                components = set()
+                i = 5
+                while i < len(words):
+                    count, op = words[i] >> 16, words[i] & 0xffff
+                    self.assertGreater(count, 0)
+                    if op == 103:  # OpImageQuerySizeLod
+                        queries.add(words[i+2])
+                    if op == 81 and words[i+3] in queries:  # OpCompositeExtract
+                        components.add(words[i+4])
+                    i += count
+                self.assertEqual(len(queries), 2 if dynamic else 1, dynamic)
+                self.assertEqual(components, {0, 1})
             # Check the actual generated constant, not just successful translation.
             raw = (out / 'variable_rate.spv').read_bytes()
             words = struct.unpack(f'<{len(raw)//4}I', raw)

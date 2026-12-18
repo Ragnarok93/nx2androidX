@@ -114,6 +114,18 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             _funcArgs.Clear();
         }
 
+        // TXQ, gather bias and vertex snapping request width and height as
+        // separate scalars. A fixed descriptor has one immutable size vector
+        // per LOD. Its SSA result is valid only after the defining instruction.
+        public Dictionary<(SetBindingPair Binding, int Lod), Instruction> BlockTextureSizes { get; } = new();
+
+        public new void AddLabel(Instruction label)
+        {
+            // Includes re-entry into a parent AstBlock and loop continue labels.
+            BlockTextureSizes.Clear();
+            base.AddLabel(label);
+        }
+
         public void EnterBlock(AstBlock block)
         {
             CurrentBlock = block;

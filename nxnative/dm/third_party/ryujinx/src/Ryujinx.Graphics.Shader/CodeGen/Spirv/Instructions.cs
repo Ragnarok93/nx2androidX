@@ -1534,7 +1534,20 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
             int srcIndex = 0;
 
-            SamplerDeclaration declaration = context.Samplers[texOp.GetTextureSetAndBinding()];
+            var binding = texOp.GetTextureSetAndBinding();
+            SamplerDeclaration declaration = context.Samplers[binding];
+            // Indexed or separate descriptors can depend on dynamic operands.
+            // Never cache level-count queries or reuse a size across mip levels.
+            AstOperand lodSource = operation.SourcesCount == 1 ? operation.GetSource(0) as AstOperand : null;
+            bool reuseSize = (uint)texOp.Index < 2 && !declaration.IsIndexed && !texOp.IsSeparate &&
+                context.SamplersTypes[binding] == SamplerType.Texture2D &&
+                lodSource is { Type: OperandType.Constant };
+
+            if (reuseSize && context.BlockTextureSizes.TryGetValue((binding, lodSource.Value), out SpvInstruction size))
+            {
+                return new OperationResult(AggregateType.S32, context.CompositeExtract(context.TypeS32(), size, texOp.Index));
+            }
+
             SpvInstruction image = GenerateSampledImageLoad(context, texOp, declaration, ref srcIndex);
 
             image = context.Image(declaration.ImageType, image);
@@ -1545,7 +1558,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             }
             else
             {
-                SamplerType type = context.SamplersTypes[texOp.GetTextureSetAndBinding()];
+                SamplerType type = context.SamplersTypes[binding];
                 bool hasLod = !type.HasFlag(SamplerType.Multisample) && type != SamplerType.TextureBuffer;
 
                 int dimensions = (type & SamplerType.Mask) == SamplerType.TextureCube ? 2 : type.Dimensions;
@@ -1563,6 +1576,10 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 {
                     SpvInstruction lod = context.GetS32(operation.GetSource(srcIndex));
                     result = context.ImageQuerySizeLod(resultType, image, lod);
+                    if (reuseSize)
+                    {
+                        context.BlockTextureSizes[(binding, lodSource.Value)] = result;
+                    }
                 }
                 else
                 {
