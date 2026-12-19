@@ -74,6 +74,7 @@ class LiveResolutionTests(unittest.TestCase):
 #include <stdlib.h>
 #include <string.h>
 #include "gfx_vk_resolution_frame.h"
+#include "nvn_dynres_policy.h"
 #define VKLOG(...) ((void)0)
 static int g_rs_scopes=1,active,can_restore,released;
 static int vk_rs_cache_has_scaled(void) {return active;}

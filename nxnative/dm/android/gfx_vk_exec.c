@@ -42,6 +42,7 @@
 #include "gfx_vk_resolution_pointwise.h"
 #include "gfx_vk_resolution_preflight.h"
 #include "nvn_hmap.h"
+#include "nvn_dynres_policy.h"
 #include "game_profile.h"
 #include <math.h>
 #include <stdatomic.h>
@@ -179,6 +180,10 @@ static int g_minimal_back;
 static int g_lin_back = 1;   // DM_VK_LIN_BACK (see lin_back)
 static int g_samp_snap = 1;   // DM_NVN_SAMP_SNAP=0 (live): samplers as registered now, not as the bind saw them (gfx_vk_tex.c vk_samp_at)
 static uint64_t g_x_flat[8]; static int g_x_flat_mode[8], g_x_nflat;   // DM_VK_X_FLAT_VS=<vertex shader key>[:mode][,...] (debugging; pipelines made after it is set): mode bits 1 solid magenta pixel shader, 2 no depth test, 4 no blending (7 when left out)
+static uint32_t vertex_debug_mode(uint64_t key) {
+    for (int i=g_x_nflat-1;i>=0;i--) if (key==g_x_flat[i]) return (uint32_t)g_x_flat_mode[i];
+    return 0;
+}
 // Additional diagnostic bits: 8 no alpha coverage, 16 no depth bias, 32 no depth test/write, 64 no stencil. The mode is part of the pipeline key so live changes take effect.
 static uint64_t g_x_logfs;   // DM_VK_LOG_FS=<fragment shader key> (live): one line per draw with it, with its samplers as the draw sees them
 static int g_rd_touch = 1, g_x_rdkeep, g_x_nskipvs; static uint64_t g_x_skipvs[8];   // DM_VK_RD_TOUCH, DM_VK_X_RDKEEP, DM_VK_X_SKIPVS (see prepare_draw)
@@ -359,10 +364,9 @@ int vk_rs_live_available(void) {
     if (v<0) {
         const char *e=getenv("DM_VK_RESOLUTION_LIVE");
         const char *diagnostic=getenv("DM_VK_RESOLUTION_TARGET_PERCENT"),*adaptive=getenv("DM_VK_RESOLUTION_ADAPTIVE");
-        const char *m=getenv("DM_RENDER_SCALE"),*d=getenv("DM_DYN_SCALE");
-        char *end=NULL; double manual=m&&*m?strtod(m,&end):1.0;
-        v=(e ? atoi(e)!=0 : !diagnostic && !(adaptive && atoi(adaptive))) && (!d || !*d || !strcmp(d,"0")) &&
-            manual==1.0 && (!end || !*end);
+        v=(e ? atoi(e)!=0 : !diagnostic && !(adaptive && atoi(adaptive))) &&
+            nx_engine_scale(getenv("DM_DYN_SCALE"),0.95f)==1.0f &&
+            nx_engine_scale(getenv("DM_RENDER_SCALE"),1.0f)==1.0f;
         __atomic_store_n(&cached,v,__ATOMIC_RELEASE);
     }
     return v;
@@ -708,14 +712,7 @@ static void resolution_observe_pass(void) {
 // Depth-only buffers too: 13 Sentinels: Aegis Rim draws its frame (206 sprites, depth test off) and then copies it to the window in one quad, both passes on one
 // D32; the quad's second triangle came out as a checkerboard of stale bins in every frame (either diagonal; a command-buffer cut or this read cleared it, the
 // depth attachment not loaded did not). write: the texel is also written back (unchanged), a transfer write. DM_VK_LRZ_TOUCH=0 (a DM_CTL "env" line) leaves both touches out
-static void lrz_touch(vkimg_t *im, int write) {
-    static VkBuffer b; static VkDeviceMemory m;
-    if (!im || !(im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || im->samples > 1) return;   // (multisampled images cannot be copied to a buffer)
-    if (!b) { VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, 256, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE};
-        VKCHK(vkCreateBuffer(V.dev, &bi, NULL, &b)); VkMemoryRequirements rq; vkGetBufferMemoryRequirements(V.dev, b, &rq);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, rq.size, vk_mem_type(rq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
-        VKCHK(vkAllocateMemory(V.dev, &ai, NULL, &m)); VKCHK(vkBindBufferMemory(V.dev, b, m, 0)); }
-    VkCommandBuffer cb = vk_cmd();
+static void lrz_record_touch(VkCommandBuffer cb, vkimg_t *im, VkBuffer b, int write) {
     VkBufferImageCopy c = {0, 0, 0, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1}, {0, 0, 0}, {1, 1, 1}};
     if (g_lrz_touch & LRZ_CORNER) {
         const vk_rs_variant *v=im->rs_backing;
@@ -724,6 +721,15 @@ static void lrz_touch(vkimg_t *im, int write) {
     }
     vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, b, 1, &c); vk_img_barrier_all(cb);   // (begin_pass's barrier already ordered it after the writes)
     if (write) { vkCmdCopyBufferToImage(cb, b, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c); vk_img_barrier_all(cb); }
+}
+static void lrz_touch(vkimg_t *im, int write) {
+    static VkBuffer b; static VkDeviceMemory m;
+    if (!im || !(im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || im->samples > 1) return;   // (multisampled images cannot be copied to a buffer)
+    if (!b) { VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, 256, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE};
+        VKCHK(vkCreateBuffer(V.dev, &bi, NULL, &b)); VkMemoryRequirements rq; vkGetBufferMemoryRequirements(V.dev, b, &rq);
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, rq.size, vk_mem_type(rq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
+        VKCHK(vkAllocateMemory(V.dev, &ai, NULL, &m)); VKCHK(vkBindBufferMemory(V.dev, b, m, 0)); }
+    lrz_record_touch(vk_cmd(), im, b, write);
 }
 // The depth image of the last pass that had one. When a pass draws with another, that one gets the texel written back: Adreno otherwise applied its LRZ in later
 // passes on other depth buffers and rejected whole triangles there. Xenoblade Chronicles 3's cloud layer (one 720-index dome drawn into a 200x112 target, its D32
@@ -5238,7 +5244,7 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
     if (g_no_cull < 0) g_no_cull = getenv("DM_VK_NOCULL") != NULL;
     pkey k; memset(&k, 0, sizeof k);
     for (int i = 0; i < 3; i++) k.key[i] = S.sh[i] ? S.sh[i]->key : 0;
-    for (int i = 0; i < g_x_nflat; i++) if (k.key[0] == g_x_flat[i]) k.debug_mode = (uint32_t)g_x_flat_mode[i];
+    k.debug_mode = vertex_debug_mode(k.key[0]);
     k.topo = topo(prim); k.restart = S.prim_restart && (k.topo == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP || k.topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || k.topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN) && indexed;
     if (g_front_ovr < -1) { const char *e = getenv("DM_VK_FRONT"); g_front_ovr = e ? (atoi(e) == 2 ? 2 : atoi(e) ? 1 : 0) : -1; }   // =2: the rule's answer inverted (a game that uses both windings)
     k.raster_discard = S.rast_discard; k.alt = (uint32_t)g_spv_alt; k.cull = g_no_cull ? 0 : S.poly.cull;

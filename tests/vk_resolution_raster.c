@@ -74,6 +74,10 @@ static void memory_barrier(void) {
     VkMemoryBarrier b={VK_STRUCTURE_TYPE_MEMORY_BARRIER,NULL,VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT};
     vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,1,&b,0,NULL,0,NULL);
 }
+enum { LRZ_CORNER=32 };
+static int g_lrz_touch;
+static void vk_img_barrier_all(VkCommandBuffer cmd) { assert(cmd==cb); memory_barrier(); }
+#include "rs_touch.inc"
 static vk_rs_variant *physical(vkimg_t *im,VkFormat fmt,VkImageAspectFlags aspect,
                                uint32_t lw,uint32_t lh,uint32_t w,uint32_t h) {
     VkImageUsageFlags usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT|
@@ -185,6 +189,12 @@ static void run(unsigned W,unsigned H,unsigned pct) {
     vkCmdSetViewport(cb,0,1,&v);vkCmdSetScissor(cb,0,1,&sc);
     vkCmdDraw(cb,3,1,0,0);vkCmdEndRendering(cb);
     memory_barrier();
+    // Exercise the driver depth workaround on both corners, including
+    // downscaled depth where the logical bottom right would be out of bounds.
+    g_lrz_touch=0;
+    lrz_record_touch(cb,&dep,host,0);
+    g_lrz_touch=LRZ_CORNER;
+    lrz_record_touch(cb,&dep,host,1);
     da.loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;
     P_ri.colorAttachmentCount=1;P_ri.pColorAttachments=&ca;
     vkimg_t *colors[]={&first_col,&col};

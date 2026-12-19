@@ -4,6 +4,16 @@
 // Guarded by a verified engine/render-scale hook elsewhere.
 #ifndef NX_DYNRES_POLICY_H
 #define NX_DYNRES_POLICY_H
+#include <stdlib.h>
+
+// Only numeric legacy engine overrides compete with renderer scaling.
+// Some profiles carry named presets that this engine policy doesn't use.
+static inline float nx_engine_scale(const char *value, float maximum) {
+    if (!value || !*value) return 1.0f;
+    char *end;
+    float scale = strtof(value, &end);
+    return end != value && !*end && scale >= 0.5f && scale <= maximum ? scale : 1.0f;
+}
 typedef struct { int scale, floor, n, bad, good, last_p90_us; int samples[30]; } nx_dynres_policy;
 static inline void nx_dynres_reset(nx_dynres_policy *p, int floor) {
     p->scale = 100; p->floor = floor; p->n = p->bad = p->good = p->last_p90_us = 0;

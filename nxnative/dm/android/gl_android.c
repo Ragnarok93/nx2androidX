@@ -6,7 +6,7 @@
 //   · every driver call runs on the calling thread's big host stack (hle_bigstack.c): a game thread's stack can be 8 KB, a GL driver call needs more. A function the
 //     driver hands out goes to the game as a stub of a table here (its address in x16, then dm_bigstack_enter); the few with more than 8 integer arguments (texture uploads,
 //     blits, image copies) have wrappers that take their stack arguments and run the call on the big stack (gl_big);
-//   · the game's window surface is a pbuffer of the vi layer's size (its default framebuffer, 0). eglSwapBuffers blits it, flipped, into one of three AHardwareBuffer-backed
+//   · the game's window surface is a pbuffer based on the vi layer's size (its default framebuffer, 0). eglSwapBuffers blits it, flipped, into one of three AHardwareBuffer-backed
 //     textures, waits for the GL work (glFinish), and the Vulkan present path shows that buffer (vk_present_ahb, gfx_vk_present.c): the overlay, the pause menu and the frame
 //     pacing stay as for NVN games;
 //   · BC1 / BC2 / BC3 / BC4 / BC5 / BC7 textures (FM24's DDS: DXT1 and DXT5) are decoded on the CPU: Adreno's OpenGL ES has no BC formats;
@@ -196,8 +196,11 @@ static uint64_t p_glTexImage3D(void *v) { args_t *x = v; REAL(void, glTexImage3D
     r_glTexImage3D(A(0, GLenum), A(1, GLint), A(2, GLint), A(3, GLsizei), A(4, GLsizei), A(5, GLsizei), A(6, GLint), A(7, GLenum), A(8, GLenum), A(9, const void *)); return 0; }
 static uint64_t p_glTexSubImage3D(void *v) { args_t *x = v; REAL(void, glTexSubImage3D, GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLenum, const void *);
     r_glTexSubImage3D(A(0, GLenum), A(1, GLint), A(2, GLint), A(3, GLint), A(4, GLint), A(5, GLsizei), A(6, GLsizei), A(7, GLsizei), A(8, GLenum), A(9, GLenum), A(10, const void *)); return 0; }
+static void window_blit(GLint p[8]);
 static uint64_t p_glBlitFramebuffer(void *v) { args_t *x = v; REAL(void, glBlitFramebuffer, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
-    r_glBlitFramebuffer(A(0, GLint), A(1, GLint), A(2, GLint), A(3, GLint), A(4, GLint), A(5, GLint), A(6, GLint), A(7, GLint), A(8, GLbitfield), A(9, GLenum)); return 0; }
+    GLint p[8]; for (int i=0;i<8;i++) p[i]=A(i,GLint);
+    window_blit(p);
+    r_glBlitFramebuffer(p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],A(8,GLbitfield),A(9,GLenum)); return 0; }
 static uint64_t p_glCopyImageSubData(void *v) { args_t *x = v; REAL(void, glCopyImageSubData, GLuint, GLenum, GLint, GLint, GLint, GLint, GLuint, GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei);
     r_glCopyImageSubData(A(0, GLuint), A(1, GLenum), A(2, GLint), A(3, GLint), A(4, GLint), A(5, GLint), A(6, GLuint), A(7, GLenum), A(8, GLint), A(9, GLint), A(10, GLint), A(11, GLint), A(12, GLsizei), A(13, GLsizei), A(14, GLsizei)); return 0; }
 GLW_STACK(glTexImage2D, void, GLenum a0, GLint a1, GLint a2, GLsizei a3, GLsizei a4, GLint a5, GLenum a6, GLenum a7, const void *a8) {
@@ -228,7 +231,7 @@ GLW(glFrameTerminatorGREMEDY, void, void) {}
 GLW(glStringMarkerGREMEDY, void, GLsizei n, const void *s) { (void)n; (void)s; }
 
 // ---------- EGL ----------
-// Android's EGL objects are handed to the game as they are; the window surface is a pbuffer, and the frames reach the screen through Vulkan (below)
+// Except for the resizable window, EGL objects pass through unchanged; the window surface is a pbuffer, and the frames reach the screen through Vulkan (below)
 typedef struct { AHardwareBuffer *ahb; void *img; GLuint tex, fbo; vkimg_t *vk; uint64_t ticket; } slot_t;
 static struct { EGLDisplay dpy; EGLConfig cfg; EGLSurface surf; EGLContext ctx; int w, h, interval; slot_t slot[3]; int cur; uint64_t frames; } G = {.interval = 1};
 #define EGLB(name, ret, ...)                                                                                                        \
@@ -284,29 +287,46 @@ static EGLSurface pbuffer(int w, int h) {
     const EGLint a[] = {0x3057, w, 0x3056, h, EGL_NONE};   // WIDTH, HEIGHT
     return r_eglCreatePbufferSurface(G.dpy, G.cfg, a);
 }
+#include "gl_resolution.inc"
+unsigned dm_rs_live_config(void);
+int vk_rs_live_available(void);
 void dm_vi_layer_size(int *w, int *h);   // hle_vi.c: the size of the last sized vi::CreateLayer
 EGLB(eglCreateWindowSurface, EGLSurface, EGLDisplay d, EGLConfig c, void *win, const EGLint *attr) {
     (void)d; (void)c; (void)win; (void)attr; egl_init();
     int w, h; dm_vi_layer_size(&w, &h); if (w <= 0 || h <= 0) { w = 1920; h = 1080; }
     EGLSurface s = pbuffer(w, h); if (!s) die("[gl] the device's EGL makes no %dx%d pbuffer", w, h);
-    G.surf = s; G.w = w; G.h = h;
+    G.surf = s; G.w = w; G.h = h; window_init();
     GLOG("window surface: a %dx%d pbuffer, shown through Vulkan", w, h);
-    return s;
+    return window_handle();
 }
 EGLB(eglCreatePbufferSurface, EGLSurface, EGLDisplay d, EGLConfig c, const EGLint *attr) {
     (void)d; (void)c; int w = 1, h = 1; for (int i = 0; attr && attr[i] != EGL_NONE && i < 32; i += 2) { if (attr[i] == 0x3057) w = attr[i + 1]; else if (attr[i] == 0x3056) h = attr[i + 1]; }
     egl_init(); return pbuffer(w, h);
 }
-EGLB(eglDestroySurface, EGLBoolean, EGLDisplay d, EGLSurface s) { (void)d; REAL(EGLBoolean, eglDestroySurface, EGLDisplay, EGLSurface); if (s == G.surf) G.surf = NULL; return r_eglDestroySurface(G.dpy, s); }
-EGLB(eglQuerySurface, EGLBoolean, EGLDisplay d, EGLSurface s, EGLint attr, EGLint *v) { (void)d; REAL(EGLBoolean, eglQuerySurface, EGLDisplay, EGLSurface, EGLint, EGLint *); return r_eglQuerySurface(G.dpy, s, attr, v); }
+EGLB(eglDestroySurface, EGLBoolean, EGLDisplay d, EGLSurface s) {
+    (void)d; REAL(EGLBoolean, eglDestroySurface, EGLDisplay, EGLSurface);
+    EGLBoolean ok=r_eglDestroySurface(G.dpy,device_surface(s));
+    if (ok && s==window_handle()) { G.surf=NULL; window_rs.owner=NULL; gl_window_record(0); }
+    return ok;
+}
+EGLB(eglQuerySurface, EGLBoolean, EGLDisplay d, EGLSurface s, EGLint attr, EGLint *v) {
+    (void)d; REAL(EGLBoolean, eglQuerySurface, EGLDisplay, EGLSurface, EGLint, EGLint *);
+    EGLBoolean ok=r_eglQuerySurface(G.dpy,device_surface(s),attr,v);
+    if (ok && s==window_handle() && attr==0x3057) *v=G.w;
+    if (ok && s==window_handle() && attr==0x3056) *v=G.h;
+    return ok;
+}
 EGLB(eglMakeCurrent, EGLBoolean, EGLDisplay d, EGLSurface dr, EGLSurface rd, EGLContext c) {
     (void)d; REAL(EGLBoolean, eglMakeCurrent, EGLDisplay, EGLSurface, EGLSurface, EGLContext); egl_init();
-    EGLBoolean ok = r_eglMakeCurrent(G.dpy, dr, rd, c);
+    int before=window_default(0);
+    if (before) window_boxes(0);
+    EGLBoolean ok = r_eglMakeCurrent(G.dpy,device_surface(dr),device_surface(rd),c);
+    if (window_default(0)) window_boxes(1);
     if (!ok) { REAL(EGLint, eglGetError, void); RED1("eglMakeCurrent failed: %#x", r_eglGetError()); }
     return ok;
 }
 EGLB(eglGetCurrentContext, EGLContext, void) { REAL(EGLContext, eglGetCurrentContext, void); return r_eglGetCurrentContext(); }
-EGLB(eglGetCurrentSurface, EGLSurface, EGLint which) { REAL(EGLSurface, eglGetCurrentSurface, EGLint); return r_eglGetCurrentSurface(which); }
+EGLB(eglGetCurrentSurface, EGLSurface, EGLint which) { REAL(EGLSurface, eglGetCurrentSurface, EGLint); return guest_surface(r_eglGetCurrentSurface(which)); }
 EGLB(eglGetCurrentDisplay, EGLDisplay, void) { return G.dpy; }
 EGLB(eglSwapInterval, EGLBoolean, EGLDisplay d, EGLint n) { (void)d; if (n != G.interval) { GLOG("swap interval %d", n); G.interval = n; } return EGL_TRUE; }
 EGLB(eglWaitGL, EGLBoolean, void) { REAL(void, glFinish, void); r_glFinish(); return EGL_TRUE; }
@@ -342,7 +362,7 @@ static int slot_make(slot_t *s) {
     return s->vk != NULL;
 }
 EGLB(eglSwapBuffers, EGLBoolean, EGLDisplay d, EGLSurface surf) {
-    (void)d; (void)surf;
+    (void)d; if (surf!=window_handle()) return EGL_TRUE;
     REAL(void, glGetIntegerv, GLenum, GLint *); REAL(void, glBindFramebuffer, GLenum, GLuint); REAL(GLboolean, glIsEnabled, GLenum); REAL(void, glDisable, GLenum); REAL(void, glEnable, GLenum);
     REAL(void, glBlitFramebuffer, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum); REAL(void, glFinish, void);
     slot_t *s = &G.slot[G.cur];
@@ -352,12 +372,15 @@ EGLB(eglSwapBuffers, EGLBoolean, EGLDisplay d, EGLSurface surf) {
     GLboolean sc = r_glIsEnabled(GL_SCISSOR_TEST), rd = r_glIsEnabled(GL_RASTERIZER_DISCARD);
     if (sc) r_glDisable(GL_SCISSOR_TEST); if (rd) r_glDisable(GL_RASTERIZER_DISCARD);
     r_glBindFramebuffer(GL_READ_FRAMEBUFFER, 0); r_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s->fbo);
-    r_glBlitFramebuffer(0, 0, G.w, G.h, 0, G.h, G.w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);   // GL's rows are bottom-up, the window image's top-down
+    r_glBlitFramebuffer(0, 0, window_rs.w, window_rs.h, 0, G.h, G.w, 0, GL_COLOR_BUFFER_BIT, window_rs.percent==100?GL_NEAREST:0x2601);   // GL's rows are bottom-up, the window image's top-down
     r_glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)rf); r_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)df);
     if (sc) r_glEnable(GL_SCISSOR_TEST); if (rd) r_glEnable(GL_RASTERIZER_DISCARD);
     r_glFinish();   // the GL work is done before Vulkan reads the buffer
     int vs = G.interval < 1 ? 1 : G.interval > 4 ? 4 : G.interval;
+    gl_window_record(window_rs.percent);
     s->ticket = vk_present_vkimg(s->vk, vs / 60.0);
+    nx_rs_live_config scale=nx_rs_live_unpack(dm_rs_live_config());
+    window_resize(vk_rs_live_available() && scale.mode!=NX_RS_OFF ? scale.max : 100);
     G.cur = (G.cur + 1) % 3;
     if (++G.frames <= 3 || G.frames % 1800 == 0) GLOG("frame %llu presented (%dx%d)", (unsigned long long)G.frames, G.w, G.h);
     dm_guest_frame_tick();

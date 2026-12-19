@@ -290,17 +290,29 @@ size-compatible idle victim. If one cannot make room, the new backing
 uses the existing deferred retirement queue. Armed diagnostics report
 guest remapping and table/lock costs separately from the pool drop total.
 
-Internal resolution controls use the Vulkan renderer independently of game
-engine hooks. Closed lifetimes may use reduced physical backing on either
-NVN replay path. Asynchronous replay uses its existing immutable command
-copies. Synchronous replay takes a bounded snapshot when a subnative target
-is active, and falls back to its original command stream if it cannot make
-the snapshot. Off and 100% skip the synchronous snapshot and lifetime scan.
-Only certified passes scale. The menu reports how many passes used smaller
-backing, and older shaders without scaling metadata may remain native.
-Admission begins at the first attachment clear and checks the same scalar
-geometry used by live replay. An extent that cannot round-trip through the
-SupportBuffer scale stays native before any backing is replaced.
+Internal resolution scaling is independent of title IDs and game engine hooks.
+Select Fixed in the standalone graphics menu for 75% through 200% in 5% steps
+per axis. Off and 100% use native dimensions. Output resolution is separate.
+Explicit numeric engine overrides take priority to avoid double scaling.
+
+NVN games can also use Adaptive. Vulkan replay checks each candidate lifetime
+from the initial clear or compute write through discard or complete overwrite.
+Asynchronous replay uses its existing immutable command copies. Synchronous
+replay takes a bounded snapshot at nonnative scales and falls back to the
+original stream if it cannot take one. Conditional commands, shader overrides
+and unresolved resource accesses veto affected lifetimes. Depth workaround
+copies use the physical backing. An incompatible attachment, unsupported
+shader, missing scaling metadata or unsafe alias can leave a pass native.
+Diagnostics → Recorded scale reports the number of scaled passes in the
+recorded frame. A frame with no eligible passes can remain entirely native.
+
+OpenGL ES games use Fixed or Off because they do not supply NVN GPU timings.
+At swap, the host can replace the default EGL framebuffer for the next frame.
+The window handle and logical dimensions remain stable. Viewports, scissor
+boxes and blit endpoints follow the physical size, and color reads resolve
+back to logical pixels. Game-owned offscreen framebuffers retain their sizes.
+The Android presentation buffers keep the original window dimensions.
+Recorded scale reports the GL window percentage for the last submitted frame.
 
 The Vulkan present thread identifies real frames by their game present tickets.
 An asynchronous NVN present publishes its assigned replay job ID under

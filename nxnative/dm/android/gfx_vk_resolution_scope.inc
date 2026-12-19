@@ -82,6 +82,7 @@ static int rs_scope_native_check(const tex_t *t,const view_t *v,int texel,void *
 static int rs_scope_draw_proof(const rs_scope_group *g,const __typeof__(S) *look,int scaled,unsigned *samples) {
     *samples=0;
     if (!look->sh[0] || look->rast_discard || look->sh[2] || look->sh[3] || look->sh[4]) return 0;
+    if (vertex_debug_mode(look->sh[0]->key)) return 0;
     unsigned streams=resolution_vertex_streams(look->sh[0]->local[0],look->vattr);
     for (unsigned i=0;i<16;i++) if ((streams&(1u<<i)) && look->vbuf[i].address &&
         !rs_scope_raw(g,look->vbuf[i].address,0,1)) return 0;
@@ -648,6 +649,10 @@ static const uint8_t *rs_scope_scan_once(const uint8_t *p, rs_scope_group *g, un
             int tex=h.op==OP_SET_TEX_POOL;
             pool_rebase_state(&look,tex,nvn_pool_record_base(sp,tex,nvn_dpool_base));
             break; }
+        // A condition or counter can change which subsequent draws execute.
+        // End the proof here even if conditional rendering is enabled by default.
+        case OP_RENDER_COND: case OP_REPORT_COUNTER: case OP_RESET_COUNTER:
+            *reason="conditional rendering or counter";return NULL;
         // State-only records, no guest data reads or resource accesses.
         case OP_BEGIN: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BIND_STATE:
         case OP_BIND_VSTREAM: case OP_STENCIL: case OP_POLY_OFFSET:
@@ -699,14 +704,19 @@ static void rs_scope_reject(const char *reason) {
     }
 }
 
+// Both paths need immutable commands. Check active state, not whether a
+// profile can emit conditional records. The scanner rejects those records
+// and shader overrides at their point of use. LRZ touches use the current
+// physical depth backing and never reference guest storage.
+static int rs_scope_replay_ready(void) {
+    if (!g_rs_sync_snapshot && !nvn_replaying_job()) return 0;
+    return S.pass_open!=2 && !vk_rs_cache_has_scaled() && !g_rc_skip && !g_tf_on &&
+        !g_bis_on && !g_pd_state && !g_x_listpasses && g_x_tracepass<0 &&
+        g_td_off<0 && !g_x_nobar && !g_x_depth && !g_x_color &&
+        !g_ubolog_key && !g_x_logfs && !g_x_nodispbar && !slot0_fill_on();
+}
 static void rs_scope_try_begin(const uint8_t *next) {
-    // rec_copy makes immutable, flat handles with terminal OP_END records.
-    // Both replay paths need a snapshot. Guest memory and nested calls are
-    // not proof inputs. Diagnostic modes can inject extra accesses.
-    if ((!g_rs_sync_snapshot && !nvn_replaying_job()) || S.pass_open==2 || vk_rs_cache_has_scaled() || g_rc_skip || g_tf_on ||
-        DM_GAME_RENDER_COND || g_bis_on || g_pd_state || g_x_listpasses || g_x_tracepass>=0 ||
-        g_td_off>=0 || g_x_nflat || g_x_nobar || g_x_depth || g_x_color ||
-        g_lrz_touch || g_ubolog_key || g_x_logfs || g_x_nodispbar || slot0_fill_on()) {
+    if (!rs_scope_replay_ready()) {
         rs_scope_reject("replay snapshot or render mode unavailable");
         return;
     }
@@ -793,10 +803,7 @@ static void rs_scope_close(void) {
 // binding. Its single output is allocated physically before replay. The
 // same scanner proves all downstream consumers and a terminal overwrite.
 static void rs_scope_try_compute_begin(const uint8_t *next,const p_dispatch *d) {
-    if ((!g_rs_sync_snapshot && !nvn_replaying_job()) || S.pass_open==2 || vk_rs_cache_has_scaled() ||
-        g_rc_skip || g_tf_on || DM_GAME_RENDER_COND || g_bis_on || g_pd_state || g_x_listpasses ||
-        g_x_tracepass>=0 || g_td_off>=0 || g_x_nflat || g_x_nobar || g_x_depth || g_x_color ||
-        g_lrz_touch || g_ubolog_key || g_x_logfs || g_x_nodispbar || slot0_fill_on()) return;
+    if (!rs_scope_replay_ready()) return;
     if (!S.sh[5] || S.sh[5]->nbind!=1 || !vk_rs_scope_freeze_begin()) return;
     const tex_t *t=NULL;const view_t *v=NULL;tex_t snapshot;
     rs_scope_group group={0};nx_rs_raster raster;uint32_t grid[3];

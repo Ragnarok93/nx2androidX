@@ -99,9 +99,17 @@ static _Atomic unsigned g_set_rs_live=NX_RS_DEFAULT;
 unsigned dm_rs_live_config(void) {return atomic_load(&g_set_rs_live);}
 int vk_rs_live_available(void); unsigned vk_rs_live_recorded(void);
 int dm_menu_rs_live(void) {return vk_rs_live_available();}
-int dm_menu_rs_mode(void) {return nx_rs_live_unpack(dm_rs_live_config()).mode;}
+// The external GL path has no NVN GPU timing samples. Offer fixed or off.
+unsigned dm_gl_rs_percent(void);
+int dm_menu_rs_mode(void) {
+    unsigned mode=nx_rs_live_unpack(dm_rs_live_config()).mode;
+    return dm_gl_rs_percent() && mode==NX_RS_ADAPTIVE ? NX_RS_FIXED : (int)mode;
+}
 int dm_menu_rs_max(void) {return nx_rs_live_unpack(dm_rs_live_config()).max;}
-unsigned dm_menu_rs_recorded(void) {return vk_rs_live_recorded();}
+unsigned dm_menu_rs_recorded(void) {
+    unsigned gl=dm_gl_rs_percent();
+    return gl ? gl | ((gl!=100u)<<NX_RS_PERCENT_BITS) : vk_rs_live_recorded();
+}
 static _Atomic int g_set_dyn, g_set_dyn_min = 70;             // requested true 3D dynamic-resolution mode and minimum percent
 static _Atomic int g_set_rate;                                // selected actual source-frame target (30/40/60), -1 unlocked, 0 follows profile
 static _Atomic int g_set_vivid;
@@ -951,7 +959,8 @@ static void menu_rs_change(nx_rs_live_config c) {
 }
 static void menu_rs_mode_step(int direction) {
     nx_rs_live_config c=nx_rs_live_unpack(dm_rs_live_config());
-    c.mode=(c.mode+(direction<0?2:1))%3;
+    if (dm_gl_rs_percent()) c.mode=c.mode==NX_RS_OFF?NX_RS_FIXED:NX_RS_OFF;
+    else c.mode=(c.mode+(direction<0?2:1))%3;
     menu_rs_change(c);
     // Keep the mode and all its controls visible after the row count changes.
     menu_scroll_set(2,ov_settings_max(2));

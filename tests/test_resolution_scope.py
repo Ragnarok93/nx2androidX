@@ -497,6 +497,12 @@ int main(void) {
     g_rs_scope_rest=rest;g_rs_scope_rest_n=2;
     assert(scan()==end && g_rs_scope_crossed==2);
     g_rs_scope_rest_n=1;assert(!rs_scope_scan(commands,&(rs_scope_group){.target={&t[0]},.addr={(uintptr_t)t[0].mem},.mask=1,.w=64,.h=64},&reason));
+    // Reject the actual operations, even in an otherwise closed lifetime.
+    const unsigned conditional[]={OP_RENDER_COND,OP_REPORT_COUNTER,OP_RESET_COUNTER};
+    for(unsigned i=0;i<3;i++) {
+        reset();producer();append(conditional[i],NULL,0);consumer();rt(&t[0]);discard();
+        assert(!scan() && !strcmp(reason,"conditional rendering or counter"));
+    }
     // Depth stays live when two different color images are initialized.
     reset();clear_depth();draw();rt_ds(&t[1],&t[0]);producer();
     rt_ds(&t[2],&t[0]);clear(15);bind(7,0);draw();

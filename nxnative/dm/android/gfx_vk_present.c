@@ -822,6 +822,7 @@ __attribute__((weak)) int dm_menu_drs_min(void) { return 70; }
 __attribute__((weak)) int dm_menu_rs_live(void) {return 0;}
 __attribute__((weak)) int dm_menu_rs_mode(void) {return 0;}
 __attribute__((weak)) int dm_menu_rs_max(void) {return 100;}
+__attribute__((weak)) unsigned dm_gl_rs_percent(void) {return 0;}
 __attribute__((weak)) unsigned dm_menu_rs_recorded(void) {return 0;}
 __attribute__((weak)) int dm_vivid_enabled(void) { return 0; }
 __attribute__((weak)) int dm_spatial_mode(void) { return SP_NATIVE; }
@@ -959,7 +960,8 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
             } else if (it == OVM_DRS_NOW) {
                 if (dm_menu_rs_live()) {
                     unsigned recorded=dm_menu_rs_recorded(),passes=nx_rs_recorded_passes(recorded);
-                    if (passes) snprintf(value,sizeof value,"%u%% / %u passes",nx_rs_percent(recorded),passes);
+                    if (dm_gl_rs_percent()) snprintf(value,sizeof value,"%u%% GL window",nx_rs_percent(recorded));
+                    else if (passes) snprintf(value,sizeof value,"%u%% / %u passes",nx_rs_percent(recorded),passes);
                     else snprintf(value,sizeof value,"No scaled passes");
                 } else if (!dm_menu_drs_supported()) snprintf(value, sizeof value, "Unavailable");
                 else snprintf(value, sizeof value, "%d%%", dm_menu_drs_actual());

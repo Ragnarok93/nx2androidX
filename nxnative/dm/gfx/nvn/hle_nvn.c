@@ -2638,9 +2638,8 @@ static void dyn_scale_tick(uint64_t presents) {
         int active = dm_graphics_dynamic_enabled();
         int floor = dm_graphics_scale_min_pct();
         if (!active) {
-            const char *env = getenv("DM_DYN_SCALE");
-            float legacy = env ? strtof(env, NULL) : 0;
-            if (legacy >= 0.50f && legacy <= 0.95f) {
+            float legacy = nx_engine_scale(getenv("DM_DYN_SCALE"), 0.95f);
+            if (legacy < 1.0f) {
                 active = 1; floor = (int)(legacy * 100 + 0.5f);
             }
         }
@@ -2659,9 +2658,7 @@ static void dyn_scale_tick(uint64_t presents) {
                 dm_render_scale_apply(1.0f);
                 last_applied = 1.0f;
             } else if (was_active) {
-                const char *manual = getenv("DM_RENDER_SCALE");
-                float requested = manual ? strtof(manual, NULL) : 1.0f;
-                if (!(requested >= 0.5f && requested <= 1.0f)) requested = 1.0f;
+                float requested = nx_engine_scale(getenv("DM_RENDER_SCALE"), 1.0f);
                 dm_render_scale_apply(requested);
                 last_applied = -1.0f;
             }
@@ -2669,9 +2666,7 @@ static void dyn_scale_tick(uint64_t presents) {
                 active ? "enabled" : "disabled", floor);
         }
         if (!active) {
-            const char *manual = getenv("DM_RENDER_SCALE");
-            float current = manual ? strtof(manual, NULL) : 1.0f;
-            if (!(current >= 0.5f && current <= 1.0f)) current = 1.0f;
+            float current = nx_engine_scale(getenv("DM_RENDER_SCALE"), 1.0f);
             atomic_store(&g_dyn_scale_pct, (int)(100.0f * current + 0.5f));
             return;
         }

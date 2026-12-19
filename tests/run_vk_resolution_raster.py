@@ -47,6 +47,8 @@ def main():
         destroy=cut(VK/"gfx_vk_tex.c","void vk_rs_variant_destroy(vk_rs_variant *v) {","void vk_rs_variant_clear(")
         memtype=cut(VK/"gfx_vk_core.c","uint32_t vk_mem_type(","static void mem_diag_pool(")
         (b/"rs_alloc.inc").write_text(memtype+"\nvoid vk_rs_variant_destroy(vk_rs_variant *v);\n"+allocator+destroy)
+        touch=cut(VK/"gfx_vk_exec.c","static void lrz_record_touch(","static void lrz_touch(")
+        (b/"rs_touch.inc").write_text(touch)
         raster=cut(VK/"gfx_vk_exec.c","static int resolution_configure_pass(","// Attachment preflight")
         scissor=cut(VK/"gfx_vk_exec.c","static VkRect2D scissor_rect(","// A clear of some channels only")
         (b/"rs_raster.inc").write_text(raster+scissor)
