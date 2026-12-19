@@ -3,6 +3,7 @@
 // presented with FIFO (vsync) pacing. Headless (dmhost from adb shell): frames are counted, and DM_VK_SHOT=n1,n2,... writes those presented frames as PPM files to
 // DM_VK_SHOT_DIR (default DM_ROOT), which is how a run without a screen is checked.
 #include "gfx_vk.h"
+#include "gfx_vk_resolution_live.h"
 #include "gfx_vk_fence_wait.h"
 #include "gfx_vk_adpf_threads.h"
 #include "crash_trace.h"
@@ -896,7 +897,7 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
         const char *label = OVM_LABELS[it];
         if (it == OVM_DRS) label = "Internal Resolution";
         if (it == OVM_DRS_NOW && dm_menu_rs_live()) label = "Recorded scale";
-        /* Maximum Scale remains the same label in Fixed and Adaptive modes. */
+        if (it == OVM_RS_MAX && dm_menu_rs_mode()==NX_RS_FIXED) label = "Fixed Scale";
         const float label_right=r[0]+rw*0.43f, control_left=r[0]+rw*0.47f;
         if(it==OVM_FG_FIXED || it==OVM_FG_PRESET)x0+=rh*.13f;
         if(it==OVM_FG_FLOW && dm_menu_fg_flow()<=0){
@@ -916,7 +917,7 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
         } else if (it == OVM_OPACITY || it == OVM_FSR_SHARP || it == OVM_DRS_MIN || it==OVM_RS_MAX || it==OVM_FG_FIXED) {   // touch/controller slider: opacity, FSR sharpness, or minimum true render scale
             int value = it == OVM_OPACITY ? op : it == OVM_DRS_MIN ? dm_menu_drs_min() : it==OVM_RS_MAX?dm_menu_rs_max():it==OVM_FG_FIXED?dm_menu_fg_flow():dm_rcas_saved_strength();
             int slider_disabled = it == OVM_FSR_SHARP && !dm_rcas_enabled();
-            float t[3]; ov_settings_track(r,t); float f = it == OVM_OPACITY ? (float)(value - OV_OPACITY_MIN) / (OV_OPACITY_MAX - OV_OPACITY_MIN) : (it == OVM_DRS_MIN || it==OVM_RS_MAX) ? (float)(value - 50) / (dm_menu_rs_live()?50.0f:45.0f) : it==OVM_FG_FIXED?(float)(value-25)/75.0f:(float)value / 100.0f, th = fmaxf(1, rh * 0.09f), kr = fminf(rh * 0.13f,rw*0.035f);
+            float t[3]; ov_settings_track(r,t); float f = it == OVM_OPACITY ? (float)(value - OV_OPACITY_MIN) / (OV_OPACITY_MAX - OV_OPACITY_MIN) : (it == OVM_DRS_MIN || it==OVM_RS_MAX) ? nx_rs_slider_fraction(value) : it==OVM_FG_FIXED?(float)(value-25)/75.0f:(float)value / 100.0f, th = fmaxf(1, rh * 0.09f), kr = fminf(rh * 0.13f,rw*0.035f);
             f = f < 0 ? 0 : f > 1 ? 1 : f;
             cv_rrect(cv, t[0], t[1] - th / 2, t[0] + t[2], t[1] + th / 2, th / 2, slider_disabled ? C_OFF : M3_SECONDARY);
             if (!slider_disabled && f * t[2] >= th) cv_rrect(cv, t[0], t[1] - th / 2, t[0] + f * t[2], t[1] + th / 2, th / 2, M3_PRIMARY);
@@ -936,7 +937,7 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
             char value[128];
             if (it==OVM_DRS) {
                 int mode=dm_menu_rs_mode();
-                snprintf(value,sizeof value,"%s",mode==1?"Fixed":mode==2?"Adaptive":"Off");
+                snprintf(value,sizeof value,"%s",mode==NX_RS_FIXED?"Fixed":mode==NX_RS_ADAPTIVE?"Adaptive":"Off");
             } else if (it == OVM_OUTPUT_HEIGHT || it == OVM_OUTPUT_CUSTOM) {
                 int height = dm_recon_output_height();
                 if (it == OVM_OUTPUT_CUSTOM) {
@@ -957,8 +958,8 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
                 else snprintf(value, sizeof value, "%d FPS", dm_menu_rate());
             } else if (it == OVM_DRS_NOW) {
                 if (dm_menu_rs_live()) {
-                    unsigned recorded=dm_menu_rs_recorded(),passes=recorded>>7;
-                    if (passes) snprintf(value,sizeof value,"%u%% / %u passes",recorded&127,passes);
+                    unsigned recorded=dm_menu_rs_recorded(),passes=nx_rs_recorded_passes(recorded);
+                    if (passes) snprintf(value,sizeof value,"%u%% / %u passes",nx_rs_percent(recorded),passes);
                     else snprintf(value,sizeof value,"No scaled passes");
                 } else if (!dm_menu_drs_supported()) snprintf(value, sizeof value, "Unavailable");
                 else snprintf(value, sizeof value, "%d%%", dm_menu_drs_actual());
@@ -2642,7 +2643,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
     fg_workload=fg_workload*131u+(unsigned)docked;
     fg_workload=fg_workload*131u+spatial_replay_bits(replay_flags);
     fg_workload=fg_workload*131u+(unsigned)dm_spatial_mode();
-    fg_workload=fg_workload*131u+(recorded_scale>>7?recorded_scale&127:100);
+    fg_workload=fg_workload*131u+(nx_rs_recorded_passes(recorded_scale)?nx_rs_percent(recorded_scale):100);
     fg_workload=fg_workload*131u+g_spatial.report_input.width;
     fg_workload=fg_workload*131u+g_spatial.report_input.height;
     fg_workload=fg_workload*131u+(unsigned)g_spatial.report_physical;

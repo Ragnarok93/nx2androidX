@@ -150,6 +150,9 @@ static int rs_scope_require_compute_grid(rs_scope_group *g,const vkshader_t *s,c
         !nx_rs_raster_init(&raster,g->w,g->h,g->pw,g->ph)) return 0;
     int result=nx_rs_require_grid(&raster,g_rs_frame.target,V.props.limits.maxFramebufferWidth,
         V.props.limits.maxFramebufferHeight,&g->ax,&g->ay,s->local[0],s->local[1]);
+    // A larger physical dispatch must fit before publishing any backing.
+    if (!result || raster.pw/s->local[0]>V.props.limits.maxComputeWorkGroupCount[0] ||
+        raster.ph/s->local[1]>V.props.limits.maxComputeWorkGroupCount[1]) return 0;
     if (result==2) {g->pw=raster.pw;g->ph=raster.ph;}
     return result;
 }

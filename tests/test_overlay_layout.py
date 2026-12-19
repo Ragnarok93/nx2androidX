@@ -22,6 +22,7 @@ class OverlayLayout(unittest.TestCase):
 static int custom_faces, custom_a, custom_x, hidden_ctl = -1, audio_available;
 int dm_menu_audio_available(void) { return audio_available; }
 static int renderer_scaling;
+int dm_menu_rs_mode(void){return NX_RS_ADAPTIVE;}
 int dm_menu_rs_live(void) { return renderer_scaling; }
 int dm_menu_fg_flow(void){return 0;}
 float dm_overlay_scale(void) { return 1; }
@@ -99,9 +100,10 @@ int main(void) {
     assert(ov_menu_item(2, 4) == OVM_FSR_SHARP);
     assert(ov_menu_item(2, 5) == OVM_OUTPUT_HEIGHT);
     assert(ov_menu_item(2, 6) == OVM_DRS);
-    assert(ov_menu_item(2, 7) == OVM_DRS_MIN);
+    assert(ov_menu_item(2, 7) == -1);
     assert(ov_menu_item(2, 8) == -1);
     renderer_scaling = 1;
+    assert(ov_menu_item(2, 7) == OVM_DRS_MIN);
     assert(ov_menu_item(2, 8) == OVM_RS_MAX);
     assert(ov_menu_item(OVM_DIAG_TAB, 8) == OVM_DRS_NOW);
     assert(ov_menu_item(OVM_DIAG_TAB, 9) == OVM_DIAG_BACK);

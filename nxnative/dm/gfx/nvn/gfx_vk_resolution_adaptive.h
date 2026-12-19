@@ -1,6 +1,6 @@
 #ifndef NX_RS_ADAPTIVE_H
 #define NX_RS_ADAPTIVE_H
-#include <stdint.h>
+#include "gfx_vk_resolution_range.h"
 // Backend target policy, separate from engine CVar dynamic resolution.
 // Percent is a request, not measured physical scale.
 typedef struct {
@@ -11,7 +11,6 @@ typedef struct {
 static inline unsigned nx_rs_budget(unsigned fps) {
     return fps==30?33333:fps==40?25000:fps==60?16667:0;
 }
-static inline int nx_rs_scale_step(unsigned p) { return p>=50 && p<=100 && p%5==0; }
 static inline int nx_rs_adaptive_reset(nx_rs_adaptive *s,unsigned min,unsigned max,unsigned fps,uint64_t frame) {
     if (!s || !nx_rs_scale_step(min) || !nx_rs_scale_step(max) || min>max) return 0;
     *s=(nx_rs_adaptive){.min=min,.max=max,.scale=max,.budget_us=nx_rs_budget(fps),.after=frame};
@@ -29,10 +28,10 @@ static inline int nx_rs_adaptive_sample(nx_rs_adaptive *s,uint64_t frame,unsigne
     if (cpu>=s->budget_us*9/10 || cpu>=gpu) { s->bad=s->good=0; return 0; }
     if (gpu>s->budget_us) {
         s->good=0;
-        if (++s->bad>=12) { if (s->scale>s->min) s->scale-=5; s->bad=0; }
+        if (++s->bad>=12) { if (s->scale>s->min) s->scale-=NX_RS_STEP; s->bad=0; }
     } else if (gpu<s->budget_us*7/10) {
         s->bad=0;
-        if (++s->good>=60) { if (s->scale<s->max) s->scale+=5; s->good=0; }
+        if (++s->good>=60) { if (s->scale<s->max) s->scale+=NX_RS_STEP; s->good=0; }
     } else s->bad=s->good=0;
     return before!=s->scale;
 }

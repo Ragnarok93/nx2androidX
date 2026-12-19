@@ -95,7 +95,7 @@ const char *dm_front_root(void) { return g_root; }   // overlay_theme.c: the pla
 static _Atomic int g_set_overlay = 1, g_set_rumble = 1, g_set_fps;   // gamepad, rumble, frame rate
 static _Atomic int g_set_fg, g_set_fg_mult = 2, g_set_fg_flow = 75;
 static _Atomic int g_set_fg_fixed=75,g_set_fg_preset=DM_FG_FLOW_ADAPTIVE;  // standalone FG preferences
-static _Atomic unsigned g_set_rs_live=NX_RS_OFF|(50u<<2)|(100u<<9);
+static _Atomic unsigned g_set_rs_live=NX_RS_DEFAULT;
 unsigned dm_rs_live_config(void) {return atomic_load(&g_set_rs_live);}
 int vk_rs_live_available(void); unsigned vk_rs_live_recorded(void);
 int dm_menu_rs_live(void) {return vk_rs_live_available();}
@@ -195,8 +195,10 @@ static void settings_load(void) {
         else if (sscanf(line, "rcas=%d", &v) == 1 && (v == 0 || v == 1)) atomic_store(&g_set_rcas, v);
         else if (sscanf(line, "fsr_sharp=%d", &v) == 1) atomic_store(&g_set_fsr_sharp, v < 0 ? 0 : v > 100 ? 100 : v);
         else if (sscanf(line, "fps_mode=%d", &v) == 1 && (v == -1 || v == 30 || v == 40 || v == 60)) atomic_store(&g_set_rate, v);
-        else if (sscanf(line, "rs_live=%d", &v) == 1 && v>0 &&
-                 nx_rs_live_pack(nx_rs_live_unpack((unsigned)v))==(unsigned)v) atomic_store(&g_set_rs_live,(unsigned)v);
+        else if (sscanf(line, "rs_live=%d", &v) == 1 && v>0) {
+            unsigned config=nx_rs_live_load((unsigned)v);
+            if (config) atomic_store(&g_set_rs_live,config);
+        }
         else if (sscanf(line, "dyn_scale=%d", &v) == 1) atomic_store(&g_set_dyn, v != 0);
         else if (sscanf(line, "dyn_min=%d", &v) == 1 && v >= 50 && v <= 95 && v % 5 == 0) atomic_store(&g_set_dyn_min, v);
         else if (!strncmp(line, "ui=", 3)) {   // ui=<layout>,<control>,<x>,<y>,<size>: x, y in 1/10000 of the window (-1 the layout's place), size in 1/1000
@@ -950,20 +952,21 @@ static void menu_rs_change(nx_rs_live_config c) {
 static void menu_rs_mode_step(int direction) {
     nx_rs_live_config c=nx_rs_live_unpack(dm_rs_live_config());
     c.mode=(c.mode+(direction<0?2:1))%3;
-    menu_rs_change(c);settings_save();
+    menu_rs_change(c);
+    // Keep the mode and all its controls visible after the row count changes.
+    menu_scroll_set(2,ov_settings_max(2));
+    settings_save();
 }
 static void menu_rs_max(int pct) {
-    if (!dm_menu_rs_live()) return;
-    pct=pct<50?50:pct>100?100:pct;
-    menu_rs_change(nx_rs_live_max(nx_rs_live_unpack(dm_rs_live_config()),5u*((unsigned)(pct+2)/5)));
+    if (!dm_menu_rs_live() || dm_menu_rs_mode()==NX_RS_OFF) return;
+    menu_rs_change(nx_rs_live_max(nx_rs_live_unpack(dm_rs_live_config()),nx_rs_snap(pct)));
 }
 static void menu_drs_toggle(void) {
     if (dm_menu_rs_live()) menu_rs_mode_step(1);
 }
 static void menu_drs_min(int pct) {
-    if (!dm_menu_rs_live()) return;
-    pct=pct<50?50:pct>100?100:pct;
-    menu_rs_change(nx_rs_live_min(nx_rs_live_unpack(dm_rs_live_config()),5u*((unsigned)(pct+2)/5)));
+    if (!dm_menu_rs_live() || dm_menu_rs_mode()!=NX_RS_ADAPTIVE) return;
+    menu_rs_change(nx_rs_live_min(nx_rs_live_unpack(dm_rs_live_config()),nx_rs_snap(pct)));
 }
 static void menu_fsr_sharp(int v) {
     if (!dm_rcas_enabled()) return;
@@ -1254,8 +1257,8 @@ static void menu_slider_set(int item,float x,const float p[4]) {
     float f=ov_settings_fraction(x,p);
     if(item==OVM_OPACITY) menu_opacity(OV_OPACITY_MIN+5*(int)lroundf(f*(OV_OPACITY_MAX-OV_OPACITY_MIN)/5));
     else if(item==OVM_FSR_SHARP) menu_fsr_sharp(5*(int)lroundf(f*20));
-    else if(item==OVM_DRS_MIN) menu_drs_min(50+5*(int)lroundf(f*(dm_menu_rs_live()?10:9)));
-    else if(item==OVM_RS_MAX) menu_rs_max(50+5*(int)lroundf(f*10));
+    else if(item==OVM_DRS_MIN) menu_drs_min(nx_rs_slider_value(f));
+    else if(item==OVM_RS_MAX) menu_rs_max(nx_rs_slider_value(f));
     else if(item==OVM_FG_FIXED)fg_fixed_set(25+5*(int)lroundf(f*15));
 }
 static void menu_touch(const dm_java_event *e,float W,float H) {
@@ -1337,8 +1340,8 @@ static void menu_key(uint64_t bit) {   // a controller key pressed while the men
              (item == OVM_OUTPUT_HEIGHT || item == OVM_OUTPUT_CUSTOM))
         menu_output_step(bit == DM_BTN_LEFT ? -1 : 1, item == OVM_OUTPUT_CUSTOM);
     else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_FSR_SHARP && dm_rcas_enabled()) { menu_fsr_sharp(atomic_load(&g_set_fsr_sharp) + (bit == DM_BTN_LEFT ? -5 : 5)); settings_save(); }
-    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_DRS_MIN) { menu_drs_min(dm_menu_drs_min() + (bit == DM_BTN_LEFT ? -5 : 5)); settings_save(); }
-    else if ((bit==DM_BTN_LEFT || bit==DM_BTN_RIGHT) && item==OVM_RS_MAX) {menu_rs_max(dm_menu_rs_max()+(bit==DM_BTN_LEFT?-5:5));settings_save();}
+    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_DRS_MIN) { menu_drs_min(dm_menu_drs_min() + (bit == DM_BTN_LEFT ? -NX_RS_STEP : NX_RS_STEP)); settings_save(); }
+    else if ((bit==DM_BTN_LEFT || bit==DM_BTN_RIGHT) && item==OVM_RS_MAX) {menu_rs_max(dm_menu_rs_max()+(bit==DM_BTN_LEFT?-NX_RS_STEP:NX_RS_STEP));settings_save();}
     else if ((bit==DM_BTN_LEFT || bit==DM_BTN_RIGHT) && item==OVM_DRS && dm_menu_rs_live()) menu_rs_mode_step(bit==DM_BTN_LEFT?-1:1);
     else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_RATE) { menu_rate_step(bit == DM_BTN_LEFT ? -1 : 1); }
     else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_FG_MULT) { fg_mult_step(bit == DM_BTN_LEFT ? -1 : 1); dm_overlay_redraw(); }

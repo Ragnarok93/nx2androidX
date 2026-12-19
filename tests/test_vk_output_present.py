@@ -9,6 +9,7 @@ class OutputPresent(unittest.TestCase):
         src=r'''
 #include <stdint.h>
 #include <assert.h>
+#include "../gfx/nvn/gfx_vk_resolution_range.h"
 #include <stdatomic.h>
 #include <stddef.h>
 #include <string.h>

@@ -14,7 +14,7 @@
 #include "gfx_vk_resolution_budget.h"
 #include "gfx_vk_resolution_restore.h"
 #include "gfx_vk_resolution_draw.h"
-#include "gfx_vk_resolution_raster.h"
+#include "gfx_vk_resolution_extent.h"
 #include "gfx_vk_resolution_storage_format.h"
 #include "rs_types.inc"
 #include "producer.vert.h"
@@ -56,7 +56,7 @@ static nx_rs_raster g_rs_raster;
 static int g_rs_pass_scaled,g_lower_left,g_flipy;
 static struct {uint32_t pass_w,pass_h;int sc_set;p_scissor sc;VkPipeline bound_pipe;int ncol;uint32_t cfmt[8],dfmt,samples;} S;
 #include "rs_raster.inc"
-enum {W=1384,H=780,OUT_W=1920,OUT_H=1080};
+enum {OUT_W=1920,OUT_H=1080};
 static VkQueue queue;
 static VkCommandBuffer cb;
 static VkCommandPool cmdpool;
@@ -88,7 +88,9 @@ static vk_rs_variant *physical(vkimg_t *im,VkFormat fmt,VkImageAspectFlags aspec
     vk_rs_variant *v=vk_rs_variant_create(im,w,h);
     vkDestroyImage(V.dev,im->img,NULL);
     assert(v && v->native_bytes && v->physical_w==w && v->physical_h==h);
-    if(w<lw)assert(v->bytes<v->native_bytes);else assert(v->bytes==v->native_bytes);
+    if(w<lw)assert(v->bytes<v->native_bytes);
+    else if(w>lw)assert(v->bytes>v->native_bytes);
+    else assert(v->bytes==v->native_bytes);
     im->img=v->image;im->mem=v->memory;im->rs_backing=v;
     return v;
 }
@@ -126,7 +128,7 @@ static void setup(uint32_t qf) {
     CHECK(vkCreateCommandPool(V.dev,&cp,NULL,&cmdpool));
     VkCommandBufferAllocateInfo ca={VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,NULL,cmdpool,VK_COMMAND_BUFFER_LEVEL_PRIMARY,1};
     CHECK(vkAllocateCommandBuffers(V.dev,&ca,&cb));
-    VkBufferCreateInfo bi={VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,NULL,0,(OUT_W*OUT_H+2*W*H)*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_SHARING_MODE_EXCLUSIVE};
+    VkBufferCreateInfo bi={VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,NULL,0,(OUT_W*OUT_H+2*3840*2160)*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_SHARING_MODE_EXCLUSIVE};
     CHECK(vkCreateBuffer(V.dev,&bi,NULL,&host));VkMemoryRequirements mr;vkGetBufferMemoryRequirements(V.dev,host,&mr);
     uint32_t mt=vk_mem_type(mr.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,0);assert(mt!=UINT32_MAX);
     VkMemoryAllocateInfo ma={VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,NULL,mr.size,mt};
@@ -138,20 +140,27 @@ static void setup(uint32_t qf) {
     VkDescriptorPoolSize ps={VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1};
     VkDescriptorPoolCreateInfo pi={VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,NULL,0,1,1,&ps};CHECK(vkCreateDescriptorPool(V.dev,&pi,NULL,&pool));
     VkDescriptorSetAllocateInfo da={VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,NULL,pool,1,&dsl};CHECK(vkAllocateDescriptorSets(V.dev,&da,&ds));
-    VkPushConstantRange pc={VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(float)};
+    VkPushConstantRange pc={VK_SHADER_STAGE_FRAGMENT_BIT,0,2*sizeof(float)};
     VkPipelineLayoutCreateInfo pl={VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,NULL,0,1,&dsl,1,&pc};CHECK(vkCreatePipelineLayout(V.dev,&pl,NULL,&layout));
     VkSamplerCreateInfo si={VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,NULL,0,VK_FILTER_NEAREST,VK_FILTER_NEAREST,VK_SAMPLER_MIPMAP_MODE_NEAREST,
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
     CHECK(vkCreateSampler(V.dev,&si,NULL,&sampler));
     depth_prepass=pipeline(1,NULL,0);producer=pipeline(1,producer_frag,sizeof producer_frag);consumer=pipeline(0,consumer_frag,sizeof consumer_frag);
 }
-static void run(unsigned pct) {
-    uint32_t w=W*pct/100,h=H*pct/100;
+static void run(unsigned W,unsigned H,unsigned pct) {
+    nx_rs_raster planned;
+    uint32_t w=W,h=H;
+    if (pct!=100) {
+        assert(nx_rs_choose_extent(&planned,W,H,pct,3840,2160));
+        w=planned.pw;h=planned.ph;
+        assert(fabsf(planned.scale*100-pct)<=2.501f);
+    }
+    if (W==1280 || pct==200 || pct==75) assert(w*100==W*pct && h*100==H*pct);
     vkimg_t first_col,col,dep,out;
+    vk_rs_variant *o=physical(&out,colorfmt,VK_IMAGE_ASPECT_COLOR_BIT,OUT_W,OUT_H,OUT_W,OUT_H);
     vk_rs_variant *first=physical(&first_col,colorfmt,VK_IMAGE_ASPECT_COLOR_BIT,W,H,w,h);
     vk_rs_variant *c=physical(&col,colorfmt,VK_IMAGE_ASPECT_COLOR_BIT,W,H,w,h);
     vk_rs_variant *d=physical(&dep,depthfmt,VK_IMAGE_ASPECT_DEPTH_BIT,W,H,w,h);
-    vk_rs_variant *o=physical(&out,colorfmt,VK_IMAGE_ASPECT_COLOR_BIT,OUT_W,OUT_H,OUT_W,OUT_H);
     VkDescriptorImageInfo di={sampler,c->view,VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet wr={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,NULL,ds,0,0,1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,&di};
     vkUpdateDescriptorSets(V.dev,1,&wr,0,NULL);
@@ -165,13 +174,13 @@ static void run(unsigned pct) {
     P_att[8].im=&dep;P_att[8].w=W;P_att[8].h=H;P_att[8].layers=1;P_att[8].fmt=depthfmt;
     P_ri=(VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO,NULL,0,{{0,0},{W,H}},1,0,0,NULL,&da,NULL};
     g_rs_pass_scaled=0;assert(resolution_configure_pass());assert(P_ri.renderArea.extent.width==w && P_ri.renderArea.extent.height==h);
-    assert(g_rs_pass_scaled==(pct<100));
+    assert(g_rs_pass_scaled==(pct!=100));
     assert(nx_rs_raster_init(&g_rs_raster,W,H,w,h));
-    S.pass_w=W;S.pass_h=H;S.sc_set=1;S.sc=(p_scissor){0,0,W,H*4/5};
+    S.pass_w=W;S.pass_h=H;S.sc_set=1;S.sc=(p_scissor){0,0,W,H*2/3};
     nx_rs_viewport vp={0,0,W,H};nx_rs_scale_viewport(&g_rs_raster,&vp);
     VkViewport v={vp.x,vp.y,vp.w,vp.h,0,1};VkRect2D sc=scissor_rect();
-    assert(sc.extent.width==w && sc.extent.height==h*4/5);
-    float scale=g_rs_raster.scale;
+    assert(sc.extent.width==w && sc.extent.height==h*2/3);
+    float scale[]={g_rs_raster.scale,W*0.5f};
     vkCmdBeginRendering(cb,&P_ri);vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,depth_prepass);
     vkCmdSetViewport(cb,0,1,&v);vkCmdSetScissor(cb,0,1,&sc);
     vkCmdDraw(cb,3,1,0,0);vkCmdEndRendering(cb);
@@ -206,23 +215,23 @@ static void run(unsigned pct) {
     vkCmdCopyImageToBuffer(cb,o->image,VK_IMAGE_LAYOUT_GENERAL,host,1,&copy);
     copy=(VkBufferImageCopy){OUT_W*OUT_H*4,0,0,{VK_IMAGE_ASPECT_DEPTH_BIT,0,0,1},{0},{w,h,1}};
     vkCmdCopyImageToBuffer(cb,d->image,VK_IMAGE_LAYOUT_GENERAL,host,1,&copy);
-    copy.bufferOffset+=W*H*4;
+    copy.bufferOffset+=w*h*4;
     copy.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
     vkCmdCopyImageToBuffer(cb,first->image,VK_IMAGE_LAYOUT_GENERAL,host,1,&copy);
     memory_barrier();CHECK(vkEndCommandBuffer(cb));
     VkSubmitInfo sub={VK_STRUCTURE_TYPE_SUBMIT_INFO,NULL,0,NULL,NULL,1,&cb};CHECK(vkQueueSubmit(queue,1,&sub,VK_NULL_HANDLE));CHECK(vkQueueWaitIdle(queue));
     for(unsigned y=0;y<OUT_H;y++)for(unsigned x=0;x<OUT_W;x++){
         const uint8_t *p=mapped+4*(y*OUT_W+x);
-        unsigned expected=y>=OUT_H*4/5?2:x<OUT_W/2?0:1;
+        unsigned expected=y>=OUT_H*2/3?2:x<OUT_W/2?0:1;
         for(unsigned k=0;k<3;k++)assert(p[k]==(k==expected?255:0));
         assert(p[3]==255);
     }
     const float *z=(const float *)(mapped+OUT_W*OUT_H*4);
-    const uint8_t *first_pixels=mapped+(OUT_W*OUT_H+W*H)*4;
+    const uint8_t *first_pixels=mapped+(OUT_W*OUT_H+w*h)*4;
     for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++){
-        assert(fabsf(z[y*w+x]-(y<h*4/5?.25f:.625f))<.00001f);
+        assert(fabsf(z[y*w+x]-(y<h*2/3?.25f:.625f))<.00001f);
         const uint8_t *p=first_pixels+4*(y*w+x);
-        unsigned expected=y>=h*4/5?2:x<w/2?0:1;
+        unsigned expected=y>=h*2/3?2:x<w/2?0:1;
         for(unsigned k=0;k<3;k++)assert(p[k]==(k==expected?255:0));
         assert(p[3]==255);
     }
@@ -623,7 +632,12 @@ int main(void) {
     VkDeviceCreateInfo dev={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&dr,0,1,&qi};
     dev.pEnabledFeatures=&enabled;
     CHECK(vkCreateDevice(V.pd,&dev,NULL,&V.dev));vkGetDeviceQueue(V.dev,qf,0,&queue);
-    setup(qf);run(100);run(75);run(50);direct_compare();scoped_clear_compare();scoped_depth_compare();stencil_compare();
+    setup(qf);run(1384,780,100);run(1384,780,75);run(1384,780,50);
+    for (unsigned pct=75;pct<=200;pct+=5) {
+        run(1280,720,pct);
+        run(1920,1080,pct);
+    }
+    direct_compare();scoped_clear_compare();scoped_depth_compare();stencil_compare();
     vkDestroyPipeline(V.dev,depth_prepass,NULL);vkDestroyPipeline(V.dev,producer,NULL);vkDestroyPipeline(V.dev,consumer,NULL);vkDestroyPipelineLayout(V.dev,layout,NULL);
     vkDestroyDescriptorPool(V.dev,pool,NULL);vkDestroyDescriptorSetLayout(V.dev,dsl,NULL);vkDestroySampler(V.dev,sampler,NULL);
     vkUnmapMemory(V.dev,hostmem);vkDestroyBuffer(V.dev,host,NULL);vkFreeMemory(V.dev,hostmem,NULL);vkDestroyCommandPool(V.dev,cmdpool,NULL);

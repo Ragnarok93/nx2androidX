@@ -9,7 +9,10 @@ static inline int nx_rs_raster_init(nx_rs_raster *r, uint32_t lw, uint32_t lh, u
     if (!r || !lw || !lh || !pw || !ph || lw > INT32_MAX || lh > INT32_MAX || pw > INT32_MAX || ph > INT32_MAX ||
         (uint64_t)pw * lh != (uint64_t)ph * lw) return 0;
     float s = (float)pw / (float)lw;
-    if (!(s >= 0.5f && s <= 2.0f) || (float)pw / s != (float)lw || (float)ph / s != (float)lh) return 0;
+    // TextureSizeUnscale converts the quotient to an integer. A quotient
+    // just above the logical size (e.g. 756 / 1.05f) still round-trips.
+    if (!(s >= 0.5f && s <= 2.0f) ||
+        (uint32_t)((float)pw / s) != lw || (uint32_t)((float)ph / s) != lh) return 0;
     *r = (nx_rs_raster){lw, lh, pw, ph, s};
     return 1;
 }

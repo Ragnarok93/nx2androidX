@@ -24,13 +24,13 @@ void main(){color=vec4(texelFetch(source,ivec2(gl_FragCoord.xy),0))/255.0;}
 void main(){vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4(p*2.0-1.0,0.25,1);}
 """,
 "producer.frag":"""#version 450
-layout(push_constant) uniform PC {float scale;} pc;
+layout(push_constant) uniform PC {float scale; float halfWidth;} pc;
 layout(location=0) out vec4 color;
-void main(){color=gl_FragCoord.x/pc.scale<692.0?vec4(1,0,0,1):vec4(0,1,0,1);}
+void main(){color=gl_FragCoord.x/pc.scale<pc.halfWidth?vec4(1,0,0,1):vec4(0,1,0,1);}
 """,
 "consumer.frag":"""#version 450
 layout(set=0,binding=0) uniform sampler2D source;
-layout(push_constant) uniform PC {float scale;} pc;
+layout(push_constant) uniform PC {float scale; float halfWidth;} pc;
 layout(location=0) out vec4 color;
 void main(){color=texelFetch(source,ivec2(gl_FragCoord.xy*vec2(textureSize(source,0))/vec2(1920,1080)),0);}
 """

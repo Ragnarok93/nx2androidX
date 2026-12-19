@@ -9,6 +9,7 @@ class RecordedScale(unittest.TestCase):
         source='''#include <assert.h>\n#define __ANDROID__ 1\n'''+code[a:b]+r'''
 int dm_menu_audio_available(void){return 1;}
 static int live=1;
+int dm_menu_rs_mode(void){return NX_RS_ADAPTIVE;}
 int dm_menu_rs_live(void){return live;}
 int dm_menu_fg_flow(void){return 0;}
 int main(void){
@@ -29,6 +30,6 @@ int main(void){
 }'''
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'test.c';p.write_text(source);exe=p.with_suffix('')
-            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',str(p),'-o',str(exe)],check=True)
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'nxnative/dm/android'),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,cwd=d)
 if __name__=='__main__':unittest.main()

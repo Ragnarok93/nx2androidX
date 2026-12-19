@@ -11,6 +11,7 @@ class OutputMenu(unittest.TestCase):
 #define __ANDROID__ 1
 '''+code[start:end]+r'''
 int dm_menu_audio_available(void){return 1;}
+int dm_menu_rs_mode(void){return NX_RS_ADAPTIVE;}
 int dm_menu_rs_live(void){return 1;}
 int dm_menu_fg_flow(void){return 0;}
 int main(void){
@@ -43,7 +44,7 @@ int main(void){
 }'''
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)/'case.c';p.write_text(source);exe=p.with_suffix('')
-            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',str(p),'-o',str(exe)],check=True)
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'nxnative/dm/android'),str(p),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,cwd=d)
     def test_actual_picker_selection_branch(self):
         base=ROOT/'nxnative/dm/android'
@@ -61,6 +62,7 @@ int main(void){
 #define __ANDROID__ 1
 '''+table+r'''
 int dm_menu_audio_available(void){return 1;}
+int dm_menu_rs_mode(void){return NX_RS_ADAPTIVE;}
 int dm_menu_rs_live(void){return 1;}
 int dm_menu_fg_flow(void){return 0;}
 static _Atomic int g_diag_flags_page,g_menu_hi,g_set_output_height,g_menu_cfg_ver;

@@ -16,9 +16,16 @@ int main(void) {
     assert(out.y==534 && out.h==6);
     assert(!nx_rs_clip_scissor(&r,1300,0,1,1,0,&out));
     assert(!nx_rs_raster_init(&r,1279,720,960,540));
-    // The SupportBuffer scalar cannot round-trip these exact aspect ratios.
+    // Fail closed when truncation would lose a texel, even for an exact ratio.
     assert(!nx_rs_raster_init(&r,1920,1080,1152,648));
-    assert(!nx_rs_raster_init(&r,1920,1080,1248,702));
+    assert(nx_rs_raster_init(&r,1920,1080,1248,702));
+    assert(nx_rs_raster_init(&r,1280,720,1344,756));
+    assert(nx_rs_raster_init(&r,1920,1080,3840,2160));
+    v=(nx_rs_viewport){0,1080,1920,-1080};
+    nx_rs_scale_viewport(&r,&v);
+    assert(v.y==2160 && v.h==-2160 && v.w==3840);
+    assert(nx_rs_clip_scissor(&r,-1,1,12,8,1,&out));
+    assert(out.x==0 && out.y==2142 && out.w==22 && out.h==16);
     assert(nx_rs_raster_init(&r,1384,780,692,390));
     assert(nx_rs_raster_init(&r,1384,780,1038,585));
     assert(nx_rs_raster_init(&r,1280,720,1280,720));

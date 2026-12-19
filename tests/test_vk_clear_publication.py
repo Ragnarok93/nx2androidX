@@ -18,6 +18,7 @@ class ClearPublication(unittest.TestCase):
         mask = extract('static unsigned bc_copyback_mask(') if 'static unsigned bc_copyback_mask(' in src else ''
         fixture = r'''#include <stdint.h>
 #include <assert.h>
+#include "gfx_vk_resolution_range.h"
 #include <stdatomic.h>
 #include <stdlib.h>
 #define __ANDROID__ 1

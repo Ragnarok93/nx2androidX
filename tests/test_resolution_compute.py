@@ -27,6 +27,10 @@ int main(void) {
     assert(out[0]==160 && out[1]==90);
     assert(!nx_rs_compute_grid(g,l,1280,720,960,540,out));
     assert(out[0]==160 && out[1]==90);
+    assert(nx_rs_compute_grid(g,l,1280,720,2560,1440,out));
+    assert(out[0]==320 && out[1]==180 && out[2]==1);
+    assert(!nx_rs_compute_grid(g,l,1280,720,2688,1512,out));
+    assert(!nx_rs_compute_grid(g,l,1280,720,1344,756,out));
     assert(!nx_rs_compute_grid(g,l,1280,720,640,352,out));
     assert(!nx_rs_compute_grid(g,l,1279,720,640,360,out));
     assert(!nx_rs_compute_grid(g,l,1280,720,0,0,out));

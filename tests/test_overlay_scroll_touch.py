@@ -17,6 +17,7 @@ class ScrollTouch(unittest.TestCase):
 static float dm_overlay_scale(void){return 1;}
 '''+layout[a:b]+r'''
 int dm_menu_audio_available(void){return 0;}
+int dm_menu_rs_mode(void){return NX_RS_ADAPTIVE;}
 int dm_menu_rs_live(void){return 1;}
 static int flow=0, rcas_enabled=1;
 int dm_rcas_enabled(void){return rcas_enabled;}
@@ -44,8 +45,9 @@ static void menu_do(int item){actions++;last=item;
 }
 static void menu_fsr_sharp(int x){sharpness=x;slider_calls++;}
 static void menu_opacity(int x){(void)x;slider_calls++;}
-static void menu_drs_min(int x){(void)x;slider_calls++;}
-static void menu_rs_max(int x){(void)x;slider_calls++;}
+static int floor_value, ceiling_value;
+static void menu_drs_min(int x){floor_value=x;slider_calls++;}
+static void menu_rs_max(int x){ceiling_value=x;slider_calls++;}
 static void fg_fixed_set(int x){flow=x;slider_calls++;}
 static void fg_flow_select_mode(int mode){flow=mode==0?75:mode==1?-1:0;}
 '''
@@ -79,6 +81,14 @@ int main(void){
     assert(scroll==ov_settings_max(2)&&actions==0&&closed==0);
     ov_settings_row(p,2,8,scroll,r);send(0,x,r[1]+rh/2);send(1,x,r[1]+rh/2);
     assert(actions==0&&saves==3); // last row is a slider, not a button
+    for(int i=0;i<=25;++i){
+        float pos=v[0]+v[2]*(OV_SETTINGS_TRACK_START+(OV_SETTINGS_TRACK_END-OV_SETTINGS_TRACK_START)*i/25.f);
+        for(int row=7;row<=8;row++){
+            ov_settings_row(p,2,row,scroll,r);
+            send(0,pos,r[1]+rh/2);send(1,pos,r[1]+rh/2);
+        }
+        assert(floor_value==75+5*i && ceiling_value==75+5*i);
+    }
     ov_settings_row(p,2,5,scroll,r);OV_CTLS[0].kind=OV_MENU;fake_menu_overlap=1;
     send(0,x,r[1]+rh/2);send(1,x,r[1]+rh/2);fake_menu_overlap=0;
     assert(actions==1&&last==OVM_OUTPUT_HEIGHT&&page==OVM_OUTPUT_PAGE&&scroll==0);

@@ -2744,7 +2744,7 @@ static int rs_adaptive_on(void) {
 static unsigned rs_adaptive_env(const char *key,unsigned fallback) {
     const char *v=getenv(key); if (!v || !*v) return fallback;
     char *end=NULL; long p=strtol(v,&end,10);
-    return end && !*end && p>=50 && p<=100 && nx_rs_scale_step((unsigned)p)?(unsigned)p:fallback;
+    return end && !*end && p>=NX_RS_MIN && p<=NX_RS_MAX && nx_rs_scale_step((unsigned)p)?(unsigned)p:fallback;
 }
 static void rs_adaptive_tick(uint64_t frame,double gpu,const lf_rec *r) {
     if (vk_rs_live_available()) {rs_live_tick(frame,gpu,r);return;}
@@ -2757,9 +2757,9 @@ static void rs_adaptive_tick(uint64_t frame,double gpu,const lf_rec *r) {
     if (!fps) fps=nvn_game_fps();
     extern int vk_rs_set_scale_request(unsigned);
     if (!configured) {
-        min=rs_adaptive_env("DM_VK_RESOLUTION_ADAPTIVE_MIN",50);
+        min=rs_adaptive_env("DM_VK_RESOLUTION_ADAPTIVE_MIN",NX_RS_MIN);
         max=rs_adaptive_env("DM_VK_RESOLUTION_ADAPTIVE_MAX",100);
-        if (min>max) { min=50; max=100; }
+        if (min>max) { min=NX_RS_MIN; max=100; }
     }
     if (!configured || last_fps!=fps) {
         if (!vk_rs_set_scale_request(max)) return;

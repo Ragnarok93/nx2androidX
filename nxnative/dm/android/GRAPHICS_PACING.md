@@ -23,42 +23,52 @@ downshift. It **does not** guarantee that a CPU- or GPU-bound game can
 reach the chosen rate. LSFG generated frames are displayed and counted
 separately; they do not alter the real source-frame budget.
 
-## Adaptive **internal** resolution
+## Internal resolution
 
-`hle_nvn.c` samples actual GPU work, not generated frame count. Every
-30 usable source frames it measures the 90th-percentile GPU duration,
-using 84% of the selected source-frame budget. Two sustained over-budget
-windows lower 3D render scale by 5 percentage points; four comfortably
-under-budget windows raise it by 5. The scale remains between the
-in-game **Minimum scale** (50–95%, default 70%) and 100%. Pacing itself
-is never lowered by this controller.
+Open **Graphics → Internal Resolution** in the standalone game's pause menu.
+Use the touchscreen or press left and right on the controller. Each step
+changes the target width and height by five percentage points.
 
-This option is available **only when the runtime identifies a real,
-game-engine-internal scaling hook**:
+* **Off** keeps the game's original dimensions. This is the default.
+* **Fixed** shows one **Fixed Scale** slider from 75% to 200%.
+* **Adaptive** shows **Minimum Scale** and **Maximum Scale** over the same
+  range. They start at 75% and 100%. Moving either past the other brings
+  the other limit to the same value. Fixed and Adaptive share the upper
+  setting. Older saved limits below 75% are raised to 75%.
 
-* A rewritten NSO with both `FPS_STATE_OFF` and
-  `# RENDER_SCALE 1` in its fixups. Its compiled 3D render-scale
-  stub consumes the state page's float at offset `+0x10`.
-* Optionally, a validated Unreal float `r.ScreenPercentage`
-  `TAutoConsoleVariable` for the two recognized FINAL FANTASY RESONANCE
-  main build IDs. The environment value `DM_UE_SCREENPCT_OFF` must be
-  the *verified main-relative offset of that CVar object*, **not**
-  a guessed address or the pointer to its float data. The runtime
-  validates that the CVar pointer and both float copies are readable
-  and have plausible percentage values before enabling the control.
+| Original render target | 75% | 100% | 150% | 200% |
+| --- | --- | --- | --- | --- |
+| 1280×720 | 960×540 | 1280×720 | 1920×1080 | 2560×1440 |
+| 1920×1080 | 1440×810 | 1920×1080 | 2880×1620 | 3840×2160 |
 
-**FINAL FANTASY RESONANCE presently has no verified
-`r.ScreenPercentage` object offset in this repository.** The Pacing
-menu therefore reports dynamic internal scaling as **Unavailable** for
-this game unless that hook is verified and configured. This deliberate
-safety boundary protects depth images, postprocessing, UI, render-target
-aliasing and NVN-to-Vulkan rendering accuracy. A presentation-only
-FSR 1 pass is not a substitute for internal 3D resolution control.
+The renderer applies changes at source-frame boundaries. It scales eligible
+Vulkan color and depth attachments and compatible compute dispatches before
+presentation. The game's own render size can change with the scene or docked
+mode. Output resolution, reconstruction and LSFG flow resolution are separate.
 
-When available, the UI shows the actual selected internal percentage.
-The existing manual `DM_RENDER_SCALE` is preserved when adaptive mode
-is turned off; an explicit developer `DM_DYN_SCALE` environment option
-continues to work for games with render-scale stubs.
+**Diagnostics → Recorded scale** shows the requested percentage and how many
+raster passes were recorded at a scaled size. Some passes need a nearby
+aspect-preserving size for shader coordinates or compute alignment. The
+renderer allows up to 2.5 percentage points of adjustment. Unsupported
+formats, unverified image lifetimes, missing shader metadata and failed
+allocations keep the affected group at native resolution. **No scaled passes**
+means no scaled raster work was recorded for that frame.
+
+At 200%, a target has four times as many pixels. Supersampled images share
+a 256 MiB limit including retired allocations awaiting their fences.
+Reductions retain the 64 MiB limit and must reduce allocated bytes.
+The separate 64 MiB native restoration reserve remains unchanged.
+
+Adaptive starts at the upper limit. At 30, 40 or 60 FPS it steps down after
+12 consecutive GPU-bound source frames over budget and up after 60 with GPU
+time below 70% of budget, subject to the runtime's recovery checks. It ignores
+generated frames and breaks streaks on missing or CPU-bound samples.
+Without a recognized frame budget it holds the upper limit.
+
+Explicit engine overrides such as a non-default `DM_RENDER_SCALE` or active
+`DM_DYN_SCALE` take precedence to avoid double scaling. These legacy controls
+still require a compatible engine hook. Vulkan scaling uses the standalone
+renderer independently of those hooks.
 
 ## Verification
 
@@ -68,5 +78,6 @@ behavior. GitHub Actions also compiles/links the Android host and builds
 the installer. Physical-device gameplay still needs to verify pacing,
 GPU timing, pause/resume, scene transitions and memory pressure.
 
-Existing standalone game APKs must be **re-exported** from the updated
-builder to receive the new native menu/runtime.
+Use **Update runtime** for compatible standalone exports. This change
+does not modify the guest rewriter or shader format. Older shader bundles
+without RSCL reflection need a shader rebuild to make those passes eligible.

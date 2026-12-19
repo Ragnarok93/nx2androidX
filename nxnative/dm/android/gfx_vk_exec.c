@@ -349,7 +349,7 @@ static const uint8_t *g_rs_scope_end;
 // Only the present producer publishes frame epochs. The replay thread owns
 // the latch; internal submission cuts never change its target.
 static unsigned g_rs_frame_request; // 0 disables the experimental coordinator
-static uint64_t g_rs_frame_packet; // present id in upper 57 bits, percent in low 7
+static uint64_t g_rs_frame_packet; // present id in upper 56 bits, percent in low 8
 static nx_rs_frame_state g_rs_frame={0,100};
 static unsigned g_rs_recorded_passes,g_rs_recorded_frame;
 // Renderer scaling is available by default; explicit engine-side overrides take precedence.
@@ -367,35 +367,35 @@ int vk_rs_live_available(void) {
     }
     return v;
 }
-// Synchronous replay only needs immutable command snapshots at subnative targets.
+// Synchronous replay only needs immutable command snapshots at nonnative targets.
 static int g_rs_sync_snapshot;
 int vk_rs_wants_sync_snapshot(void) {
     uint64_t packet=__atomic_load_n(&g_rs_frame_packet,__ATOMIC_ACQUIRE);
-    return g_rs_scopes && packet && (packet&127)<100;
+    return g_rs_scopes && packet && nx_rs_percent(packet)!=100;
 }
 void vk_rs_set_sync_snapshot(int on) { g_rs_sync_snapshot=on; }
-// Upper bits: scaled passes actually recorded; lower 7: latched target.
+// Upper bits: scaled passes actually recorded; lower 8: latched target.
 // This is not the effective scale of the entire frame.
 unsigned vk_rs_live_recorded(void) {return __atomic_load_n(&g_rs_recorded_frame,__ATOMIC_ACQUIRE);}
 int vk_rs_set_scale_request(unsigned percent) {
-    if (percent<50 || percent>100 || !__atomic_load_n(&g_rs_frame_request,__ATOMIC_ACQUIRE)) return 0;
+    if (!nx_rs_scale_step(percent) || !__atomic_load_n(&g_rs_frame_request,__ATOMIC_ACQUIRE)) return 0;
     __atomic_store_n(&g_rs_frame_request,percent,__ATOMIC_RELEASE);
     return 1;
 }
 void vk_rs_publish_source_frame(uint64_t present) {
     unsigned p=__atomic_load_n(&g_rs_frame_request,__ATOMIC_ACQUIRE);
     if (g_rs_scopes) {
-        __atomic_store_n(&g_rs_recorded_frame,(g_rs_recorded_passes<<7)|g_rs_frame.target,__ATOMIC_RELEASE);
+        __atomic_store_n(&g_rs_recorded_frame,(g_rs_recorded_passes<<NX_RS_PERCENT_BITS)|g_rs_frame.target,__ATOMIC_RELEASE);
         g_rs_recorded_passes=0;
     }
-    if (!p || !present || present>(UINT64_MAX>>7)) return;
-    __atomic_store_n(&g_rs_frame_packet,(present<<7)|p,__ATOMIC_RELEASE);
+    if (!p || !present || present>(UINT64_MAX>>NX_RS_PERCENT_BITS)) return;
+    __atomic_store_n(&g_rs_frame_packet,(present<<NX_RS_PERCENT_BITS)|p,__ATOMIC_RELEASE);
 }
 static void resolution_latch_frame(void) {
     uint64_t packet=__atomic_load_n(&g_rs_frame_packet,__ATOMIC_ACQUIRE);
-    uint64_t epoch=packet>>7;
+    uint64_t epoch=packet>>NX_RS_PERCENT_BITS;
     if (epoch<=g_rs_frame.epoch) return;
-    unsigned p=(unsigned)(packet&127), old=g_rs_frame.target;
+    unsigned p=nx_rs_percent(packet), old=g_rs_frame.target;
     int active=vk_rs_cache_has_scaled();
     int action=nx_rs_frame_latch(&g_rs_frame,epoch,p,active,0);
     if(action==NX_RS_FRAME_RESTORE) {
@@ -428,18 +428,18 @@ static void exec_begin(int continuing) {   // internal segments retain the curre
         const char *target=getenv("DM_VK_RESOLUTION_TARGET_PERCENT");
         if (g_rs_replay && target && *target) {
             char *end=NULL; long p=strtol(target,&end,10);
-            if (end && !*end && p>=50 && p<=100) __atomic_store_n(&g_rs_frame_request,(unsigned)p,__ATOMIC_RELEASE);
+            if (end && !*end && p>=NX_RS_MIN && p<=NX_RS_MAX && nx_rs_scale_step((unsigned)p)) __atomic_store_n(&g_rs_frame_request,(unsigned)p,__ATOMIC_RELEASE);
         }
         const char *adaptive=getenv("DM_VK_RESOLUTION_ADAPTIVE");
         int adaptive_on=g_rs_replay && adaptive && atoi(adaptive);
         if (adaptive_on || live)
             __atomic_store_n(&g_rs_frame_request,100u,__ATOMIC_RELEASE);
         // Scope authorization is independent of the historical graph.
-        // Capture addresses at cache insertion when a subnative target is
+        // Capture addresses at cache insertion when a nonnative target is
         // possible, including the native warmup of adaptive mode.
         g_rs_scopes=g_rs_scopes && (live || adaptive_on ||
             (__atomic_load_n(&g_rs_frame_request,__ATOMIC_ACQUIRE)>0 &&
-             __atomic_load_n(&g_rs_frame_request,__ATOMIC_RELAXED)<100));
+             __atomic_load_n(&g_rs_frame_request,__ATOMIC_RELAXED)!=100));
         __atomic_store_n(&g_vk_rs_tracking,
             (g_rs_audit?VK_RS_TRACK_GRAPH:0)|(g_rs_scopes?VK_RS_TRACK_PROVENANCE:0),__ATOMIC_RELAXED);
         const char *compute_probe=getenv("DM_VK_RESOLUTION_COMPUTE_PROBE");
@@ -1903,7 +1903,7 @@ void vk_end_pass(void) {
     if (S.pass_open == 1) guest_store_clear();
     if (S.pass_open == 1 && g_lin_back) lin_back(P_color_cleared | P_color_drawn);
     if (S.pass_open == 1) crumb_mark(0);
-    if (g_rs_pass_scaled && S.pass_open==1 && g_pass_draws && g_rs_recorded_passes<(UINT32_MAX>>7)) {
+    if (g_rs_pass_scaled && S.pass_open==1 && g_pass_draws && g_rs_recorded_passes<(UINT32_MAX>>NX_RS_PERCENT_BITS)) {
         g_rs_recorded_passes++;
         if (atomic_load_explicit(&g_pd_user_pending, memory_order_relaxed) &&
             (uint64_t)g_rs_raster.pw * g_rs_raster.ph >
@@ -6334,7 +6334,9 @@ static int resolution_compute_transform_targets(const vkshader_t *cs,const p_dis
 static int resolution_compute_fill_grid(const vkshader_t *cs,const p_dispatch *d,
                                          uint32_t lw,uint32_t lh,uint32_t pw,uint32_t ph,uint32_t out[3]) {
     uint32_t groups[3]={(uint32_t)d->x,(uint32_t)d->y,(uint32_t)d->z};
-    return pw<lw && ph<lh && nx_rs_compute_grid(groups,cs->local,lw,lh,pw,ph,out);
+    return pw!=lw && ph!=lh && nx_rs_compute_grid(groups,cs->local,lw,lh,pw,ph,out) &&
+        out[0]<=V.props.limits.maxComputeWorkGroupCount[0] &&
+        out[1]<=V.props.limits.maxComputeWorkGroupCount[1];
 }
 static int resolution_preflight_compute(const vkshader_t *cs, const p_dispatch *d) {
     // exec_ops has checked the original logical dispatch against the actual
@@ -8137,7 +8139,7 @@ static void exec_ops(const uint8_t *p) {
             if (g_rc_skip) break;
             // A new lifetime can start on targets that are still bound,
             // including bindings inherited from an earlier submission.
-            if (g_rs_scopes && g_rs_frame.target<100 && !skip &&
+            if (g_rs_scopes && g_rs_frame.target!=100 && !skip &&
                 !g_rs_scope_nested && !g_rs_scope_end && S.pass_open!=2)
                 rs_scope_try_begin(p);
             if (h.op == OP_CLEAR_COLOR) clear_color((const p_clear_color *)a);
@@ -8185,7 +8187,7 @@ static void exec_ops(const uint8_t *p) {
         case OP_DRAW_IDX: { if (g_rc_skip) break; p_draw_idx t; draw_idx(draw_idx_rec(a, h.size, &t)); break; }
         case OP_DISPATCH: {
             const p_dispatch *d=(const p_dispatch *)a;
-            if (g_rs_scopes && g_rs_frame.target<100 && !skip && !g_rs_scope_nested && !g_rs_scope_end)
+            if (g_rs_scopes && g_rs_frame.target!=100 && !skip && !g_rs_scope_nested && !g_rs_scope_end)
                 rs_scope_try_compute_begin(p,d);
             uint32_t groups[3];
             if (g_rs_scope_end && rs_scope_physical_dispatch(d,groups)) {

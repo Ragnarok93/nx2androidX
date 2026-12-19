@@ -12,19 +12,19 @@ STUB=r"""
 typedef struct { void *pool; int64_t off; struct { uint64_t size; } L; struct { int flags; } d; } tex_t;
 typedef struct { int unused; } vkfmt_t;
 typedef struct { unsigned image,memory,layout; uint64_t bytes,native_bytes; } vk_rs_variant;
-typedef struct { uint64_t pool,rs_guest_addr; int64_t off,size; int flags; unsigned img,mem,layout; vk_rs_variant *rs_backing; } vkimg_t;
+typedef struct { uint64_t pool,rs_guest_addr; int64_t off,size; int flags; unsigned img,mem,layout,w; vk_rs_variant *rs_backing; } vkimg_t;
 struct { int dev; } V;
 static unsigned native_descriptions,native_memory,destroyed,variants,freed,mode;
 static vkimg_t *img_new_description(const tex_t *t,const vkfmt_t *f,int unbound) {
     (void)t;(void)f;native_descriptions++;native_memory+=!unbound;
     if(mode==3)return NULL;
-    vkimg_t *im=calloc(1,sizeof *im);im->img=1;return im;
+    vkimg_t *im=calloc(1,sizeof *im);im->img=1;im->w=800;return im;
 }
 static vk_rs_variant *vk_rs_variant_create(vkimg_t *im,uint32_t w,uint32_t h) {
-    assert(im->img==1 && !im->mem && im->pool && im->size==4096 && im->rs_guest_addr==1024 && w==400 && h==300);
+    assert(im->img==1 && !im->mem && im->pool && im->size==4096 && im->rs_guest_addr==1024 && ((w==400 && h==300) || (w==1600 && h==1200)));
     if(mode==1)return NULL;
     variants++;vk_rs_variant *v=calloc(1,sizeof *v);
-    *v=(vk_rs_variant){2,3,0,mode==2?4096:1024,4096};return v;
+    *v=(vk_rs_variant){2,3,0,w==1600?16384:mode==2?4096:1024,4096};return v;
 }
 static void vkDestroyImage(int dev,unsigned img,void *p){(void)dev;(void)p;assert(img==1);destroyed++;}
 static void vk_rs_variant_destroy(vk_rs_variant *v){if(v){freed++;free(v);}}
@@ -39,6 +39,9 @@ int main(void) {
     mode=2;assert(!rs_fresh_owner(&t,&fmt,400,300,1024) && destroyed==3 && freed==2);
     mode=3;assert(!rs_fresh_owner(&t,&fmt,400,300,1024) && destroyed==3);
     assert(native_descriptions==4 && !native_memory && variants==2);
+    mode=0;im=rs_fresh_owner(&t,&fmt,1600,1200,1024);
+    assert(im && im->rs_backing->bytes==16384 && !native_memory && destroyed==4);
+    vk_rs_variant_destroy(im->rs_backing);free(im);
 }
 """
 class FreshAllocationTests(unittest.TestCase):
@@ -176,7 +179,7 @@ static vk_rs_variant *vk_rs_variant_create(vkimg_t *im,uint32_t w,uint32_t h) {
     (void)im;
     if (++created==fail_at) return NULL;
     vk_rs_variant *v=calloc(1,sizeof *v);assert(v);
-    v->bytes=2048;v->native_bytes=8192;
+    v->bytes=w>64?32768:2048;v->native_bytes=8192;
     v->physical_w=w;v->physical_h=h;v->layout=VK_IMAGE_LAYOUT_GENERAL;
     atomic_init(&v->refs,1);
     return v;
@@ -221,14 +224,17 @@ int main(void) {
     assert(created==1 && !published && !freed);
     b.swz=NVN_TEXTURE_SWIZZLE_R | (NVN_TEXTURE_SWIZZLE_G<<3) |
         (NVN_TEXTURE_SWIZZLE_B<<6) | (NVN_TEXTURE_SWIZZLE_A<<9);
+    assert(!vk_rs_allocate_fresh_group(targets,NX_RS_SCOPE_OWNER_MAX,64,64));
+    assert(!vk_rs_allocate_fresh_group(targets,NX_RS_SCOPE_OWNER_MAX,129,129));
+    assert(!vk_rs_allocate_fresh_group(targets,NX_RS_SCOPE_OWNER_MAX,128,127));
     fail_at=3;
-    assert(!vk_rs_allocate_fresh_group(targets,NX_RS_SCOPE_OWNER_MAX,32,32));
+    assert(!vk_rs_allocate_fresh_group(targets,NX_RS_SCOPE_OWNER_MAX,128,128));
     assert(freed==1 && !published && !g_rs_live && !retired && g_by_key.n==1);
     assert(g_rs_dormant.n==1 && owner->rs_backing==old && old->physical_w==48);
     fail_at=0;
-    assert(vk_rs_allocate_fresh_group(targets,NX_RS_SCOPE_OWNER_MAX,32,32));
+    assert(vk_rs_allocate_fresh_group(targets,NX_RS_SCOPE_OWNER_MAX,128,128));
     assert(published==1 && !g_rs_dormant.n && g_rs_live->n==2 && g_by_key.n==2);
-    assert(owner->rs_backing->physical_w==32 && retired==old && freed==1);
+    assert(owner->rs_backing->physical_w==128 && owner->rs_backing->bytes==32768 && retired==old && freed==1);
     for (unsigned i=0;i<g_rs_live->n;i++) {
         vkimg_t *im=(vkimg_t *)g_rs_live->owner[i];
         vk_rs_variant_destroy(im->rs_backing);free(im);

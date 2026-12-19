@@ -518,7 +518,13 @@ static vk_rs_variant *rs_variant_allocate(const vkimg_t *logical,uint32_t w,uint
         if (!nx_rs_restore_admit(v->native_bytes,req.size) ||
             !nx_rs_reserve(&g_rs_restore_budget,req.size,NX_RS_RESTORE_BUDGET_BYTES)) goto fail;
         v->restore_budget=1;
-    } else if (!nx_rs_reserve(&g_rs_budget, req.size, NX_RS_BUDGET_BYTES)) goto fail;
+    } else {
+        // At 2x, a 1080p color/depth pair alone consumes about 64 MiB.
+        // Bound supersampling by the area of the largest supported scale.
+        // All generations stay charged, including fence-retired images.
+        uint64_t limit = w>logical->w ? 4*NX_RS_BUDGET_BYTES : NX_RS_BUDGET_BYTES;
+        if (!nx_rs_reserve(&g_rs_budget, req.size, limit)) goto fail;
+    }
     v->bytes = req.size;
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, type};
     if (vkAllocateMemory(V.dev, &ai, NULL, &v->memory) != VK_SUCCESS) { v->memory = VK_NULL_HANDLE; goto fail; }
@@ -2108,7 +2114,9 @@ static vkimg_t *rs_fresh_owner(const tex_t *t,const vkfmt_t *fmt,uint32_t w,uint
     im->size=(int64_t)t->L.size; im->flags=t->d.flags; im->rs_guest_addr=guest;
     vk_rs_variant *v=vk_rs_variant_create(im,w,h);
     vkDestroyImage(V.dev,im->img,NULL);
-    if (!v || !v->native_bytes || v->bytes>=v->native_bytes) {
+    // Reductions must save memory. Supersampling is charged to the
+    // physical budget above and keeps the original restoration charge.
+    if (!v || !v->native_bytes || (w<im->w && v->bytes>=v->native_bytes)) {
         vk_rs_variant_destroy(v); free(im); return NULL;
     }
     im->img=v->image; im->mem=v->memory; im->layout=v->layout; im->rs_backing=v;
@@ -2174,7 +2182,7 @@ int vk_rs_allocate_fresh_group(const tex_t *const *targets,unsigned count,uint32
             ((t->d.flags&NVN_TEXTURE_FLAGS_IMAGE) && !fmt->depth && !fmt->stencil && !nx_rs_storage_spv_format(t->d.format))) return 0;
         formats[i]=fmt;
         nx_rs_draw_extent ext={t->d.width,t->d.height,w,h,1};
-        if (w>=ext.lw || h>=ext.lh) return 0;
+        if (w==ext.lw || h==ext.lh) return 0;
         if (!n) {
             if (!nx_rs_draw_group(&ext,1,&first)) return 0;
         } else if (first.lw!=ext.lw || first.lh!=ext.lh) return 0;
@@ -2228,7 +2236,7 @@ int vk_rs_allocate_fresh_group(const tex_t *const *targets,unsigned count,uint32
                 existing->rs_backing->physical_h!=h || atomic_load(&existing->rs_backing->refs)!=1) {
                 replacement[i]=vk_rs_variant_create(existing,w,h);
                 if (!replacement[i] || !replacement[i]->native_bytes ||
-                    replacement[i]->bytes>=replacement[i]->native_bytes) goto done;
+                    (w<existing->w && replacement[i]->bytes>=replacement[i]->native_bytes)) goto done;
             }
         } else {
             fresh[i]=rs_fresh_owner(targets[i],formats[i],w,h,addr[i]);

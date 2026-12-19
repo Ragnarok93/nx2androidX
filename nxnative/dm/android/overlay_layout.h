@@ -193,15 +193,20 @@ static const int OVM_TAB_ITEMS[OVM_PAGES][OVM_PER_TAB] = {
 };
 static const char *const OVM_TAB_NAMES[OVM_TABS] = {"Gamepad", "Game", "Graphics", "Pacing"};
 #define OVM_ROWS (OVM_PER_TAB + 2)   // the tabs, a tab's rows (as many for every tab: the panel keeps its size), Resume
+#include "../gfx/nvn/gfx_vk_resolution_live.h"
 int dm_menu_audio_available(void);
 #ifdef __ANDROID__
 int dm_menu_rs_live(void);
+int dm_menu_rs_mode(void);
 int dm_menu_fg_flow(void);
 #endif
 static inline int ov_menu_item(int tab, int row) {
     int item = row == 0 ? OVM_TAB : row == OVM_ROWS - 1 ? OVM_RESUME : row > 0 && row < OVM_ROWS - 1 ? OVM_TAB_ITEMS[tab >= 0 && tab < OVM_PAGES ? tab : 0][row - 1] : -1;
 #ifdef __ANDROID__
-    if (item==OVM_RS_MAX && !dm_menu_rs_live()) return -1;
+    if (item==OVM_DRS_MIN || item==OVM_RS_MAX) {
+        int mode=dm_menu_rs_live() ? dm_menu_rs_mode() : NX_RS_OFF;
+        if (mode==NX_RS_OFF || (item==OVM_DRS_MIN && mode!=NX_RS_ADAPTIVE)) return -1;
+    }
     if(item==OVM_FG_FIXED && dm_menu_fg_flow()<=0)return -1;
     if(item==OVM_FG_PRESET && dm_menu_fg_flow()>=0)return -1;
 #else
@@ -260,7 +265,7 @@ static inline int ov_menu_dyn_min_value(float x, const float p[4], int row) {
 static inline int ov_menu_rs_value(float x,const float p[4],int row) {
     float t[3];ov_menu_track(p,row,t);
     float f=(x-t[0])/t[2];f=f<0?0:f>1?1:f;
-    return 50+5*(int)lroundf(f*10);
+    return nx_rs_slider_value(f);
 }
 static inline int ov_menu_sharp_value(float x, const float p[4], int row) {
     float t[3]; ov_menu_track(p, row, t); float f = (x - t[0]) / t[2]; f = f < 0 ? 0 : f > 1 ? 1 : f;

@@ -26,7 +26,7 @@ static inline int nx_rs_compute_grid(const uint32_t groups[3],const uint32_t loc
                                      uint32_t out[3]) {
     if (!groups || !local || !out || !lw || !lh || !pw || !ph ||
         !local[0] || !local[1] || local[2]!=1 || groups[2]!=1 ||
-        pw>lw || ph>lh || (uint64_t)pw*lh!=(uint64_t)ph*lw ||
+        pw>2ull*lw || ph>2ull*lh || (uint64_t)pw*lh!=(uint64_t)ph*lw ||
         (uint64_t)groups[0]*local[0]!=lw || (uint64_t)groups[1]*local[1]!=lh ||
         pw%local[0] || ph%local[1]) return 0;
     out[0]=pw/local[0]; out[1]=ph/local[1]; out[2]=1;
