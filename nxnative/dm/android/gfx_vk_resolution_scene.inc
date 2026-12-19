@@ -1,0 +1,174 @@
+// Pass-local raster targets. Keep the canonical images and all sampled views
+// at guest resolution. This works for mapped virtual pools and suballocations
+// without publishing a second owner or inferring a guest address. Each pass
+// imports LOAD contents and exports its writes before any external consumer.
+#include "gfx_vk_resolution_extent.h"
+static int rs_scene_transfer_prepare(const nx_rs_raster *r);
+static void rs_scene_transfer(VkCommandBuffer cb,VkImage src,VkImage dst,
+                              VkImageAspectFlags aspect,VkOffset3D from,VkOffset3D to,unsigned bytes);
+typedef struct {
+    vk_rs_variant *v;
+    VkImage original;
+    uint64_t seq,epoch;
+    VkImageUsageFlags usage;
+    VkImageCreateFlags flags;
+    VkFormat list[3];
+    int fixed;
+} rs_scene_slot;
+static rs_scene_slot rs_scene_pool[18];
+static rs_scene_slot *rs_scene_bound[9];
+static unsigned rs_scene_percent;
+static uint64_t rs_scene_epoch;
+static int rs_scene_active;
+
+static void rs_scene_frame(unsigned percent,uint64_t epoch) {
+    if (rs_scene_epoch==epoch && percent==rs_scene_percent) return;
+    for (unsigned i=0;i<18;i++) {
+        rs_scene_slot *s=&rs_scene_pool[i];
+        if (s->v && (percent!=rs_scene_percent || epoch-s->epoch>2)) {
+            vk_rs_variant_retire(s->v);
+            *s=(rs_scene_slot){0};
+        }
+    }
+    rs_scene_percent=percent;
+    rs_scene_epoch=epoch;
+}
+static int rs_scene_compatible(const rs_scene_slot *s,const vkimg_t *im,const nx_rs_raster *r) {
+    const vk_rs_variant *v=s->v;
+    return v && v->format==im->fmt && v->aspect==im->aspect &&
+        v->physical_w==r->pw && v->physical_h==r->ph &&
+        v->logical_w==im->w && v->logical_h==im->h &&
+        s->usage==im->usage && s->flags==im->cflags && s->fixed==im->fixed_fmt &&
+        s->list[0]==im->fmt2 && s->list[1]==im->fmt_cls[0] && s->list[2]==im->fmt_cls[1];
+}
+static int rs_scene_use_blit(VkFormat format) {
+    VkFormatProperties fp=format_properties_cached(vkGetPhysicalDeviceFormatProperties,V.pd,format);
+    const VkFormatFeatureFlags need=VK_FORMAT_FEATURE_BLIT_SRC_BIT|VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    return (fp.optimalTilingFeatures&need)==need;
+}
+static unsigned rs_scene_bytes(VkFormat format) {
+    switch (format) {
+    case VK_FORMAT_D16_UNORM:return 2;
+    case VK_FORMAT_D32_SFLOAT: case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_R32_SFLOAT:return 4;
+    default:return 0;
+    }
+}
+static int rs_scene_eligible(const vkimg_t *im,unsigned i,const nx_rs_raster *r) {
+    const VkImageUsageFlags required=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|
+        (i==8?VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT:VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    if (!im->img || im->rs_backing || im->bc_of || im->bc_draw || im->lin_mem ||
+        im->layout!=VK_IMAGE_LAYOUT_GENERAL || (im->usage&required)!=required ||
+        im->target!=NVN_TEXTURE_TARGET_2D || im->samples!=1 || im->levels!=1 ||
+        im->layers!=1 || im->d!=1 || im->w!=r->lw || im->h!=r->lh ||
+        im->aspect!=(i==8?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT) ||
+        P_att[i].fmt!=im->fmt || P_att[i].layers!=1 ||
+        P_att[i].w!=im->w || P_att[i].h!=im->h) return 0;
+    const vkfmt_t *f=vk_fmt(im->nvn_format);
+    if (!f || f->is_int || f->compressed || f->dec) return 0;
+    return rs_scene_use_blit(im->fmt) || (rs_scene_bytes(im->fmt) && rs_scene_transfer_prepare(r));
+}
+static void rs_scene_blit(VkCommandBuffer cb,const vkimg_t *im,const vk_rs_variant *v,int store) {
+    VkImageSubresourceLayers sub={im->aspect,0,0,1};
+    VkOffset3D native={(int32_t)im->w,(int32_t)im->h,1};
+    VkOffset3D scaled={(int32_t)v->physical_w,(int32_t)v->physical_h,1};
+    VkImageBlit region={sub,{{0,0,0},store?scaled:native},sub,{{0,0,0},store?native:scaled}};
+    if (!rs_scene_use_blit(im->fmt)) {
+        rs_scene_transfer(cb,store?v->image:im->img,store?im->img:v->image,im->aspect,
+                          region.srcOffsets[1],region.dstOffsets[1],rs_scene_bytes(im->fmt));
+        return;
+    }
+    // Keep G-buffer values and depth from the same sample. Linear filtering
+    // would combine unrelated material IDs across triangle boundaries.
+    vkCmdBlitImage(cb,store?v->image:im->img,VK_IMAGE_LAYOUT_GENERAL,
+        store?im->img:v->image,VK_IMAGE_LAYOUT_GENERAL,1,&region,VK_FILTER_NEAREST);
+}
+static int rs_scene_begin(VkCommandBuffer cb) {
+    VkExtent2D e=P_ri.renderArea.extent;
+    nx_rs_raster r;
+    if (rs_scene_active || rs_scene_percent==100 || !P_ri.pDepthAttachment ||
+        !P_da.imageView || P_ri.pStencilAttachment || !P_ri.colorAttachmentCount ||
+        P_ri.layerCount!=1 || P_ri.renderArea.offset.x || P_ri.renderArea.offset.y ||
+        e.width<480 || e.height<270 || e.width<=e.height ||
+        !nx_rs_choose_extent(&r,e.width,e.height,rs_scene_percent,
+            V.props.limits.maxFramebufferWidth,V.props.limits.maxFramebufferHeight)) return 0;
+    unsigned mask=0,used=0;
+    for (unsigned i=0;i<9;i++) {
+        vkimg_t *im=P_att[i].im;
+        if (!im) continue;
+        if (!rs_scene_eligible(im,i,&r)) return 0;
+        for (unsigned j=0;j<i;j++) if (P_att[j].im && P_att[j].im->img==im->img) return 0;
+        mask|=1u<<i;
+    }
+    if (!(mask&255) || !(mask&256)) return 0;
+    // Stage the whole group before changing any view or recording transfers.
+    // On failure, keep successful allocations in the bounded reuse pool.
+    for (unsigned i=0;i<9;i++) {
+        rs_scene_bound[i]=NULL;
+        if (!(mask&(1u<<i))) continue;
+        const vkimg_t *im=P_att[i].im;
+        int match=-1,free_slot=-1;
+        for (int j=0;j<18;j++) {
+            rs_scene_slot *s=&rs_scene_pool[j];
+            if (used&(1u<<j)) continue;
+            if (!s->v) { free_slot=j;continue; }
+            if (!rs_scene_compatible(s,im,&r)) continue;
+            match=j;
+            if (s->original==im->img) break;
+        }
+        if (match<0) {
+            if (free_slot<0) return 0;
+            vk_rs_variant *v=vk_rs_scene_variant(im,r.pw,r.ph);
+            if (!v) return 0;
+            match=free_slot;
+            rs_scene_pool[match]=(rs_scene_slot){.v=v,.epoch=rs_scene_epoch,
+                .usage=im->usage,.flags=im->cflags,.fixed=im->fixed_fmt,
+                .list={im->fmt2,im->fmt_cls[0],im->fmt_cls[1]}};
+        }
+        used|=1u<<match;
+        rs_scene_bound[i]=&rs_scene_pool[match];
+    }
+    vk_img_barrier_all(cb);
+    for (unsigned i=0;i<9;i++) if (rs_scene_bound[i]) {
+        rs_scene_slot *s=rs_scene_bound[i];
+        vk_rs_variant *v=s->v;
+        vkimg_t *im=P_att[i].im;
+        VkRenderingAttachmentInfo *a=i==8?&P_da:&P_ca[i];
+        if (v->layout==VK_IMAGE_LAYOUT_UNDEFINED) {
+            VkImageMemoryBarrier b={VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,NULL,0,
+                VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_GENERAL,VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,
+                v->image,{v->aspect,0,1,0,1}};
+            vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                0,0,NULL,0,NULL,1,&b);
+            v->layout=VK_IMAGE_LAYOUT_GENERAL;
+        }
+        if (a->loadOp==VK_ATTACHMENT_LOAD_OP_LOAD &&
+            (!s->seq || s->original!=im->img || s->seq!=im->content_seq || im->novl))
+            rs_scene_blit(cb,im,v,0);
+        s->seq=0;
+        s->epoch=rs_scene_epoch;
+        a->imageView=v->view;
+        P_att[i].w=r.pw;P_att[i].h=r.ph;
+    }
+    vk_img_barrier_all(cb);
+    P_ri.renderArea.extent=(VkExtent2D){r.pw,r.ph};
+    g_rs_raster=r;
+    g_rs_pass_scaled=rs_scene_active=1;
+    return 1;
+}
+static void rs_scene_end(VkCommandBuffer cb,unsigned colors) {
+    vk_img_barrier_all(cb);
+    for (unsigned i=0;i<9;i++) if (rs_scene_bound[i]) {
+        rs_scene_slot *s=rs_scene_bound[i];
+        const VkRenderingAttachmentInfo *a=i==8?&P_da:&P_ca[i];
+        const vkimg_t *im=P_att[i].im;
+        if (a->storeOp!=VK_ATTACHMENT_STORE_OP_STORE || !(colors&(1u<<i))) continue;
+        rs_scene_blit(cb,im,s->v,1);
+        s->original=im->img;
+        s->seq=im->content_seq;
+    }
+    vk_img_barrier_all(cb);
+    rs_scene_active=0;
+}

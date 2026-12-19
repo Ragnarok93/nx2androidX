@@ -916,7 +916,9 @@ int vk_shader_resolution_support(const vkshader_t *s, float target_scale,
         scaled |= samples[i].scale != 1.0f;
     }
     if (!scaled) { *out = (VkDescriptorBufferInfo){vk_support_buffer(), 0, 65536}; return 1; }
-    if (!s->refl_extra_len || !vk_sub_open() || (s->stage != 0 && s->stage != 1 && s->stage != 5) ||
+    // Slot zero is fixed by the translation ABI. Only per-texture scale
+    // indices require the optional reflection trailer.
+    if ((count && !s->refl_extra_len) || !vk_sub_open() || (s->stage != 0 && s->stage != 1 && s->stage != 5) ||
         (target_scale != 1.0f && s->stage != 1)) return 0;
     int support = 0;
     for (int i=0; i<s->nbind; i++) if (s->b[i].kind == RK_SUPPORT) support = 1;

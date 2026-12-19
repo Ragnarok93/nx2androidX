@@ -21,7 +21,11 @@ static struct {int rp_pass;} S;
 static int g_input_pending,g_pass_wmem;
 enum {VK_ATTACHMENT_LOAD_OP_LOAD=0,VK_ATTACHMENT_STORE_OP_STORE=0};
 static struct {int loadOp,storeOp;} P_ca[8];
-static struct {unsigned im;} P_att[8];
+static struct {unsigned im;} P_att[9];
+static struct {int storeOp;} P_da;
+static struct {unsigned target;} g_rs_frame;
+static int g_rs_replay,rs_scene_active;
+static void rs_scene_end(int cb,unsigned mask){assert(cb && mask==(P_color_cleared|P_color_drawn|256u));}
 static int vk_cmd(void){return 1;}
 static void vkCmdEndRenderPass(int cb){(void)cb;}
 static void vkCmdEndRendering(int cb){(void)cb;}

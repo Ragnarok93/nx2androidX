@@ -261,7 +261,7 @@ static VkFormatProperties format_properties_cached(PFN_vkGetPhysicalDeviceFormat
     VkFormatProperties p;get(pd,fmt,&p);return p;
 }
 void vk_dsl_register(VkDescriptorSetLayout l,const VkDescriptorSetLayoutBinding *b,uint32_t n) {
-    assert(l && n==1 && b->descriptorType==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+    assert(l && ((n==1 && b->descriptorType==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) || (n==2 && b->descriptorType==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)));
 }
 static void vk_pipeline_cache_changed(void) {}
 static VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
@@ -279,6 +279,7 @@ static VkImageView vk_img_exact_color_view(vkimg_t *im,VkFormat fmt,int attach) 
     VkImageView v;CHECK(vkCreateImageView(V.dev,&ci,NULL,&v));
     direct_views[direct_nviews++]=v;return v;
 }
+#include "vk_resolution_scene.inc"
 #include "rs_direct_blit.inc"
 static vkimg_t direct_image(uint32_t w,uint32_t h,VkFormat fmt,int mutable) {
     VkImageUsageFlags usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|
@@ -647,7 +648,7 @@ int main(void) {
         run(1280,720,pct);
         run(1920,1080,pct);
     }
-    direct_compare();scoped_clear_compare();scoped_depth_compare();stencil_compare();
+    scene_compare();direct_compare();scoped_clear_compare();scoped_depth_compare();stencil_compare();
     vkDestroyPipeline(V.dev,depth_prepass,NULL);vkDestroyPipeline(V.dev,producer,NULL);vkDestroyPipeline(V.dev,consumer,NULL);vkDestroyPipelineLayout(V.dev,layout,NULL);
     vkDestroyDescriptorPool(V.dev,pool,NULL);vkDestroyDescriptorSetLayout(V.dev,dsl,NULL);vkDestroySampler(V.dev,sampler,NULL);
     vkUnmapMemory(V.dev,hostmem);vkDestroyBuffer(V.dev,host,NULL);vkFreeMemory(V.dev,hostmem,NULL);vkDestroyCommandPool(V.dev,cmdpool,NULL);

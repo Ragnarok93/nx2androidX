@@ -574,4 +574,4 @@ int main(void) {
         self.assertIn("&VK_RS_TRACK_GRAPH",header)
         self.assertIn("if (vk_rs_provenance()) im->rs_guest_addr",tex)
         self.assertIn("!vk_rs_provenance() || !w || !h",tex)
-        self.assertEqual(replay.count("g_rs_frame.target!=100"),2)
+        self.assertEqual(replay.count("g_rs_scopes && g_rs_frame.target!=100 && !skip"),2)

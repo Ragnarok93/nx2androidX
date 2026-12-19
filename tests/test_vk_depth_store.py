@@ -50,6 +50,9 @@ static int begin_pass(void) {
     }
     return 1;
 }
+static int rs_scene_active;
+static int rs_scene_draw(int defer) {(void)defer;return 0;}
+static void rs_scene_start(unsigned slots) {(void)slots;assert(0);}
 static unsigned color_read_only_slots(void) {return 0;}
 static unsigned color_store_none_slots(void) {return 0;}
 static int color_read_clear_pending(unsigned slots) {(void)slots;return 0;}

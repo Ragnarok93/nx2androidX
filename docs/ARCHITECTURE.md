@@ -306,6 +306,16 @@ shader, missing scaling metadata or unsafe alias can leave a pass native.
 Diagnostics → Recorded scale reports the number of scaled passes in the
 recorded frame. A frame with no eligible passes can remain entirely native.
 
+For open lifetimes including virtual pools, eligible landscape color and
+depth passes can render to private scaled attachments. Replay imports LOAD
+contents, scales the viewport, scissor and fragment coordinates, and exports
+stored writes at guest dimensions before downstream sampling. Packed formats
+without blit support use a compute copy. This adds bandwidth and does not
+increase the dimensions of later native passes or the final display buffer.
+Scale changes take effect at frame boundaries without rebuilding the game.
+Run `python3 tests/run_vk_resolution_raster.py` on a Vulkan host to check
+live changes with sparse color attachments, packed lighting and depth.
+
 OpenGL ES games use Fixed or Off because they do not supply NVN GPU timings.
 At swap, the host can replace the default EGL framebuffer for the next frame.
 The window handle and logical dimensions remain stable. Viewports, scissor

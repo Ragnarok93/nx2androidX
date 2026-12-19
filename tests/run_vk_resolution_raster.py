@@ -70,7 +70,9 @@ def main():
         masked=cut(VK/"gfx_vk_exec.c","typedef struct { uint32_t ncol, cfmt[8], dfmt, samples, mask, slot, layer_mode; } mckey;","static int g_bc_stale;")
         scoped=cut(VK/"gfx_vk_exec.c","// Standalone color clear:","enum { CF_MIRROR_X")
         (b/"rs_scoped_clear.inc").write_text(masked+scoped)
-        for name in ("rot.vert","rot.frag","maskclear.vert","maskclear.frag","maskclear_uint.frag","maskclear_sint.frag",
+        words_copy=cut(VK/"gfx_vk_exec.c",'#include "depthscale_comp.spv.h"',"static int depth_scale(")
+        (b/"rs_word_copy.inc").write_text(words_copy)
+        for name in ("depthscale.comp","rot.vert","rot.frag","maskclear.vert","maskclear.frag","maskclear_uint.frag","maskclear_sint.frag",
                      "maskclear_layer.vert","maskclear_layer_gs.vert","maskclear_layer.geom"):
             spv=b/(name+".spv")
             subprocess.run(["glslc","--target-env=vulkan1.1","-O",VK/"shaders"/name,"-o",spv],check=True)

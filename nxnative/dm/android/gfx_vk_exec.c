@@ -416,6 +416,7 @@ static void resolution_latch_frame(void) {
 #include "gfx_vk_resolution_compute_probe.inc"
 static nx_rs_raster g_rs_raster;
 static int g_rs_pass_scaled;
+static void rs_scene_frame(unsigned percent,uint64_t epoch);
 static void exec_begin(int continuing) {   // internal segments retain the current logical NVN and conditional state
     static int inited; if (!inited) {
         inited = 1;
@@ -455,6 +456,7 @@ static void exec_begin(int continuing) {   // internal segments retain the curre
     g_rs_pass_scaled = 0;
     S.pass_open = 0; S.bound_pipe = VK_NULL_HANDLE; g_cb_draws = 0; g_ord_parts = 0; g_psplit_now = 0; g_set_epoch++; x_read();
     if (!continuing && g_rs_replay && __atomic_load_n(&g_rs_frame_request,__ATOMIC_ACQUIRE)) resolution_latch_frame();
+    if (!continuing && g_rs_replay) rs_scene_frame(g_rs_frame.target,g_rs_frame.epoch);
     if (g_prof_on) { extern uint64_t g_pkg_ns, g_pkg_n; memset(g_prof_ns, 0, sizeof g_prof_ns); g_prof_t0 = tick(); g_prof_pkg0 = g_pkg_ns; g_prof_npkg0 = g_pkg_n; g_prof_pipes0 = g_vkst.pipes_built; }
     { extern volatile int g_vk_samp_log; if (g_vk_samp_log > 0) VKLOG("submission begins (present %llu, thread %d)", (unsigned long long)g_tex_frame, (int)gettid()); }
 }
@@ -1889,6 +1891,7 @@ static unsigned bc_copyback_mask(unsigned written) {
     return written;
 }
 
+#include "gfx_vk_resolution_scene.inc"
 static void guest_staged_timing_end(VkCommandBuffer cb);
 void vk_end_pass(void) {
     if (g_x_listpasses && S.pass_open == 1) { Dl_info di; void *ra = __builtin_return_address(0); uintptr_t base = dladdr((void *)vk_end_pass, &di) ? (uintptr_t)di.dli_fbase : 0; VKLOG("    ended from %#llx (%llu draws)", (unsigned long long)((uintptr_t)ra - base), (unsigned long long)g_pass_draws); list_reads("it"); }   // (DM_VK_TRACE_PASS=-2: who ends each pass)
@@ -1903,6 +1906,10 @@ void vk_end_pass(void) {
         guest_staged_timing_end(vk_cmd());
         if (g_input_pending) input_capture_end_pass();
         for (int a = 0; a < 8; ++a) if ((P_color_cleared | P_color_drawn) & (1u << a)) vk_tex_note_content_write(P_att[a].im, VK_CONTENT_GPU);
+        if (g_rs_replay && g_rs_frame.target!=100 && P_att[8].im &&
+            P_da.storeOp==VK_ATTACHMENT_STORE_OP_STORE)
+            vk_tex_note_content_write(P_att[8].im,VK_CONTENT_GPU);
+        if (rs_scene_active) rs_scene_end(vk_cmd(),P_color_cleared|P_color_drawn|256u);
         bc_draw_back(bc_copyback_mask(written));
         for (int a = 0; a < 8; ++a) if ((P_color_cleared | P_color_drawn) & (1u << a)) vk_tex_bc_alias_publish(vk_cmd(), P_att[a].im);
         void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws); vk_pass_ts(1, S.pass_w, S.pass_h, (uint32_t)S.cfmt[0], (uint32_t)g_pass_draws | (g_pass_draws ? (uint32_t)((g_pass_bb[2] - g_pass_bb[0]) & 0xffff) << 16 : 0));  pass_dump(); if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) { setenv("DM_VK_TRACE_PASS", "-1", 1); g_x_tracepass = -1; } }
@@ -1917,6 +1924,7 @@ void vk_end_pass(void) {
             g_capture_largest_scaled = g_rs_raster;
     }
     S.pass_open = 0; S.bound_pipe = VK_NULL_HANDLE; g_tf_in_pass = 0;
+    rs_scene_active=0;
     g_rs_pass_scaled = 0;
 }
 // a pass end before something that reads or writes pool memory other than through a uniform binding (copies, fills, dispatches, buffer ↔ texture
@@ -2219,7 +2227,23 @@ static int color_read_clear_pending(unsigned slots) {
     return !!(slots&P_color_cleared);
 }
 
+static int rs_scene_draw(int defer) {
+    return g_rs_scopes && g_rs_frame.target!=100 && S.rt_has_dep && !defer &&
+        !S.rast_discard && !g_tf_on && !g_pd_state && !g_x_nobar && !g_x_color && !g_x_depth &&
+        !g_bis_on && !g_x_listpasses && S.sh[0] && !vertex_debug_mode(S.sh[0]->key) &&
+        !shader_wmem(S.sh[0]) && !shader_wmem(S.sh[1]) && !shader_wmem(S.sh[2]);
+}
+static void rs_scene_start(unsigned color_ro) {
+    if (S.pass_open==2 && !g_rs_pass_scaled && !vk_rs_cache_has_scaled() &&
+        !P_plain_alias_active && !color_ro && !slot0_fill_on() && rs_scene_begin(vk_cmd())) {
+        static unsigned logged;
+        if (logged++<8) VKLOG("[resolution-scene] %ux%u -> %ux%u with native writeback",
+            g_rs_raster.lw,g_rs_raster.lh,g_rs_raster.pw,g_rs_raster.ph);
+    }
+}
 static int prepare_draw_pass(int defer) {
+    int scene=rs_scene_draw(defer);
+    if (rs_scene_active && !scene) vk_end_pass();
     if (!begin_pass()) return 0;
     int read_only = depth_stencil_read_only();
     unsigned color_ro=color_read_only_slots();
@@ -2248,6 +2272,7 @@ static int prepare_draw_pass(int defer) {
             if (P_sa.storeOp == VK_ATTACHMENT_STORE_OP_NONE) P_sa.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         }
     }
+    if (scene) rs_scene_start(color_ro);
     return defer || pass_commit();
 }
 
@@ -4022,7 +4047,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     unsigned traits=vk_descriptor_traits_get(&s->desc_traits,s->b,s->nbind);
     // Check before descriptor memo hits: storage/unknown descriptors can write beyond tracked transfer ranges.
     if(vk_readback_ranges()&&(traits&VK_DESC_WRITE_UNKNOWN))vk_readback_unknown();
-    int memo = vk_desc_alias_memo_allowed(traits,S.pass_open,P_plain_alias_active,P_color_cleared|P_color_drawn) && !g_guest_filter_check && !(g_rs_replay && vk_rs_cache_has_scaled()) && !vk_rs_tracking() && st < 3 && !g_texel_snapshots[st].have_snapshot && !(g_pd_state == 1 && (g_pd_effects || g_pd_full)) && !g_x_nosetmemo && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && !g_ubolog_key && g_td_off < 0 && set_memo_ok(s), verify = 0;
+    int memo = vk_desc_alias_memo_allowed(traits,S.pass_open,P_plain_alias_active,P_color_cleared|P_color_drawn) && !g_guest_filter_check && !rs_scene_active && !(g_rs_replay && vk_rs_cache_has_scaled()) && !vk_rs_tracking() && st < 3 && !g_texel_snapshots[st].have_snapshot && !(g_pd_state == 1 && (g_pd_effects || g_pd_full)) && !g_x_nosetmemo && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && !g_ubolog_key && g_td_off < 0 && set_memo_ok(s), verify = 0;
     uint32_t vd[96]; uint64_t vum = 0, vim = 0;   // verify: what the memo gave
     if (memo && set_memo_get(st, s, dofs)) { static unsigned nv; if (!g_x_setverify || ++nv % 64) { g_set_memo++; return g_smemo[st].set; }
         verify = 1; memcpy(vd, dofs, sizeof *dofs * (size_t)s->ndyn); vum = g_num_um; vim = g_num_im; }
@@ -4048,7 +4073,12 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         wr->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr->dstSet = set; wr->dstBinding = b->binding; wr->descriptorCount = 1;
         VkBuffer buf; VkDeviceSize off, len;
         switch (b->kind) {
-        case RK_SUPPORT: bi[nw] = (VkDescriptorBufferInfo){vk_support_buffer(), 0, 65536}; if (g_rs_collect) rs_support=(int)nw; break;
+        case RK_SUPPORT:
+            if (rs_scene_active && st==1) {
+                if (!vk_shader_resolution_support(s,g_rs_raster.scale,NULL,0,&bi[nw])) return VK_NULL_HANDLE;
+            } else bi[nw]=(VkDescriptorBufferInfo){vk_support_buffer(),0,65536};
+            if (g_rs_collect) rs_support=(int)nw;
+            break;
         case RK_C1:
             vk_shader_c1(s, &buf, &off, &len);
             bi[nw] = (VkDescriptorBufferInfo){buf, off, len};
@@ -6887,6 +6917,35 @@ static void depth_scale_barrier(VkCommandBuffer cb, VkBuffer buffer, int to_comp
         to_compute ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         to_compute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT,
         0, 0, NULL, 1, &b, 0, NULL);
+}
+// A packed color plane can lack BLIT_DST even when renderable. Use the
+// same exact nearest word mapping as the depth path, with both directions
+// reserved before opening the pass. No allocation is permitted at STORE.
+static int rs_scene_transfer_prepare(const nx_rs_raster *r) {
+    uint64_t pixels=(uint64_t)r->lw*r->lh, physical=(uint64_t)r->pw*r->ph;
+    uint64_t size=4*(physical>pixels?physical:pixels);
+    uint64_t limit=V.props.limits.maxStorageBufferRange;
+    return size && size<=limit && size<=UINT32_MAX &&
+        2ull*r->lw*r->pw<=UINT32_MAX && 2ull*r->lh*r->ph<=UINT32_MAX &&
+        dsc_init() && dsc_buf(0,size) && dsc_buf(1,size) && dsc_set_ready(limit);
+}
+static void rs_scene_transfer(VkCommandBuffer cb,VkImage src,VkImage dst,
+                              VkImageAspectFlags aspect,VkOffset3D from,VkOffset3D to,unsigned bytes) {
+    VkBufferImageCopy copy={0,0,0,{aspect,0,0,1},{0,0,0},{from.x,from.y,1}};
+    vkCmdCopyImageToBuffer(cb,src,VK_IMAGE_LAYOUT_GENERAL,g_dsc.b[0],1,&copy);
+    depth_scale_barrier(cb,g_dsc.b[0],1);
+    uint32_t pc[6]={from.x,from.y,to.x,to.y,bytes,0};
+    uint32_t groups=(uint32_t)(((uint64_t)to.x*to.y*bytes+255)/256);
+    uint32_t gx=groups<65535?groups:65535;
+    compute_bind_invalidate();
+    vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,g_dsc.p);
+    vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,g_dsc.pl,0,1,&g_dsc.set,0,NULL);
+    vkCmdPushConstants(cb,g_dsc.pl,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof pc,pc);
+    vkCmdDispatch(cb,gx,(groups+gx-1)/gx,1);
+    depth_scale_barrier(cb,g_dsc.b[1],0);
+    copy.imageExtent=(VkExtent3D){to.x,to.y,1};
+    vkCmdCopyBufferToImage(cb,g_dsc.b[1],dst,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
+    vk_img_barrier_all(cb);
 }
 static int depth_scale(VkCommandBuffer cb, vkimg_t *s, vkimg_t *d, VkImageSubresourceLayers ss, VkImageSubresourceLayers ds, const p_copy_t2t *k) {   // 1: copied
     VkImageAspectFlags aspects=transfer_aspects(s);

@@ -561,6 +561,11 @@ vk_rs_variant *vk_rs_variant_create(const vkimg_t *logical,uint32_t w,uint32_t h
     if ((logical->usage & usage) != usage) return NULL;
     return rs_variant_allocate(logical,w,h,0);
 }
+// A private pass-local attachment never replaces the cache entry. It uses
+// the same usage and format list as the native imageless framebuffer.
+vk_rs_variant *vk_rs_scene_variant(const vkimg_t *logical,uint32_t w,uint32_t h) {
+    return rs_variant_allocate(logical,w,h,0);
+}
 // A private storage control has no guest pool, address or cache owner. It
 // shares the budget and cleanup machinery without relaxing live eligibility.
 vk_rs_variant *vk_rs_storage_variant_create_private(uint32_t lw,uint32_t lh,uint32_t w,uint32_t h) {

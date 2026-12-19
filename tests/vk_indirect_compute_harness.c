@@ -55,7 +55,7 @@ int vk_tex_plain_alias_enabled(void) { return 0; }
 /* Native-only replay fixture: real scaling helpers compile, but any attempt
  * to enter the scaled Vulkan backend is an unexpected test failure. */
 int g_vk_rs_tracking;
-static int g_rs_replay, g_rs_audit, g_rs_pass_scaled, g_rs_compute_fill_active;
+static int rs_scene_active, g_rs_replay, g_rs_audit, g_rs_pass_scaled, g_rs_compute_fill_active;
 static nx_rs_raster g_rs_raster;
 typedef struct { nx_rs_draw_samples samples; int failed; } rs_stage_collect;
 static rs_stage_collect *g_rs_collect;
