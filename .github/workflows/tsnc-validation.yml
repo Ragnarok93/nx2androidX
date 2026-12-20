@@ -26,7 +26,12 @@ jobs:
       - name: Check native BC accounting and TSNC reference
         run: |
           python3 -m unittest discover -s tests -p 'test_vk_bc_residency.py' -v
-          python3 -m unittest discover -s tests -p 'test_vk_tsnc.py' -v
+          python3 -m unittest discover -s tests -p 'test_vk_tsnc*.py' -v
+      - name: Check Intel SDK bundle compatibility
+        run: |
+          python3 tests/tsnc_sdk_fixture.py "$RUNNER_TEMP/test2.tsnc"
+          cc -std=c11 -Wall -Wextra -Werror -Inxnative/dm/android tests/tsnc_bundle_check.c -lm -o "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check" "$RUNNER_TEMP/test2.tsnc"
       - name: Compare Vulkan output with the CPU reference on Lavapipe
         run: |
           export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
