@@ -31,12 +31,13 @@ jobs:
         run: |
           python3 tests/tsnc_sdk_fixture.py "$RUNNER_TEMP/test2.tsnc"
           cc -std=c11 -Wall -Wextra -Werror -Inxnative/dm/android tests/tsnc_bundle_check.c -lm -o "$RUNNER_TEMP/check"
-          "$RUNNER_TEMP/check" "$RUNNER_TEMP/test2.tsnc"
+          "$RUNNER_TEMP/check" "$RUNNER_TEMP/test2.tsnc" --intel
       - name: Compare Vulkan output with the CPU reference on Lavapipe
         run: |
           export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
           test -f "$VK_ICD_FILENAMES"
           python3 tests/run_vk_tsnc.py
+          DM_VK_TSNC_FILE="$RUNNER_TEMP/test2.tsnc" python3 tests/run_vk_tsnc.py
   android-runtime:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

@@ -3,21 +3,40 @@
 // own resolution. Bind the appropriate mip view and sampler for each one.
 layout(local_size_x=8,local_size_y=8) in;
 layout(binding=0) uniform sampler2D latent[4];
-layout(push_constant) uniform Size { uvec2 extent; };
+layout(push_constant) uniform Tile {
+    uvec2 extent;
+    uvec2 origin;
+    uvec2 tileSize;
+    uint dst;
+    uint captureInputs;
+    vec4 lod;
+};
 layout(std430,binding=1) buffer Data {
     vec4 w0[96], b0[8], w1[256], b1[8], w2[96], b2[3];
     vec4 decoded[];
 };
 
+vec3 samplePoint(sampler2D surface, uvec2 p, int mip) {
+    uvec2 dims=uvec2(textureSize(surface,mip));
+    uvec2 xy=((2u*p+1u)*dims)/(2u*extent);
+    return texelFetch(surface,ivec2(xy),mip).rgb;
+}
+
+vec3 sampleLatent(sampler2D surface, uvec2 p, float level) {
+    int lo=int(level);
+    vec3 a=samplePoint(surface,p,lo);
+    vec3 b=samplePoint(surface,p,int(ceil(level)));
+    return floor(mix(a,b,fract(level))*255.0+0.5)*(1.0/255.0);
+}
+
 void main() {
-    uvec2 p=gl_GlobalInvocationID.xy;
-    if (any(greaterThanEqual(p,extent))) return;
-    vec2 uv=(vec2(p)+0.5)/vec2(extent);
-    // Constant descriptor indices also work without descriptor indexing.
-    vec3 x[4]=vec3[4](textureLod(latent[0],uv,0.0).rgb,
-                      textureLod(latent[1],uv,0.0).rgb,
-                      textureLod(latent[2],uv,0.0).rgb,
-                      textureLod(latent[3],uv,0.0).rgb);
+    uvec2 local=gl_GlobalInvocationID.xy;
+    uvec2 p=origin+local;
+    if (any(greaterThanEqual(local,tileSize)) || any(greaterThanEqual(p,extent))) return;
+    vec3 x[4]=vec3[4](sampleLatent(latent[0],p,lod.x),
+                      sampleLatent(latent[1],p,lod.y),
+                      sampleLatent(latent[2],p,lod.z),
+                      sampleLatent(latent[3],p,lod.w));
     vec4 a[8], b[8];
     for (int t=0;t<8;t+=2) {
         vec4 lo=b0[t], hi=b0[t+1];
@@ -39,7 +58,14 @@ void main() {
         b[t]=max(lo,0.0);
         b[t+1]=max(hi,0.0);
     }
-    uint base=3u*(p.y*extent.x+p.x);
+    uint base=dst+3u*(local.y*tileSize.x+local.x);
+    // Read back the actual hardware samples independently of network
+    // outputs. BC1 interpolation precision can vary between Vulkan drivers.
+    if (captureInputs!=0u) {
+        decoded[base+captureInputs]=vec4(x[0],x[1].x);
+        decoded[base+captureInputs+1]=vec4(x[1].yz,x[2].xy);
+        decoded[base+captureInputs+2]=vec4(x[2].z,x[3]);
+    }
     for (int i=0;i<3;i++) {
         vec4 y=b2[i];
         for (int j=0;j<32;j++) y+=b[j/4][j%4]*w2[j*3+i];

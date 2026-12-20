@@ -20,7 +20,7 @@ def build(tmp):
     source = (SRC/'gfx_vk_tsnc.c').read_text()
     (tmp/'probe.inc').write_text(source.replace('#include "gfx_vk.h"', ''))
     exe = tmp/'tsnc'
-    subprocess.run(['cc','-O2','-std=c11','-Wall','-Wextra','-Werror','-I',str(tmp),
+    subprocess.run(['cc','-O2','-std=gnu11','-Wall','-Wextra','-Werror','-I',str(tmp),
                     '-I',str(SRC),str(ROOT/'tests/run_vk_tsnc.c'),'-lvulkan','-lm',
                     '-o',str(exe)], check=True)
     return exe
