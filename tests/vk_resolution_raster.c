@@ -30,11 +30,17 @@ static int vk_sub_open(void){return 1;}
 typedef struct {int compressed,is_int,dec,depth,stencil; VkFormat vk;} vkfmt_t;
 static const vkfmt_t *vk_fmt(int fmt) {
     static const vkfmt_t rgba8={.vk=VK_FORMAT_R8G8B8A8_UNORM},
+        srgb={.vk=VK_FORMAT_R8G8B8A8_SRGB},
+        packed={.vk=VK_FORMAT_B10G11R11_UFLOAT_PACK32},
+        red={.vk=VK_FORMAT_R32_SFLOAT},
         rgba16={.vk=VK_FORMAT_R16G16B16A16_SFLOAT},
         rgba32={.vk=VK_FORMAT_R32G32B32A32_SFLOAT},
         depth={.vk=VK_FORMAT_D32_SFLOAT};
     switch(fmt) {
     case NVN_FORMAT_RGBA8:return &rgba8;
+    case NVN_FORMAT_RGBA8_SRGB:return &srgb;
+    case NVN_FORMAT_R11G11B10F:return &packed;
+    case NVN_FORMAT_R32F:return &red;
     case NVN_FORMAT_RGBA16F:return &rgba16;
     case NVN_FORMAT_RGBA32F:return &rgba32;
     case NVN_FORMAT_DEPTH32F:return &depth;

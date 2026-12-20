@@ -67,10 +67,16 @@ static int rs_scene_eligible(const vkimg_t *im,unsigned i,const nx_rs_raster *r)
         P_att[i].w!=im->w || P_att[i].h!=im->h) return 0;
     const vkfmt_t *f=vk_fmt(im->nvn_format);
     if (!f || f->is_int || f->compressed || f->dec) return 0;
-    return rs_scene_use_blit(im->fmt) || (rs_scene_bytes(im->fmt) && rs_scene_transfer_prepare(r));
+    return r->scale==1.0f || rs_scene_use_blit(im->fmt) || (rs_scene_bytes(im->fmt) && rs_scene_transfer_prepare(r));
 }
 static void rs_scene_blit(VkCommandBuffer cb,const vkimg_t *im,const vk_rs_variant *v,int store) {
     VkImageSubresourceLayers sub={im->aspect,0,0,1};
+    if (v->physical_w==im->w && v->physical_h==im->h) {
+        VkImageCopy copy={sub,{0},sub,{0},{im->w,im->h,1}};
+        vkCmdCopyImage(cb,store?v->image:im->img,VK_IMAGE_LAYOUT_GENERAL,
+            store?im->img:v->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
+        return;
+    }
     VkOffset3D native={(int32_t)im->w,(int32_t)im->h,1};
     VkOffset3D scaled={(int32_t)v->physical_w,(int32_t)v->physical_h,1};
     VkImageBlit region={sub,{{0,0,0},store?scaled:native},sub,{{0,0,0},store?native:scaled}};
@@ -84,24 +90,8 @@ static void rs_scene_blit(VkCommandBuffer cb,const vkimg_t *im,const vk_rs_varia
     vkCmdBlitImage(cb,store?v->image:im->img,VK_IMAGE_LAYOUT_GENERAL,
         store?im->img:v->image,VK_IMAGE_LAYOUT_GENERAL,1,&region,VK_FILTER_NEAREST);
 }
-static int rs_scene_begin(VkCommandBuffer cb) {
-    VkExtent2D e=P_ri.renderArea.extent;
-    nx_rs_raster r;
-    if (rs_scene_active || rs_scene_percent==100 || !P_ri.pDepthAttachment ||
-        !P_da.imageView || P_ri.pStencilAttachment || !P_ri.colorAttachmentCount ||
-        P_ri.layerCount!=1 || P_ri.renderArea.offset.x || P_ri.renderArea.offset.y ||
-        e.width<480 || e.height<270 || e.width<=e.height ||
-        !nx_rs_choose_extent(&r,e.width,e.height,rs_scene_percent,
-            V.props.limits.maxFramebufferWidth,V.props.limits.maxFramebufferHeight)) return 0;
-    unsigned mask=0,used=0;
-    for (unsigned i=0;i<9;i++) {
-        vkimg_t *im=P_att[i].im;
-        if (!im) continue;
-        if (!rs_scene_eligible(im,i,&r)) return 0;
-        for (unsigned j=0;j<i;j++) if (P_att[j].im && P_att[j].im->img==im->img) return 0;
-        mask|=1u<<i;
-    }
-    if (!(mask&255) || !(mask&256)) return 0;
+static int rs_scene_bind(VkCommandBuffer cb,nx_rs_raster r,unsigned mask) {
+    unsigned used=0;
     // Stage the whole group before changing any view or recording transfers.
     // On failure, keep successful allocations in the bounded reuse pool.
     for (unsigned i=0;i<9;i++) {
@@ -154,9 +144,56 @@ static int rs_scene_begin(VkCommandBuffer cb) {
     }
     vk_img_barrier_all(cb);
     P_ri.renderArea.extent=(VkExtent2D){r.pw,r.ph};
-    g_rs_raster=r;
-    g_rs_pass_scaled=rs_scene_active=1;
+    rs_scene_active=1;
     return 1;
+}
+static int rs_scene_begin(VkCommandBuffer cb) {
+    VkExtent2D e=P_ri.renderArea.extent;
+    nx_rs_raster r;
+    if (rs_scene_active || rs_scene_percent==100 || !P_ri.pDepthAttachment ||
+        !P_da.imageView || P_ri.pStencilAttachment || !P_ri.colorAttachmentCount ||
+        P_ri.layerCount!=1 || P_ri.renderArea.offset.x || P_ri.renderArea.offset.y ||
+        e.width<480 || e.height<270 || e.width<=e.height ||
+        !nx_rs_choose_extent(&r,e.width,e.height,rs_scene_percent,
+            V.props.limits.maxFramebufferWidth,V.props.limits.maxFramebufferHeight)) return 0;
+    unsigned mask=0;
+    for (unsigned i=0;i<9;i++) {
+        vkimg_t *im=P_att[i].im;
+        if (!im) continue;
+        if (!rs_scene_eligible(im,i,&r)) return 0;
+        for (unsigned j=0;j<i;j++) if (P_att[j].im && P_att[j].im->img==im->img) return 0;
+        mask|=1u<<i;
+    }
+    if (!(mask&255) || !(mask&256)) return 0;
+    if (!rs_scene_bind(cb,r,mask)) return 0;
+    g_rs_raster=r;
+    g_rs_pass_scaled=1;
+    return 1;
+}
+
+// Both terrain blend shaders read the previous contents of MRT 1, 3 and
+// 7. Bind separate destinations even at unity scale. Sampling a live STORE
+// attachment is not ordered by a barrier placed before the render pass.
+static uint64_t terrain_feedback_key(uint64_t fs) {
+    return fs==UINT64_C(0x119f184b373462f4) || fs==UINT64_C(0x2ddf627033c66410) ? fs : 0;
+}
+static int terrain_feedback_begin(VkCommandBuffer cb) {
+    const unsigned mask=(1u<<1)|(1u<<3)|(1u<<7);
+    VkExtent2D e=P_ri.renderArea.extent;
+    nx_rs_raster r;
+    if (rs_scene_active || P_ri.colorAttachmentCount!=8 || P_ri.layerCount!=1 ||
+        P_ri.renderArea.offset.x || P_ri.renderArea.offset.y ||
+        !nx_rs_raster_init(&r,e.width,e.height,e.width,e.height)) return 0;
+    for (unsigned i=0;i<8;i++) if (mask&(1u<<i)) {
+        const vkimg_t *im=P_att[i].im;
+        VkFormat fmt=i==1 ? VK_FORMAT_R8G8B8A8_SRGB :
+                     i==3 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R32_SFLOAT;
+        if (!im || im->fmt!=fmt || !P_ca[i].imageView || P_ca[i].resolveImageView ||
+            P_ca[i].loadOp!=VK_ATTACHMENT_LOAD_OP_LOAD || !rs_scene_eligible(im,i,&r)) return 0;
+        for (unsigned j=0;j<8;j++)
+            if (i!=j && P_att[j].im && P_att[j].im->img==im->img) return 0;
+    }
+    return rs_scene_bind(cb,r,mask);
 }
 static void rs_scene_end(VkCommandBuffer cb,unsigned colors) {
     vk_img_barrier_all(cb);

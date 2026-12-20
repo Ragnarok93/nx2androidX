@@ -1892,6 +1892,7 @@ static unsigned bc_copyback_mask(unsigned written) {
 }
 
 #include "gfx_vk_resolution_scene.inc"
+static uint64_t P_feedback_fs;
 static void guest_staged_timing_end(VkCommandBuffer cb);
 void vk_end_pass(void) {
     if (g_x_listpasses && S.pass_open == 1) { Dl_info di; void *ra = __builtin_return_address(0); uintptr_t base = dladdr((void *)vk_end_pass, &di) ? (uintptr_t)di.dli_fbase : 0; VKLOG("    ended from %#llx (%llu draws)", (unsigned long long)((uintptr_t)ra - base), (unsigned long long)g_pass_draws); list_reads("it"); }   // (DM_VK_TRACE_PASS=-2: who ends each pass)
@@ -1924,6 +1925,7 @@ void vk_end_pass(void) {
             g_capture_largest_scaled = g_rs_raster;
     }
     S.pass_open = 0; S.bound_pipe = VK_NULL_HANDLE; g_tf_in_pass = 0;
+    P_feedback_fs=0;
     rs_scene_active=0;
     g_rs_pass_scaled = 0;
 }
@@ -2241,9 +2243,28 @@ static void rs_scene_start(unsigned color_ro) {
             g_rs_raster.lw,g_rs_raster.lh,g_rs_raster.pw,g_rs_raster.ph);
     }
 }
+static uint64_t terrain_feedback_draw(void) {
+    return S.sh[1] && !S.rast_discard ? terrain_feedback_key(S.sh[1]->key) : 0;
+}
+static void terrain_feedback_start(uint64_t fs) {
+    if (!fs || S.pass_open!=2) return;
+    P_feedback_fs=fs;
+    // Scaled rendering already leaves all sampled inputs untouched.
+    if (rs_scene_active || g_rs_pass_scaled || P_plain_alias_active) return;
+    if (terrain_feedback_begin(vk_cmd())) {
+        static unsigned logged;
+        if (logged++<4) VKLOG("[terrain] isolated blend inputs %016llx %ux%u",
+            (unsigned long long)fs,S.pass_w,S.pass_h);
+    }
+}
 static int prepare_draw_pass(int defer) {
     int scene=rs_scene_draw(defer);
-    if (rs_scene_active && !scene) vk_end_pass();
+    uint64_t feedback=terrain_feedback_draw();
+    // Publish the preceding producer before the first blend draw, including
+    // folded clears. The next blend shader must see this one's output.
+    if ((S.pass_open==1 && P_feedback_fs!=feedback) ||
+        (S.pass_open==2 && feedback && P_cleared) ||
+        (rs_scene_active && g_rs_pass_scaled && !scene)) vk_end_pass();
     if (!begin_pass()) return 0;
     int read_only = depth_stencil_read_only();
     unsigned color_ro=color_read_only_slots();
@@ -2273,6 +2294,7 @@ static int prepare_draw_pass(int defer) {
         }
     }
     if (scene) rs_scene_start(color_ro);
+    terrain_feedback_start(feedback);
     return defer || pass_commit();
 }
 
@@ -4074,8 +4096,18 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         VkBuffer buf; VkDeviceSize off, len;
         switch (b->kind) {
         case RK_SUPPORT:
-            if (rs_scene_active && st==1) {
-                if (!vk_shader_resolution_support(s,g_rs_raster.scale,NULL,0,&bi[nw])) return VK_NULL_HANDLE;
+            if (rs_scene_active && g_rs_pass_scaled && st==1) {
+                // Every sample remains native. All fragment stages at the
+                // same raster scale can share slot zero until scratch retires.
+                static uint64_t support_epoch;
+                static float support_scale;
+                static VkDescriptorBufferInfo support;
+                if (support_epoch!=g_set_epoch || support_scale!=g_rs_raster.scale) {
+                    if (!vk_shader_resolution_support(s,g_rs_raster.scale,NULL,0,&support)) return VK_NULL_HANDLE;
+                    support_epoch=g_set_epoch;
+                    support_scale=g_rs_raster.scale;
+                }
+                bi[nw]=support;
             } else bi[nw]=(VkDescriptorBufferInfo){vk_support_buffer(),0,65536};
             if (g_rs_collect) rs_support=(int)nw;
             break;

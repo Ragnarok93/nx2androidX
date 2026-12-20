@@ -51,6 +51,9 @@ static int begin_pass(void) {
     return 1;
 }
 static int rs_scene_active;
+static uint64_t P_feedback_fs,current_fs;
+static uint64_t terrain_feedback_draw(void) {return current_fs;}
+static void terrain_feedback_start(uint64_t fs) {if (S.pass_open==2) P_feedback_fs=fs;}
 static int rs_scene_draw(int defer) {(void)defer;return 0;}
 static void rs_scene_start(unsigned slots) {(void)slots;assert(0);}
 static unsigned color_read_only_slots(void) {return 0;}
@@ -69,7 +72,7 @@ static int pass_commit(void) {
 static void vk_end_pass(void) {
     if (S.pass_open == 2 && P_cleared) pass_commit();
     if (S.pass_open == 1) ends++;
-    S.pass_open = 0;
+    S.pass_open = 0; P_feedback_fs=0;
 }
 static VkRect2D scissor_rect(void) { return (VkRect2D){{0,0},{128,128}}; }
 static int pass_whole(VkRect2D rect) { return rect.extent.width == 128; }
@@ -153,6 +156,16 @@ int main(void) {
     clear_ds(&c);
     assert(masked == 2 && begins == 12 && ends == prior_ends &&
            store[11] == VK_ATTACHMENT_STORE_OP_STORE);
+    // The producer, two distinct blends and following consumer require
+    // separate passes. Draws within a blend share one input snapshot.
+    prior_ends = ends;
+    current_fs = 1;
+    assert(begin_draw_pass() && ends == prior_ends+1);
+    assert(begin_draw_pass() && ends == prior_ends+1);
+    current_fs = 2;
+    assert(begin_draw_pass() && ends == prior_ends+2);
+    current_fs = 0;
+    assert(begin_draw_pass() && ends == prior_ends+3);
     return 0;
 }
 '''
