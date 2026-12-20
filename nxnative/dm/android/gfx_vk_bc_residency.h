@@ -5,6 +5,7 @@
 
 typedef struct {
     uint64_t by_family[7], total, cold, candidates, candidate_cold, arrays;
+    uint64_t cold_arrays, candidate_arrays, cold_candidate_arrays;
     unsigned images;
 } vk_bc_residency;
 
@@ -19,7 +20,10 @@ static inline void vk_bc_observe(vk_bc_residency *s, const vkimg_t *im, uint64_t
     s->total += bytes;
     int cold = now >= im->used && now - im->used >= idle;
     if (cold) s->cold += bytes;
-    if (im->layers > 1) s->arrays += bytes;
+    if (im->layers > 1) {
+        s->arrays += bytes;
+        if (cold) s->cold_arrays += bytes;
+    }
 
     // A complete CPU upload is a screening criterion only. A later GPU
     // write, view alias or host update must invalidate any future substitution.
@@ -34,4 +38,8 @@ static inline void vk_bc_observe(vk_bc_residency *s, const vkimg_t *im, uint64_t
         return;
     s->candidates += bytes;
     if (cold) s->candidate_cold += bytes;
+    if (im->layers > 1) {
+        s->candidate_arrays += bytes;
+        if (cold) s->cold_candidate_arrays += bytes;
+    }
 }

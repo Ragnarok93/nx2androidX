@@ -18,52 +18,85 @@ physical RAM or imply an equal amount can be reclaimed.
 - `cpu_candidates` counts mipmapped images with a recorded complete CPU
   upload and no known conflicting writer or alias. `cold_candidates` is the
   intersection with cold images. The categories overlap.
+- `cold_arrays`, `candidate_arrays` and `cold_candidate_arrays` show how much
+  of those totals belongs to arrays. A single access makes the whole image
+  active. A bound array view cannot prove which layers a shader used.
 
 A candidate can still be a UI texture, an array, or unrelated to any material.
 These counts cannot authorize eviction or replacement. A future substitution
 needs a current content check, compatible sampler and view semantics, a verified
 material grouping and a way to restore native content on any conflicting use.
 
+## Screening an exported diagnostics ZIP
+
+Run `python3 devtools/tsnc_candidates.py capture.zip`. This reads the
+surface usage tables directly from the ZIP. It groups exactly three distinct
+single-layer, mipmapped BC images first observed together on a fragment draw
+with matching dimensions, mip count and shader. It requires observations in
+two or more distinct captured submissions. It rejects known writes, changing
+layouts, overlapping guest ranges and groups that would grow. It picks the
+largest estimated savings first and avoids counting the same allocation twice.
+The five largest repeated array bindings are ranked separately by guest range
+size. They are excluded from the TSNC estimate.
+
+The estimate compares tightly packed BC mip bytes against four BC1 surfaces
+at downscale factors 1, 1, 2 and 2 plus the 7,472-byte FP32 model. It excludes
+allocator padding, any retained original textures, transfer buffers and
+decoding costs. Repeated descriptor bindings may be suppressed in the capture.
+The scan cannot establish UV equivalence, alpha use, texture semantics, quality
+or actual RAM savings. Verify these independently before replacing a binding.
+
 ## Running the decoder check
 
 Set `DM_VK_TSNC_PROBE=1` in the exported game's runtime environment before
 Vulkan initialization. The default is off. Look for `[tsnc]` in the runtime
-log. The probe runs once before threaded command recording, with its own
-command pool, fence, image and buffer. It respects native BC1 disablement.
-A successful run compares 144 values plus padding against a CPU reference
-with maximum absolute error at most 0.00001. A failure never selects a
-different renderer. A two-second fence timeout leaves the tiny probe resources
-alive until teardown to avoid destroying objects that are still in use.
+log. The probe runs once before threaded command recording and respects native
+BC1 disablement. It has no effect on game texture selection. It uses private
+Vulkan objects and a two-second fence timeout. On timeout they remain allocated
+until device teardown because a pending submission may still use them.
 
-The shader accepts four sampled RGB BC1 latent views, a packed FP32 model
-and an output buffer sharing one storage descriptor. The model occupies
-7,472 bytes. Each output pixel occupies three vec4s with the final three
-components zero. This is a readback test layout. Retaining such full-resolution
-outputs during gameplay would consume too much memory. The test uses synthetic
-weights and four exact endpoint patterns to isolate packing and inference.
-It does not measure compression quality or represent an encoded game material.
+Without a file the probe checks 144 synthetic values and padding against the
+CPU reference with absolute tolerance 0.00001. To test a real bundle also set
+`DM_VK_TSNC_FILE` to the path of an immutable, readable file up to 128 MiB.
+The reader accepts canonical TSNC v1 and v2 with four BC1 pyramids and FP16
+or FP32 weights. It supports 12 inputs, two 32-unit ReLU layers and nine linear
+outputs. Nonfinite coefficients, unsupported networks, invalid offsets, extra
+bytes and incomplete mip data fail before command recording. The optional
+SDK hash is metadata only. The caller must keep the file intact during mapping.
 
-Supported network shape is 12 inputs, 32 and 32 hidden units with ReLU and
-9 linear outputs. Hidden weights are packed by groups of eight outputs,
-then by input. Output weights use twelve padded lanes per input. The buffers
-are the fallback model layout after repacking, not a .tsnc file reader.
+The file probe uploads all latent mips. It compares up to three 8×8 tiles per
+output mip, covering the origin, centre and far edge. Output level k selects
+latent level (k / output mip count) × (latent mip count − 1), as in Intel's
+SDK decoder. Point sampling and eight-bit rounding precede FP32 inference.
+Readback is bounded to two 2,880 × 12 float arrays for samples and results.
+The staging buffer and GPU images each add roughly one copy of the compressed
+payload during validation. This probe measures numerical agreement only.
 
-Run the CPU tests with `python3 -m unittest discover -s tests -p 'test_vk_tsnc.py'`
-and `python3 -m unittest discover -s tests -p 'test_vk_bc_residency.py'`.
-Run `python3 tests/run_vk_tsnc.py` with glslc, spirv-val, Vulkan development
-headers and a BC-capable Vulkan driver. The test compiles the same shader and
-probe code used on Android. Lavapipe tests numerical behavior only.
+- `max_input_u8` compares GPU and CPU BC1 samples in 8-bit units, allowing
+  two codes for interpolation and rounding.
+- `max_network` measures absolute inference error on identical GPU samples.
+  The tolerance is 0.0001.
+- `max_end_to_end` reports absolute error with independent CPU and GPU
+  sampling. It includes any amplification of BC1 differences by the network.
+
+## Verification
+
+Run `python3 -m unittest discover -s tests -p 'test_vk_tsnc*.py'` and
+`python3 -m unittest discover -s tests -p 'test_vk_bc_residency.py'`.
+The standalone `python3 tests/run_vk_tsnc.py` harness needs glslc, spirv-val,
+Vulkan development headers and a BC-capable Vulkan driver. It also accepts
+`DM_VK_TSNC_FILE`. CI fetches Intel's test2.tsnc fixture at the revision below,
+checks the LFS SHA-256, and compares ten reference RGB pixels within one 8-bit
+code per channel before testing Vulkan. No fixture is shipped in the APK.
 
 ## Before enabling game textures
 
-1. Verify a real encoded fixture against the SDK, including model metadata,
-   latent mip selection, color space and normal reconstruction.
-2. Identify compatible, read-only texture sets and compare the full latent
-   pyramid plus weights with the original BC requirements. Reject expansion.
-3. Test shader sampling, explicit LOD, repeat, anisotropy and fallback on
-   guest writes. Keep the native path for unsupported bindings.
-4. Compare memory, GPU time, p95/p99 frame intervals and image differences
-   on the same scene and driver before enabling any substitution.
+1. Verify compression and quality for each proposed texture set. Require correct
+   alpha, normal reconstruction, color space, UVs, sampler and mip behavior.
+2. Reject sets whose Vulkan memory requirements would increase. Keep native
+   images available for incompatible views or changes of ownership.
+3. Compare sustained memory, GPU time, frame intervals and image quality on
+   the same scene and driver. Lavapipe only checks correctness.
 
 ## Reference and attribution
 

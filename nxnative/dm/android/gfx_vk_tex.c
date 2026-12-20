@@ -2495,10 +2495,12 @@ void vk_tex_sweep(void) {
     // The decoded-only counters miss native BC devices. Count each cached
     // image once, including arrays with hundreds of sampled bindings.
     if (V.has_bc) {
-        VKLOG("[bc-residency] present=%llu images=%u required=%llu cold=%llu arrays=%llu cpu_candidates=%llu cold_candidates=%llu BC1=%llu BC2=%llu BC3=%llu BC4=%llu BC5=%llu BC6H=%llu BC7=%llu",
+        VKLOG("[bc-residency] present=%llu images=%u required=%llu cold=%llu arrays=%llu cpu_candidates=%llu cold_candidates=%llu cold_arrays=%llu candidate_arrays=%llu cold_candidate_arrays=%llu BC1=%llu BC2=%llu BC3=%llu BC4=%llu BC5=%llu BC6H=%llu BC7=%llu",
               (unsigned long long)g_tex_frame, bc.images, (unsigned long long)bc.total,
               (unsigned long long)bc.cold, (unsigned long long)bc.arrays,
               (unsigned long long)bc.candidates, (unsigned long long)bc.candidate_cold,
+              (unsigned long long)bc.cold_arrays, (unsigned long long)bc.candidate_arrays,
+              (unsigned long long)bc.cold_candidate_arrays,
               (unsigned long long)bc.by_family[0], (unsigned long long)bc.by_family[1],
               (unsigned long long)bc.by_family[2], (unsigned long long)bc.by_family[3],
               (unsigned long long)bc.by_family[4], (unsigned long long)bc.by_family[5],

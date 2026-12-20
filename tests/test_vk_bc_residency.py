@@ -37,6 +37,10 @@ int main(void) {
     EXCLUDE(gpu_w,1); EXCLUDE(wseq,1); EXCLUDE(novl,1); EXCLUDE(pkg_sparse,1);
     EXCLUDE(bc4_mask,1); EXCLUDE(pkg_upload_pending,1); EXCLUDE(content_seq,3);
     EXCLUDE(flags,NVN_TEXTURE_FLAGS_IMAGE); EXCLUDE(levels,1); EXCLUDE(rs_presented,1);
+    assert(s.cold_arrays==4096 && s.candidate_arrays==4096 && s.cold_candidate_arrays==4096);
+    t.layers=2;
+    EXCLUDE(gpu_w,1);
+    assert(s.cold_arrays==8192 && s.candidate_arrays==4096 && s.cold_candidate_arrays==4096);
     unsigned n=s.images;
     EXCLUDE(native_bc_bytes,0); EXCLUDE(nvn_format,0);
     assert(s.images==n);

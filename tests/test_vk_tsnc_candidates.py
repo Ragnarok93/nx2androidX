@@ -1,0 +1,47 @@
+"""Keep capture screening conservative and avoid double-counting aliases."""
+from pathlib import Path
+import importlib.util
+import unittest
+
+spec = importlib.util.spec_from_file_location('tsnc_candidates',
+    Path(__file__).resolve().parents[1]/'devtools/tsnc_candidates.py')
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+
+
+def frame(n, shader='abcd', **changes):
+    entries = []
+    for i,fmt in enumerate([134,141,141]):
+        row = dict(present=str(n),submission=str(n),shader=shader,image=str(i+1),
+                   pool='a',guest_offset=str(i*100000),guest_bytes='90000',
+                   role='sampled-binding',storage_format=str(fmt),view_format=str(fmt),
+                   view_swizzle='3,4,5,6',stage='1',write_sequence='0',bc_parent_image='0',
+                   width='256',height='256',layers='1',depth='1',samples='1',mips='9',
+                   layer='0',mip='0',status='metadata',draws='1',dispatches='0')
+        row['pass'] = '1'
+        row.update(changes)
+        entries.append(row)
+    return entries
+
+
+class Candidates(unittest.TestCase):
+    def test_unique_ranges(self):
+        result = tool.screen([frame(n)+frame(n,'effe') for n in range(2)])
+        self.assertEqual(result['repeated_triplets'],2)
+        self.assertEqual(result['disjoint_positive_triplets'],1)
+        self.assertEqual(result['estimated_payload_delta'],101768)
+        self.assertEqual(tool.screen([frame(1)]*3)['repeated_triplets'],0)
+
+    def test_array_ranking(self):
+        result = tool.screen([frame(n,layers='83') for n in range(2)])
+        self.assertEqual(result['estimated_payload_delta'],0)
+        self.assertEqual(len(result['largest_excluded_arrays']),3)
+        self.assertEqual(result['largest_excluded_arrays'][0]['observations'],2)
+
+    def test_ineligible(self):
+        for change in (dict(guest_offset='0'), dict(layers='83'), dict(write_sequence='1'),
+                       dict(stage='5'), dict(mip='1'), dict(status='dummy-binding')):
+            with self.subTest(change=change):
+                self.assertEqual(tool.screen([frame(n,**change) for n in range(2)])['repeated_triplets'],0)
+        self.assertEqual(tool.screen([frame(1),frame(2),frame(3,role='storage-binding')])['repeated_triplets'],0)
+        self.assertEqual(tool.screen([frame(n,width='8',height='8',mips='4') for n in range(2)])['estimated_payload_delta'],0)
