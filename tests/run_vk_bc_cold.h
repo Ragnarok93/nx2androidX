@@ -74,14 +74,15 @@ static void vk_tex_note_content_write(vkimg_t *im,int kind) {
 #define nvn_dirty_now() 1
 #define nvn_dirty_protect(...) ((void)0)
 #define nvn_dirty_span(p,n) (p)
-#define nvn_dirty_since_span(...) (abort(),0)
-#define nvn_tex_level_slice(...) (abort(),0)
+static int unexpected_refresh(const void *arg,...) { (void)arg; abort(); }
+#define nvn_dirty_since_span unexpected_refresh
+#define nvn_tex_level_slice unexpected_refresh
 #define nvn_sparse_gen() 0
 #define nvn_sparse_protect(...) abort()
 #define nvn_sparse_copy(...) (abort(),0)
 #define pkg_hash(...) 1
 #define vk_bc_mask_input_shape(...) 0
-#define vk_linear_span(...) (abort(),0)
+static int vk_linear_span(size_t pitch,...) { (void)pitch; abort(); }
 #define linear_upload_prepare(...) abort()
 #define vk_d24s8_unpack_upload(...) abort()
 #define vk_d32s8_unpack_upload(...) abort()
