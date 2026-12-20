@@ -83,7 +83,28 @@ disables this policy. This releases staging memory only.
 ## Screening an exported diagnostics ZIP
 
 Run `python3 devtools/tsnc_candidates.py capture.zip`. This reads the
-surface usage tables directly from the ZIP. It groups exactly three distinct
+surface usage tables directly from the ZIP. A full GPU capture now emits a
+`tsnc-screen` marker and up to 64 distinct three-binding checks per capture.
+Metadata-only mode does not inspect guest contents. No source texels are
+exported by these checks. The renderer screens at most 32 candidate inputs
+per draw and admits at most 8 MiB of source ranges per capture. It records
+effective sampler states for the first 256 registered samplers without
+extension chains. An unknown sampler fails the check.
+
+The three `tsnc-binding` rows for a group carry a common status. A pass
+requires current complete CPU uploads, disjoint guest ranges, matching
+supported samplers, and three direct SPIR-V samples in the same fragment
+entry block or basic block of that function. The coordinates and any explicit
+LOD or gradients must use identical SSA values. Each descriptor must be
+loaded and sampled once. For BC1 RGBA with exposed alpha, every mip is
+deswizzled and checked for transparency. The checker compares guest bytes
+to the recorded upload hash and tests dirty pages before and after inspection.
+The report distinguishes `shared-implicit`, `shared-lod` and `shared-grad`.
+It lists rejected checks by reason. Budget limits and unsupported shader
+patterns can exclude viable groups. Once any screening rows exist, the
+report excludes all unverified observations, even in a mixed archive.
+
+For older archives the tool labels estimates `unverified`. It groups three distinct
 single-layer, mipmapped BC images first observed together on a fragment draw
 with matching dimensions, mip count and shader. It requires matching slot
 and element assignments in two or more distinct captured submissions. Four
@@ -102,8 +123,8 @@ The estimate compares tightly packed BC mip bytes against four BC1 surfaces
 at downscale factors 1, 1, 2 and 2 plus the 7,472-byte FP32 model. It excludes
 allocator padding, any retained original textures, transfer buffers and
 decoding costs. Repeated descriptor bindings may be suppressed in the capture.
-The scan cannot establish UV equivalence, alpha use, texture semantics, quality
-or actual RAM savings. Verify these independently before replacing a binding.
+Legacy rows cannot establish UV equivalence or opacity. Neither screen
+establishes texture semantics, quality or actual RAM savings. Verify these independently before replacing a binding.
 
 ## Running the decoder check
 

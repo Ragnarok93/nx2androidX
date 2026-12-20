@@ -64,3 +64,21 @@ class Candidates(unittest.TestCase):
                 self.assertEqual(tool.screen([frame(n,**change) for n in range(2)])['repeated_triplets'],0)
         self.assertEqual(tool.screen([frame(1),frame(2),frame(3,role='storage-binding')])['repeated_triplets'],0)
         self.assertEqual(tool.screen([frame(n,width='8',height='8',mips='4') for n in range(2)])['estimated_payload_delta'],0)
+
+    def test_screened_capture(self):
+        def live(n, mode='shared-grad'):
+            return frame(n,role='tsnc-binding',status=mode)
+        marker = frame(1,role='tsnc-screen',image='0')[0]
+        rows = [[marker]+frame(1),frame(2)]
+        self.assertEqual(tool.screen(rows)['repeated_triplets'],0)
+        result = tool.screen([frame(1)+live(1),live(2)])
+        self.assertEqual(result['screened_submissions'],2)
+        self.assertEqual(result['requiring_opacity_check'],0)
+        self.assertEqual(result['candidates'][0]['sampling'],'shared-grad')
+        self.assertEqual(tool.screen([live(1),live(2,'shared-lod')])['repeated_triplets'],0)
+        self.assertEqual(tool.screen([live(1),frame(2)])['repeated_triplets'],0)
+        for rejected, reason in [(live(3,'shader'),'shader'),(live(3)[:2],'incomplete'),
+                                 (live(3,'content')[:1]+live(3)[1:],'incomplete')]:
+            result = tool.screen([live(1),live(2),frame(3)+rejected])
+            self.assertEqual(result['rejected_checks'],{reason:1})
+            self.assertEqual(result['disjoint_positive_triplets'],0)

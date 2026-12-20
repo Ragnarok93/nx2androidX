@@ -26,6 +26,7 @@ static vk_prewarm_admission g_prewarm_admission=VK_PREWARM_ADMISSION_INIT;
 #define MAXPOOL 8
 vkdev_t V = {.has_bc = 1};
 static _Atomic uint64_t g_bc_low_ns, g_bc_available_kb, g_bc_scratch_bytes;
+static int g_bc_age_scratch;
 static uint64_t clock_reads,g_slot_ready;
 static int slot_wait_ready(uint64_t fence);
 static uint64_t mem_diag_ns(void) { return ++clock_reads * 100; }
@@ -74,6 +75,8 @@ static int resolution_native_binding(const dmsv_bind *b,const uint64_t *tex,cons
 static int resolution_native_preflight(const tex_t *t,const view_t *v,int texel,void *ctx) { abort(); }
 static int resolution_raw_span(uint64_t addr,uint64_t bytes,int tail) { abort(); }
 static void compute_images_written(void) {}
+static void tsnc_live_start(void) { abort(); }
+static void tsnc_live_finish(const vkshader_t *s) { abort(); }
 static void surface_dispatch(void) { abort(); }
 static void surface_alias_flush(void) { abort(); }
 static const int g_input_collect_descriptors = 0;

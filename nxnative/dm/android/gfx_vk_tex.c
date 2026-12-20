@@ -3335,7 +3335,22 @@ static VkSamplerAddressMode wrap(int w) {
                  case 4: case 5: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER; default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; }
 }
 static VkCompareOp cmp_op(int f) { return f >= 1 && f <= 8 ? (VkCompareOp)(f - 1) : VK_COMPARE_OP_ALWAYS; }   // NVN NEVER..ALWAYS = 1..8, Vulkan 0..7 in the same order
-static VkSampler make_sampler(const samp_par *p) {
+// Remember the effective parameters by immutable handle. Only registered
+// samplers created under g_rmu qualify. Never store a stack pNext chain.
+static struct { VkSampler handle; VkSamplerCreateInfo ci; } tsnc_states[256];
+static unsigned tsnc_state_count;
+int vk_tsnc_sampler_info(VkSampler handle,VkSamplerCreateInfo *out) {
+    int found=0;
+    pthread_mutex_lock(&g_rmu);
+    for (unsigned i=0;i<tsnc_state_count;i++) if (tsnc_states[i].handle==handle) {
+        *out=tsnc_states[i].ci;
+        found=1;
+        break;
+    }
+    pthread_mutex_unlock(&g_rmu);
+    return found;
+}
+static VkSampler create_sampler(const samp_par *p,int registered) {
     VkSamplerCustomBorderColorCreateInfoEXT cb = {VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT};
     VkSamplerReductionModeCreateInfo rd = {VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO, NULL, p->reduction == 1 ? VK_SAMPLER_REDUCTION_MODE_MIN : p->reduction == 2 ? VK_SAMPLER_REDUCTION_MODE_MAX : VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE};
     VkSamplerCreateInfo ci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, p->reduction ? &rd : NULL};
@@ -3373,8 +3388,13 @@ static VkSampler make_sampler(const samp_par *p) {
         VKRED_ONCE(90, "vkCreateSampler failed (%d): filters %d/%d, mip %d, wrap %d/%d/%d, border %d, custom border %d, aniso %.1f (max %.1f), compare %d, lod %g..%g bias %g",
                    sr, ci.magFilter, ci.minFilter, ci.mipmapMode, ci.addressModeU, ci.addressModeV, ci.addressModeW, ci.borderColor, ci.pNext == &cb, p->aniso, V.max_aniso, ci.compareOp, ci.minLod, ci.maxLod, ci.mipLodBias);
         return VK_NULL_HANDLE; }
+    if (registered && !ci.pNext && tsnc_state_count<256) {
+        tsnc_states[tsnc_state_count].handle=s;
+        tsnc_states[tsnc_state_count++].ci=ci;
+    }
     return s;
 }
+static VkSampler make_sampler(const samp_par *p) { return create_sampler(p,1); }
 volatile int g_vk_samp_log;   // DM_VK_SAMP_LOG=<n> (live, gfx_vk_exec.c x_read): the next n sampler registrations, in time order with the replay's lines
 volatile int g_vk_samp_log_boot;   // the start-up value mtl_reg_samp took below, which x_read's first read must not arm a second time
 void mtl_reg_samp(int sid, const samp_par *sp) {
@@ -3505,12 +3525,12 @@ VkSampler vk_samp_by_id_nearest(int sid) {   // cached by its parameters, as the
 }
 VkSampler vk_dummy_sampler(void) {
     static VkSampler s; if (s) return s;
-    samp_par p = {0}; p.magf = 1; p.minf = 1; p.lod_max = 1000; p.aniso = 1; s = make_sampler(&p); return s;
+    samp_par p = {0}; p.magf = 1; p.minf = 1; p.lod_max = 1000; p.aniso = 1; s = create_sampler(&p,0); return s;
 }
 VkSampler vk_dummy_sampler_nearest(void) {
     static VkSampler s; static pthread_mutex_t mu=PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&mu);
-    if (!s) {samp_par p={0};p.lod_max=1000;p.aniso=1;s=make_sampler(&p);}
+    if (!s) {samp_par p={0};p.lod_max=1000;p.aniso=1;s=create_sampler(&p,0);}
     VkSampler result=s;pthread_mutex_unlock(&mu);return result;
 }
 // ---------------- dummies: what an unbound slot reads (zeros) ----------------
@@ -3831,3 +3851,5 @@ void mtl_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNc
     if (!mtl_wait(mtl_sub_commit(), ~0ull)) return;
     for (size_t z = 0; z < depth; z++) for (size_t y = 0; y < rows; y++) memcpy(dst + z * img + y * row, p + (z * rows + y) * pitch, pitch < row ? pitch : row);
 }
+
+#include "gfx_vk_tsnc_snapshot.inc"

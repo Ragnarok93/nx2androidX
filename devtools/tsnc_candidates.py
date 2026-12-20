@@ -9,7 +9,7 @@ import io
 import json
 import re
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 
@@ -45,16 +45,25 @@ def screen(captures, minimum=2):
     groups = defaultdict(set)
     arrays = defaultdict(set)
     frames, blocked, layouts = set(), set(), defaultdict(set)
+    screened, rejected = set(), Counter()
+    valid_modes = {'shared-implicit','shared-lod','shared-grad'}
     for rows in captures:
+        checked = defaultdict(list)
         draws = defaultdict(set)
         for r in rows:
+            frame = (r['present'],r['submission'])
+            live = r['role']=='tsnc-binding'
+            if live or r['role']=='tsnc-screen':
+                screened.add(frame)
+                frames.add(frame)
             if r['image'] == '0':
                 continue
             if r['role'] in {'storage-binding','color','depth','compute-image','texture-clear-output'}:
                 blocked.add(r['image'])
-            if r['role'] != 'sampled-binding':
+            if not live and r['role'] != 'sampled-binding':
                 continue
-            frame = (r['present'],r['submission'])
+            if live and r['status'] not in valid_modes:
+                blocked.add(r['image'])
             frames.add(frame)
             fmt = int(r['storage_format'])
             if r['write_sequence'] != '0' or r['bc_parent_image'] != '0':
@@ -65,29 +74,49 @@ def screen(captures, minimum=2):
             w,h,mips = (int(r[k]) for k in ('width','height','mips'))
             if not (0<w<=16384 and 0<h<=16384 and 1<mips<=max(w,h).bit_length()):
                 continue
+            draw = (frame,r['pass'],r['draws'],r['dispatches'],r['shader'],w,h,mips)
+            if live:
+                checked[draw].append((identity(r),view_info(r),r['status']))
             if int(r['layers'])>1 and r['mip']=='0' and r['layer']=='0':
                 arrays[(identity(r),fmt,w,h,int(r['layers']))].add(frame)
             if (any(r[k]!='1' for k in ('layers','samples','depth')) or r['mip']!='0'
-                    or r['layer']!='0' or r['pool']=='0' or r['status']!='metadata'
+                    or r['layer']!='0' or r['pool']=='0' or (not live and r['status']!='metadata')
                     or int(r['guest_bytes'])<=0 or int(r['guest_offset'])<0):
                 blocked.add(r['image'])
                 continue
             key = identity(r)
             layouts[r['image']].add((key,fmt,r['view_format'],r['view_swizzle'],w,h,mips))
-            draw = (frame,r['pass'],r['draws'],r['dispatches'],r['shader'],w,h,mips)
             view = view_info(r)
             if not view or view[0]<0 or view[1]<0:
                 blocked.add(r['image'])
-            draws[draw].add((key,view))
-        for (frame,_,_,_,shader,w,h,mips),images in draws.items():
+            if not live:
+                draws[draw].add((key,view))
+        for draw, entries in checked.items():
+            modes = {status for _,_,status in entries}
+            mode = entries[0][2] if len(entries)==3 and len(modes)==1 else 'incomplete'
+            if mode not in valid_modes:
+                rejected[mode] += 1
+                blocked.update(k[0] for k,_,_ in entries)
+                continue
+            draws[draw] = {(k,v) for k,v,_ in entries}
+        for draw,images in draws.items():
+            frame,_,_,_,shader,w,h,mips = draw
+            if frame in screened and draw not in checked:
+                continue
+            mode = checked[draw][0][2] if draw in checked else 'unverified'
+            if mode!='unverified' and mode not in valid_modes:
+                continue
             # One image in two slots can carry distinct UVs. Never drop that
             # fourth binding by collapsing a draw to unique image handles.
             if (len(images)==3 and len({k for k,_ in images})==3
                     and len({v[:2] for _,v in images if v})==3):
-                groups[(tuple(sorted(images)),shader,w,h,mips)].add(frame)
+                groups[(tuple(sorted(images)),shader,w,h,mips,mode)].add(frame)
 
     candidates = []
-    for (items,shader,w,h,mips),seen in groups.items():
+    for (items,shader,w,h,mips,mode),seen in groups.items():
+        # Never promote a legacy estimate in a partially screened archive.
+        if screened and mode=='unverified':
+            continue
         if len(seen)<minimum or any(k[0] in blocked or len(layouts[k[0]])!=1 for k,_ in items):
             continue
         ranges = [(k[1],k[2],k[2]+k[3]) for k,_ in items]
@@ -97,12 +126,12 @@ def screen(captures, minimum=2):
         views = sorted(v for _,v in items)
         formats = sorted(v[2] for v in views)
         bindings = [dict(slot=s, element=e, format=f, swizzle=sw,
-                         needs_opaque_proof=f in (133,134) and 'A' in sw)
+                         needs_opaque_proof=mode=='unverified' and f in (133,134) and 'A' in sw)
                     for s,e,f,sw in views]
         native = sum(bc_bytes(w,h,mips,8 if f in (131,132,133,134,139,140) else 16)
                      for f in formats)
         cost = high_bytes(w,h,mips)
-        candidates.append((native-cost,items,dict(shader=shader,extent=[w,h],mips=mips,
+        candidates.append((native-cost,items,dict(shader=shader,sampling=mode,extent=[w,h],mips=mips,
                            formats=formats,bindings=bindings,observations=len(seen),native_payload=native,
                            high_payload=cost,delta=native-cost)))
     # Greedy, disjoint guest ranges only. Results are raw payload estimates.
@@ -119,7 +148,8 @@ def screen(captures, minimum=2):
                                  format=fmt,observations=len(seen))
                             for (key,fmt,w,h,layers),seen in arrays.items() if len(seen)>=minimum),
                            key=lambda r:-r['guest_bytes'])
-    return dict(captured_submissions=len(frames), repeated_triplets=len(candidates),
+    return dict(captured_submissions=len(frames),screened_submissions=len(screened),
+                rejected_checks=dict(sorted(rejected.items())),repeated_triplets=len(candidates),
                 disjoint_positive_triplets=len(selected),
                 estimated_payload_delta=sum(r['delta'] for r in selected),
                 requiring_opacity_check=sum(any(b['needs_opaque_proof'] for b in r['bindings'])

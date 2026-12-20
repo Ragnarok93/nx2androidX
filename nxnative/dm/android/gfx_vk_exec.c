@@ -903,6 +903,7 @@ static struct {
     VkExtent2D extent;
 } g_guest_scene;
 #include "gfx_vk_surface_capture.inc"
+#include "gfx_vk_tsnc_live.inc"
 static void pass_dump_depth(void);
 static void pass_dump_depth_aspect(VkImageAspectFlags aspect);
 static void texdump_flush(void);
@@ -3802,6 +3803,7 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         surface_descriptor(im, ii->imageView, st, b->binding, element, storage, vk_view_swizzle);
     }
     if (guest) guest_check_source(im, ii->imageView);
+    int real_sample=ii->imageView!=VK_NULL_HANDLE;
     if (!ii->imageView) {
         if (g_tracing) VKLOG("  texture binding %d handle %#llx id %d: no texture (%s) → a dummy view", b->binding, (unsigned long long)h, tid, !tid ? "ID 0" : g_var_now == 3 ? "variant 3" : !t ? "the ID is not registered" : "no view");
         // Preserve the actual requested view class, including signed
@@ -3815,6 +3817,9 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         } else ii->imageView = vk_dummy_view(b->dim == 0xff ? 1 : b->dim, b->flags & 1, (b->flags & 2) != 0, storage, num);
     }
     if (!storage && !separate) ii->sampler = samp_for(st, b, h, num != 0, element);
+    if (trace_surface && st==1 && g_sc.usage && !g_sc.metadata_only &&
+        !storage && !separate && real_sample && !num && found && S.sh[1])
+        tsnc_live_binding(b,ii,im,t);
     return num;
 }
 // Reuse within a submission (the cache is emptied when it begins, vk_exec_reset): descriptor sets by their whole content (layout, and every buffer range,
@@ -4080,6 +4085,8 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     const int diag_timing = g_prof_on || vk_pass_dump_user_active();
     uint64_t tb0 = diag_timing ? tick() : 0;
     VkWriteDescriptorSet w[96]; VkDescriptorBufferInfo bi[96]; VkDescriptorImageInfo ii[96 * 4]; VkBufferView bv[128]; uint32_t nw = 0, nii = 0, nbv = 0;
+    int check_material=st==1 && g_pd_state==1 && g_pd_full && g_sc.usage && !g_sc.metadata_only;
+    if (check_material) tsnc_live_start();
     rs_stage_collect rs; int rs_support=-1;
     if (g_rs_replay && vk_rs_cache_has_scaled()) { memset(&rs,0,sizeof rs); g_rs_collect=&rs; }
     int ncb = 0; uint8_t mci[MEMO_CB], mdirect[MEMO_CB]; VkDescriptorBufferInfo mcd[MEMO_CB];   // the constant buffers, for the memo
@@ -4313,6 +4320,11 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             VKLOG("[resolution] unrepresentable stage %d shader %016llx; replay refused",st,(unsigned long long)s->key);
             return VK_NULL_HANDLE;
         }
+    }
+    if (check_material) {
+        if (gtex==g_tex_gen && gsamp==__atomic_load_n(&g_samp_gen,__ATOMIC_ACQUIRE) &&
+            gpool==vk_pool_gen() && !g_num_um && !g_num_im && !g_num_r32)
+            tsnc_live_finish(s);
     }
     for (int j = 0; j < nd; j++) dofs[j] = dp[j].o;
     if (g_tracing) for (int j = 0; j < nd; j++) VKLOG("  stage %d binding %u: dynamic offset %u", st, dp[j].b, dp[j].o);
