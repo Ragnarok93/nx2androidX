@@ -68,3 +68,14 @@ void tsncSampleFiltered(vec2 uv,float lod,uint flags,vec3 limits,out vec3 materi
     if (level<=0.0) flags=(flags&~1u)|((flags>>9)&1u);
     tsncSampleLod(uv,level,flags,material);
 }
+
+// Swizzle in linear space after filtering. A view may replicate a data
+// channel into alpha, even though the model itself stores only RGB.
+vec4 tsncView(vec3 rgb,uint mapping) {
+    vec4 result;
+    for (int c=0;c<4;c++) {
+        uint src=(mapping>>(3*c))&7u;
+        result[c]=src<3u ? rgb[src] : float(src==4u);
+    }
+    return result;
+}

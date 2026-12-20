@@ -74,9 +74,15 @@ number of bytes needed to store a bound texture.
 Run `python3 devtools/tsnc_candidates.py capture.zip`. This reads the
 surface usage tables directly from the ZIP. It groups exactly three distinct
 single-layer, mipmapped BC images first observed together on a fragment draw
-with matching dimensions, mip count and shader. It requires observations in
-two or more distinct captured submissions. It rejects known writes, changing
-layouts, overlapping guest ranges and groups that would grow. It picks the
+with matching dimensions, mip count and shader. It requires matching slot
+and element assignments in two or more distinct captured submissions. Four
+observed bindings of three images can have different UVs and are excluded.
+The scan accepts only BC1, unsigned BC4 and unsigned BC5 with known component
+mappings and matching storage and view formats. It rejects known writes,
+changing layouts, overlapping guest ranges and groups that would grow.
+The output lists each slot's channel mapping and marks BC1 RGBA views that
+use alpha with `needs_opaque_proof`. The estimate includes those conditional
+candidates. The capture metadata alone cannot establish opacity. It picks the
 largest estimated savings first and avoids counting the same allocation twice.
 The five largest repeated array bindings are ranked separately by guest range
 size. They are excluded from the TSNC estimate.
@@ -123,11 +129,12 @@ payload during validation. This probe measures numerical agreement only.
 
 ## Sampling a compressed material in a fragment shader
 
-File mode also draws a full-screen triangle into three 16×12 floating-point
+File mode also draws a full-screen triangle into three 16×16 floating-point
 attachments. The first 64 fragments use explicit levels of detail. The next
-64 use explicit UV gradients and the last 64 use fine screen derivatives
+64 use explicit UV gradients and another 64 use fine screen derivatives
 over sixteen 2×2 pixel groups. The CPU uses the known gradients of each
-group as an independent reference. The fragment shader reads the four BC1 pyramids
+group as an independent reference. The final 64 exercise component mappings
+including RG11, RGGG and RRRR from the captured bindings. The fragment shader reads the four BC1 pyramids
 and the packed model directly. It never allocates the decoded mip chains.
 All three RGB outputs share a single network evaluation per footprint texel.
 
@@ -144,13 +151,17 @@ differently, particularly near a nearest-mip boundary.
 The sampler supports point and bilinear filtering, nearest and linear mip
 selection, and independent clamp-to-edge, repeat and mirrored repeat for U
 and V. It decodes each texel, rounds to RGB8, converts any flagged sRGB
-triplet to linear light, then blends. Trilinear filtering can cost eight
+triplet to linear light, blends and applies the view's component mapping. Trilinear filtering can cost eight
 network evaluations per fragment. The probe covers the full base view,
-finite UVs within ±16,384, no anisotropy and opaque alpha. It makes no
-assumptions about how a game uses its material channels.
+finite UVs within ±16,384 and no anisotropy. Missing color channels use
+zero and missing alpha uses one. A BC1 RGBA view that reads alpha in any
+output needs a current, tightly packed native snapshot of every mip. The
+converter rejects a missing or malformed snapshot and any transparent
+texel inside the image. It ignores padding outside odd-sized mip edges.
+This check belongs on material admission, never on every draw.
 
-Look for `[tsnc] fragment pass` and `max_abs`. All 192 queries and nine
-channels are compared with independent CPU sampling. The maximum absolute
+Look for `[tsnc] fragment pass` and `max_abs`. All 256 queries and twelve
+output channels are compared with independent CPU sampling. The maximum absolute
 error threshold for a supplied file is 0.02 in normalized sample units.
 CI also runs an odd-sized, endpoint-only BC1 fixture with an error limit
 of 0.00002. These limits check implementation agreement. Image quality

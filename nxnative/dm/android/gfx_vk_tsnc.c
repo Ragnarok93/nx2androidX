@@ -188,7 +188,7 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
     if (bundle) {
         memcpy(mapped,&bundle->model,sizeof bundle->model);
         memset((uint8_t *)mapped+sizeof bundle->model,0xff,staging-sizeof bundle->model);
-        if (!tsnc_queries((nx_tsnc_request *)((uint8_t *)mapped+query_start),bundle->latent[0].count))
+        if (!tsnc_queries((nx_tsnc_request *)((uint8_t *)mapped+query_start),bundle))
             goto cleanup;
     } else tsnc_fill(mapped);
 

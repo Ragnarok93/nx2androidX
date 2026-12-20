@@ -38,6 +38,46 @@ static void test_sampler(void) {
 #undef REJECT
     for (int i=0;i<3;i++) maps[i].addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
     assert(!nx_tsnc_sampler(maps,5,&r));
+
+    VkImageViewCreateInfo v={.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .viewType=VK_IMAGE_VIEW_TYPE_2D,.format=VK_FORMAT_BC1_RGBA_SRGB_BLOCK,
+        .subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,3,0,1}};
+    uint32_t code;
+    unsigned gamma;
+    uint8_t data[32]={0};
+    nx_tsnc_bundle b={0};
+    b.latent[0].count=3;
+    b.latent[0].mip[0]=(nx_tsnc_mip){data,5,3,16};
+    b.latent[0].mip[1]=(nx_tsnc_mip){data+16,2,1,8};
+    b.latent[0].mip[2]=(nx_tsnc_mip){data+24,1,1,8};
+    nx_tsnc_surface src=b.latent[0];
+    assert(!nx_tsnc_view(&v,&b,NULL,&code,&gamma));
+    data[12]=0xfc; data[15]=0xff; // padding outside 5x3
+    assert(nx_tsnc_view(&v,&b,&src,&code,&gamma) && gamma && code==(8+128+2048));
+    data[14]=3; // last valid texel in the second block
+    assert(!nx_tsnc_view(&v,&b,&src,&code,&gamma));
+    data[8]=1; // four-color mode, index 3 is opaque
+    assert(nx_tsnc_view(&v,&b,&src,&code,&gamma));
+    data[28]=3;
+    assert(!nx_tsnc_view(&v,&b,&src,&code,&gamma));
+    data[28]=0;
+    src.mip[2].size=7;
+    assert(!nx_tsnc_view(&v,&b,&src,&code,&gamma));
+    v.components.a=VK_COMPONENT_SWIZZLE_ONE;
+    assert(nx_tsnc_view(&v,&b,NULL,&code,&gamma));
+    v.components.r=VK_COMPONENT_SWIZZLE_A;
+    assert(!nx_tsnc_view(&v,&b,NULL,&code,&gamma));
+    v.components=(VkComponentMapping){0};
+    v.format=VK_FORMAT_BC4_UNORM_BLOCK;
+    assert(nx_tsnc_view(&v,&b,NULL,&code,&gamma) && !gamma && code==(24+192+2048));
+    v.components=(VkComponentMapping){VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_R,
+                                      VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_R};
+    assert(nx_tsnc_view(&v,&b,NULL,&code,&gamma) && code==0);
+    v.format=VK_FORMAT_BC4_SNORM_BLOCK;
+    assert(!nx_tsnc_view(&v,&b,NULL,&code,&gamma));
+    v.format=VK_FORMAT_BC5_UNORM_BLOCK;
+    v.subresourceRange.levelCount=1;
+    assert(!nx_tsnc_view(&v,&b,NULL,&code,&gamma));
 }
 #endif
 

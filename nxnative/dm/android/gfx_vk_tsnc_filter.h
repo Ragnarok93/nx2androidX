@@ -52,15 +52,16 @@ static inline int nx_tsnc_filter(const nx_tsnc_bundle *b,nx_tsnc_query q,float r
     return 1;
 }
 
-// Packed as three std430 vec4s. The output and all four
+// Packed as four std430 vec4s. The output and all four
 // latent pyramids use their full mip ranges.
 enum { NX_TSNC_LOD, NX_TSNC_GRAD, NX_TSNC_IMPLICIT, NX_TSNC_MAG_LINEAR=512 };
 typedef struct {
     nx_tsnc_query q;
     float dudx,dvdx,dudy,dvdy;
     float bias,min_lod,max_lod,mode;
+    float mapping[3],reserved;
 } nx_tsnc_request;
-_Static_assert(sizeof(nx_tsnc_request)==48,"TSNC filtered request stride");
+_Static_assert(sizeof(nx_tsnc_request)==64,"TSNC filtered request stride");
 
 // dUV is normalized and measured before addressing. Compute the footprint in
 // output texels, never in a lower-resolution latent. Use double for the CPU

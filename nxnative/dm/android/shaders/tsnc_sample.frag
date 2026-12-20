@@ -10,7 +10,7 @@ layout(location=0) out vec4 maps[3];
 #include "include/tsnc_sample.h"
 
 void main() {
-    uint idx=first+3u*(uint(gl_FragCoord.y)*width+uint(gl_FragCoord.x));
+    uint idx=first+4u*(uint(gl_FragCoord.y)*width+uint(gl_FragCoord.x));
     vec4 q=requests[idx],grad=requests[idx+1u],state=requests[idx+2u];
     vec2 dx=dFdxFine(q.xy),dy=dFdyFine(q.xy);
     float lod=q.z;
@@ -18,5 +18,6 @@ void main() {
     if (state.w==2.0) lod=tsncGradientLod(dx,dy);
     vec3 material[3];
     tsncSampleFiltered(q.xy,lod,uint(q.w),state.xyz,material);
-    for (int i=0;i<3;i++) maps[i]=vec4(material[i],1.0);
+    uvec3 views=uvec3(requests[idx+3u].xyz);
+    for (int i=0;i<3;i++) maps[i]=tsncView(material[i],views[i]);
 }

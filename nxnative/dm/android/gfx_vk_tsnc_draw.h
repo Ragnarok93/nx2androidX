@@ -5,8 +5,9 @@
 #include "tsnc_sample_vert.spv.h"
 #include "tsnc_sample_frag.spv.h"
 
-enum { TSNC_WIDTH=16, TSNC_HEIGHT=12, TSNC_QUERIES=TSNC_WIDTH*TSNC_HEIGHT, TSNC_OUTPUT_BYTES=TSNC_QUERIES*3*4*sizeof(float) };
-static int tsnc_queries(nx_tsnc_request *requests,unsigned levels) {
+enum { TSNC_WIDTH=16, TSNC_HEIGHT=16, TSNC_QUERIES=TSNC_WIDTH*TSNC_HEIGHT, TSNC_OUTPUT_BYTES=TSNC_QUERIES*3*4*sizeof(float) };
+static int tsnc_queries(nx_tsnc_request *requests,const nx_tsnc_bundle *bundle) {
+    unsigned levels=bundle->latent[0].count;
     // Binary fractions make texel and wrap boundaries reproducible on NPOTs.
     static const float uv[][2]={{0,0},{1,1},{-0.125f,1.25f},{0.5f,0.5f},
         {0.03125f,0.9375f},{1.875f,-1.5f},{0.375f,0.625f},{0.6875f,0.09375f}};
@@ -18,7 +19,7 @@ static int tsnc_queries(nx_tsnc_request *requests,unsigned levels) {
         {0,0,0,0},{1,0,0,0},{0,0,0,-3},{-2,1,1,2},
         {4,3,-1,1},{0,-8,2,0},{1,1,-16,0},{2,-2,8,4}};
     for (unsigned n=0;n<TSNC_QUERIES;n++) {
-        unsigned mode=n/64,x=n%TSNC_WIDTH,y=(n/TSNC_WIDTH)%4;
+        unsigned mode=n>=192 ? NX_TSNC_LOD : n/64,x=n%TSNC_WIDTH,y=(n/TSNC_WIDTH)%4;
         unsigned i=mode==NX_TSNC_IMPLICIT ? (y/2)*(TSNC_WIDTH/2)+x/2 : n%64;
         VkSamplerCreateInfo s={.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
             .minFilter=i&1 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
@@ -39,7 +40,33 @@ static int tsnc_queries(nx_tsnc_request *requests,unsigned levels) {
             r->q.u+=(x&1)*r->dudx+(y&1)*r->dudy;
             r->q.v+=(x&1)*r->dvdx+(y&1)*r->dvdy;
         }
-        if (!nx_tsnc_sampler(maps,(i/8)%8,r)) return 0;
+        unsigned srgb=0;
+        for (unsigned m=0;m<3;m++) {
+            VkImageViewCreateInfo view={.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                .viewType=VK_IMAGE_VIEW_TYPE_2D,
+                .format=((i/8)>>m)&1 ? VK_FORMAT_BC1_RGB_SRGB_BLOCK : VK_FORMAT_BC1_RGB_UNORM_BLOCK,
+                .subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,levels,0,1}};
+            if (n>=192) {
+                // Observed material views: RG11, RGGG, RRRR and sRGB color.
+                static const VkComponentMapping sw[]={
+                    {VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_G,VK_COMPONENT_SWIZZLE_ONE,VK_COMPONENT_SWIZZLE_ONE},
+                    {VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_G,VK_COMPONENT_SWIZZLE_G,VK_COMPONENT_SWIZZLE_G},
+                    {VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_R},
+                    {VK_COMPONENT_SWIZZLE_B,VK_COMPONENT_SWIZZLE_G,VK_COMPONENT_SWIZZLE_R,VK_COMPONENT_SWIZZLE_ZERO},
+                    {0,0,0,0}};
+                static const VkFormat formats[]={VK_FORMAT_BC5_UNORM_BLOCK,VK_FORMAT_BC5_UNORM_BLOCK,
+                    VK_FORMAT_BC4_UNORM_BLOCK,VK_FORMAT_BC1_RGBA_SRGB_BLOCK,VK_FORMAT_BC4_UNORM_BLOCK};
+                unsigned j=(i+m)%5;
+                view.components=sw[j];
+                view.format=formats[j];
+            }
+            uint32_t mapping;
+            unsigned gamma;
+            if (!nx_tsnc_view(&view,bundle,NULL,&mapping,&gamma)) return 0;
+            r->mapping[m]=(float)mapping;
+            srgb|=gamma<<m;
+        }
+        if (!nx_tsnc_sampler(maps,srgb,r)) return 0;
     }
     return 1;
 }
@@ -53,13 +80,16 @@ static int tsnc_filter_compare(const nx_tsnc_bundle *b,const nx_tsnc_request *re
         if (!nx_tsnc_resolve(b,requests+i,&q) || !nx_tsnc_filter(b,q,ref)) return 0;
         for (unsigned m=0;m<3;m++) {
             const float *pixel=maps+(m*TSNC_QUERIES+i)*4;
-            if (pixel[3]!=1.f) return 0;
-            for (unsigned c=0;c<3;c++) {
-                float err=fabsf(pixel[c]-ref[3*m+c]);
+            unsigned mapping=(unsigned)requests[i].mapping[m];
+            for (unsigned c=0;c<4;c++) {
+                unsigned src=(mapping>>(3*c))&7u;
+                float expected=src<3 ? ref[3*m+src] : (float)(src==4);
+                float err=fabsf(pixel[c]-expected);
+                if (src>=3 && err!=0.f) return 0;
                 if (!isfinite(err)) return 0;
                 if (err>0.02f && reported++<12)
                     VKLOG("[tsnc] query=%u uv=(%g,%g) lod=%g flags=%u map=%u channel=%u gpu=%g ref=%g",
-                          i,q.u,q.v,q.lod,(unsigned)q.flags,m,c,pixel[c],ref[3*m+c]);
+                          i,q.u,q.v,q.lod,(unsigned)q.flags,m,c,pixel[c],expected);
                 if (err>worst) { worst=err; at=i; }
             }
         }
@@ -67,7 +97,7 @@ static int tsnc_filter_compare(const nx_tsnc_bundle *b,const nx_tsnc_request *re
     // The independent reference includes implementation-specific BC1
     // rounding amplified by the network and by sRGB conversion.
     int ok=worst<=0.02f;
-    VKLOG("[tsnc] fragment %s queries=%u maps=3 grad=64 implicit=64 max_abs=%g query=%u",
+    VKLOG("[tsnc] fragment %s queries=%u maps=3 grad=64 implicit=64 views=64 max_abs=%g query=%u",
           ok ? "pass" : "[RED] mismatch",TSNC_QUERIES,worst,at);
     return ok;
 }
