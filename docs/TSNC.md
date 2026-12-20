@@ -58,6 +58,17 @@ queued for deferred release. Check `[bc-residency] restored` for the CPU
 time of the successful upload attempt in nanoseconds. Compare frame times
 during scene changes and process memory on device before claiming savings.
 
+## Uploading native BC arrays
+
+When consecutive layers of one mip use adjacent, tightly packed regions in
+the same staging buffer, the uploader emits one multi-layer copy region.
+It keeps individual scratch allocations and dirty checks. A buffer change,
+padding, a new mip or a skipped layer breaks the run. Native eight-byte BC
+blocks use eight-byte staging alignment so the smallest mips can also merge.
+Sparse, aliased and software-decoded paths keep their existing copy rules.
+This reduces command recording work during uploads. It does not reduce the
+number of bytes needed to store a bound texture.
+
 ## Screening an exported diagnostics ZIP
 
 Run `python3 devtools/tsnc_candidates.py capture.zip`. This reads the
@@ -154,7 +165,8 @@ Run `python3 tests/run_vk_tsnc.py --bc-cold` with Vulkan headers and a BC-capabl
 driver to recreate 83-layer BC1 and BC7 arrays. This test runs the Android
 upload loop with synthetic, already deswizzled blocks. It forces a staging
 failure, changes all source bytes, retries and checks all ten mip levels
-by GPU readback. Guest page tracking and the NVN swizzle are simulated.
+by GPU readback. It checks a padded staging gap and a partial update of two
+nonadjacent layers. Guest page tracking and the NVN swizzle are simulated.
 
 The standalone `python3 tests/run_vk_tsnc.py` harness needs glslc, spirv-val,
 Vulkan development headers and a BC-capable Vulkan driver. It also accepts

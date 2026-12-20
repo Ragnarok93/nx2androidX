@@ -1176,6 +1176,11 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
         !im->novl && !im->plain_alias_layout.bpb && !im->rs_backing && !im->bc_of && !im->bc_draw;
     int partial=prior && batch_color && !linear && im->pkg_span && t->L.layers==im->layers &&
         im->levels==(t->d.levels?t->d.levels:1) && im->w==t->d.width && im->h==t->d.height;
+    // The captured 83-layer BC arrays required 830+ transfer regions each.
+    // Keep the independent staging leases, but combine consecutive layers
+    // when the Vulkan source and destination strides are both tight.
+    int merge_bc=batch_color && f->compressed && bw==4 && bh==4 &&
+        (bpb==8 || bpb==16) && im->layers>1 && im->d==1 && !linear;
     pkg_copy_batch batch = {.count = 0};
     // Deswizzle and decode are synchronous. Mip zero is the largest slab,
     // so one CPU allocation serves all layers and subsequent levels.
@@ -1205,7 +1210,9 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
             VkDeviceSize so;
             if (f->dec && !blocks) blocks = malloc(slab);
             if (f->dec && !blocks) {im->pkg_upload_pending=1;goto finish;}
-            uint8_t *dst = blocks ? blocks : vk_scratch_try(slab, 16, &sb, &so);
+            // A single 8-byte BC block needs only block alignment. Padding
+            // every layer to 16 would make the small mip tails discontiguous.
+            uint8_t *dst = blocks ? blocks : vk_scratch_try(slab, merge_bc ? bpb : 16, &sb, &so);
             if (!dst) { im->pkg_upload_pending=1; goto finish; }
             if (linear) {   // linear storage: rows of the texture's stride, one level, one layer
                 pkg_copy_linear(dst,mem,pitch,stride,by*z);
@@ -1246,6 +1253,15 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {
             // All fallible staging work is complete. The deferred path has
             // exactly one native color subresource and no sparse/decode allocation.
             if (defer_init) linear_upload_prepare(cb,im,f,im->w);
+            if (merge_bc && batch.count && sb==batch.buffer) {
+                VkBufferImageCopy *last=&batch.regions[batch.count-1];
+                VkImageSubresourceLayers *sub=&last->imageSubresource;
+                if (sub->mipLevel==lv && sub->baseArrayLayer+sub->layerCount==ly &&
+                    so>=last->bufferOffset && so-last->bufferOffset==(VkDeviceSize)sub->layerCount*slab) {
+                    sub->layerCount++;
+                    continue; // The first layer already set recorded_upload.
+                }
+            }
             if (batch_color) pkg_copy_add(cb, im->img, &batch, sb, r);
             else vkCmdCopyBufferToImage(cb, sb, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
             recorded_upload = 1;

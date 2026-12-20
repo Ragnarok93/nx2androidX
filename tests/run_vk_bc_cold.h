@@ -46,12 +46,13 @@ static VkCommandBuffer cmd;
 static VkBuffer buffer;
 static uint8_t *mapped;
 static size_t offsets[LEVELS+1],stride[LEVELS],cursor,capacity;
-static unsigned attempts,fail_at;
+static unsigned attempts,fail_at,pad_at,commands,regions,layers,partial_refresh;
 static vkfmt_t fmt;
 static const vkfmt_t *vk_fmt(int format) { (void)format; return &fmt; }
 static VkCommandBuffer vk_upload_cmd(void) { return cmd; }
 static void *vk_scratch_try(size_t n,size_t align,VkBuffer *buf,VkDeviceSize *off) {
     if (++attempts==fail_at) return NULL;
+    if (attempts==pad_at) cursor+=16;
     cursor=(cursor+align-1)&~(align-1);
     assert(cursor+n<=capacity);
     *buf=buffer; *off=cursor; cursor+=n;
@@ -67,16 +68,26 @@ static void vk_tex_note_content_write(vkimg_t *im,int kind) {
     im->content_seq++;
     im->content_kind=kind;
 }
-// The host has no NVN page tables. A partial refresh or format conversion
-// would be incorrect on this fixture and must fail the test immediately.
+// The simulated dirty tracker marks two nonadjacent layers of mip zero.
+// All other subresources must remain unchanged during a partial refresh.
 #define VKRED_ONCE(...) abort()
 #define sparse_tex(t) 0
 #define nvn_dirty_now() 1
 #define nvn_dirty_protect(...) ((void)0)
 #define nvn_dirty_span(p,n) (p)
-static int unexpected_refresh(const void *arg,...) { (void)arg; abort(); }
-#define nvn_dirty_since_span unexpected_refresh
-#define nvn_tex_level_slice unexpected_refresh
+static int nvn_tex_level_slice(const desc *d,const void *layout,unsigned lv,unsigned ly,
+                               uint64_t *off,uint64_t *len) {
+    (void)d; (void)layout;
+    assert(partial_refresh && lv<LEVELS && ly<LAYERS);
+    *off=offsets[lv]+ly*stride[lv];
+    *len=stride[lv];
+    return 1;
+}
+static int nvn_dirty_since_span(const void *span,const uint8_t *ptr,uint64_t len,uint64_t stamp) {
+    size_t start=ptr-(const uint8_t *)span;
+    assert(partial_refresh && stamp==1);
+    return len==stride[0] && (start==0 || start==2*stride[0]);
+}
 #define nvn_sparse_gen() 0
 #define nvn_sparse_protect(...) abort()
 #define nvn_sparse_copy(...) (abort(),0)
@@ -89,7 +100,23 @@ static int vk_linear_span(size_t pitch,...) { (void)pitch; abort(); }
 #define vk_d24s8_unpack_native(...) abort()
 #define vk_d24_unpack_depth(...) abort()
 #define bc_decode(...) abort()
+static void count_upload(VkCommandBuffer cb,VkBuffer src,VkImage dst,VkImageLayout layout,
+                         uint32_t n,const VkBufferImageCopy *r) {
+    commands++;
+    regions+=n;
+    for (unsigned i=0;i<n;i++) {
+        VkImageSubresourceLayers sub=r[i].imageSubresource;
+        if (partial_refresh) {
+            assert(!sub.mipLevel && sub.baseArrayLayer==2*layers && sub.layerCount==1);
+        } else assert(sub.mipLevel==layers/LAYERS && sub.baseArrayLayer==layers%LAYERS);
+        assert(sub.layerCount && sub.layerCount<=LAYERS-sub.baseArrayLayer);
+        layers+=sub.layerCount;
+    }
+    vkCmdCopyBufferToImage(cb,src,dst,layout,n,r);
+}
+#define vkCmdCopyBufferToImage count_upload
 #include "cold_upload.inc"
+#undef vkCmdCopyBufferToImage
 
 #define CHECK_VK(call) do { VkResult status=(call); if (status!=VK_SUCCESS) { \
     fprintf(stderr,"%s failed (%d)\n",#call,status); abort(); } } while (0)
@@ -166,10 +193,24 @@ static void round_trip(VkFormat format,unsigned block_bytes,unsigned guest_forma
         VkCommandBufferBeginInfo begin={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         CHECK_VK(vkBeginCommandBuffer(cmd,&begin));
         cursor=attempts=fail_at=0;
+        pad_at=commands=regions=layers=0;
         if (!pass) {
             g_tex_frame=1;
             pkg_upload(&im,&t,&fmt);
+            assert(commands==1 && regions==LEVELS && layers==LAYERS*LEVELS);
+            VKLOG("Native BC upload: format=%d copies=%u regions=%u subresources=%u",
+                  format,commands,regions,layers);
             submit_and_check(&im,&t,1);
+            // Contiguous staging offsets alone cannot authorize a layer merge.
+            partial_refresh=1;
+            cursor=attempts=commands=regions=layers=0;
+            memset(t.mem,0xaa,stride[0]);
+            memset(t.mem+2*stride[0],0xbb,stride[0]);
+            CHECK_VK(vkBeginCommandBuffer(cmd,&begin));
+            pkg_upload(&im,&t,&fmt);
+            assert(attempts==2 && commands==1 && regions==2 && layers==2);
+            submit_and_check(&im,&t,1);
+            partial_refresh=0;
             im.last_use=1;
             assert(vk_bc_can_retire(&im,1801,1800,1));
             assert(vk_bc_remember(&cache,&key,&im,1801));
@@ -180,15 +221,18 @@ static void round_trip(VkFormat format,unsigned block_bytes,unsigned guest_forma
             assert(im.bc_reload);
             fail_at=420;
             assert(!bc_reload_array(&im,&t,&fmt) && im.pkg_upload_pending && !im.looked);
+            assert(layers==fail_at-1 && regions==6);
             submit_and_check(&im,&t,0);
             // Change every block after the partial upload, including the mip tail.
             for (size_t i=0;i<bytes;i++) t.mem[i]^=0x5a;
             memset(mapped+capacity,0,bytes);
             g_tex_frame+=4;
-            cursor=attempts=fail_at=0;
+            cursor=attempts=fail_at=commands=regions=layers=0;
+            pad_at=42; // Force a gap inside mip zero.
             CHECK_VK(vkBeginCommandBuffer(cmd,&begin));
             assert(bc_reload_array(&im,&t,&fmt)==&im && im.looked);
             assert(im.pkg_complete_serial==t.serial && attempts==LEVELS*LAYERS);
+            assert(commands==1 && regions==LEVELS+1 && layers==LAYERS*LEVELS);
             submit_and_check(&im,&t,1);
         }
         vkDestroyImage(V.dev,im.img,NULL);
