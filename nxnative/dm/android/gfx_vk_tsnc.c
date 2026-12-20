@@ -69,6 +69,8 @@ static VkResult tsnc_alloc(VkMemoryRequirements req,VkMemoryPropertyFlags flags,
     return VK_ERROR_FEATURE_NOT_PRESENT;
 }
 
+#include "gfx_vk_tsnc_draw.h"
+
 enum { TSNC_TILE=8, TSNC_TILES=3*15, TSNC_PIXELS=TSNC_TILE*TSNC_TILE*TSNC_TILES };
 typedef struct {
     uint32_t w,h,x,y,tw,th,dst,inputs;
@@ -135,7 +137,13 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
     unsigned levels[TSNC_TILES];
     unsigned tile_count=bundle ? tsnc_tiles(bundle,tiles,levels) : 1;
     size_t staging=bundle ? sizeof(nx_tsnc_model)+2*TSNC_PIXELS*12*sizeof(float) : offsetof(tsnc_fixture,bc1);
-    size_t bytes=staging+(bundle ? bundle->latent_bytes : 32);
+    const uint32_t first=2*TSNC_PIXELS*3;
+    size_t query_start=staging;
+    if (bundle) staging+=TSNC_QUERIES*sizeof(nx_tsnc_query);
+    size_t output=(staging+(bundle ? bundle->latent_bytes : 32)+15)&~(size_t)15;
+    size_t bytes=output+(bundle ? TSNC_OUTPUT_BYTES : 0);
+    tsnc_draw draw={0};
+    VkShaderStageFlags stages=VK_SHADER_STAGE_COMPUTE_BIT|(bundle ? VK_SHADER_STAGE_FRAGMENT_BIT : 0);
     int passed=0;
     if (!V.has_bc || (V.bc_cpu_mask&1u)) {
         VKLOG("[tsnc] skipped, native BC1 unavailable or disabled");
@@ -170,7 +178,7 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
 #define TRY_TSNC(call) TSNC_CHECK(call,(void)0)
 #define MAKE_TSNC(handle,call) TSNC_CHECK(call,handle=VK_NULL_HANDLE)
     VkBufferCreateInfo bc={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=bytes,
-        .usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+        .usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     MAKE_TSNC(buf,vkCreateBuffer(dev,&bc,NULL,&buf));
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(dev,buf,&req);
@@ -180,6 +188,7 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
     if (bundle) {
         memcpy(mapped,&bundle->model,sizeof bundle->model);
         memset((uint8_t *)mapped+sizeof bundle->model,0xff,staging-sizeof bundle->model);
+        tsnc_queries((nx_tsnc_query *)((uint8_t *)mapped+query_start),bundle->latent[0].count);
     } else tsnc_fill(mapped);
 
     VkSamplerCreateInfo sc={.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -202,8 +211,8 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
         images[i]=(VkDescriptorImageInfo){sampler,views[i],VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     }
     VkDescriptorSetLayoutBinding bindings[]={
-        {0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,4,VK_SHADER_STAGE_COMPUTE_BIT,NULL},
-        {1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL}};
+        {0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,4,stages,NULL},
+        {1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,stages,NULL}};
     VkDescriptorSetLayoutCreateInfo dc={VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,NULL,0,2,bindings};
     MAKE_TSNC(dl,vkCreateDescriptorSetLayout(dev,&dc,NULL,&dl));
     VkDescriptorPoolSize sizes[]={{bindings[0].descriptorType,4},{bindings[1].descriptorType,1}};
@@ -220,7 +229,7 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
          .descriptorType=bindings[1].descriptorType,.pBufferInfo=&storage}};
     vkUpdateDescriptorSets(dev,2,writes,0,NULL);
 
-    VkPushConstantRange range={VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(tsnc_tile)};
+    VkPushConstantRange range={stages,0,sizeof(tsnc_tile)};
     VkPipelineLayoutCreateInfo lc={VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,NULL,0,1,&dl,1,&range};
     MAKE_TSNC(layout,vkCreatePipelineLayout(dev,&lc,NULL,&layout));
     VkShaderModuleCreateInfo mc={VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,NULL,0,
@@ -230,6 +239,7 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
         .stage={.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                 .stage=VK_SHADER_STAGE_COMPUTE_BIT,.module=mod,.pName="main"},.layout=layout};
     MAKE_TSNC(pipe,vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&ci,NULL,&pipe));
+    if (bundle) TRY_TSNC(tsnc_draw_create(dev,layout,&draw));
     VkCommandPoolCreateInfo cp={VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,NULL,0,V.qf};
     MAKE_TSNC(pool,vkCreateCommandPool(dev,&cp,NULL,&pool));
     VkCommandBuffer cb;
@@ -259,16 +269,19 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
         barrier.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
         barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,NULL,0,NULL,1,&barrier);
+        vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|(bundle ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : 0),0,0,NULL,0,NULL,1,&barrier);
     }
     vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pipe);
     vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,NULL);
     for (unsigned i=0;i<tile_count;i++) {
-        vkCmdPushConstants(cb,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof tiles[i],&tiles[i]);
+        vkCmdPushConstants(cb,layout,stages,0,sizeof tiles[i],&tiles[i]);
         vkCmdDispatch(cb,1,1,1);
     }
-    VkMemoryBarrier readback={VK_STRUCTURE_TYPE_MEMORY_BARRIER,NULL,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT};
-    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&readback,0,NULL,0,NULL);
+    if (bundle) tsnc_draw_record(&draw,cb,layout,set,buf,output,first);
+    VkMemoryBarrier readback={VK_STRUCTURE_TYPE_MEMORY_BARRIER,NULL,
+        VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT};
+    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&readback,0,NULL,0,NULL);
     TRY_TSNC(vkEndCommandBuffer(cb));
     VkFenceCreateInfo fc={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     MAKE_TSNC(fence,vkCreateFence(dev,&fc,NULL,&fence));
@@ -284,6 +297,8 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
     if (bundle) {
         const uint8_t *values=(uint8_t *)mapped+sizeof(nx_tsnc_model);
         passed=tsnc_compare(bundle,tiles,levels,tile_count,(const float (*)[12])values);
+        passed&=tsnc_filter_compare(bundle,(const nx_tsnc_query *)((uint8_t *)mapped+query_start),
+                                    (const float *)((uint8_t *)mapped+output));
     } else {
         float error=tsnc_error(mapped);
         passed=error<=0.00001f;
@@ -293,6 +308,7 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
 cleanup:
     if (fence) vkDestroyFence(dev,fence,NULL);
     if (pool) vkDestroyCommandPool(dev,pool,NULL);
+    tsnc_draw_destroy(dev,&draw);
     if (pipe) vkDestroyPipeline(dev,pipe,NULL);
     if (mod) vkDestroyShaderModule(dev,mod,NULL);
     if (layout) vkDestroyPipelineLayout(dev,layout,NULL);

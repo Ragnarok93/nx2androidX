@@ -35,7 +35,8 @@ int main(void) {
     VkQueueFamilyProperties *q=calloc(n,sizeof *q);
     if (!q) goto done;
     vkGetPhysicalDeviceQueueFamilyProperties(V.pd,&n,q);
-    while (V.qf<n && !(q[V.qf].queueFlags&VK_QUEUE_COMPUTE_BIT)) V.qf++;
+    VkQueueFlags required=VK_QUEUE_COMPUTE_BIT|VK_QUEUE_GRAPHICS_BIT;
+    while (V.qf<n && (q[V.qf].queueFlags&required)!=required) V.qf++;
     free(q);
     if (V.qf==n) goto done;
     float priority=1;

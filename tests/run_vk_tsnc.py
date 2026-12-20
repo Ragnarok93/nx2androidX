@@ -1,5 +1,6 @@
 """Build and run the same Vulkan TSNC probe as the exported APK."""
 from pathlib import Path
+import re
 import struct
 import sys
 import subprocess
@@ -10,14 +11,16 @@ SRC = ROOT/'nxnative/dm/android'
 
 
 def build(tmp):
-    spv = tmp/'probe.spv'
-    subprocess.run(['glslc', '--target-env=vulkan1.1', '-O',
-                    str(SRC/'shaders/tsnc_decode.comp'), '-o', str(spv)], check=True)
-    subprocess.run(['spirv-val', '--target-env', 'vulkan1.1', str(spv)], check=True)
-    blob = spv.read_bytes()
-    words = struct.unpack('<%dI' % (len(blob)//4), blob)
-    (tmp/'tsnc_decode_comp.spv.h').write_text(
-        'static const uint32_t tsnc_decode_comp_spv[]={' + ','.join(map(hex,words)) + '};')
+    for shader in ('tsnc_decode.comp', 'tsnc_sample.vert', 'tsnc_sample.frag'):
+        name = shader.replace('.', '_')
+        spv = tmp/(name+'.spv')
+        subprocess.run(['glslc', '--target-env=vulkan1.1', '-O',
+                        str(SRC/'shaders'/shader), '-o', str(spv)], check=True)
+        subprocess.run(['spirv-val', '--target-env', 'vulkan1.1', str(spv)], check=True)
+        blob = spv.read_bytes()
+        words = struct.unpack('<%dI' % (len(blob)//4), blob)
+        (tmp/(name+'.spv.h')).write_text(
+            'static const uint32_t '+name+'_spv[]={' + ','.join(map(hex,words)) + '};')
     source = (SRC/'gfx_vk_tsnc.c').read_text()
     (tmp/'probe.inc').write_text(source.replace('#include "gfx_vk.h"', ''))
     exe = tmp/'tsnc'
@@ -52,5 +55,16 @@ def build_cold(tmp):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
-        builder = build_cold if sys.argv[1:] == ['--bc-cold'] else build
-        subprocess.run([builder(Path(tmp))], timeout=30, check=True)
+        if sys.argv[1:] == ['--bc-cold']:
+            subprocess.run([build_cold(Path(tmp))], timeout=30, check=True)
+        else:
+            proc = subprocess.run([build(Path(tmp))], timeout=30, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True)
+            print(proc.stdout, end='')
+            proc.check_returncode()
+            if 'VUID-' in proc.stdout or 'Validation Error' in proc.stdout:
+                sys.exit('Vulkan validation failed')
+            if sys.argv[1:] == ['--filter']:
+                match = re.search(r'fragment pass .*max_abs=(\S+)', proc.stdout)
+                if not match or not float(match[1]) <= 0.00002:
+                    sys.exit('Endpoint-only fragment comparison failed')

@@ -110,6 +110,29 @@ payload during validation. This probe measures numerical agreement only.
 - `max_end_to_end` reports absolute error with independent CPU and GPU
   sampling. It includes any amplification of BC1 differences by the network.
 
+## Sampling a compressed material in a fragment shader
+
+File mode also draws a full-screen triangle into three 64×1 floating-point
+attachments. Each fragment requests one material at a normalized UV and an
+explicit level of detail. The fragment shader reads the four BC1 pyramids
+and the packed model directly. It never allocates the decoded mip chains.
+All three RGB outputs share a single network evaluation per footprint texel.
+
+The sampler supports point and bilinear filtering, nearest and linear mip
+selection, and independent clamp-to-edge, repeat and mirrored repeat for U
+and V. It decodes each texel, rounds to RGB8, converts any flagged sRGB
+triplet to linear light, then blends. Trilinear filtering can cost eight
+network evaluations per fragment. The probe covers the full base view,
+finite UVs within ±16,384, no anisotropy and opaque alpha. It makes no
+assumptions about how a game uses its material channels.
+
+Look for `[tsnc] fragment pass` and `max_abs`. All 64 queries and nine
+channels are compared with independent CPU sampling. The maximum absolute
+error threshold for a supplied file is 0.02 in normalized sample units.
+CI also runs an odd-sized, endpoint-only BC1 fixture with an error limit
+of 0.00002. These limits check implementation agreement. Image quality
+against the original uncompressed material requires a separate comparison.
+
 ## Verification
 
 Run `python3 -m unittest discover -s tests -p 'test_vk_tsnc*.py'` and
@@ -129,11 +152,13 @@ code per channel before testing Vulkan. No fixture is shipped in the APK.
 
 ## Before enabling game textures
 
-1. Verify compression and quality for each proposed texture set. Require correct
+1. Verify explicit and implicit LOD, gradients, sampler restrictions and
+   descriptor compatibility before substituting a game shader.
+2. Verify compression and quality for each proposed texture set. Require correct
    alpha, normal reconstruction, color space, UVs, sampler and mip behavior.
-2. Reject sets whose Vulkan memory requirements would increase. Keep native
+3. Reject sets whose Vulkan memory requirements would increase. Keep native
    images available for incompatible views or changes of ownership.
-3. Compare sustained memory, GPU time, frame intervals and image quality on
+4. Compare sustained memory, GPU time, frame intervals and image quality on
    the same scene and driver. Lavapipe only checks correctness.
 
 ## Reference and attribution
