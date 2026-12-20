@@ -9,6 +9,7 @@
 #include "gfx_vk_linear_span.h"
 #include "gfx_vk_format_properties.h"
 #include "radv_test_flags.h"
+#include "gfx_vk_bc_residency.h"
 #include "gfx_vk_bc4_view_policy.h"
 #include "gfx_vk_bc4_mask_policy.h"
 #include "gfx_vk_view_ranges.h"
@@ -464,6 +465,8 @@ static vkimg_t *img_new_description(const tex_t *t, const vkfmt_t *f, int unboun
         VKRED_ONCE(11, "image memory allocation failed (%llu bytes)", (unsigned long long)req.size); vkDestroyImage(V.dev, im->img, NULL); free(im); return NULL; }
     VKCHK(vkBindImageMemory(V.dev, im->img, im->mem, moff));
     if (f->dec) im->bc_requirement_bytes = req.size;
+    else if (ci.format >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && ci.format <= VK_FORMAT_BC7_SRGB_BLOCK)
+        im->native_bc_bytes = req.size;
     im->layout = VK_IMAGE_LAYOUT_UNDEFINED;
     return im;
 }
@@ -2452,12 +2455,14 @@ void vk_tex_sweep(void) {
     pthread_mutex_lock(&g_img_mu);
     pkg_age *v = NULL; size_t nv = 0, cap = 0;
     int collect_failed=0;
+    vk_bc_residency bc = {0};
     // Usually the protection budget is not exceeded. Skip allocating the
     // LRU list in that case; the second pass below is only for pressure.
     for (int m = 0; m < 2; m++) {
         nvn_hmap *h = m ? &g_by_serial : &g_by_key;
         for (uint32_t i = 0; i < h->cap; i++) {
             vkimg_t *im = h->vals[i];
+            if (im && im->native_bc_bytes) vk_bc_observe(&bc, im, g_tex_frame, PKG_IDLE);
             if (!im || !im->packaged || im->pkg_released || !im->pkg_mem) continue;
             if (g_tex_frame - im->pkg_used >= PKG_IDLE) { nvn_dirty_release(im->pkg_mem, im->pkg_len); im->pkg_released = 1; idle++; continue; }
 
@@ -2487,6 +2492,18 @@ void vk_tex_sweep(void) {
     pthread_mutex_unlock(&g_img_mu);
     free(v);
     registry_history_sweep(); // after releasing g_img_mu
+    // The decoded-only counters miss native BC devices. Count each cached
+    // image once, including arrays with hundreds of sampled bindings.
+    if (V.has_bc) {
+        VKLOG("[bc-residency] present=%llu images=%u required=%llu cold=%llu arrays=%llu cpu_candidates=%llu cold_candidates=%llu BC1=%llu BC2=%llu BC3=%llu BC4=%llu BC5=%llu BC6H=%llu BC7=%llu",
+              (unsigned long long)g_tex_frame, bc.images, (unsigned long long)bc.total,
+              (unsigned long long)bc.cold, (unsigned long long)bc.arrays,
+              (unsigned long long)bc.candidates, (unsigned long long)bc.candidate_cold,
+              (unsigned long long)bc.by_family[0], (unsigned long long)bc.by_family[1],
+              (unsigned long long)bc.by_family[2], (unsigned long long)bc.by_family[3],
+              (unsigned long long)bc.by_family[4], (unsigned long long)bc.by_family[5],
+              (unsigned long long)bc.by_family[6]);
+    }
     static uint64_t total; total += idle + lru;
     if (g_tex_frame % 3000 == 0) {
         VKLOG("images: %llu live, %.0f MB of textures, %llu evicted so far (a newer texture over their memory)", (unsigned long long)g_img_n, g_img_bytes / 1048576.0, (unsigned long long)g_img_evicted);
