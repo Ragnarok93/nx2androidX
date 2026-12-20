@@ -3,6 +3,8 @@
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
+#include <pthread.h>
+static pthread_mutex_t g_rmu=PTHREAD_MUTEX_INITIALIZER;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,6 +64,10 @@ int main(int argc,char **argv) {
     const typeof(*cases) *c=&cases[row];
     samp_par p={.ws=6,.wt=1,.wr=0,.magf=1,.minf=c->minf,.lod_bias=c->bias,.lod_min=c->lo,.lod_max=c->hi,.aniso=c->aniso};
     VkSampler sampler=make_sampler(&p);assert(sampler && calls==1);
+    VkSamplerCreateInfo effective;
+    assert(vk_tsnc_sampler_info(sampler,&effective) && !effective.pNext);
+    assert(effective.mipLodBias==captured.mipLodBias && effective.minLod==captured.minLod &&
+           effective.maxLod==captured.maxLod && effective.maxAnisotropy==captured.maxAnisotropy);
     float bias=c->expected_bias,aniso=c->expected_aniso;
     if(bias>V.props.limits.maxSamplerLodBias)bias=V.props.limits.maxSamplerLodBias;
     if(bias<-V.props.limits.maxSamplerLodBias)bias=-V.props.limits.maxSamplerLodBias;
@@ -70,6 +76,13 @@ int main(int argc,char **argv) {
     check("bias",captured.mipLodBias,bias);check("minimum LOD",captured.minLod,c->expected_lo);check("maximum LOD",captured.maxLod,c->expected_hi);
     check("anisotropy",captured.maxAnisotropy,aniso);assert(captured.anisotropyEnable==(aniso>1));
     assert(captured.addressModeU==VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT && captured.addressModeV==VK_SAMPLER_ADDRESS_MODE_REPEAT);
+#ifndef REAL_VULKAN
+    VkSampler dummy=create_sampler(&p,0);
+    assert(dummy && !vk_tsnc_sampler_info(dummy,&effective));
+    p.reduction=1;
+    VkSampler extended=make_sampler(&p);
+    assert(extended && !vk_tsnc_sampler_info(extended,&effective));
+#endif
 #ifdef REAL_VULKAN
     vkDestroySampler(V.dev,sampler,NULL);vkDestroyDevice(V.dev,NULL);vkDestroyInstance(instance,NULL);
 #endif

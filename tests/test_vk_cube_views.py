@@ -59,6 +59,10 @@ static struct { VkDevice dev; VkPhysicalDevice pd; int radv_bc4_bc3_requested; }
 static uint64_t g_wseq, g_tex_gen=1, g_set_epoch=1, g_x_logfs;
 static int g_var_now, g_tracing, g_pd_state, g_pd_effects, g_pd_full, g_sub_pass;
 static uint64_t g_pd_capture_id;
+static struct { FILE *usage; int metadata_only; } g_sc;
+static void tsnc_live_binding(const dmsv_bind *b,const VkDescriptorImageInfo *ii,const vkimg_t *im,const tex_t *t) {
+    (void)b; (void)ii; (void)im; (void)t; abort();
+}
 /* This fixture exercises native views only. Unexpected scaled operations fail. */
 static int vk_rs_tracking(void) { return 0; }
 static void vk_rs_note(vkimg_t *im, uint32_t flags) { (void)im; (void)flags; abort(); }

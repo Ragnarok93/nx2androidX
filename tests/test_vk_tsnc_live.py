@@ -1,5 +1,7 @@
 """Exercise the production shader and guest-content checks on a host."""
 import ctypes as c
+import csv
+import importlib.util
 from pathlib import Path
 import shutil
 import struct
@@ -51,6 +53,19 @@ class LiveCheck(unittest.TestCase):
         tex = (VK/'gfx_vk_tex.c').read_text()
         start = tex.index('static uint64_t pkg_hash(')
         hash_fn = tex[start:tex.index('\n}',start)+2]
+        cap = (VK/'gfx_vk_surface_capture.inc').read_text()
+        header = (VK/'gfx_vk.h').read_text()
+        def region(source,start,end):
+            begin = source.index(start)
+            return source[begin:source.index(end,begin)]
+        parts = (region(header,'typedef struct vkimg vkimg_t;', 'typedef struct vk_rs_variant {')
+                 +region(header,'enum { RD_UBO','#include "gfx_vk_descriptor_traits.h"')
+                 +region(cap,'enum { SC_BYTES','} surface_binding_t;')+'} surface_binding_t;\n'
+                 +region(cap,'static surface_binding_t surface_binding(','static void surface_usage('))
+        fixture = Path(__file__).with_name('vk_tsnc_live_fixture.c').read_text()
+        fixture = fixture.replace('/* PRODUCTION */',parts)
+        fixture = fixture.replace('/* MODULE */',','.join(map(str,module())))
+        fixture = fixture.replace('/* HEADER */',next(x for x in cap.splitlines() if 'fputs("role' in x))
         src = cls.root/'run.c'
         src.write_text(r"""
 #include <assert.h>
@@ -68,8 +83,7 @@ static int dirty;
 static int nvn_dirty_since_span(const void *span,const void *addr,size_t n,uint64_t stamp) {
     return !span || !addr || !n || stamp!=4 || (++dirty==2);
 }
-""" + hash_fn + r"""
-#include "gfx_vk_tsnc_snapshot.inc"
+""" + hash_fn + fixture + r"""
 int check(const uint32_t *w,unsigned n,unsigned set) {
     const unsigned slots[]={1,2,3};
     return nx_tsnc_shared_sample(w,n,set,slots);
@@ -104,6 +118,26 @@ int test_snapshot(int mode) {
 
     def check(self,w,set_id=1):
         return self.lib.check((c.c_uint32*len(w))(*w),len(w),set_id)
+
+    def test_replay_to_report(self):
+        spec = importlib.util.spec_from_file_location('tsnc_candidates',
+            DM.parents[1]/'devtools/tsnc_candidates.py')
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        path = self.root/'surface_usage.tsv'
+        self.lib.capture.restype = None
+        for mode,reason in [('valid',None),('sampler','sampler'),('alias','alias'),
+                            ('transparent','content'),('write','ownership')]:
+            with self.subTest(mode=mode):
+                self.lib.capture(bytes(path),ord(mode[0]))
+                with path.open() as f:
+                    rows = list(csv.DictReader(f,delimiter='\t'))
+                # Each draw repeats twice, with one marker and one set of
+                # three rows recorded per capture despite the repetition.
+                self.assertEqual(len(rows),8)
+                result = tool.screen([rows])
+                self.assertEqual(result['rejected_checks'],{reason:2} if reason else {})
+                self.assertEqual(result['disjoint_positive_triplets'],int(reason is None))
 
     def test_shared_sample(self):
         for mode in range(3):
