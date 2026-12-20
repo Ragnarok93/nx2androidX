@@ -67,6 +67,25 @@ int main(int argc,char **argv) {
     assert(!nx_tsnc_filter(&b,(nx_tsnc_query){0,0,0,12},rgb));
     assert(!nx_tsnc_filter(&b,(nx_tsnc_query){0,0,0,48},rgb));
     assert(!nx_tsnc_filter(&b,(nx_tsnc_query){0,0,0,1.5f},rgb));
+    nx_tsnc_request r={.q={0,0,9,NX_TSNC_MAG_LINEAR|2},
+        .mode=NX_TSNC_GRAD,.min_lod=0,.max_lod=8};
+    nx_tsnc_query q;
+    // 17 x 9 output. Test zero, Y-dominant, rotated and biased footprints.
+    assert(nx_tsnc_resolve(&b,&r,&q) && q.lod==0 && q.flags==3);
+    r.dudx=1.f/17; r.dvdy=-4.f/9;
+    assert(nx_tsnc_resolve(&b,&r,&q) && fabsf(q.lod-2)<1e-6f && q.flags==2);
+    r.dudx=-3.f/17; r.dvdx=4.f/9; r.bias=-1;
+    assert(nx_tsnc_resolve(&b,&r,&q) && fabsf(q.lod-log2f(2.5f))<1e-6f);
+    r.mode=NX_TSNC_IMPLICIT; r.max_lod=0.25f;
+    assert(nx_tsnc_resolve(&b,&r,&q) && q.lod==0.25f && q.flags==2);
+    r.bias=-8; r.min_lod=0.125f;
+    assert(nx_tsnc_resolve(&b,&r,&q) && q.lod==0.125f);
+    r.dudy=NAN;
+    assert(!nx_tsnc_resolve(&b,&r,&q));
+    r.mode=NX_TSNC_LOD;
+    assert(nx_tsnc_resolve(&b,&r,&q) && q.lod==0.25f);
+    r.min_lod=1;
+    assert(!nx_tsnc_resolve(&b,&r,&q));
     // A red/black pair and a black mip. Red passes a nonlinear threshold.
     // Decoding the interpolated latent instead would turn the midpoint black.
     uint8_t pair[8]={0,248,0,0,4,0,0,0},black[8]={0};

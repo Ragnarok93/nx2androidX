@@ -1,30 +1,56 @@
 // One offscreen draw using the probe's immutable latent views and model.
 // Each pixel requests one filtered triplet. No decoded pyramid is allocated.
 #pragma once
-#include "gfx_vk_tsnc_filter.h"
+#include "gfx_vk_tsnc_sampler.h"
 #include "tsnc_sample_vert.spv.h"
 #include "tsnc_sample_frag.spv.h"
 
-enum { TSNC_QUERIES=64, TSNC_OUTPUT_BYTES=TSNC_QUERIES*3*4*sizeof(float) };
-static void tsnc_queries(nx_tsnc_query *q,unsigned levels) {
+enum { TSNC_WIDTH=16, TSNC_HEIGHT=12, TSNC_QUERIES=TSNC_WIDTH*TSNC_HEIGHT, TSNC_OUTPUT_BYTES=TSNC_QUERIES*3*4*sizeof(float) };
+static int tsnc_queries(nx_tsnc_request *requests,unsigned levels) {
     // Binary fractions make texel and wrap boundaries reproducible on NPOTs.
     static const float uv[][2]={{0,0},{1,1},{-0.125f,1.25f},{0.5f,0.5f},
         {0.03125f,0.9375f},{1.875f,-1.5f},{0.375f,0.625f},{0.6875f,0.09375f}};
-    for (unsigned i=0;i<TSNC_QUERIES;i++) {
-        unsigned flags=(i&3u)|((i%3)<<2)|(((i/3)%3)<<4)|(((i/8)%8)<<6);
+    static const VkSamplerAddressMode wrap[]={VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        VK_SAMPLER_ADDRESS_MODE_REPEAT,VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT};
+    // Adjacent 2x2 pixels share an affine UV plane so real derivatives can
+    // be checked against the same analytic gradients on the CPU.
+    static const float grad[][4]={
+        {0,0,0,0},{1,0,0,0},{0,0,0,-3},{-2,1,1,2},
+        {4,3,-1,1},{0,-8,2,0},{1,1,-16,0},{2,-2,8,4}};
+    for (unsigned n=0;n<TSNC_QUERIES;n++) {
+        unsigned mode=n/64,x=n%TSNC_WIDTH,y=(n/TSNC_WIDTH)%4;
+        unsigned i=mode==NX_TSNC_IMPLICIT ? (y/2)*(TSNC_WIDTH/2)+x/2 : n%64;
+        VkSamplerCreateInfo s={.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+            .minFilter=i&1 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
+            .magFilter=(mode ? !(i&1) : (i&1)) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
+            .mipmapMode=i&2 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST,
+            .addressModeU=wrap[i%3],.addressModeV=wrap[(i/3)%3],
+            .mipLodBias=mode ? ((int)(i%5)-2)*0.25f : 0,
+            .minLod=mode && i%7==1 ? 1.25f : 0,.maxLod=mode && i%5==3 ? 1.75f : 16};
+        const VkSamplerCreateInfo maps[]={s,s,s};
+        const float *g=grad[i%8],*origin=uv[(i+i/8)%8];
         float lod=(float)((i/4)%levels)+(float)((i+i/4)%4)*0.25f;
         if (!i) lod=-2.f;
-        if (i==TSNC_QUERIES-1) lod=levels+1.f;
-        q[i]=(nx_tsnc_query){uv[(i+i/8)%8][0],uv[(i+i/8)%8][1],lod,(float)flags};
+        if (i==63) lod=levels+1.f;
+        nx_tsnc_request *r=requests+n;
+        *r=(nx_tsnc_request){.q={origin[0],origin[1],lod,0},.mode=(float)mode,
+            .dudx=g[0]/32,.dvdx=g[1]/32,.dudy=g[2]/32,.dvdy=g[3]/32};
+        if (mode==NX_TSNC_IMPLICIT) {
+            r->q.u+=(x&1)*r->dudx+(y&1)*r->dudy;
+            r->q.v+=(x&1)*r->dvdx+(y&1)*r->dvdy;
+        }
+        if (!nx_tsnc_sampler(maps,(i/8)%8,r)) return 0;
     }
+    return 1;
 }
 
-static int tsnc_filter_compare(const nx_tsnc_bundle *b,const nx_tsnc_query *q,const float *maps) {
+static int tsnc_filter_compare(const nx_tsnc_bundle *b,const nx_tsnc_request *requests,const float *maps) {
     float worst=0;
     unsigned at=0,reported=0;
     for (unsigned i=0;i<TSNC_QUERIES;i++) {
         float ref[9];
-        if (!nx_tsnc_filter(b,q[i],ref)) return 0;
+        nx_tsnc_query q;
+        if (!nx_tsnc_resolve(b,requests+i,&q) || !nx_tsnc_filter(b,q,ref)) return 0;
         for (unsigned m=0;m<3;m++) {
             const float *pixel=maps+(m*TSNC_QUERIES+i)*4;
             if (pixel[3]!=1.f) return 0;
@@ -33,7 +59,7 @@ static int tsnc_filter_compare(const nx_tsnc_bundle *b,const nx_tsnc_query *q,co
                 if (!isfinite(err)) return 0;
                 if (err>0.02f && reported++<12)
                     VKLOG("[tsnc] query=%u uv=(%g,%g) lod=%g flags=%u map=%u channel=%u gpu=%g ref=%g",
-                          i,q[i].u,q[i].v,q[i].lod,(unsigned)q[i].flags,m,c,pixel[c],ref[3*m+c]);
+                          i,q.u,q.v,q.lod,(unsigned)q.flags,m,c,pixel[c],ref[3*m+c]);
                 if (err>worst) { worst=err; at=i; }
             }
         }
@@ -41,7 +67,7 @@ static int tsnc_filter_compare(const nx_tsnc_bundle *b,const nx_tsnc_query *q,co
     // The independent reference includes implementation-specific BC1
     // rounding amplified by the network and by sRGB conversion.
     int ok=worst<=0.02f;
-    VKLOG("[tsnc] fragment %s queries=%u maps=3 max_abs=%g query=%u",
+    VKLOG("[tsnc] fragment %s queries=%u maps=3 grad=64 implicit=64 max_abs=%g query=%u",
           ok ? "pass" : "[RED] mismatch",TSNC_QUERIES,worst,at);
     return ok;
 }
@@ -75,7 +101,7 @@ static VkResult tsnc_draw_create(VkDevice dev,VkPipelineLayout layout,tsnc_draw 
     VkFormatFeatureFlags needed=VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT|VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
     if ((props.optimalTilingFeatures&needed)!=needed) return VK_ERROR_FORMAT_NOT_SUPPORTED;
     VkImageCreateInfo ic={.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,.imageType=VK_IMAGE_TYPE_2D,
-        .format=fmt,.extent={TSNC_QUERIES,1,1},.mipLevels=1,.arrayLayers=3,.samples=VK_SAMPLE_COUNT_1_BIT,
+        .format=fmt,.extent={TSNC_WIDTH,TSNC_HEIGHT,1},.mipLevels=1,.arrayLayers=3,.samples=VK_SAMPLE_COUNT_1_BIT,
         .usage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
     DRAW_CREATE(d->target,vkCreateImage(dev,&ic,NULL,&d->target));
     VkMemoryRequirements req;
@@ -103,7 +129,7 @@ static VkResult tsnc_draw_create(VkDevice dev,VkPipelineLayout layout,tsnc_draw 
         VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT,0};
     VkRenderPassCreateInfo rc={VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,NULL,0,3,colors,1,&sub,1,&dep};
     DRAW_CREATE(d->pass,vkCreateRenderPass(dev,&rc,NULL,&d->pass));
-    VkFramebufferCreateInfo fc={VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,NULL,0,d->pass,3,d->views,TSNC_QUERIES,1,1};
+    VkFramebufferCreateInfo fc={VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,NULL,0,d->pass,3,d->views,TSNC_WIDTH,TSNC_HEIGHT,1};
     DRAW_CREATE(d->fb,vkCreateFramebuffer(dev,&fc,NULL,&d->fb));
     VkPipelineShaderStageCreateInfo stages[2];
     for (unsigned i=0;i<2;i++) {
@@ -116,8 +142,8 @@ static VkResult tsnc_draw_create(VkDevice dev,VkPipelineLayout layout,tsnc_draw 
     VkPipelineVertexInputStateCreateInfo vertex={.sType=VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia={.sType=VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
         .topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
-    VkViewport viewport={0,0,TSNC_QUERIES,1,0,1};
-    VkRect2D rect={{0,0},{TSNC_QUERIES,1}};
+    VkViewport viewport={0,0,TSNC_WIDTH,TSNC_HEIGHT,0,1};
+    VkRect2D rect={{0,0},{TSNC_WIDTH,TSNC_HEIGHT}};
     VkPipelineViewportStateCreateInfo vp={VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,NULL,0,1,&viewport,1,&rect};
     VkPipelineRasterizationStateCreateInfo raster={.sType=VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
         .polygonMode=VK_POLYGON_MODE_FILL,.lineWidth=1};
@@ -140,14 +166,15 @@ static void tsnc_draw_record(const tsnc_draw *d,VkCommandBuffer cb,VkPipelineLay
     vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                          0,1,&ready,0,NULL,0,NULL);
     VkRenderPassBeginInfo begin={.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass=d->pass,.framebuffer=d->fb,.renderArea={{0,0},{TSNC_QUERIES,1}}};
+        .renderPass=d->pass,.framebuffer=d->fb,.renderArea={{0,0},{TSNC_WIDTH,TSNC_HEIGHT}}};
     vkCmdBeginRenderPass(cb,&begin,VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,d->pipe);
     vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&set,0,NULL);
-    vkCmdPushConstants(cb,layout,VK_SHADER_STAGE_FRAGMENT_BIT|VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof first,&first);
+    const uint32_t args[]={first,TSNC_WIDTH};
+    vkCmdPushConstants(cb,layout,VK_SHADER_STAGE_FRAGMENT_BIT|VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof args,args);
     vkCmdDraw(cb,3,1,0,0);
     vkCmdEndRenderPass(cb);
     VkBufferImageCopy region={.bufferOffset=output,.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,3},
-        .imageExtent={TSNC_QUERIES,1,1}};
+        .imageExtent={TSNC_WIDTH,TSNC_HEIGHT,1}};
     vkCmdCopyImageToBuffer(cb,d->target,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,buf,1,&region);
 }

@@ -15,9 +15,36 @@ static struct {
 #include "run_vk_bc_cold.h"
 #else
 #include "probe.inc"
+#include <assert.h>
+static void test_sampler(void) {
+    VkSamplerCreateInfo s={.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter=VK_FILTER_LINEAR,.maxLod=5,.mipLodBias=-1,
+        .addressModeU=VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
+        .addressModeV=VK_SAMPLER_ADDRESS_MODE_REPEAT};
+    VkSamplerCreateInfo maps[]={s,s,s};
+    nx_tsnc_request r={0};
+    assert(nx_tsnc_sampler(maps,5,&r));
+    assert(r.q.flags==512+5*64+16+8 && r.max_lod==5 && r.bias==-1);
+#define REJECT(field,value) do { maps[2].field=value; assert(!nx_tsnc_sampler(maps,5,&r)); maps[2]=s; } while(0)
+    REJECT(anisotropyEnable,1);
+    REJECT(compareEnable,1);
+    REJECT(unnormalizedCoordinates,1);
+    REJECT(pNext,&s);
+    REJECT(mipLodBias,0);
+    REJECT(minFilter,VK_FILTER_LINEAR);
+    REJECT(mipmapMode,VK_SAMPLER_MIPMAP_MODE_LINEAR);
+    REJECT(addressModeU,VK_SAMPLER_ADDRESS_MODE_REPEAT);
+    REJECT(maxLod,NAN);
+#undef REJECT
+    for (int i=0;i<3;i++) maps[i].addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    assert(!nx_tsnc_sampler(maps,5,&r));
+}
 #endif
 
 int main(void) {
+#ifndef BC_COLD_TEST
+    test_sampler();
+#endif
     VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_1};
     VkInstanceCreateInfo ic={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app};
     VkInstance instance;

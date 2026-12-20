@@ -10,7 +10,7 @@ vec3 samplePoint(sampler2D surface, uvec2 p, uvec2 extent, int mip) {
 vec3 sampleLatent(sampler2D surface, uvec2 p, uvec2 extent, float level) {
     int lo=int(level);
     vec3 a=samplePoint(surface,p,extent,lo);
-    vec3 b=samplePoint(surface,p,extent,int(ceil(level)));
+    vec3 b=fract(level)==0.0 ? a : samplePoint(surface,p,extent,lo+1);
     return floor(mix(a,b,fract(level))*255.0+0.5)*(1.0/255.0);
 }
 

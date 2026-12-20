@@ -65,6 +65,6 @@ if __name__ == '__main__':
             if 'VUID-' in proc.stdout or 'Validation Error' in proc.stdout:
                 sys.exit('Vulkan validation failed')
             if sys.argv[1:] == ['--filter']:
-                match = re.search(r'fragment pass .*max_abs=(\S+)', proc.stdout)
+                match = re.search(r'fragment pass queries=192 maps=3 grad=64 implicit=64 max_abs=(\S+)', proc.stdout)
                 if not match or not float(match[1]) <= 0.00002:
                     sys.exit('Endpoint-only fragment comparison failed')

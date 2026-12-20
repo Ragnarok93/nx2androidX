@@ -139,7 +139,7 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
     size_t staging=bundle ? sizeof(nx_tsnc_model)+2*TSNC_PIXELS*12*sizeof(float) : offsetof(tsnc_fixture,bc1);
     const uint32_t first=2*TSNC_PIXELS*3;
     size_t query_start=staging;
-    if (bundle) staging+=TSNC_QUERIES*sizeof(nx_tsnc_query);
+    if (bundle) staging+=TSNC_QUERIES*sizeof(nx_tsnc_request);
     size_t output=(staging+(bundle ? bundle->latent_bytes : 32)+15)&~(size_t)15;
     size_t bytes=output+(bundle ? TSNC_OUTPUT_BYTES : 0);
     tsnc_draw draw={0};
@@ -188,7 +188,8 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
     if (bundle) {
         memcpy(mapped,&bundle->model,sizeof bundle->model);
         memset((uint8_t *)mapped+sizeof bundle->model,0xff,staging-sizeof bundle->model);
-        tsnc_queries((nx_tsnc_query *)((uint8_t *)mapped+query_start),bundle->latent[0].count);
+        if (!tsnc_queries((nx_tsnc_request *)((uint8_t *)mapped+query_start),bundle->latent[0].count))
+            goto cleanup;
     } else tsnc_fill(mapped);
 
     VkSamplerCreateInfo sc={.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -297,7 +298,7 @@ static int tsnc_run(const nx_tsnc_bundle *bundle) {
     if (bundle) {
         const uint8_t *values=(uint8_t *)mapped+sizeof(nx_tsnc_model);
         passed=tsnc_compare(bundle,tiles,levels,tile_count,(const float (*)[12])values);
-        passed&=tsnc_filter_compare(bundle,(const nx_tsnc_query *)((uint8_t *)mapped+query_start),
+        passed&=tsnc_filter_compare(bundle,(const nx_tsnc_request *)((uint8_t *)mapped+query_start),
                                     (const float *)((uint8_t *)mapped+output));
     } else {
         float error=tsnc_error(mapped);

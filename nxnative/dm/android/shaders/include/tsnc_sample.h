@@ -30,14 +30,19 @@ void tsncSampleLod(vec2 uv,float lod,uint flags,out vec3 material[3]) {
         vec2 p=uv*vec2(size)-(bilinear ? 0.5 : 0.0);
         ivec2 base=ivec2(floor(p));
         vec2 f=fract(p);
+        // Merge identical taps at a clamp/mirror edge or a one-texel mip.
+        ivec2 a=ivec2(tsncAddress(base.x,size.x,(flags>>2)&3u),
+                      tsncAddress(base.y,size.y,(flags>>4)&3u));
+        ivec2 b=ivec2(tsncAddress(base.x+1,size.x,(flags>>2)&3u),
+                      tsncAddress(base.y+1,size.y,(flags>>4)&3u));
+        f=mix(f,vec2(0.0),equal(a,b));
         vec4 latentLod=(float(k)/float(levels.x))*vec4(levels-1);
         for (int tap=0;tap<(bilinear ? 4 : 1);tap++) {
             ivec2 delta=ivec2(tap&1,tap>>1);
             vec2 w=mix(1.0-f,f,vec2(delta));
             float weight=bilinear ? w.x*w.y*mipWeight : mipWeight;
             if (weight==0.0) continue;
-            uvec2 xy=uvec2(tsncAddress(base.x+delta.x,size.x,(flags>>2)&3u),
-                           tsncAddress(base.y+delta.y,size.y,(flags>>4)&3u));
+            uvec2 xy=uvec2(delta.x==0 ? a.x : b.x,delta.y==0 ? a.y : b.y);
             vec3 inputs[4];
             vec4 y[3];
             tsncDecode(xy,uvec2(size),latentLod,inputs,y);
@@ -46,4 +51,20 @@ void tsncSampleLod(vec2 uv,float lod,uint flags,out vec3 material[3]) {
             material[2]+=weight*tsncRgb(vec3(y[1].zw,y[2].x),(flags&256u)!=0u);
         }
     }
+}
+
+// Use unwrapped, normalized gradients. Take derivatives before any divergent
+// control flow in the caller, including branches choosing a material.
+float tsncGradientLod(vec2 dx,vec2 dy) {
+    vec2 size=vec2(textureSize(latent[0],0));
+    dx*=size;
+    dy*=size;
+    float rho2=max(dot(dx,dx),dot(dy,dy));
+    return rho2>0.0 ? 0.5*log2(rho2) : -3.402823466e38;
+}
+
+void tsncSampleFiltered(vec2 uv,float lod,uint flags,vec3 limits,out vec3 material[3]) {
+    float level=clamp(lod+limits.x,limits.y,limits.z);
+    if (level<=0.0) flags=(flags&~1u)|((flags>>9)&1u);
+    tsncSampleLod(uv,level,flags,material);
 }

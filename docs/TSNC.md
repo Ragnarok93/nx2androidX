@@ -112,11 +112,23 @@ payload during validation. This probe measures numerical agreement only.
 
 ## Sampling a compressed material in a fragment shader
 
-File mode also draws a full-screen triangle into three 64×1 floating-point
-attachments. Each fragment requests one material at a normalized UV and an
-explicit level of detail. The fragment shader reads the four BC1 pyramids
+File mode also draws a full-screen triangle into three 16×12 floating-point
+attachments. The first 64 fragments use explicit levels of detail. The next
+64 use explicit UV gradients and the last 64 use fine screen derivatives
+over sixteen 2×2 pixel groups. The CPU uses the known gradients of each
+group as an independent reference. The fragment shader reads the four BC1 pyramids
 and the packed model directly. It never allocates the decoded mip chains.
 All three RGB outputs share a single network evaluation per footprint texel.
+
+The sampler computes the isotropic footprint in output texels before wrapping.
+It applies LOD bias and bounds, then selects separate magnification and
+minification filters before choosing mips. It merges repeated edge texels
+within a filter footprint and skips the second latent fetch at integer LOD.
+The Vulkan state converter requires three matching 2D samplers. It rejects
+anisotropy, comparisons, unnormalized coordinates, border modes, extension
+chains and differing LOD or filter settings. The converter is exercised in
+the probe only. Native implementations may approximate the mip calculation
+differently, particularly near a nearest-mip boundary.
 
 The sampler supports point and bilinear filtering, nearest and linear mip
 selection, and independent clamp-to-edge, repeat and mirrored repeat for U
@@ -126,7 +138,7 @@ network evaluations per fragment. The probe covers the full base view,
 finite UVs within ±16,384, no anisotropy and opaque alpha. It makes no
 assumptions about how a game uses its material channels.
 
-Look for `[tsnc] fragment pass` and `max_abs`. All 64 queries and nine
+Look for `[tsnc] fragment pass` and `max_abs`. All 192 queries and nine
 channels are compared with independent CPU sampling. The maximum absolute
 error threshold for a supplied file is 0.02 in normalized sample units.
 CI also runs an odd-sized, endpoint-only BC1 fixture with an error limit
@@ -152,8 +164,8 @@ code per channel before testing Vulkan. No fixture is shipped in the APK.
 
 ## Before enabling game textures
 
-1. Verify explicit and implicit LOD, gradients, sampler restrictions and
-   descriptor compatibility before substituting a game shader.
+1. Compare the filtered results against native sampling on the target driver
+   and verify compatible game shader coordinates, views and descriptors.
 2. Verify compression and quality for each proposed texture set. Require correct
    alpha, normal reconstruction, color space, UVs, sampler and mip behavior.
 3. Reject sets whose Vulkan memory requirements would increase. Keep native

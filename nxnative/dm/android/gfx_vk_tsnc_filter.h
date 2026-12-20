@@ -51,3 +51,38 @@ static inline int nx_tsnc_filter(const nx_tsnc_bundle *b,nx_tsnc_query q,float r
     }
     return 1;
 }
+
+// Packed as three std430 vec4s. The output and all four
+// latent pyramids use their full mip ranges.
+enum { NX_TSNC_LOD, NX_TSNC_GRAD, NX_TSNC_IMPLICIT, NX_TSNC_MAG_LINEAR=512 };
+typedef struct {
+    nx_tsnc_query q;
+    float dudx,dvdx,dudy,dvdy;
+    float bias,min_lod,max_lod,mode;
+} nx_tsnc_request;
+_Static_assert(sizeof(nx_tsnc_request)==48,"TSNC filtered request stride");
+
+// dUV is normalized and measured before addressing. Compute the footprint in
+// output texels, never in a lower-resolution latent. Use double for the CPU
+// oracle to avoid overflow or underflow in squared lengths.
+static inline int nx_tsnc_resolve(const nx_tsnc_bundle *b,const nx_tsnc_request *r,nx_tsnc_query *out) {
+    if (!b || !r || !out || !b->latent[0].count || !isfinite(r->bias) ||
+        !isfinite(r->min_lod) || !isfinite(r->max_lod) || r->min_lod>r->max_lod ||
+        !(r->q.flags>=0 && r->q.flags<=1023) || !isfinite(r->q.lod)) return 0;
+    unsigned flags=(unsigned)r->q.flags;
+    if (flags!=r->q.flags || (flags&12)==12 || (flags&48)==48) return 0;
+    float level=r->q.lod;
+    if (r->mode==NX_TSNC_GRAD || r->mode==NX_TSNC_IMPLICIT) {
+        const nx_tsnc_mip *m=b->latent[0].mip;
+        if (!isfinite(r->dudx) || !isfinite(r->dvdx) || !isfinite(r->dudy) || !isfinite(r->dvdy)) return 0;
+        double dx=hypot((double)r->dudx*m->width,(double)r->dvdx*m->height);
+        double dy=hypot((double)r->dudy*m->width,(double)r->dvdy*m->height);
+        double rho=fmax(dx,dy);
+        level=rho ? (float)log2(rho) : -INFINITY;
+    } else if (r->mode!=NX_TSNC_LOD) return 0;
+    level=fminf(r->max_lod,fmaxf(r->min_lod,level+r->bias));
+    // The filter decision precedes mip rounding and clamping to the view.
+    unsigned linear=level<=0 ? !!(flags&NX_TSNC_MAG_LINEAR) : flags&1;
+    *out=(nx_tsnc_query){r->q.u,r->q.v,level,(float)((flags&510u)|linear)};
+    return 1;
+}
