@@ -9,6 +9,7 @@ on:
       - 'devtools/tsnc_candidates.py'
       - 'tests/test_vk_bc_residency.py'
       - 'tests/test_vk_bc_cold.py'
+      - 'tests/run_vk_bc_cold.h'
       - '.github/workflows/tsnc-validation.yml'
   workflow_dispatch:
 permissions:
@@ -39,6 +40,7 @@ jobs:
         run: |
           export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
           test -f "$VK_ICD_FILENAMES"
+          python3 tests/run_vk_tsnc.py --bc-cold
           python3 tests/run_vk_tsnc.py
           DM_VK_TSNC_FILE="$RUNNER_TEMP/test2.tsnc" python3 tests/run_vk_tsnc.py
   android-runtime:

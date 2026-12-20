@@ -115,6 +115,12 @@ payload during validation. This probe measures numerical agreement only.
 Run `python3 -m unittest discover -s tests -p 'test_vk_tsnc*.py'` and
 `python3 -m unittest discover -s tests -p 'test_vk_bc_*.py'`. The cold-array
 fixture uses the runtime sweep and reload code with simulated fences and staging.
+Run `python3 tests/run_vk_tsnc.py --bc-cold` with Vulkan headers and a BC-capable
+driver to recreate 83-layer BC1 and BC7 arrays. This test runs the Android
+upload loop with synthetic, already deswizzled blocks. It forces a staging
+failure, changes all source bytes, retries and checks all ten mip levels
+by GPU readback. Guest page tracking and the NVN swizzle are simulated.
+
 The standalone `python3 tests/run_vk_tsnc.py` harness needs glslc, spirv-val,
 Vulkan development headers and a BC-capable Vulkan driver. It also accepts
 `DM_VK_TSNC_FILE`. CI fetches Intel's test2.tsnc fixture at the revision below,

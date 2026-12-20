@@ -11,7 +11,11 @@ static struct {
     unsigned qf, has_bc, bc_cpu_mask;
     VkPhysicalDeviceMemoryProperties mem;
 } V;
+#ifdef BC_COLD_TEST
+#include "run_vk_bc_cold.h"
+#else
 #include "probe.inc"
+#endif
 
 int main(void) {
     VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_1};
@@ -41,7 +45,11 @@ int main(void) {
         .pQueueCreateInfos=&qc,.pEnabledFeatures=&features};
     if (vkCreateDevice(V.pd,&dc,NULL,&V.dev)!=VK_SUCCESS) goto done;
     vkGetDeviceQueue(V.dev,V.qf,0,&V.q);
+#ifdef BC_COLD_TEST
+    pass=bc_cold_test();
+#else
     pass=vk_tsnc_probe();
+#endif
     vkDeviceWaitIdle(V.dev);
     vkDestroyDevice(V.dev,NULL);
 done:
