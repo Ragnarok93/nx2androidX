@@ -16,6 +16,26 @@ on:
 permissions:
   contents: read
 jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Run repository tests against the shared renderer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y spirv-tools
+          python -m pip install -r requirements.txt
+          dotnet restore nxnative/dm/tools/nx_extract/nx_extract.csproj
+          python -m unittest discover tests
   decode:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -41,8 +61,8 @@ jobs:
         run: |
           export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
           test -f "$VK_ICD_FILENAMES"
-          python3 tests/run_vk_tsnc.py --bc-cold
           export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          python3 tests/run_vk_tsnc.py --bc-cold
           python3 tests/run_vk_tsnc.py
           python3 tests/test_vk_tsnc_filter.py "$RUNNER_TEMP/filter.tsnc"
           DM_VK_TSNC_FILE="$RUNNER_TEMP/filter.tsnc" python3 tests/run_vk_tsnc.py --filter

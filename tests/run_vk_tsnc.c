@@ -16,6 +16,33 @@ static struct {
 #else
 #include "probe.inc"
 #include <assert.h>
+// Sweep every BC1 selector at every valid and padded location, including
+// equal endpoints and both color orderings, across small odd-sized mips.
+static void test_opacity(void) {
+    uint8_t data[16*8]={0};
+    nx_tsnc_surface src={.count=1};
+    size_t total=0;
+    for(unsigned w=1;w<=16;w++) for(unsigned h=1;h<=16;h++){
+        unsigned cols=(w+3)/4,rows=(h+3)/4;
+        src.mip[0]=(nx_tsnc_mip){data,w,h,cols*rows*8};
+        for(unsigned x=0;x<cols*4;x++) for(unsigned y=0;y<rows*4;y++){
+            unsigned byte=((y/4)*cols+x/4)*8;
+            for(unsigned c=0;c<3;c++){
+                data[byte]=c==1;
+                data[byte+2]=c==2;
+                for(unsigned idx=0;idx<4;idx++){
+                    data[byte+4+y%4]=idx<<(2*(x%4));
+                    int opaque=(x>=w || y>=h || c==1 || idx!=3);
+                    assert(nx_tsnc_opaque_bc1(&src,1,w,h)==opaque);
+                    total++;
+                }
+                memset(data+byte,0,8);
+            }
+        }
+    }
+    assert(total==307200);
+}
+
 static void test_sampler(void) {
     VkSamplerCreateInfo s={.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         .magFilter=VK_FILTER_LINEAR,.maxLod=5,.mipLodBias=-1,
@@ -83,6 +110,7 @@ static void test_sampler(void) {
 
 int main(void) {
 #ifndef BC_COLD_TEST
+    test_opacity();
     test_sampler();
 #endif
     VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_1};

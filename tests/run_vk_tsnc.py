@@ -55,16 +55,14 @@ def build_cold(tmp):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
-        if sys.argv[1:] == ['--bc-cold']:
-            subprocess.run([build_cold(Path(tmp))], timeout=30, check=True)
-        else:
-            proc = subprocess.run([build(Path(tmp))], timeout=30, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True)
-            print(proc.stdout, end='')
-            proc.check_returncode()
-            if 'VUID-' in proc.stdout or 'Validation Error' in proc.stdout:
-                sys.exit('Vulkan validation failed')
-            if sys.argv[1:] == ['--filter']:
-                match = re.search(r'fragment pass queries=256 maps=3 grad=64 implicit=64 views=64 max_abs=(\S+)', proc.stdout)
-                if not match or not float(match[1]) <= 0.00002:
-                    sys.exit('Endpoint-only fragment comparison failed')
+        compile_probe = build_cold if sys.argv[1:] == ['--bc-cold'] else build
+        proc = subprocess.run([compile_probe(Path(tmp))], timeout=30, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True)
+        print(proc.stdout, end='')
+        proc.check_returncode()
+        if 'VUID-' in proc.stdout or 'Validation Error' in proc.stdout:
+            sys.exit('Vulkan validation failed')
+        if sys.argv[1:] == ['--filter']:
+            match = re.search(r'fragment pass queries=256 maps=3 grad=64 implicit=64 views=64 max_abs=(\S+)', proc.stdout)
+            if not match or not float(match[1]) <= 0.00002:
+                sys.exit('Endpoint-only fragment comparison failed')
