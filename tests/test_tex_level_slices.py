@@ -93,7 +93,7 @@ class TexLevelSlices(unittest.TestCase):
         start=source.index('    int prior=im->pkg_complete_seq')
         prior=source[start:source.index('    im->pkg_complete_seq=0;',start)]
         start=source.index('    int partial=prior')
-        partial=source[start:source.index('    pkg_copy_batch batch',start)]
+        partial=source[start:source.index(';',start)+1]
         start=source.index('            if (partial) {',start)
         select=source[start:source.index('            VkBuffer sb;',start)]
         code=r'''

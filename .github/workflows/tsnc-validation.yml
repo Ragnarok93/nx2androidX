@@ -11,6 +11,11 @@ on:
       - 'tests/test_vk_bc_residency.py'
       - 'tests/test_vk_bc_cold.py'
       - 'tests/run_vk_bc_cold.h'
+      - 'tests/test_resolution_fresh_allocation.py'
+      - 'tests/test_tex_level_slices.py'
+      - 'tests/test_texture_format_aliases.py'
+      - 'tests/texture_cache_harness.c'
+      - 'tests/test_vk_world_replay.py'
       - '.github/workflows/tsnc-validation.yml'
   workflow_dispatch:
 permissions:

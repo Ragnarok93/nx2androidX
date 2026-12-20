@@ -221,7 +221,11 @@ int main(void) {
             for code in [ASSEMBLY, ASSEMBLY.replace('2D 0 0', '2D 0 1')
                          .replace('Vector %float 2', 'Vector %float 3')
                          .replace('Vector %int 2', 'Vector %int 3')]:
-                data = subprocess.check_output(['spirv-as','--target-env','vulkan1.1','-o','-'],
-                                               input=code.encode())
-                result = subprocess.check_output([exe], input=data)
-                subprocess.run(['spirv-val','--target-env','vulkan1.1','-'], input=result, check=True)
+                # Some SPIRV-Tools releases require a named input file.
+                assembly = Path(td) / 'world.spvasm'
+                module = Path(td) / 'world.spv'
+                assembly.write_text(code, encoding='utf-8')
+                subprocess.run(['spirv-as','--target-env','vulkan1.1',assembly,'-o',module], check=True)
+                result = subprocess.check_output([exe], input=module.read_bytes())
+                module.write_bytes(result)
+                subprocess.run(['spirv-val','--target-env','vulkan1.1',module], check=True)

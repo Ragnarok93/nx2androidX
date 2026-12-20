@@ -156,6 +156,8 @@ typedef struct {
     unsigned family_closed,rs_presented,family_formats,w,h;
     vk_rs_variant *rs_backing;
 } vkimg_t;
+#include "gfx_vk_bc_retired.h"
+static vk_bc_cold g_bc_cold;
 static nvn_hmap g_by_key={.klen=sizeof(akey)};
 static struct {int valid;} g_alias_slots;
 static unsigned char g_alias_envelopes[64];
@@ -206,6 +208,9 @@ int main(void) {
              .d={.target=NVN_TEXTURE_TARGET_2D,.format=NVN_FORMAT_RGBA8,.width=64,.height=64,.depth=1,.levels=1}};
     tex_t b=a;b.serial=2;b.off=4096;b.mem=storage+4096;
     akey key={.pool=(uintptr_t)&pool,.d=a.d};
+    // A retired BC range overlaps only the second, newly allocated owner.
+    g_bc_cold.items[0]=(vk_bc_retired){.key={.pool=key.pool,.off=4096},.size=4096};
+    g_bc_cold.count=1;
     vkimg_t *owner=rs_fresh_owner(&a,vk_fmt(a.d.format),48,48,(uintptr_t)a.mem);
     vk_rs_variant *old=owner->rs_backing;
     nvn_hm_put(&g_by_key,&key,owner);
@@ -229,10 +234,12 @@ int main(void) {
     assert(!vk_rs_allocate_fresh_group(targets,NX_RS_SCOPE_OWNER_MAX,128,127));
     fail_at=3;
     assert(!vk_rs_allocate_fresh_group(targets,NX_RS_SCOPE_OWNER_MAX,128,128));
+    assert(g_bc_cold.count==1);
     assert(freed==1 && !published && !g_rs_live && !retired && g_by_key.n==1);
     assert(g_rs_dormant.n==1 && owner->rs_backing==old && old->physical_w==48);
     fail_at=0;
     assert(vk_rs_allocate_fresh_group(targets,NX_RS_SCOPE_OWNER_MAX,128,128));
+    assert(!g_bc_cold.count);
     assert(published==1 && !g_rs_dormant.n && g_rs_live->n==2 && g_by_key.n==2);
     assert(owner->rs_backing->physical_w==128 && owner->rs_backing->bytes==32768 && retired==old && freed==1);
     for (unsigned i=0;i<g_rs_live->n;i++) {
@@ -249,5 +256,6 @@ int main(void) {
             nvn=ROOT/"nxnative/dm/gfx/nvn"
             subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-pthread","-I",str(nvn),
                             "-I",str(nvn/"include"),"-I",str(ROOT/"nxnative/dm/gfx/tex"),
+                            "-I",str(ROOT/"nxnative/dm/android"),
                             str(c),"-o",str(exe)],check=True)
             subprocess.run([str(exe)],check=True)

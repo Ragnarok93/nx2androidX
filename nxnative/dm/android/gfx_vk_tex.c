@@ -246,7 +246,7 @@ static NVNformat texture_backing_format(NVNformat format) {
     }
 }
 typedef struct { uint64_t pool; int64_t off; nvn_texdesc d; uint8_t family; } akey;
-#include "gfx_vk_bc_cold.h"
+#include "gfx_vk_bc_retired.h"
 static vk_bc_cold g_bc_cold;
 static nvn_hmap g_by_key = {.klen = sizeof(akey)};     // akey → vkimg_t*
 static nvn_hmap g_by_serial = {.klen = sizeof(uint64_t)};  // serial → vkimg_t* (images with no storage key: no pool memory)
@@ -2485,6 +2485,7 @@ static vkimg_t *vk_tex_lookup(const tex_t *t, int sampled) {
 // Textures drawn in the last PKG_KEEP presents keep theirs (released, they would be uploaded again at once). Swept every 300 presents, with the pools whose mapping the
 // protection has split most mapped again in one piece (nvn_dirty_defrag: Xenoblade Chronicles 3 went from 43,000 mappings after 25 minutes of walking, toward the kernel's
 // limit of 65,530, to about 17,500)
+#include "gfx_vk_bc_cold.h"
 enum { PKG_IDLE = 1800, PKG_KEEP = 60, PKG_RUNS = 8000 };   // about 60 s and 2 s at 30 fps; at most about 16,000 mappings for the protection
 uint64_t g_tex_frame;
 typedef struct { uint64_t used; vkimg_t *im; } pkg_age;
