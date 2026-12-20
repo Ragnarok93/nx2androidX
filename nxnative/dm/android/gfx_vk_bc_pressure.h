@@ -31,4 +31,18 @@ static inline int nx_vk_scratch_trim(uint64_t capacity,uint64_t used,
 static inline int nx_bc_image_block_empty(unsigned slots, unsigned free_slots) {
     return slots && slots == free_slots;
 }
+
+// Large array uploads can leave several regular staging blocks in one
+// submission slot. Age only the idle excess, and drain at most one per
+// recycle outside pressure. A missing clock reading restarts the interval.
+#define NX_BC_SCRATCH_IDLE_NS 5000000000ull
+static inline int nx_bc_idle_excess(uint64_t *since,uint64_t now,uint64_t used,
+                                    uint64_t retained,int released) {
+    if (used || retained<NX_BC_SCRATCH_KEEP || !now) {
+        *since=0;
+        return 0;
+    }
+    if (!*since || now<*since) *since=now;
+    return !released && now-*since>=NX_BC_SCRATCH_IDLE_NS;
+}
 #endif

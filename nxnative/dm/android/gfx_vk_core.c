@@ -203,6 +203,7 @@ int vk_bc_cold_pressure(void) {
            !vk_pass_dump_user_active() && !getenv("DM_VK_TEXDUMP");
 }
 static _Atomic uint64_t g_bc_scratch_bytes;
+static int g_bc_age_scratch;
 static void slots_init(void);
 static VKAPI_ATTR VkBool32 VKAPI_CALL vk_validation_msg(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type, const VkDebugUtilsMessengerCallbackDataEXT *d, void *u) {
     (void)type; (void)u;   // each distinct message ID logged its first 3 times
@@ -1062,6 +1063,8 @@ static void *zcf_pressure_main(void *unused) {
 static void zcf_pressure_start(void) {
     const char *e = getenv("DM_VK_POOL_PRESSURE_TRIM");
     int trim=!(e&&!atoi(e));
+    const char *age=getenv("DM_VK_BC_SCRATCH_AGE");
+    g_bc_age_scratch=trim && (!age || !strcmp(age,"1"));
     if(!trim)VKLOG("[mem] Vulkan pool pressure trim explicitly disabled (adaptive pressure sampling remains available)");
     pthread_t t;
     if (pthread_create(&t, NULL, zcf_pressure_main, (void *)(uintptr_t)trim))
@@ -2091,7 +2094,7 @@ static VkQueryPool g_budget_q;
 enum { CQ = 64 };
 static VkQueryPool g_cq;
 #define SCRATCH_BLOCK (8u << 20)
-typedef struct { VkBuffer b; VkDeviceMemory m; uint8_t *p; VkDeviceSize size, used, allocation; } scratch_blk;
+typedef struct { VkBuffer b; VkDeviceMemory m; uint8_t *p; VkDeviceSize size, used, allocation; uint64_t idle_since; } scratch_blk;
 typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; int q; } post_op;   // q: a timestamp counter's query in g_cq, or -1
 enum { GW_SUB = 64 };
 typedef struct { uint64_t lo, hi; } pool_write_span;
@@ -2513,23 +2516,28 @@ static int slot_recycle(vksub_t *s, uint64_t *wait_end) {   // the GPU has passe
         return 0;
     if (wait_end) *wait_end = mem_diag_ns();
     // A burst of uploads can leave unused slabs in any driver path.
-    // Native BC keeps the recently used working set, trimming only idle
-    // capacity under fresh pressure. Preserve the existing CPU-BC policy.
+    // Keep the recent native working set, allowing a quiet slot to give
+    // back excess upload buffers even before global memory runs low.
     int cpu_bc=!V.has_bc || V.bc_cpu_mask;
     uint64_t stamp = atomic_load_explicit(&g_bc_low_ns, memory_order_acquire);
     uint64_t available = atomic_load_explicit(&g_bc_available_kb, memory_order_relaxed);
     // Admission uses one atomic observation; the KiB value is diagnostic only.
     // Missing or non-low samples do not need a clock read on every replay.
     int pressure = s->nblk && stamp && nx_bc_pressure_fresh(stamp, mem_diag_ns());
-    if ((cpu_bc || pressure) && s->nblk &&
+    int age=!cpu_bc && g_bc_age_scratch && s->nblk>1;
+    if ((cpu_bc || pressure || age) && s->nblk &&
         __atomic_load_n(&g_slot_ready,__ATOMIC_ACQUIRE) >= s->fence) {
         VkDeviceSize kept = 0, freed = 0;
+        uint64_t now=0;
         int n = 0;
         for (int i = 0; i < s->nblk; ++i) {
             scratch_blk b = s->blk[i];
             // Large slabs unused by the last submission have no immediate
             // reuse value. Under pressure keep at most 16 MiB per slot.
-            if (nx_vk_scratch_trim(b.allocation, b.used, kept, SCRATCH_BLOCK, pressure,cpu_bc)) {
+            if (age && !pressure && !b.used && kept>=NX_BC_SCRATCH_KEEP && !now)
+                now=mem_diag_ns();
+            int stale=age && nx_bc_idle_excess(&b.idle_since,now,b.used,kept,freed!=0);
+            if (stale || nx_vk_scratch_trim(b.allocation, b.used, kept, SCRATCH_BLOCK, pressure,cpu_bc)) {
                 vkUnmapMemory(V.dev, b.m);
                 vkDestroyBuffer(V.dev, b.b, NULL);
                 vkFreeMemory(V.dev, b.m, NULL);
@@ -2546,7 +2554,10 @@ static int slot_recycle(vksub_t *s, uint64_t *wait_end) {   // the GPU has passe
             VKLOG("Vulkan scratch trim: freed=%llu kept=%llu pressure=%d available=%llu",
                   (unsigned long long)freed, (unsigned long long)kept,
                   pressure, (unsigned long long)(available * 1024));
-    } else for (int i = 0; i < s->nblk; i++) s->blk[i].used = 0;
+    } else for (int i = 0; i < s->nblk; i++) {
+        s->blk[i].used=0;
+        s->blk[i].idle_since=0;
+    }
     if (!slot_reset_descriptors(s)) return 0;
     // The pool is not reset: each command buffer is reset as it is begun again (the pool allows it). A reset of the transient pool made Adreno's driver free the
     // command memory and map it again as the next submission grew (ioctl, mmap and munmap): in Xenoblade Chronicles 3's battles the submission's start took 21%

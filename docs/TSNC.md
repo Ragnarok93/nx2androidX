@@ -69,6 +69,17 @@ Sparse, aliased and software-decoded paths keep their existing copy rules.
 This reduces command recording work during uploads. It does not reduce the
 number of bytes needed to store a bound texture.
 
+## Returning idle upload memory
+
+With native BC, a burst of array uploads can leave many 8 MiB staging
+buffers in a submission slot. After the GPU fence and slot retirement both
+complete, the runtime keeps the first 16 MiB or more of staging capacity.
+It releases at most one excess buffer per slot recycle after five seconds
+of observed inactivity. Reuse restarts the interval. The existing pressure
+and CPU decode rules still apply. Set `DM_VK_BC_SCRATCH_AGE=0` at launch
+to disable this aging policy. Disabling pool pressure trimming also
+disables this policy. This releases staging memory only.
+
 ## Screening an exported diagnostics ZIP
 
 Run `python3 devtools/tsnc_candidates.py capture.zip`. This reads the
