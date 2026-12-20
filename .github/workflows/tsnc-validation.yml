@@ -32,3 +32,25 @@ jobs:
           export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
           test -f "$VK_ICD_FILENAMES"
           python3 tests/run_vk_tsnc.py
+  android-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Link the release Vulkan runtime for arm64
+        run: |
+          ndk="$ANDROID_HOME/ndk/27.3.13750724"
+          if [[ ! -x "$ndk/shader-tools/linux-x86_64/glslc" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.3.13750724"
+          fi
+          out="$RUNNER_TEMP/tsnc-host"
+          python nxnative/dm/android/build.py --game 0100000000010000 \
+            --ndk "$ndk" --out "$out" --lib --play --release --jobs 4
+          test -s "$out/libdmhost.so"
+          test -s "$out/libdmplay.so"
+          test -s "$out/gen/0100000000010000/tsnc_decode.comp.spv"
