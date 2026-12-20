@@ -9,6 +9,21 @@ typedef struct {
     unsigned images;
 } vk_bc_residency;
 
+static inline int vk_bc_cpu_candidate(const vkimg_t *im) {
+    // A complete CPU upload is a screening criterion only. A later GPU
+    // write, view alias or host update must invalidate any future substitution.
+    if (!im->packaged || !im->pkg_mem || !im->pkg_complete_seq ||
+        im->pkg_complete_seq != im->content_seq || im->content_kind != VK_CONTENT_CPU ||
+        im->pkg_upload_pending || im->pkg_sparse || im->gpu_w || im->wseq ||
+        im->novl || im->plain_alias_incomplete || im->bc_of || im->bc_draw ||
+        im->bc4_mask || im->rs_backing || im->present_backing || im->rs_presented ||
+        im->d != 1 || im->samples != 1 || im->levels < 2 ||
+        im->flags & (NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_LINEAR |
+                     NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE))
+        return 0;
+    return 1;
+}
+
 static inline void vk_bc_observe(vk_bc_residency *s, const vkimg_t *im, uint64_t now,
                                  uint64_t idle) {
     uint64_t bytes = im->native_bc_bytes;
@@ -25,17 +40,7 @@ static inline void vk_bc_observe(vk_bc_residency *s, const vkimg_t *im, uint64_t
         if (cold) s->cold_arrays += bytes;
     }
 
-    // A complete CPU upload is a screening criterion only. A later GPU
-    // write, view alias or host update must invalidate any future substitution.
-    if (!im->packaged || !im->pkg_mem || !im->pkg_complete_seq ||
-        im->pkg_complete_seq != im->content_seq || im->content_kind != VK_CONTENT_CPU ||
-        im->pkg_upload_pending || im->pkg_sparse || im->gpu_w || im->wseq ||
-        im->novl || im->plain_alias_incomplete || im->bc_of || im->bc_draw ||
-        im->bc4_mask || im->rs_backing || im->present_backing || im->rs_presented ||
-        im->d != 1 || im->samples != 1 || im->levels < 2 ||
-        im->flags & (NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_LINEAR |
-                     NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE))
-        return;
+    if (!vk_bc_cpu_candidate(im)) return;
     s->candidates += bytes;
     if (cold) s->candidate_cold += bytes;
     if (im->layers > 1) {

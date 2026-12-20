@@ -1,7 +1,7 @@
 # Experimental texture compression on Android
 
 Native BC rendering remains the default. No game assets are rewritten. This
-branch measures cache requirements and runs an optional decoder test in the
+branch can trim idle native arrays under pressure and run a decoder test in the
 standalone Vulkan runtime. No driver fork, root or neural accelerator is needed.
 
 ## Reading cache measurements
@@ -26,6 +26,37 @@ A candidate can still be a UI texture, an array, or unrelated to any material.
 These counts cannot authorize eviction or replacement. A future substitution
 needs a current content check, compatible sampler and view semantics, a verified
 material grouping and a way to restore native content on any conflicting use.
+
+## Reclaiming idle native BC arrays
+
+The feature branch enables pressure-based trimming by default. Set
+`DM_VK_BC_ARRAY_TRIM=0` before launching the runtime for a baseline.
+Disabling pool pressure trimming also disables array trimming. User pass
+capture and texture dumping suppress eviction, so compare ordinary runs
+using the runtime log. The neural decoder remains opt-in and separate.
+
+At most one array per 300 real presents can be retired when the latest
+MemAvailable sample is below 1 GiB and no older than five seconds. The
+runtime rechecks pressure after the normal dirty-page sweep. It chooses
+the oldest eligible image, breaking ties by allocation size. Both lookup
+and CPU upload tracking must have been idle for 1,800 presents. The
+last GPU fence must have retired. Only dedicated, mipmapped native BC
+2D arrays up to 64 MiB with a complete guest upload qualify. Shared slabs,
+sparse or storage images, aliases, presentation backings and images with
+known GPU writes stay in the cache. No individual layers are discarded.
+
+A bounded table remembers up to 64 storage identities without retaining
+guest data. Pool teardown and conflicting allocations invalidate records.
+An exact match needs a full upload of the current guest bytes, including
+when the registration serial changed. Incomplete staging keeps the image
+unavailable and retries after four presents. A return within 5,400 presents
+pauses further trimming for 5,400 presents to limit repeated reloads.
+
+The regular log totals describe the cache before trimming. The separate
+`[bc-residency] queued cold array` line reports Vulkan allocation bytes
+queued for deferred release. Check `[bc-residency] restored` for the CPU
+time of the successful upload attempt in nanoseconds. Compare frame times
+during scene changes and process memory on device before claiming savings.
 
 ## Screening an exported diagnostics ZIP
 
@@ -82,7 +113,8 @@ payload during validation. This probe measures numerical agreement only.
 ## Verification
 
 Run `python3 -m unittest discover -s tests -p 'test_vk_tsnc*.py'` and
-`python3 -m unittest discover -s tests -p 'test_vk_bc_residency.py'`.
+`python3 -m unittest discover -s tests -p 'test_vk_bc_*.py'`. The cold-array
+fixture uses the runtime sweep and reload code with simulated fences and staging.
 The standalone `python3 tests/run_vk_tsnc.py` harness needs glslc, spirv-val,
 Vulkan development headers and a BC-capable Vulkan driver. It also accepts
 `DM_VK_TSNC_FILE`. CI fetches Intel's test2.tsnc fixture at the revision below,

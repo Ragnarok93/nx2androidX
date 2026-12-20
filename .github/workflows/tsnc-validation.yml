@@ -8,6 +8,7 @@ on:
       - 'tests/*tsnc*'
       - 'devtools/tsnc_candidates.py'
       - 'tests/test_vk_bc_residency.py'
+      - 'tests/test_vk_bc_cold.py'
       - '.github/workflows/tsnc-validation.yml'
   workflow_dispatch:
 permissions:
@@ -27,6 +28,7 @@ jobs:
       - name: Check native BC accounting and TSNC reference
         run: |
           python3 -m unittest discover -s tests -p 'test_vk_bc_residency.py' -v
+          python3 -m unittest discover -s tests -p 'test_vk_bc_cold.py' -v
           python3 -m unittest discover -s tests -p 'test_vk_tsnc*.py' -v
       - name: Check Intel SDK bundle compatibility
         run: |

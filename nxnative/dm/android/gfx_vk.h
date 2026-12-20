@@ -161,6 +161,7 @@ struct vkimg {
     uint64_t pkg_hash;              // hash of the guest bytes it was last uploaded from: pages written around it with its own bytes unchanged keep what the GPU wrote (gfx_vk_tex.c vk_tex)
     const uint8_t *pkg_mem; size_t pkg_len; uint64_t pkg_used; int pkg_released;   // its storage, the present it was last drawn at, protection given up (vk_tex_sweep)
     uint64_t pkg_vgen; int pkg_sparse;   // a texture of a sparse virtual pool (read through its page table, nvn_sparse_copy): the mapping generation at its upload
+    int bc_reload;                 // retired CPU array, needs full upload before first binding
     uint64_t native_bc_bytes;       // native BC binding requirement, excludes decoded backings
     uint64_t bc_requirement_bytes;  // decoded binding requirement while in texture cache
     uint64_t used;                  // the present it was last looked up at (vk_tex: evict_overlaps)
@@ -274,6 +275,7 @@ void vk_rs_note(vkimg_t *im, uint32_t flags);
 void vk_rs_note_group(vkimg_t *const *images, unsigned count);
 vkimg_t *vk_tex_for_present(const tex_t *t);
 vkimg_t *vk_rs_copy_source(const tex_t *t); // certified whole-display transfer only
+int vk_bc_cold_pressure(void);
 void vk_bc_cache_requirements(uint64_t live[7], uint64_t peak[7]);
 vkimg_t *vk_tex(const tex_t *t);                                 // the image of a texture object (created, uploaded or refreshed as needed)
 void vk_lrz_forget(vkimg_t *im);                                 // an image is being dropped: the pass code forgets it (gfx_vk_exec.c)

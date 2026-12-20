@@ -192,6 +192,16 @@ static void memlog_start(void);
 static void zcf_pressure_start(void);
 static void bc_img_blocks_pressure(int pressure,int report_bc);
 static _Atomic uint64_t g_bc_available_kb, g_bc_low_ns;
+// Use the monitor's existing decision. No sysfs, allocation or blocking
+// wait on replay. A missing, recovered or stale sample cannot evict images.
+int vk_bc_cold_pressure(void) {
+    uint64_t stamp=atomic_load_explicit(&g_bc_low_ns,memory_order_acquire);
+    if (!nx_bc_pressure_fresh(stamp,mem_diag_ns())) return 0;
+    const char *mode=getenv("DM_VK_BC_ARRAY_TRIM");
+    const char *trim=getenv("DM_VK_POOL_PRESSURE_TRIM");
+    return (!mode || !strcmp(mode,"1")) && (!trim || atoi(trim)) &&
+           !vk_pass_dump_user_active() && !getenv("DM_VK_TEXDUMP");
+}
 static _Atomic uint64_t g_bc_scratch_bytes;
 static void slots_init(void);
 static VKAPI_ATTR VkBool32 VKAPI_CALL vk_validation_msg(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type, const VkDebugUtilsMessengerCallbackDataEXT *d, void *u) {

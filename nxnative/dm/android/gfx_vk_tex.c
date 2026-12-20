@@ -246,6 +246,8 @@ static NVNformat texture_backing_format(NVNformat format) {
     }
 }
 typedef struct { uint64_t pool; int64_t off; nvn_texdesc d; uint8_t family; } akey;
+#include "gfx_vk_bc_cold.h"
+static vk_bc_cold g_bc_cold;
 static nvn_hmap g_by_key = {.klen = sizeof(akey)};     // akey → vkimg_t*
 static nvn_hmap g_by_serial = {.klen = sizeof(uint64_t)};  // serial → vkimg_t* (images with no storage key: no pool memory)
 static pthread_mutex_t g_img_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -1258,6 +1260,7 @@ finish:
     pkg_copy_flush(cb, im->img, &batch);
     if (defer_init && !recorded_upload) vk_tex_prepare(cb,im);
     if (recorded_upload) vk_tex_note_content_write(im, VK_CONTENT_CPU);
+    if (complete && recorded_upload) im->bc_reload=0;
     // Eligible native BC4/BC5 uploads need a complete CPU ownership
     // certificate for private sample-only mask/noise backings.
     const int mask_upload = recorded_upload && !sparse && !f->dec &&
@@ -2275,6 +2278,8 @@ int vk_rs_allocate_fresh_group(const tex_t *const *targets,unsigned count,uint32
     for (unsigned i=0;i<count;i++) if (fresh[i]) {
         vkimg_t *im=fresh[i];
         im->used=g_tex_frame; g_img_n++; g_img_bytes+=(uint64_t)im->size;
+        if (g_bc_cold.count)
+            (void)vk_bc_claim(&g_bc_cold,&keys[i],0,(uint64_t)im->size,g_tex_frame);
         nvn_hm_put(&g_by_key,&keys[i],im); fresh[i]=NULL;
     }
     for (unsigned i=0;i<count;i++) if (reuse[i]) {
@@ -2296,6 +2301,34 @@ done:
     pthread_mutex_unlock(&g_img_mu);
     return ok;
 }
+// A recreated array has no initialized levels, even if the guest dirty
+// clock did not move. Publish looked only once all subresources are ready.
+static vkimg_t *bc_reload_array(vkimg_t *im,const tex_t *t,const vkfmt_t *f) {
+    if (!t->mem || !f->compressed || f->dec || !im->native_bc_bytes ||
+        im->size<=0 || (uint64_t)im->size!=t->L.size) return NULL;
+    im->pkg_used=g_tex_frame;
+    if (im->gpu_w || (im->pkg_upload_pending && im->pkg_retry_seq!=im->content_seq)) {
+        // A newer writer owns this image. Cancel the stale CPU retry.
+        im->pkg_upload_pending=im->bc_reload=0;
+    } else {
+        if (im->pkg_upload_pending && g_tex_frame-im->pkg_retry_frame<4) return NULL;
+        im->pkg_complete_seq=0;
+        uint64_t start=g_pkg_ns;
+        pkg_upload(im,t,f);
+        if (im->bc_reload) {
+            im->pkg_upload_pending=1;
+            im->pkg_retry_frame=g_tex_frame;
+            im->pkg_retry_seq=im->content_seq;
+            return NULL;
+        }
+        VKLOG("[bc-residency] restored serial=%llu layers=%u bytes=%llu upload_cpu_ns=%llu",
+              (unsigned long long)t->serial,im->layers,(unsigned long long)im->native_bc_bytes,
+              (unsigned long long)(g_pkg_ns-start));
+    }
+    __atomic_store_n(&im->looked,1,__ATOMIC_RELEASE);
+    return im;
+}
+
 static vkimg_t *vk_tex_lookup(const tex_t *t, int sampled) {
     if (!t || !t->serial || t->magic != MAGIC('T', 'E', 'X', 0)) return NULL;
     const vkfmt_t *f = vk_fmt(t->d.format);
@@ -2358,11 +2391,19 @@ static vkimg_t *vk_tex_lookup(const tex_t *t, int sampled) {
         bc_cache_charge(im, 1);
         plain_alias_record_layout(im, t, f);
         if (vk_rs_provenance()) im->rs_guest_addr=rs_guest_address(t);
-        if (keyed) { alias_link(im); nvn_hm_put(&g_by_key, &k, im); } else nvn_hm_put(&g_by_serial, &t->serial, im);
+        if (keyed) {
+            // Only a successful replacement consumes the record. A serial
+            // change alone does not undo ownership of the same guest bytes.
+            if (g_bc_cold.count)
+                im->bc_reload=vk_bc_claim(&g_bc_cold,&k,(uintptr_t)t->mem,t->L.size,g_tex_frame);
+            alias_link(im);
+            nvn_hm_put(&g_by_key,&k,im);
+        } else nvn_hm_put(&g_by_serial,&t->serial,im);
     }
     im->used = g_tex_frame;
     pthread_mutex_unlock(&g_img_mu);
     if (!vk_sub_open()) return __atomic_load_n(&im->looked, __ATOMIC_ACQUIRE) ? im : NULL;   // looked up outside a submission (present): nothing can be recorded, a new image has no contents yet
+    if (im->bc_reload) return bc_reload_array(im,t,f);
     int first = !__atomic_exchange_n(&im->looked, 1, __ATOMIC_ACQ_REL);   // its first use is the first lookup inside a submission, not its creation (which may have been outside one)
     // a texture's first use: written by the CPU since it was registered (profile tex_dirty_upload), it is CPU-written from now on, as at nvn_mtl.m's first resolution;
     // otherwise only a later nvn_ft_poll pass finds it, and its first draws read zeros
@@ -2456,13 +2497,26 @@ void vk_tex_sweep(void) {
     pkg_age *v = NULL; size_t nv = 0, cap = 0;
     int collect_failed=0;
     vk_bc_residency bc = {0};
+    int trim=V.has_bc && !vk_sub_open() && !vk_replay_failure() &&
+        g_bc_cold.count<VK_BC_RETIRED_MAX && g_tex_frame>=g_bc_cold.hold_until &&
+        vk_bc_cold_pressure();
+    uint64_t done=trim ? vk_fence_done() : 0;
+    vkimg_t *victim=NULL;
+    uint32_t slot=0;
     // Usually the protection budget is not exceeded. Skip allocating the
     // LRU list in that case; the second pass below is only for pressure.
     for (int m = 0; m < 2; m++) {
         nvn_hmap *h = m ? &g_by_serial : &g_by_key;
         for (uint32_t i = 0; i < h->cap; i++) {
             vkimg_t *im = h->vals[i];
-            if (im && im->native_bc_bytes) vk_bc_observe(&bc, im, g_tex_frame, PKG_IDLE);
+            if (im && im->native_bc_bytes) {
+                vk_bc_observe(&bc, im, g_tex_frame, PKG_IDLE);
+                if (trim && !m && vk_bc_can_retire(im,g_tex_frame,PKG_IDLE,done) &&
+                    (!victim || im->used<victim->used ||
+                     (im->used==victim->used && im->native_bc_bytes>victim->native_bc_bytes))) {
+                    victim=im; slot=i;
+                }
+            }
             if (!im || !im->packaged || im->pkg_released || !im->pkg_mem) continue;
             if (g_tex_frame - im->pkg_used >= PKG_IDLE) { nvn_dirty_release(im->pkg_mem, im->pkg_len); im->pkg_released = 1; idle++; continue; }
 
@@ -2489,7 +2543,22 @@ void vk_tex_sweep(void) {
             runs = nvn_dirty_runs();
         }
     }
+    // Delete only after both table scans and the dirty-page LRU have
+    // finished. A hash deletion can move subsequent slots. img_drop retires
+    // every view before its backing and advances the descriptor generation.
+    uint64_t retired=0;
+    if (victim && g_by_key.vals[slot]==victim && vk_bc_cold_pressure()) {
+        akey key;
+        memcpy(&key,g_by_key.keys+(size_t)slot*g_by_key.klen,sizeof key);
+        if (vk_bc_remember(&g_bc_cold,&key,victim,g_tex_frame)) {
+            retired=victim->native_bc_bytes;
+            nvn_hm_del(&g_by_key,&key);
+            img_drop(victim);
+        }
+    }
     pthread_mutex_unlock(&g_img_mu);
+    if (retired) VKLOG("[bc-residency] queued cold array present=%llu bytes=%llu",
+                       (unsigned long long)g_tex_frame,(unsigned long long)retired);
     free(v);
     registry_history_sweep(); // after releasing g_img_mu
     // The decoded-only counters miss native BC devices. Count each cached
@@ -2518,6 +2587,7 @@ void vk_tex_sweep(void) {
 // under the lock the replay's texture lookups take, for each of the pools Pokémon Scarlet drops while a capture loads
 void vk_tex_drop_pool(const void *pool) {   // the pool is finalized: its textures' images go once the GPU is done with them
     pthread_mutex_lock(&g_img_mu);
+    if (g_bc_cold.count) vk_bc_forget_pool(&g_bc_cold,(uint64_t)(uintptr_t)pool);
     for (int n = 64; n == 64;) {
         akey ks[64]; n = 0;
         for (uint32_t i = 0; i < g_by_key.cap && n < 64; i++) {
