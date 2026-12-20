@@ -26,7 +26,7 @@ void tsncSampleLod(vec2 uv,float lod,uint flags,out vec3 material[3]) {
     // values across texels would change the nonlinear network output.
     for (int k=int(level);k<=int(ceil(level));k++) {
         float mipWeight=1.0-abs(float(k)-level);
-        ivec2 size=textureSize(latent[0],k);
+        ivec2 size=max(textureSize(latent[0],0)>>k,ivec2(1));
         vec2 p=uv*vec2(size)-(bilinear ? 0.5 : 0.0);
         ivec2 base=ivec2(floor(p));
         vec2 f=fract(p);

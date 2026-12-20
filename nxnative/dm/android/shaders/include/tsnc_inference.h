@@ -1,7 +1,8 @@
 // Shared by the tile decoder and direct fragment sampler. See docs/TSNC.md.
 // The caller declares the four latent views and packed model bindings.
 vec3 samplePoint(sampler2D surface, uvec2 p, uvec2 extent, int mip) {
-    uvec2 dims=uvec2(textureSize(surface,mip));
+    // Adjacent fragments may select different mips, including NPOT tails.
+    uvec2 dims=max(uvec2(textureSize(surface,0))>>mip,uvec2(1));
     uvec2 xy=((2u*p+1u)*dims)/(2u*extent);
     return texelFetch(surface,ivec2(xy),mip).rgb;
 }

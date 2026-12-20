@@ -21,7 +21,7 @@ static void tsnc_queries(nx_tsnc_query *q,unsigned levels) {
 
 static int tsnc_filter_compare(const nx_tsnc_bundle *b,const nx_tsnc_query *q,const float *maps) {
     float worst=0;
-    unsigned at=0;
+    unsigned at=0,reported=0;
     for (unsigned i=0;i<TSNC_QUERIES;i++) {
         float ref[9];
         if (!nx_tsnc_filter(b,q[i],ref)) return 0;
@@ -31,6 +31,9 @@ static int tsnc_filter_compare(const nx_tsnc_bundle *b,const nx_tsnc_query *q,co
             for (unsigned c=0;c<3;c++) {
                 float err=fabsf(pixel[c]-ref[3*m+c]);
                 if (!isfinite(err)) return 0;
+                if (err>0.02f && reported++<12)
+                    VKLOG("[tsnc] query=%u uv=(%g,%g) lod=%g flags=%u map=%u channel=%u gpu=%g ref=%g",
+                          i,q[i].u,q[i].v,q[i].lod,(unsigned)q[i].flags,m,c,pixel[c],ref[3*m+c]);
                 if (err>worst) { worst=err; at=i; }
             }
         }
