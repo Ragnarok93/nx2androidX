@@ -1,21 +1,30 @@
 // Exercise mutable UNORM storage as an sRGB attachment, including an
 // independent depth/stencil LOAD and writeback at a changed physical size.
-static void mutable_scene_compare(void) {
+static void mutable_scene_case(VkFormat z,int force_compute) {
     const unsigned W=640,H=360;
-    VkFormat z=VK_FORMAT_D32_SFLOAT_S8_UINT;
+    int packed=z==VK_FORMAT_D24_UNORM_S8_UINT;
+    const char *name=packed?"D24/S8":"D32F/S8";
     VkImageFormatProperties props;
-    int has_z=rs_scene_use_blit(z) &&
+    int has_z=
         vkGetPhysicalDeviceImageFormatProperties(V.pd,z,VK_IMAGE_TYPE_2D,
             VK_IMAGE_TILING_OPTIMAL,0x27,0,&props)==VK_SUCCESS &&
-        (props.sampleCounts&VK_SAMPLE_COUNT_1_BIT) && props.maxExtent.width>=W && props.maxExtent.height>=H;
+        (props.sampleCounts&VK_SAMPLE_COUNT_1_BIT) && props.maxExtent.width>=W*5/4 && props.maxExtent.height>=H*5/4;
+    if (!has_z && force_compute) {
+        printf("mutable %s attachment unsupported\n",name);
+        return;
+    }
     if (!rs_scene_use_blit(VK_FORMAT_R8G8B8A8_UNORM)) {
         puts("mutable sRGB transfer unsupported");return;
     }
+    no_blit_format=force_compute?z:VK_FORMAT_UNDEFINED;
+    int compute=has_z && !rs_scene_use_blit(z);
+    if (force_compute) assert(compute);
+    scene_transfer_pool_begin();
     vkimg_t images[2]={
         {.usage=0x17,.fmt=VK_FORMAT_R8G8B8A8_UNORM,.nvn_format=NVN_FORMAT_RGBA8,
          .aspect=VK_IMAGE_ASPECT_COLOR_BIT,.cflags=VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
          .fixed_fmt=1,.fmt2=VK_FORMAT_R8G8B8A8_SRGB},
-        {.usage=0x27,.fmt=z,.nvn_format=NVN_FORMAT_DEPTH32F_STENCIL8,
+        {.usage=0x27,.fmt=z,.nvn_format=packed?NVN_FORMAT_DEPTH24_STENCIL8:NVN_FORMAT_DEPTH32F_STENCIL8,
          .aspect=VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT}
     };
     vk_rs_variant *owners[2]={0};
@@ -60,6 +69,7 @@ static void mutable_scene_compare(void) {
         g_rs_pass_scaled=0;
         assert(rs_scene_begin(cb) && P_ca[0].imageView!=owners[0]->view);
         if (has_z) assert(P_da.imageView!=owners[1]->view && P_da.imageView==P_sa.imageView);
+        if (compute) assert(g_dsc.p && g_dsc.set && g_dsc.set_epoch==g_set_epoch);
         vkCmdBeginRendering(cb,&P_ri);
         if (pass && has_z) {
             VkClearAttachment c={.aspectMask=VK_IMAGE_ASPECT_STENCIL_BIT,.clearValue.depthStencil={0,0x35}};
@@ -84,7 +94,12 @@ static void mutable_scene_compare(void) {
         for(unsigned i=0;i<W*H;i++){
             assert(abs((int)mapped[i*4]-188)<=1 && mapped[i*4+1]==0 && mapped[i*4+2]==255 && mapped[i*4+3]==255);
             if(has_z){
-                assert(((float *)mapped)[W*H+i]==.625f);
+                if (packed) {
+                    // Vulkan's X8_D24 buffer representation, allowing one
+                    // UNORM rounding step. Compare all 24 defined bits.
+                    uint32_t word=((uint32_t *)mapped)[W*H+i]&0xffffffu;
+                    assert(word>=0x9fffffu && word<=0xa00000u);
+                } else assert(((float *)mapped)[W*H+i]==.625f);
                 assert(mapped[8*W*H+i]==(pass && i%W<W/2?0x35:0x7b));
             }
         }
@@ -92,5 +107,15 @@ static void mutable_scene_compare(void) {
     rs_scene_frame(100,++g_set_epoch);
     for(int i=0;i<=has_z;i++)vk_rs_variant_destroy(owners[i]);
     assert(!atomic_load(&g_rs_budget.bytes));
-    printf("mutable sRGB 75%% -> 125%% PASS, D32F/S8 %s\n",has_z?"PASS":"blit unsupported");
+    scene_transfer_pool_end();
+    no_blit_format=VK_FORMAT_UNDEFINED;
+    printf("mutable sRGB 75%% -> 125%% PASS, %s %s\n",name,
+           !has_z?"unavailable":compute?"compute PASS":"blit PASS");
+}
+static void mutable_scene_compare(void) {
+    mutable_scene_case(VK_FORMAT_D32_SFLOAT_S8_UINT,0);
+    // Force the production image -> buffer -> compute -> image route
+    // even when the implementation advertises both blit capabilities.
+    mutable_scene_case(VK_FORMAT_D32_SFLOAT_S8_UINT,1);
+    mutable_scene_case(VK_FORMAT_D24_UNORM_S8_UINT,1);
 }

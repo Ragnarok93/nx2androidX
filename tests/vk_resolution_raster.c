@@ -44,6 +44,7 @@ static const vkfmt_t *vk_fmt(int fmt) {
     case NVN_FORMAT_RGBA16F:return &rgba16;
     case NVN_FORMAT_RGBA32F:return &rgba32;
     case NVN_FORMAT_DEPTH32F:return &depth;
+    case NVN_FORMAT_DEPTH24_STENCIL8: { static const vkfmt_t zs={.depth=1,.stencil=1,.vk=VK_FORMAT_D24_UNORM_S8_UINT}; return &zs; }
     case NVN_FORMAT_DEPTH32F_STENCIL8: { static const vkfmt_t zs={.depth=1,.stencil=1,.vk=VK_FORMAT_D32_SFLOAT_S8_UINT}; return &zs; }
     default:return NULL;
     }
@@ -264,8 +265,12 @@ static int g_bc_stale;
 static VkDescriptorPool direct_pool;
 static VkImageView direct_views[2];
 static unsigned direct_nviews;
+static VkFormat no_blit_format;
 static VkFormatProperties format_properties_cached(PFN_vkGetPhysicalDeviceFormatProperties get,VkPhysicalDevice pd,VkFormat fmt) {
-    VkFormatProperties p;get(pd,fmt,&p);return p;
+    VkFormatProperties p;get(pd,fmt,&p);
+    if (fmt==no_blit_format)
+        p.optimalTilingFeatures&=~(VK_FORMAT_FEATURE_BLIT_SRC_BIT|VK_FORMAT_FEATURE_BLIT_DST_BIT);
+    return p;
 }
 void vk_dsl_register(VkDescriptorSetLayout l,const VkDescriptorSetLayoutBinding *b,uint32_t n) {
     assert(l && ((n==1 && b->descriptorType==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) || (n==2 && b->descriptorType==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)));

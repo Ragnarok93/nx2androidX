@@ -15,6 +15,16 @@ static uint64_t work_draw(VkQueryPool queries,vkimg_t native[2],vk_rs_variant *o
     CHECK(vkBeginCommandBuffer(cb,&begin));
     vkCmdResetQueryPool(cb,queries,0,1);
     if (first) { prepare(owners[0]);prepare(owners[1]); }
+    if (pct!=100) {
+        // A preceding native draw has the same red/green result. Replace
+        // it with blue so skipped or incomplete writeback cannot pass.
+        VkClearColorValue blue={{0,0,1,1}};
+        VkImageSubresourceRange range={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+        memory_barrier();
+        vkCmdClearColorImage(cb,native[0].img,VK_IMAGE_LAYOUT_GENERAL,&blue,1,&range);
+        memory_barrier();
+        native[0].content_seq++;
+    }
     memset(P_att,0,sizeof P_att);
     memset(P_ca,0,sizeof P_ca);
     P_da=(VkRenderingAttachmentInfo){0};
@@ -91,9 +101,7 @@ static void work_compare(void) {
     VkQueryPoolCreateInfo info={.sType=VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
         .queryType=VK_QUERY_TYPE_OCCLUSION,.queryCount=1};
     VkQueryPool queries;CHECK(vkCreateQueryPool(V.dev,&info,NULL,&queries));
-    VkDescriptorPoolSize size={VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,128};
-    VkDescriptorPoolCreateInfo pi={VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,NULL,0,64,1,&size};
-    CHECK(vkCreateDescriptorPool(V.dev,&pi,NULL,&direct_pool));
+    scene_transfer_pool_begin();
     VkPipeline color=pipeline(0,producer_frag,sizeof producer_frag);
     const unsigned extents[][2]={{1280,720},{1366,768}};
     for (unsigned n=0;n<2;n++) {
@@ -146,12 +154,5 @@ static void work_compare(void) {
     }
     vkDestroyPipeline(V.dev,color,NULL);
     vkDestroyQueryPool(V.dev,queries,NULL);
-    vkDestroyDescriptorPool(V.dev,direct_pool,NULL);
-    if (g_dsc.p) {
-        vkDestroyPipeline(V.dev,g_dsc.p,NULL);
-        vkDestroyPipelineLayout(V.dev,g_dsc.pl,NULL);
-        vkDestroyDescriptorSetLayout(V.dev,g_dsc.dl,NULL);
-        for (int i=0;i<2;i++) vk_defer_free_buffer(g_dsc.b[i],g_dsc.m[i]);
-        memset(&g_dsc,0,sizeof g_dsc);
-    }
+    scene_transfer_pool_end();
 }

@@ -311,7 +311,10 @@ can render to private attachments with or without depth. The renderer rounds
 private dimensions per axis, including portrait and nonstandard aspect ratios.
 Shared texture and compute mappings retain the strict extent checks. Linear
 and sRGB views keep their attachment interpretation. Depth and stencil move
-independently on formats with blit support. Unsupported combinations, MSAA,
+independently. When a driver lacks depth/stencil blits, the nearest-texel
+compute path transfers D24 and D32F depth words and stencil bytes separately.
+It reserves both scratch buffers and descriptors before the first transfer.
+Unsupported combinations, MSAA,
 unresolved aliases and side-effecting shaders retain the native path.
 
 Replay imports LOAD contents and exports stored writes at guest dimensions

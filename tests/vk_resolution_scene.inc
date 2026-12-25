@@ -12,10 +12,23 @@ static void vk_defer_free_buffer(VkBuffer b,VkDeviceMemory m) {
 #include "rs_word_copy.inc"
 #undef VKLOG
 #include "gfx_vk_resolution_scene.inc"
-static void scene_compare(void) {
+static void scene_transfer_pool_begin(void) {
     VkDescriptorPoolSize size={VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,128};
     VkDescriptorPoolCreateInfo pi={VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,NULL,0,64,1,&size};
     CHECK(vkCreateDescriptorPool(V.dev,&pi,NULL,&direct_pool));
+}
+static void scene_transfer_pool_end(void) {
+    vkDestroyDescriptorPool(V.dev,direct_pool,NULL);
+    if (g_dsc.p) {
+        vkDestroyPipeline(V.dev,g_dsc.p,NULL);
+        vkDestroyPipelineLayout(V.dev,g_dsc.pl,NULL);
+        vkDestroyDescriptorSetLayout(V.dev,g_dsc.dl,NULL);
+        for (int i=0;i<2;i++) vk_defer_free_buffer(g_dsc.b[i],g_dsc.m[i]);
+        memset(&g_dsc,0,sizeof g_dsc);
+    }
+}
+static void scene_compare(void) {
+    scene_transfer_pool_begin();
     const unsigned W=1152,H=648;
     const unsigned ids[]={0,1,3,5,7,8};
     const int nvn[]={NVN_FORMAT_RGBA8,NVN_FORMAT_RGBA8_SRGB,NVN_FORMAT_RGBA8,
@@ -135,11 +148,5 @@ static void scene_compare(void) {
     rs_scene_frame(100,32);
     for (unsigned i=0;i<9;i++) if (owner[i]) vk_rs_variant_destroy(owner[i]);
     assert(!atomic_load(&g_rs_budget.bytes));
-    vkDestroyDescriptorPool(V.dev,direct_pool,NULL);
-    if (g_dsc.p) {
-        vkDestroyPipeline(V.dev,g_dsc.p,NULL);
-        vkDestroyPipelineLayout(V.dev,g_dsc.pl,NULL);
-        vkDestroyDescriptorSetLayout(V.dev,g_dsc.dl,NULL);
-        for (int i=0;i<2;i++) vk_defer_free_buffer(g_dsc.b[i],g_dsc.m[i]);
-    }
+    scene_transfer_pool_end();
 }

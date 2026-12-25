@@ -49,6 +49,10 @@ static int rs_scene_use_blit(VkFormat format) {
 static unsigned rs_scene_bytes(VkFormat format) {
     switch (format) {
     case VK_FORMAT_D16_UNORM:return 2;
+    // Depth is copied as one opaque word. The stencil plane of a
+    // combined format is transferred separately, one byte per pixel.
+    case VK_FORMAT_X8_D24_UNORM_PACK32: case VK_FORMAT_D24_UNORM_S8_UINT:
+    case VK_FORMAT_D32_SFLOAT_S8_UINT:
     case VK_FORMAT_D32_SFLOAT: case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
     case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB:
     case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_R32_SFLOAT:return 4;
@@ -81,7 +85,6 @@ static int rs_scene_eligible(const vkimg_t *im,unsigned i,const nx_rs_raster *r)
         P_att[i].w!=im->w || P_att[i].h!=im->h) return 0;
     const vkfmt_t *f=vk_fmt(im->nvn_format);
     if (!f || f->is_int || f->compressed || f->dec) return 0;
-    if (im->aspect&VK_IMAGE_ASPECT_STENCIL_BIT) return rs_scene_use_blit(im->fmt);
     return r->scale==1.0f || rs_scene_use_blit(im->fmt) || (rs_scene_bytes(im->fmt) && rs_scene_transfer_prepare(r));
 }
 static void rs_scene_blit(VkCommandBuffer cb,const vkimg_t *im,const vk_rs_variant *v,
@@ -97,8 +100,9 @@ static void rs_scene_blit(VkCommandBuffer cb,const vkimg_t *im,const vk_rs_varia
     VkOffset3D scaled={(int32_t)v->physical_w,(int32_t)v->physical_h,1};
     VkImageBlit region={sub,{{0,0,0},store?scaled:native},sub,{{0,0,0},store?native:scaled}};
     if (!rs_scene_use_blit(im->fmt)) {
+        unsigned bytes=aspect==VK_IMAGE_ASPECT_STENCIL_BIT ? 1 : rs_scene_bytes(im->fmt);
         rs_scene_transfer(cb,store?v->image:im->img,store?im->img:v->image,aspect,
-                          region.srcOffsets[1],region.dstOffsets[1],rs_scene_bytes(im->fmt));
+                          region.srcOffsets[1],region.dstOffsets[1],bytes);
         return;
     }
     // Keep G-buffer values and depth from the same sample. Linear filtering
