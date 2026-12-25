@@ -9,6 +9,7 @@ class UniformMemoRegister(unittest.TestCase):
     def test_selective_revalidation(self):
         source = (ROOT / "nxnative/dm/android/gfx_vk_exec.c").read_text()
         start = source.index("static int set_memo_get(")
+        memo = next(line for line in source.splitlines() if line.endswith("} set_memo_t;"))
         fn = source[start:source.index("\n}", start)+2]
         code = r'''
 #include <assert.h>
@@ -20,7 +21,11 @@ class UniformMemoRegister(unittest.TestCase):
 typedef struct {int reg;} dmsv_bind;
 typedef struct {int ndyn; dmsv_bind b[16];} vkshader_t;
 typedef struct {uint64_t buffer,offset,range;} VkDescriptorBufferInfo;
-typedef struct {vkshader_t *s; uint64_t epoch,bind,ubo,ubd,tex,samp,um,im,clear_revision; uint32_t pool,binst,dofs[96]; int ncb; uint8_t ci[16],cpos[16],direct[16]; VkDescriptorBufferInfo cd[16]; uint64_t crev[16];} set_memo_t;
+typedef uint64_t VkDescriptorSet;
+''' + memo + r'''
+#include "../gfx/nvn/gfx_vk_resolution_raster.h"
+static nx_rs_raster g_rs_raster;
+static int rs_scene_active, g_rs_pass_scaled;
 static set_memo_t g_smemo[3];
 static uint64_t g_guest_clear_revision,g_set_epoch=1,g_bind_gen[6],g_tex_gen,g_samp_gen,g_ubo_gen[6],g_ubd_gen,g_ubo_reg_gen[6][16];
 static uint64_t g_num_um,g_num_im,g_num_r32;
@@ -68,6 +73,25 @@ int main(void){
     assert(!set_memo_get(0,&s,dofs)&&calls==prior_calls);
     m->clear_revision=0;
     assert(set_memo_get(0,&s,dofs)&&calls==prior_calls);
+    // Only the fragment support buffer depends on private raster scale.
+    // A cache miss must not publish new state until the rebuild succeeds.
+    set_memo_t *frag=&g_smemo[1];
+    *frag=(set_memo_t){.s=&s,.epoch=g_set_epoch,.scene_scale=1.0f,.dofs={128}};
+    assert(set_memo_get(1,&s,dofs) && dofs[0]==128);
+    rs_scene_active=g_rs_pass_scaled=1;
+    for(unsigned pct=75;pct<=200;pct+=5) {
+        g_rs_raster.scale=pct/100.0f;
+        assert(!set_memo_get(1,&s,dofs));
+        assert(set_memo_get(0,&s,dofs) && dofs[0]==8192 && calls==prior_calls);
+        frag->scene_scale=g_rs_raster.scale;
+        assert(set_memo_get(1,&s,dofs) && dofs[0]==128);
+    }
+    g_rs_pass_scaled=0; // native feedback isolation, still private
+    assert(!set_memo_get(1,&s,dofs));
+    frag->scene_scale=1.0f;
+    assert(set_memo_get(1,&s,dofs) && calls==prior_calls);
+    rs_scene_active=0;
+    assert(set_memo_get(1,&s,dofs));
     ++pool;assert(!set_memo_get(0,&s,dofs)&&calls==prior_calls);
     (void)g_ubo_reg_gen;puts("selective uniform binding validation PASS");return 0;
 }

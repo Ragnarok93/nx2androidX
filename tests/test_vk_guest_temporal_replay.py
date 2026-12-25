@@ -28,6 +28,9 @@ class GuestTemporalReplay(unittest.TestCase):
 #include <string.h>
 #include <vulkan/vulkan_core.h>
 #include "gfx_vk_flow_budget.h"
+#include "../gfx/nvn/gfx_vk_resolution_raster.h"
+static nx_rs_raster g_rs_raster;
+static int rs_scene_active, g_rs_pass_scaled;
 #include "gfx_vk_flow_feedback.h"
 #include "gfx_vk_guest_flow_cost.h"
 #include "gfx_vk_gsr2.h"
@@ -298,7 +301,14 @@ static void memo_clear_revision(void) {
     uint32_t offsets[1] = {0};
     g_smemo[0] = (set_memo_t){.s = &s, .clear_revision = g_guest_clear_revision, .dofs = {32}};
     assert(set_memo_get(0, &s, offsets) && offsets[0] == 32);
+    rs_scene_active = g_rs_pass_scaled = 1;
+    g_rs_raster.scale = .75f;
+    g_smemo[1] = g_smemo[0];
+    g_smemo[1].scene_scale = g_rs_raster.scale;
+    assert(set_memo_get(1, &s, offsets));
     ++g_guest_clear_revision;
+    assert(!set_memo_get(1, &s, offsets));
+    rs_scene_active = g_rs_pass_scaled = 0;
     assert(!set_memo_get(0, &s, offsets));
     g_smemo[0].clear_revision = 0;
     assert(set_memo_get(0, &s, offsets) && offsets[0] == 32);
