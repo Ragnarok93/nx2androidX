@@ -56,6 +56,26 @@ int main(void) {
         assert(nx_rs_work_admit(&w,4,125,5));
         nx_rs_work_end(&w,1,1);
     }
+    // Identical shaders can open both the largest pass and many small
+    // continuations. An unrelated key colliding in the first bucket must
+    // not erase the previous frame's evidence.
+    w=(nx_rs_work){0};
+    uint64_t collide=2;
+    while ((collide*UINT64_C(0x9e3779b97f4a7c15)>>55)!=(UINT64_C(0x9e3779b97f4a7c15)>>55))
+        ++collide;
+    for (unsigned f=1;f<=4;f++) {
+        nx_rs_work_frame(&w,f);
+        assert(nx_rs_work_admit(&w,1,75,5));
+        nx_rs_work_end(&w,1000,1);
+        assert(nx_rs_work_admit(&w,collide,75,5));
+        nx_rs_work_end(&w,260,1);
+        for (unsigned j=0;j<8;j++) {
+            assert(nx_rs_work_admit(&w,1,75,5)==(f==1));
+            nx_rs_work_end(&w,j==3?90:1,f==1);
+        }
+        assert(nx_rs_work_admit(&w,2,75,1));
+        nx_rs_work_end(&w,90,1);
+    }
     // Never suppress the only scene because its pass has a low draw count.
     for (int frame=6;frame<10;frame++) {
         nx_rs_work_frame(&w,frame);

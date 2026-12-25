@@ -13,8 +13,8 @@ static void vk_defer_free_buffer(VkBuffer b,VkDeviceMemory m) {
 #undef VKLOG
 #include "gfx_vk_resolution_scene.inc"
 static void scene_compare(void) {
-    VkDescriptorPoolSize size={VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,32};
-    VkDescriptorPoolCreateInfo pi={VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,NULL,0,16,1,&size};
+    VkDescriptorPoolSize size={VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,128};
+    VkDescriptorPoolCreateInfo pi={VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,NULL,0,64,1,&size};
     CHECK(vkCreateDescriptorPool(V.dev,&pi,NULL,&direct_pool));
     const unsigned W=1152,H=648;
     const unsigned ids[]={0,1,3,5,7,8};

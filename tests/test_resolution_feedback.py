@@ -90,6 +90,15 @@ int main(void) {
         for(unsigned f=0;f<200;f++)step(28000u*latched*latched/10000u,3000);
         assert(latched==expected[i]);
         assert(28000u*latched*latched/10000u<=nx_rs_budget(fps));
+        // Near-budget CPU work must not hide GPU misses. Require CPU
+        // headroom for recovery even if the GPU has since become idle.
+        reset(rates[i]);
+        unsigned budget=nx_rs_budget(fps),near=budget*93/100;
+        run(30,budget*98/100,near);assert(latched==100);
+        run(20,budget+6000,near);assert(latched==95);
+        run(90,4000,near);assert(latched==95);
+        run(90,budget+6000,budget);assert(latched==95);
+        run(90,4000,3000);assert(latched==100);
         // CPU-dominated, GPU-only unknown, then producer-bound intervals.
         reset(rates[i]);
         run(80,50000,35000);assert(latched==100);

@@ -26,7 +26,13 @@ static inline int nx_rs_adaptive_sample(nx_rs_adaptive *s,uint64_t frame,unsigne
     s->last=frame; s->valid=1;
     if (!gpu || !cpu || gpu>500000 || cpu>500000) { s->bad=s->good=0; return 0; }
     unsigned before=s->scale;
-    if (cpu>=s->budget_us*9/10) { s->bad=s->good=0; return 0; }
+    // Near the CPU limit, require a real GPU miss before dropping. For
+    // example, 15.5 ms CPU and 25 ms GPU can still benefit at 60 FPS.
+    // Quality increases always need headroom on both processors.
+    if (cpu>=s->budget_us || (cpu>=s->budget_us*9/10 && gpu<=s->budget_us)) {
+        s->bad=s->good=0;
+        return 0;
+    }
     if (gpu>s->budget_us*95/100) {
         s->good=0;
         if (++s->bad>=12) { if (s->scale>s->min) s->scale-=NX_RS_STEP; s->bad=0; }

@@ -1,5 +1,6 @@
 // Use real EGL and GLES on the host with the Android HLE wrapper ABI removed.
 #include <assert.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -34,6 +35,69 @@ static EGLSurface pbuffer(int w,int h) {
 static int recover;
 static int vk_quality_recovery_try(unsigned ms) { assert(ms==4000); return recover; }
 #include "gl_resolution.inc"
+
+extern GLuint glCreateShader(GLenum);
+extern void glShaderSource(GLuint, GLsizei, const char **, const GLint *);
+extern void glCompileShader(GLuint);
+extern void glGetShaderiv(GLuint,GLenum,GLint*);
+extern void glGetShaderInfoLog(GLuint,GLsizei,GLsizei*,char*);
+extern GLuint glCreateProgram(void);
+extern void glAttachShader(GLuint,GLuint);
+extern void glLinkProgram(GLuint);
+extern void glGetProgramiv(GLuint,GLenum,GLint*);
+extern void glGetProgramInfoLog(GLuint,GLsizei,GLsizei*,char*);
+extern void glUseProgram(GLuint);
+extern void glGenBuffers(GLsizei,GLuint*);
+extern void glBindBuffer(GLenum,GLuint);
+extern void glBufferData(GLenum,GLsizeiptr,const void*,GLenum);
+extern void glBindBufferBase(GLenum,GLuint,GLuint);
+extern void glMemoryBarrier(GLbitfield);
+extern void *glMapBufferRange(GLenum,GLintptr,GLsizeiptr,GLbitfield);
+extern unsigned char glUnmapBuffer(GLenum);
+extern void glDrawArrays(GLenum,GLint,GLsizei);
+
+static GLuint shader(GLenum type,const char *src){
+    GLuint s=glCreateShader(type);glShaderSource(s,1,&src,NULL);glCompileShader(s);
+    GLint ok=0;glGetShaderiv(s,0x8B81,&ok);
+    if(!ok){char msg[2048];glGetShaderInfoLog(s,sizeof msg,NULL,msg);fprintf(stderr,"%s\n",msg);abort();}
+    return s;
+}
+static GLuint program(const char *fs){
+    const char *vs="#version 310 es\n"
+      "out highp vec2 uv;\n"
+      "void main(){ uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2); gl_Position=vec4(uv*2.0-1.0,0.0,1.0); }";
+    GLuint p=glCreateProgram();glAttachShader(p,shader(0x8B31,vs));glAttachShader(p,shader(0x8B30,fs));
+    glLinkProgram(p);GLint ok=0;glGetProgramiv(p,0x8B82,&ok);
+    if(!ok){char msg[2048];glGetProgramInfoLog(p,sizeof msg,NULL,msg);fprintf(stderr,"%s\n",msg);abort();}
+    return p;
+}
+// Count invocations in a real fragment shader so resizing an idle surface
+// or changing only a reported size cannot pass the workload test.
+static void check_fragment_count(unsigned w,unsigned h) {
+    GLint minor=0;
+    glGetIntegerv(0x821C,&minor); // GL_MINOR_VERSION on the ES 3 context
+    if (minor<1) return;
+    static GLuint p,buf;
+    enum { SSBO=0x90d2 };
+    if (!p) {
+        const char *fs="#version 310 es\nprecision highp float;precision highp int;in highp vec2 uv;"
+            "layout(location=0) out vec4 color;layout(std430,binding=0) buffer Stats {uint count;};"
+            "void main(){atomicAdd(count,1u);color=vec4(uv,1.0,1.0);}";
+        p=program(fs);
+        glGenBuffers(1,&buf);
+    }
+    glUseProgram(p);
+    glBindBufferBase(SSBO,0,buf);
+    unsigned zero=0;
+    glBufferData(SSBO,sizeof zero,&zero,0x88E8);
+    glDrawArrays(4,0,3);
+    glMemoryBarrier(0x200|0x2000);
+    unsigned *count=glMapBufferRange(SSBO,0,sizeof zero,1);
+    assert(count && *count==w*h);
+    assert(glUnmapBuffer(SSBO));
+    glUseProgram(0);
+    assert(!glGetError());
+}
 
 static uint64_t frame;
 static void tick(unsigned mode,unsigned fps,unsigned cpu,unsigned wait,unsigned finish) {
@@ -101,6 +165,7 @@ int main(void) {
         glGetIntegerv(RS_VIEWPORT,box);assert(box[2]==w && box[3]==h);
         w_glGetIntegerv(RS_VIEWPORT,box);assert(box[2]==G.w && box[3]==G.h);
         glDisable(GL_SCISSOR_TEST);
+        check_fragment_count(w,h);
         glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
         glEnable(GL_SCISSOR_TEST);
         w_glScissor(G.w/2,0,G.w/2,G.h);

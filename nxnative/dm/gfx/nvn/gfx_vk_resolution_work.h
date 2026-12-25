@@ -6,7 +6,7 @@
 #include <stddef.h>
 typedef struct {
     uint64_t key,frame;
-    unsigned peak,prior;
+    unsigned draws;
 } nx_rs_pass_history;
 typedef struct {
     nx_rs_pass_history history[512];
@@ -24,27 +24,37 @@ static inline void nx_rs_work_frame(nx_rs_work *w,uint64_t frame) {
 static inline int nx_rs_work_admit(nx_rs_work *w,uint64_t key,unsigned pct,unsigned loads) {
     key^=key>>32;
     key*=UINT64_C(0x9e3779b97f4a7c15);
-    nx_rs_pass_history *p=&w->history[key>>55];
-    if (p->key!=key || w->frame-p->frame>1)
-        *p=(nx_rs_pass_history){.key=key,.frame=w->frame};
-    if (p->frame!=w->frame) {
-        p->prior=p->peak;
-        p->peak=0;
-        p->frame=w->frame;
+    // Several passes may start with identical shaders and attachments.
+    // Match occurrences in order. A single large pass must not make every
+    // one-draw continuation of that pass pay for full-size copies.
+    nx_rs_pass_history *p=NULL;
+    unsigned prior=0;
+    for (unsigned i=0;i<16;i++) {
+        nx_rs_pass_history *slot=&w->history[((key>>55)+i)&511];
+        if (slot->frame==w->frame) continue;
+        if (slot->key==key && slot->frame+1==w->frame) {
+            prior=slot->draws;
+            p=slot;
+            break;
+        }
+        if (!p || slot->frame<p->frame) p=slot;
     }
     w->pending=p;
-    // Keep the main scene even in games that use very few draws. Avoid
-    // downsampling a nearly idle LOAD pass and upsampling it back again.
-    // Cold or changed passes always get a chance to scale.
+    if (p) *p=(nx_rs_pass_history){.key=key,.frame=w->frame};
+    // Use the largest actually scaled pass as a relative cost reference.
+    // Each additional LOAD can incur a full-size import and export. Keep
+    // the main scene even in games with very few draws. Unknown groups
+    // and untracked occurrences are eligible on their first observation.
     unsigned floor=loads>=3 ? 32 : 8;
-    return pct>=100 || !loads || !p->prior || p->prior>=floor ||
-        p->prior>=w->previous;
+    unsigned relative=w->previous/(loads>=3 ? 4 : 16);
+    if (relative>floor) floor=relative;
+    return pct>=100 || !loads || !prior || prior>=floor || prior>=w->previous;
 }
 static inline void nx_rs_work_end(nx_rs_work *w,uint64_t draws,int scaled) {
     nx_rs_pass_history *p=w->pending;
     if (!p) return;
     unsigned n=draws>UINT32_MAX?UINT32_MAX:(unsigned)draws;
-    if (n>p->peak) p->peak=n;
+    p->draws=n;
     // An unsupported large group must never suppress smaller valid ones.
     if (scaled && n>w->peak) w->peak=n;
     w->pending=NULL;

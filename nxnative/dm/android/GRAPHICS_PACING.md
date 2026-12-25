@@ -59,7 +59,8 @@ presentation. The game's own render size can change with the scene or docked
 mode. Output resolution, reconstruction and LSFG flow resolution are separate.
 
 **Diagnostics → Recorded scale** shows the requested percentage and how many
-raster passes were recorded at a scaled size. Some passes need a nearby
+raster passes were recorded at a scaled size. Private color and depth targets
+round each axis to the nearest physical pixel. Shared images need a nearby
 aspect-preserving size for shader coordinates or compute alignment. The
 renderer allows up to 2.5 percentage points of adjustment. Unsupported
 formats, unverified image lifetimes, missing shader metadata and failed
@@ -68,13 +69,17 @@ means no scaled raster work was recorded for that frame.
 
 At 200%, a target has four times as many pixels. Supersampled images share
 a 256 MiB limit including retired allocations awaiting their fences.
-Reductions retain the 64 MiB limit and must reduce allocated bytes.
+Reductions retain the 64 MiB limit. Private targets reduce raster work but
+add allocations alongside native images. They can also require copies, so
+a reduction in total memory or frame time depends on the workload.
 The separate 64 MiB native restoration reserve remains unchanged.
 
 Adaptive starts at the upper limit. At 30, 40 or 60 FPS it steps down after
-12 consecutive GPU-bound source frames over budget and up after 60 with GPU
-time below 70% of budget, subject to the runtime's recovery checks. It ignores
-generated frames and breaks streaks on missing or CPU-bound samples.
+12 net GPU misses above 95% of budget. When CPU work uses 90–100% of the
+budget, the GPU must exceed the full budget to count as a miss. The scale
+can recover after 60 consecutive frames below 70% GPU and 90% CPU load,
+subject to recovery checks. Missing timings and CPU work at or above the
+budget reset the counters. Generated frames never count as source frames.
 Without a recognized frame budget it holds the upper limit.
 
 Explicit engine overrides such as a non-default `DM_RENDER_SCALE` or active
@@ -91,5 +96,6 @@ the installer. Physical-device gameplay still needs to verify pacing,
 GPU timing, pause/resume, scene transitions and memory pressure.
 
 Use **Update runtime** for compatible standalone exports. This change
-does not modify the guest rewriter or shader format. Older shader bundles
-without RSCL reflection need a shader rebuild to make those passes eligible.
+does not modify the guest rewriter or shader format. Private raster targets use the existing
+fragment scale slot. Shared scaled textures require RSCL reflection. Older
+bundles without that metadata need a shader rebuild for those mappings.

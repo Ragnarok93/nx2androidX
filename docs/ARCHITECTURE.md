@@ -316,8 +316,11 @@ unresolved aliases and side-effecting shaders retain the native path.
 
 Replay imports LOAD contents and exports stored writes at guest dimensions
 before downstream sampling. Unchanged depth can remain in the private image.
-Small repeated LOAD passes can stay native when a larger scene was scaled in
-the preceding frame. This limits repeated full-image transfers. A private
+Replay matches repeated LOAD passes by opening shader, target layout and
+occurrence within a source frame. At reduced scale a pass with three or more
+loads needs a quarter of the previous scaled peak draw count, with a floor of
+32 draws. Lighter groups use one sixteenth with a floor of eight draws. The
+largest group, new groups and groups without loads remain eligible. A private
 target adds memory and transfer costs. A lower scale reduces covered samples
 in those passes, with the overall benefit depending on their share of GPU time.
 Full GPU snapshots use native targets. Compare ordinary source-frame records
@@ -331,6 +334,8 @@ NVN matches completed GPU work to the real source ticket eight frames earlier
 and rejects stale lifecycle or scale data. Replay-only GPU measurements can
 show overload but cannot justify raising quality. CPU-bound samples pause
 changes. Twelve net misses above 95% of budget lower resolution one step.
+At 90% CPU use or higher the GPU must miss the entire frame budget. CPU
+work at or above budget clears the evidence instead of reducing quality.
 Sixty consecutive samples below 70% can restore a step subject to the shared
 quality recovery limit. A target change retains quality and resets evidence.
 
