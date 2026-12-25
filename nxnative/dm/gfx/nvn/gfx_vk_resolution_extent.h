@@ -1,6 +1,21 @@
 #ifndef NX_RS_EXTENT_H
 #define NX_RS_EXTENT_H
 #include "gfx_vk_resolution_raster.h"
+#include "gfx_vk_resolution_range.h"
+// Private render targets are never exposed to TextureSizeUnscale. Use
+// nearest-pixel dimensions even when the aspect ratio is irreducible.
+// Public physical images and compute chains retain the exact ABI below.
+static inline int nx_rs_scene_extent(nx_rs_raster *r,uint32_t w,uint32_t h,
+    unsigned pct,uint32_t mw,uint32_t mh) {
+    if (!r || !w || !h || w>INT32_MAX || h>INT32_MAX || pct==100 ||
+        !nx_rs_scale_step(pct)) return 0;
+    uint64_t x=((uint64_t)w*pct+50)/100, y=((uint64_t)h*pct+50)/100;
+    if (!x || !y || x>mw || y>mh || x>INT32_MAX || y>INT32_MAX ||
+        (x==w && y==h)) return 0;
+    *r=(nx_rs_raster){w,h,(uint32_t)x,(uint32_t)y,pct/100.0f};
+    return 1;
+}
+
 // Quantize a requested scale to the nearest exact aspect-ratio lattice
 // point that round-trips through the existing scalar shader ABI. Never
 // silently substitute native resolution or move by over 2.5 percentage points.

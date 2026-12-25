@@ -31,7 +31,53 @@ static EGLSurface pbuffer(int w,int h) {
     EGLint a[]={0x3057,w,0x3056,h,EGL_NONE};
     return refuse?NULL:eglCreatePbufferSurface(G.dpy,G.cfg,a);
 }
+static int recover;
+static int vk_quality_recovery_try(unsigned ms) { assert(ms==4000); return recover; }
 #include "gl_resolution.inc"
+
+static uint64_t frame;
+static void tick(unsigned mode,unsigned fps,unsigned cpu,unsigned wait,unsigned finish) {
+    unsigned config=nx_rs_live_pack((nx_rs_live_config){mode,75,100});
+    window_rs.start_us=1000000;
+    unsigned swap=1000000+cpu;
+    window_scale(config,fps,++frame,swap,swap+wait,swap+wait+finish);
+}
+static void adaptive_window(void) {
+    for (unsigned fps=30;fps<=60;fps=fps==30?40:fps+20) {
+        unsigned budget=nx_rs_budget(fps);
+        tick(NX_RS_ADAPTIVE,fps,0,0,0);
+        assert(window_rs.percent==100);
+        for (unsigned i=0;i<100;i++) {
+            tick(NX_RS_ADAPTIVE,fps,budget+2000,0,500);  // CPU limited
+            tick(NX_RS_ADAPTIVE,fps,4000,30000,1000);  // slot wait
+            tick(NX_RS_ADAPTIVE,fps,4000,0,700000);    // long pause
+        }
+        assert(window_rs.percent==100);
+        for (int i=0;i<72;i++) tick(NX_RS_ADAPTIVE,fps,4000,100,budget);
+        assert(window_rs.percent==75);
+        EGLint w,h;
+        assert(eglQuerySurface(G.dpy,G.surf,0x3057,&w));
+        assert(eglQuerySurface(G.dpy,G.surf,0x3056,&h));
+        assert(w==240 && h==135 && w*h*16==G.w*G.h*9);
+        recover=0;
+        for (int i=0;i<60;i++) tick(NX_RS_ADAPTIVE,fps,2000,0,3000);
+        assert(window_rs.percent==75);
+        recover=1;
+        for (int i=0;i<300;i++) tick(NX_RS_ADAPTIVE,fps,2000,0,3000);
+        assert(window_rs.percent==100);
+        tick(NX_RS_OFF,fps,0,0,0);
+    }
+    // The same 22 ms source overloads 60 FPS but can sustain 40 and 30.
+    for (int i=0;i<16;i++) tick(NX_RS_ADAPTIVE,60,4000,0,18000);
+    assert(window_rs.percent==95);
+    for (int i=0;i<40;i++) tick(NX_RS_ADAPTIVE,40,4000,0,18000);
+    assert(window_rs.percent==95);  // target changes preserve quality until new evidence
+    for (int i=0;i<40;i++) tick(NX_RS_ADAPTIVE,30,4000,0,18000);
+    assert(window_rs.percent==95);
+    for (int i=0;i<21;i++) tick(NX_RS_ADAPTIVE,30,4000,0,18000);
+    assert(window_rs.percent==100);
+    tick(NX_RS_OFF,30,0,0,0);
+}
 int main(void) {
     G.dpy=eglGetDisplay(NULL);
     if (!G.dpy || !eglInitialize(G.dpy,NULL,NULL)) return 77;
@@ -90,6 +136,7 @@ int main(void) {
     refuse=0;
     window_resize(100);
     assert(window_rs.percent==100 && !window_rs.owner);
+    adaptive_window();
     assert(eglMakeCurrent(G.dpy,NULL,NULL,NULL));
     assert(eglDestroySurface(G.dpy,G.surf) && eglDestroyContext(G.dpy,ctx));
     assert(eglTerminate(G.dpy));

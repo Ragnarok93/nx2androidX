@@ -19,6 +19,8 @@ class ClearPublication(unittest.TestCase):
         fixture = r'''#include <stdint.h>
 #include <assert.h>
 #include "gfx_vk_resolution_range.h"
+#include "gfx_vk_resolution_work.h"
+static nx_rs_work g_rs_work;
 #include <stdatomic.h>
 #include <stdlib.h>
 #define __ANDROID__ 1

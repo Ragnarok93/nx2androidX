@@ -416,6 +416,8 @@ static void resolution_latch_frame(void) {
 #include "gfx_vk_resolution_compute_probe.inc"
 static nx_rs_raster g_rs_raster;
 static int g_rs_pass_scaled;
+#include "gfx_vk_resolution_work.h"
+static nx_rs_work g_rs_work;
 static void rs_scene_frame(unsigned percent,uint64_t epoch);
 static void exec_begin(int continuing) {   // internal segments retain the current logical NVN and conditional state
     static int inited; if (!inited) {
@@ -456,7 +458,10 @@ static void exec_begin(int continuing) {   // internal segments retain the curre
     g_rs_pass_scaled = 0;
     S.pass_open = 0; S.bound_pipe = VK_NULL_HANDLE; g_cb_draws = 0; g_ord_parts = 0; g_psplit_now = 0; g_set_epoch++; x_read();
     if (!continuing && g_rs_replay && __atomic_load_n(&g_rs_frame_request,__ATOMIC_ACQUIRE)) resolution_latch_frame();
-    if (!continuing && g_rs_replay) rs_scene_frame(g_rs_frame.target,g_rs_frame.epoch);
+    if (!continuing && g_rs_replay) {
+        nx_rs_work_frame(&g_rs_work,g_rs_frame.epoch);
+        rs_scene_frame(g_rs_frame.target,g_rs_frame.epoch);
+    }
     if (g_prof_on) { extern uint64_t g_pkg_ns, g_pkg_n; memset(g_prof_ns, 0, sizeof g_prof_ns); g_prof_t0 = tick(); g_prof_pkg0 = g_pkg_ns; g_prof_npkg0 = g_pkg_n; g_prof_pipes0 = g_vkst.pipes_built; }
     { extern volatile int g_vk_samp_log; if (g_vk_samp_log > 0) VKLOG("submission begins (present %llu, thread %d)", (unsigned long long)g_tex_frame, (int)gettid()); }
 }
@@ -1917,6 +1922,8 @@ void vk_end_pass(void) {
     if (S.pass_open == 1) guest_store_clear();
     if (S.pass_open == 1 && g_lin_back) lin_back(P_color_cleared | P_color_drawn);
     if (S.pass_open == 1) crumb_mark(0);
+    if (g_rs_work.pending)
+        nx_rs_work_end(&g_rs_work,S.pass_open==1?g_pass_draws:0,g_rs_pass_scaled);
     if (g_rs_pass_scaled && S.pass_open==1 && g_pass_draws && g_rs_recorded_passes<(UINT32_MAX>>NX_RS_PERCENT_BITS)) {
         g_rs_recorded_passes++;
         if (atomic_load_explicit(&g_pd_user_pending, memory_order_relaxed) &&
@@ -2230,14 +2237,25 @@ static int color_read_clear_pending(unsigned slots) {
 }
 
 static int rs_scene_draw(int defer) {
-    return g_rs_scopes && g_rs_frame.target!=100 && S.rt_has_dep && !defer &&
+    return g_rs_scopes && g_rs_frame.target!=100 && S.rt_n>0 && !defer &&
         !S.rast_discard && !g_tf_on && !g_pd_state && !g_x_nobar && !g_x_color && !g_x_depth &&
         !g_bis_on && !g_x_listpasses && S.sh[0] && !vertex_debug_mode(S.sh[0]->key) &&
         !shader_wmem(S.sh[0]) && !shader_wmem(S.sh[1]) && !shader_wmem(S.sh[2]);
 }
 static void rs_scene_start(unsigned color_ro) {
-    if (S.pass_open==2 && !g_rs_pass_scaled && !vk_rs_cache_has_scaled() &&
-        !P_plain_alias_active && !color_ro && !slot0_fill_on() && rs_scene_begin(vk_cmd())) {
+    if (S.pass_open!=2 || g_rs_pass_scaled || vk_rs_cache_has_scaled() ||
+        P_plain_alias_active || color_ro || P_att[0].im==&g_s0_image) return;
+    // Estimate pass cost by the opening shaders, target layout and load
+    // pattern. No title IDs, addresses or known scene dimensions required.
+    uint64_t key=(S.sh[1]?S.sh[1]->key:0) ^ (S.sh[0]->key*31u) ^
+        ((uint64_t)S.pass_w<<32) ^ S.pass_h;
+    unsigned loads=0;
+    for (unsigned i=0;i<9;i++) if (P_att[i].im) {
+        int load=(i==8?P_da.loadOp:P_ca[i].loadOp)==VK_ATTACHMENT_LOAD_OP_LOAD;
+        loads+=load;
+        key=key*UINT64_C(1099511628211) ^ ((uint64_t)P_att[i].fmt<<5) ^ (i<<1) ^ load;
+    }
+    if (nx_rs_work_admit(&g_rs_work,key,g_rs_frame.target,loads) && rs_scene_begin(vk_cmd())) {
         static unsigned logged;
         if (logged++<8) VKLOG("[resolution-scene] %ux%u -> %ux%u with native writeback",
             g_rs_raster.lw,g_rs_raster.lh,g_rs_raster.pw,g_rs_raster.ph);
@@ -4006,7 +4024,7 @@ static int cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescript
 // buffers are marked written), nor for a shader that reads handles or addresses from uniform buffer memory (that memory changes under the same bindings).
 // DM_VK_X_NOSETMEMO=1 (live): always collected. DM_VK_X_SETVERIFY=1 (live): one hit in 64 is collected anyway and compared, [RED] on a difference
 enum { MEMO_CB = VK_DESC_MEMO_CB };
-typedef struct { vkshader_t *s; uint64_t epoch, bind, ubo, ubd, tex, samp, h, um, im, clear_revision; uint32_t pool, binst, dofs[96]; int ncb; uint8_t ci[MEMO_CB], cpos[MEMO_CB], direct[MEMO_CB]; VkDescriptorBufferInfo cd[MEMO_CB]; uint64_t crev[MEMO_CB]; VkDescriptorSet set; } set_memo_t;
+typedef struct { vkshader_t *s; uint64_t epoch, bind, ubo, ubd, tex, samp, h, um, im, clear_revision; uint32_t pool, binst, dofs[96]; int ncb; float scene_scale; uint8_t ci[MEMO_CB], cpos[MEMO_CB], direct[MEMO_CB]; VkDescriptorBufferInfo cd[MEMO_CB]; uint64_t crev[MEMO_CB]; VkDescriptorSet set; } set_memo_t;
 static set_memo_t g_smemo[3]; static uint64_t g_ubo_reg_gen[6][16];
 static uint64_t g_ubo_gen[6];   // a stage's handles or storage buffers changed (bind_handles_rec, OP_BIND_SSBO), its uniform buffers (OP_BIND_UBO)
 uint64_t g_set_memo, g_set_memo_bad;   // memo hits, and differences the verify mode found
@@ -4022,6 +4040,9 @@ static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs) {
     // integer transfers feeding compressed views. Buffer-only memos retain
     // their existing lifetime when plain-alias certification is disabled.
     if (m->clear_revision && m->clear_revision != g_guest_clear_revision) return 0;
+    // Private targets never replace sampled views. Only the fragment
+    // support buffer differs from native descriptor bindings.
+    if (st==1 && m->scene_scale!=(rs_scene_active && g_rs_pass_scaled?g_rs_raster.scale:1.0f)) return 0;
     if (m->s != s || m->epoch != g_set_epoch || m->bind != g_bind_gen[st] || m->tex != g_tex_gen || m->samp != __atomic_load_n(&g_samp_gen, __ATOMIC_ACQUIRE) || m->pool != vk_pool_gen() || m->binst != g_draw_binst) return 0;
     if (m->ubo != g_ubo_gen[st] || m->ubd != g_ubd_gen) {   // the constant buffers again: most draws move only their offsets
         // Publish direct-binding certificates only if every descriptor
@@ -4069,7 +4090,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     unsigned traits=vk_descriptor_traits_get(&s->desc_traits,s->b,s->nbind);
     // Check before descriptor memo hits: storage/unknown descriptors can write beyond tracked transfer ranges.
     if(vk_readback_ranges()&&(traits&VK_DESC_WRITE_UNKNOWN))vk_readback_unknown();
-    int memo = vk_desc_alias_memo_allowed(traits,S.pass_open,P_plain_alias_active,P_color_cleared|P_color_drawn) && !g_guest_filter_check && !rs_scene_active && !(g_rs_replay && vk_rs_cache_has_scaled()) && !vk_rs_tracking() && st < 3 && !g_texel_snapshots[st].have_snapshot && !(g_pd_state == 1 && (g_pd_effects || g_pd_full)) && !g_x_nosetmemo && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && !g_ubolog_key && g_td_off < 0 && set_memo_ok(s), verify = 0;
+    int memo = vk_desc_alias_memo_allowed(traits,S.pass_open,P_plain_alias_active,P_color_cleared|P_color_drawn) && !g_guest_filter_check && (!rs_scene_active || g_rs_pass_scaled) && !(g_rs_replay && vk_rs_cache_has_scaled()) && !vk_rs_tracking() && st < 3 && !g_texel_snapshots[st].have_snapshot && !(g_pd_state == 1 && (g_pd_effects || g_pd_full)) && !g_x_nosetmemo && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && !g_ubolog_key && g_td_off < 0 && set_memo_ok(s), verify = 0;
     uint32_t vd[96]; uint64_t vum = 0, vim = 0;   // verify: what the memo gave
     if (memo && set_memo_get(st, s, dofs)) { static unsigned nv; if (!g_x_setverify || ++nv % 64) { g_set_memo++; return g_smemo[st].set; }
         verify = 1; memcpy(vd, dofs, sizeof *dofs * (size_t)s->ndyn); vum = g_num_um; vim = g_num_im; }
@@ -4350,6 +4371,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     if (memo) { set_memo_t *m = &g_smemo[st];   // (set_memo_ok: at most MEMO_CB constant buffers)
         m->s = s; m->epoch = g_set_epoch; m->bind = g_bind_gen[st]; m->ubo = g_ubo_gen[st]; m->ubd = g_ubd_gen; m->tex = gtex; m->samp = gsamp; m->pool = gpool; m->binst = g_draw_binst;
         m->clear_revision = clear_revision;
+        m->scene_scale=rs_scene_active && g_rs_pass_scaled?g_rs_raster.scale:1.0f;
         m->h = h; m->um = g_num_um; m->im = g_num_im; m->set = set; memcpy(m->dofs, dofs, sizeof *dofs * (size_t)s->ndyn); m->ncb = ncb; memcpy(m->ci, mci, (size_t)ncb); memcpy(m->direct,mdirect,(size_t)ncb); memcpy(m->cd, mcd, sizeof *mcd * (size_t)ncb);
         for (int c = 0; c < ncb; c++) {
             unsigned reg = (unsigned)s->b[mci[c]].reg;

@@ -34,7 +34,19 @@ changes the target width and height by five percentage points.
 * **Adaptive** shows **Minimum Scale** and **Maximum Scale** over the same
   range. They start at 75% and 100%. Moving either past the other brings
   the other limit to the same value. Fixed and Adaptive share the upper
-  setting. Older saved limits below 75% are raised to 75%.
+  setting. When both limits are equal, entering Adaptive reopens the range
+  down to 75%. A fixed 75% opens 75–100%. Older limits below 75% rise to 75%.
+
+Select the source target under **Pacing → Frame rate**. If the game has no
+validated frame-rate hook, Adaptive changes that row to **Adaptive target**.
+Choose 30, 40 or 60 FPS there. This separate preference sets the resolution
+budget only and leaves the guest clock and frame limit unchanged. It defaults
+to the configured target when one exists, otherwise 60 FPS.
+
+OpenGL ES games use the same controls for their default window framebuffer.
+The runtime estimates rendering cost through the existing GL completion wait.
+It excludes Vulkan presentation, ignores long slot waits and treats time before
+swap as potential CPU work. Game-owned offscreen buffers retain their sizes.
 
 | Original render target | 75% | 100% | 150% | 200% |
 | --- | --- | --- | --- | --- |

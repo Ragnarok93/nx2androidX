@@ -1,7 +1,7 @@
 // Reproduce an open virtual-pool scene with no provable guest address,
 // sparse MRT slots, and repeated LOAD passes. Keep the same native images
 // while the user moves the slider. No wait occurs between passes.
-static VkRenderingAttachmentInfo P_ca[8],P_da;
+static VkRenderingAttachmentInfo P_ca[8],P_da,P_sa;
 static void vk_rs_variant_retire(vk_rs_variant *v) {vk_rs_variant_destroy(v);} // frame waits below
 #define VKLOG(...) fprintf(stderr,__VA_ARGS__)
 static uint64_t g_set_epoch;
@@ -81,8 +81,8 @@ static void scene_compare(void) {
                     assert(P_ca[i].imageView!=owner[i]->view);
             }
             unsigned w=P_ri.renderArea.extent.width,h=P_ri.renderArea.extent.height;
-            assert(w*H==h*W);
-            // 1152x648 has 72 exact 16:9 units, so some steps need rounding.
+            assert(w==(W*pct+50)/100 && h==(H*pct+50)/100);
+            // Both axes round to the nearest physical pixel.
             assert(abs((int)(w*100)-(int)(W*pct))*2<=5*W);
             if (pct%25==0) assert(w==W*pct/100 && h==H*pct/100);
             assert(g_rs_pass_scaled==(pct!=100));
@@ -121,7 +121,8 @@ static void scene_compare(void) {
         VkSubmitInfo sub={VK_STRUCTURE_TYPE_SUBMIT_INFO,NULL,0,NULL,NULL,1,&cb};
         CHECK(vkQueueSubmit(queue,1,&sub,VK_NULL_HANDLE));CHECK(vkQueueWaitIdle(queue));
         for (unsigned i=0;i<W*H;i++) {
-            int left=i%W<W/2;
+            unsigned pw=(W*pct+50)/100;
+            int left=((2*(i%W)+1)*pw)/(2*W)<pw/2;
             assert(mapped[i*4]==(left?255:0) && mapped[i*4+2]==(left?0:255));
             assert(((uint32_t *)mapped)[2*W*H+i]==0x78000000u); // blue 1.0 in B10G11R11
             assert(((uint32_t *)mapped)[3*W*H+i]==0xffff0000u);

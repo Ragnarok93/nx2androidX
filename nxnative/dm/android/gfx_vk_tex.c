@@ -476,7 +476,8 @@ static nx_rs_budget g_rs_budget, g_rs_restore_budget;
 static uint64_t g_rs_generation;
 #define NX_RS_BUDGET_BYTES (64ull * 1024 * 1024)
 #define NX_RS_RESTORE_BUDGET_BYTES (64ull * 1024 * 1024)
-static vk_rs_variant *rs_variant_allocate(const vkimg_t *logical,uint32_t w,uint32_t h,int private_storage) {
+static vk_rs_variant *rs_variant_allocate_view(const vkimg_t *logical,uint32_t w,uint32_t h,
+                                               int private_storage,VkFormat view_format) {
     if (!logical || !w || !h || !vk_sub_open()) return NULL;
     VkImageUsageFlags usage=logical->usage;
     VkImageCreateFlags flags=logical->cflags;
@@ -529,8 +530,13 @@ static vk_rs_variant *rs_variant_allocate(const vkimg_t *logical,uint32_t w,uint
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, type};
     if (vkAllocateMemory(V.dev, &ai, NULL, &v->memory) != VK_SUCCESS) { v->memory = VK_NULL_HANDLE; goto fail; }
     if (vkBindImageMemory(V.dev, v->image, v->memory, 0) != VK_SUCCESS) goto fail;
-    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, v->image,
-        VK_IMAGE_VIEW_TYPE_2D, v->format, {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+    // Mutable color views must keep their exact transfer function at draw
+    // time. Transfers still use the original storage format on both sides.
+    VkImageViewUsageCreateInfo color={VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,NULL,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        view_format!=v->format ? &color : NULL, 0, v->image,
+        VK_IMAGE_VIEW_TYPE_2D, view_format, {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
         VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY}, {v->aspect, 0, 1, 0, 1}};
     if (vkCreateImageView(V.dev, &vi, NULL, &v->view) != VK_SUCCESS) { v->view = VK_NULL_HANDLE; goto fail; }
     v->generation = ++g_rs_generation;
@@ -538,6 +544,12 @@ static vk_rs_variant *rs_variant_allocate(const vkimg_t *logical,uint32_t w,uint
 fail:
     vk_rs_variant_destroy(v); // never recorded or published
     return NULL;
+}
+static vk_rs_variant *rs_variant_allocate(const vkimg_t *logical,uint32_t w,uint32_t h,int private_storage) {
+    return logical ? rs_variant_allocate_view(logical,w,h,private_storage,logical->fmt) : NULL;
+}
+vk_rs_variant *vk_rs_scene_view(const vkimg_t *logical,uint32_t w,uint32_t h,VkFormat view) {
+    return logical ? rs_variant_allocate_view(logical,w,h,0,view) : NULL;
 }
 vk_rs_variant *vk_rs_variant_create(const vkimg_t *logical,uint32_t w,uint32_t h) {
     if (!logical || !w || !h || !vk_sub_open() || logical->novl || logical->packaged ||

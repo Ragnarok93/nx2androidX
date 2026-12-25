@@ -23,6 +23,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <string.h>
+#include <time.h>
 
 #define GLOG(...) LOG("[gl] " __VA_ARGS__)
 #define RED1(...) do { static int once_; if (!once_) { once_ = 1; LOG("[gl] [RED] " __VA_ARGS__); } } while (0)
@@ -289,6 +290,12 @@ static EGLSurface pbuffer(int w, int h) {
 }
 #include "gl_resolution.inc"
 unsigned dm_rs_live_config(void);
+int dm_rs_target_fps(void);
+static uint64_t window_time_us(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
+    return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u;
+}
 int vk_rs_live_available(void);
 void dm_vi_layer_size(int *w, int *h);   // hle_vi.c: the size of the last sized vi::CreateLayer
 EGLB(eglCreateWindowSurface, EGLSurface, EGLDisplay d, EGLConfig c, void *win, const EGLint *attr) {
@@ -365,9 +372,15 @@ EGLB(eglSwapBuffers, EGLBoolean, EGLDisplay d, EGLSurface surf) {
     (void)d; if (surf!=window_handle()) return EGL_TRUE;
     REAL(void, glGetIntegerv, GLenum, GLint *); REAL(void, glBindFramebuffer, GLenum, GLuint); REAL(GLboolean, glIsEnabled, GLenum); REAL(void, glDisable, GLenum); REAL(void, glEnable, GLenum);
     REAL(void, glBlitFramebuffer, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum); REAL(void, glFinish, void);
+    unsigned config=vk_rs_live_available()?dm_rs_live_config():NX_RS_DEFAULT;
+    int adaptive=nx_rs_live_unpack(config).mode==NX_RS_ADAPTIVE;
+    int rate=adaptive ? dm_rs_target_fps() : 0;
+    if (!rate) rate=G.interval==2 ? 30 : 60;
+    uint64_t swap_us=adaptive?window_time_us():0;
     slot_t *s = &G.slot[G.cur];
     if (s->ticket) mtl_present_wait(s->ticket);   // its last present has been blitted to the screen: drawing into it again is safe
-    if (!s->vk && !slot_make(s)) { dm_guest_frame_tick(); return EGL_TRUE; }
+    if (!s->vk && !slot_make(s)) { window_rs.start_us=0; dm_guest_frame_tick(); return EGL_TRUE; }
+    uint64_t ready_us=adaptive?window_time_us():0;
     GLint rf = 0, df = 0; r_glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rf); r_glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &df);
     GLboolean sc = r_glIsEnabled(GL_SCISSOR_TEST), rd = r_glIsEnabled(GL_RASTERIZER_DISCARD);
     if (sc) r_glDisable(GL_SCISSOR_TEST); if (rd) r_glDisable(GL_RASTERIZER_DISCARD);
@@ -376,14 +389,15 @@ EGLB(eglSwapBuffers, EGLBoolean, EGLDisplay d, EGLSurface surf) {
     r_glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)rf); r_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)df);
     if (sc) r_glEnable(GL_SCISSOR_TEST); if (rd) r_glEnable(GL_RASTERIZER_DISCARD);
     r_glFinish();   // the GL work is done before Vulkan reads the buffer
+    uint64_t done_us=adaptive?window_time_us():0;
     int vs = G.interval < 1 ? 1 : G.interval > 4 ? 4 : G.interval;
     gl_window_record(window_rs.percent);
     s->ticket = vk_present_vkimg(s->vk, vs / 60.0);
-    nx_rs_live_config scale=nx_rs_live_unpack(dm_rs_live_config());
-    window_resize(vk_rs_live_available() && scale.mode!=NX_RS_OFF ? scale.max : 100);
+    window_scale(config,(unsigned)rate,G.frames+1,swap_us,ready_us,done_us);
     G.cur = (G.cur + 1) % 3;
     if (++G.frames <= 3 || G.frames % 1800 == 0) GLOG("frame %llu presented (%dx%d)", (unsigned long long)G.frames, G.w, G.h);
     dm_guest_frame_tick();
+    window_rs.start_us=adaptive?window_time_us():0;
     return EGL_TRUE;
 }
 // GL names: a wrapper here, else the device driver's function behind a big-stack stub; EGL names: this layer's (the host's import table); anything else null

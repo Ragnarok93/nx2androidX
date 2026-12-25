@@ -306,17 +306,37 @@ shader, missing scaling metadata or unsafe alias can leave a pass native.
 Diagnostics → Recorded scale reports the number of scaled passes in the
 recorded frame. A frame with no eligible passes can remain entirely native.
 
-For open lifetimes including virtual pools, eligible landscape color and
-depth passes can render to private scaled attachments. Replay imports LOAD
-contents, scales the viewport, scissor and fragment coordinates, and exports
-stored writes at guest dimensions before downstream sampling. Packed formats
-without blit support use a compute copy. This adds bandwidth and does not
-increase the dimensions of later native passes or the final display buffer.
-Scale changes take effect at frame boundaries without rebuilding the game.
-Run `python3 tests/run_vk_resolution_raster.py` on a Vulkan host to check
-live changes with sparse color attachments, packed lighting and depth.
+For open lifetimes including virtual pools, single-sample color passes
+can render to private attachments with or without depth. The renderer rounds
+private dimensions per axis, including portrait and nonstandard aspect ratios.
+Shared texture and compute mappings retain the strict extent checks. Linear
+and sRGB views keep their attachment interpretation. Depth and stencil move
+independently on formats with blit support. Unsupported combinations, MSAA,
+unresolved aliases and side-effecting shaders retain the native path.
 
-OpenGL ES games use Fixed or Off because they do not supply NVN GPU timings.
+Replay imports LOAD contents and exports stored writes at guest dimensions
+before downstream sampling. Unchanged depth can remain in the private image.
+Small repeated LOAD passes can stay native when a larger scene was scaled in
+the preceding frame. This limits repeated full-image transfers. A private
+target adds memory and transfer costs. A lower scale reduces covered samples
+in those passes, with the overall benefit depending on their share of GPU time.
+Full GPU snapshots use native targets. Compare ordinary source-frame records
+outside the snapshot itself. Scale changes take effect at frame boundaries
+without rebuilding the game. Run `python3 tests/run_vk_resolution_raster.py`
+to verify sample counts, sparse MRT, live changes and guest-size readbacks.
+
+Adaptive uses 33.33, 25 and 16.67 ms source budgets for 30, 40 and 60 FPS.
+Without a guest clock hook, Adaptive target controls only the rendering budget.
+NVN matches completed GPU work to the real source ticket eight frames earlier
+and rejects stale lifecycle or scale data. Replay-only GPU measurements can
+show overload but cannot justify raising quality. CPU-bound samples pause
+changes. Twelve net misses above 95% of budget lower resolution one step.
+Sixty consecutive samples below 70% can restore a step subject to the shared
+quality recovery limit. A target change retains quality and resets evidence.
+
+OpenGL ES games support Fixed, Adaptive and Off for the default framebuffer.
+Adaptive estimates rendering time through the existing GL completion wait
+and rejects long presentation waits. Game-owned targets keep their sizes.
 At swap, the host can replace the default EGL framebuffer for the next frame.
 The window handle and logical dimensions remain stable. Viewports, scissor
 boxes and blit endpoints follow the physical size, and color reads resolve

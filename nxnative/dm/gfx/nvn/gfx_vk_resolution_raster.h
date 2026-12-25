@@ -18,7 +18,12 @@ static inline int nx_rs_raster_init(nx_rs_raster *r, uint32_t lw, uint32_t lh, u
 }
 static inline void nx_rs_scale_viewport(const nx_rs_raster *r, nx_rs_viewport *v) {
     if (r->scale == 1.0f) return;
-    v->x *= r->scale; v->y *= r->scale; v->w *= r->scale; v->h *= r->scale;
+    // The private scene path rounds each axis separately. Map full
+    // viewport edges to the exact attachment boundary, including flips.
+    v->x=(float)((double)v->x*r->pw/r->lw);
+    v->y=(float)((double)v->y*r->ph/r->lh);
+    v->w=(float)((double)v->w*r->pw/r->lw);
+    v->h=(float)((double)v->h*r->ph/r->lh);
 }
 static inline int nx_rs_clip_scissor(const nx_rs_raster *r, int32_t x, int32_t y, uint32_t w, uint32_t h, int bottom_up, nx_rs_raster_rect *out) {
     if (!r || !out || !w || !h) return 0;

@@ -39,9 +39,15 @@ static inline int nx_rs_live_update(nx_rs_live_policy *p,unsigned packed,unsigne
     nx_rs_live_config c=nx_rs_live_unpack(packed);
     packed=nx_rs_live_pack(c);
     if (!p->initialized || p->config!=packed || (c.mode==NX_RS_ADAPTIVE && p->fps!=fps)) {
+        // A new bounded FPS target invalidates old measurements. Preserve
+        // the active scale instead of jumping to maximum under heavier load.
+        unsigned keep=p->initialized && p->config==packed && p->adaptive.budget_us &&
+            nx_rs_budget(fps) ? p->adaptive.scale : 0;
         p->initialized=1;p->config=packed;p->fps=fps;
         nx_rs_adaptive_reset(&p->adaptive,c.min,c.max,fps,frame);
-        *target=c.mode==NX_RS_OFF?100:c.max;return 1;
+        if (keep) p->adaptive.scale=keep;
+        *target=c.mode==NX_RS_OFF ? 100 : p->adaptive.scale;
+        return 1;
     }
     if(c.mode==NX_RS_ADAPTIVE && nx_rs_adaptive_sample(&p->adaptive,sample,gpu,cpu)) {
         *target=p->adaptive.scale;nx_rs_adaptive_requested(&p->adaptive,frame);return 1;

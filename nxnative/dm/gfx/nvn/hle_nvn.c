@@ -2709,28 +2709,11 @@ __attribute__((weak)) unsigned dm_rs_live_config(void) {return 0;}
 // Strong Android Vulkan implementation coordinates adaptive recovery; the
 // weak fallback preserves isolated HLE test/link paths.
 __attribute__((weak)) int vk_quality_recovery_try(unsigned hold_ms) {(void)hold_ms;return 1;}
-static nx_rs_live_policy g_rs_live_policy;
-static void rs_live_tick(uint64_t frame,double gpu,const lf_rec *r) {
-    unsigned target;
-    int fps=dm_graphics_target_fps(); if(!fps)fps=nvn_game_fps();
-    unsigned gpu_us=gpu>0 && gpu<=500?(unsigned)(gpu*1000+0.5):0;
-    unsigned cpu=r && frame>=8 && r->f==frame-8?r->rs_cpu_us:0;
-    nx_rs_live_policy next=g_rs_live_policy;
-    int changed=nx_rs_live_update(&next,dm_rs_live_config(),(unsigned)fps,frame,
-                                  r && frame>=8?frame-8:0,gpu_us,cpu,&target);
-    int vk_rs_set_scale_request(unsigned);
-    // User reconfiguration is not a recovery probe. On veto retain the old
-    // requested scale and consume the sample/dwell, not the quality increase.
-    if(changed && g_rs_live_policy.initialized && next.config==g_rs_live_policy.config &&
-        next.fps==g_rs_live_policy.fps && nx_rs_live_unpack(next.config).mode==NX_RS_ADAPTIVE &&
-        target>g_rs_live_policy.adaptive.scale && !vk_quality_recovery_try(4000)) {
-        next.adaptive.scale=g_rs_live_policy.adaptive.scale;
-        g_rs_live_policy=next;return;
-    }
-    if (!changed || vk_rs_set_scale_request(target)) g_rs_live_policy=next;
-}
+__attribute__((weak)) int dm_rs_target_fps(void) {return 0;}
+// The standalone preference now runs at the actual Vulkan source boundary.
+// Retain the explicit legacy replay-check experiment in isolation.
 static int rs_adaptive_on(void) {
-    if (vk_rs_live_available()) return 1;
+    if (vk_rs_live_available()) return 0;
     static int on=-1;
     if (on<0) { const char *a=getenv("DM_VK_RESOLUTION_ADAPTIVE"), *r=getenv("DM_VK_RESOLUTION_REPLAY_CHECK");
         on=a && atoi(a)!=0 && r && atoi(r)!=0; }
@@ -2742,7 +2725,6 @@ static unsigned rs_adaptive_env(const char *key,unsigned fallback) {
     return end && !*end && p>=NX_RS_MIN && p<=NX_RS_MAX && nx_rs_scale_step((unsigned)p)?(unsigned)p:fallback;
 }
 static void rs_adaptive_tick(uint64_t frame,double gpu,const lf_rec *r) {
-    if (vk_rs_live_available()) {rs_live_tick(frame,gpu,r);return;}
     static nx_rs_adaptive policy;
     static int configured, last_fps;
     static unsigned min,max;
@@ -2780,11 +2762,6 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     dm_fps_lock_tick();
     if (dm_fps_state) { static int was; int c = fps_step_cap(); if (c != was) { LOG("[nvn] frame step cap %d → %d fps at present %llu%s", was, c, (unsigned long long)o->presents, c == 30 && was == 60 ? " (prerendered movie)" : ""); was = c; } }
     dyn_scale_tick(o->presents);
-#ifdef __ANDROID__
-    // Apply changed preferences before the next source present is queued.
-    // Delayed GPU samples are processed below; do not count this as a sample.
-    if (vk_rs_live_available()) rs_live_tick(g_frame,0,NULL);
-#endif
     if (dm_fps_state && o->presents % 30 == 0 && !g_dyn_active) {   // DM_RENDER_SCALE changed while the game runs (a DM_CTL "env" line): the render-scale stubs read the state page every frame
         static char last[16] = "-"; const char *rs = getenv("DM_RENDER_SCALE"); if (!rs) rs = "";
         if (last[0] == '-') snprintf(last, sizeof last, "%s", rs);   // the value loader.c applied at start

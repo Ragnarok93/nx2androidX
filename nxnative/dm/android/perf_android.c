@@ -895,6 +895,18 @@ static void hint_producer_update(const dm_perf_work_sample *work,uint64_t epoch)
 }
 
 // Source-aware NVN entry point. The legacy GL path has no backend GPU join.
+// when an Android performance hint session is unavailable. The replay owner
+// must read the producer clock before dm_perf_frame_source consumes its job.
+int64_t dm_perf_rs_producer_cpu_ns(uint64_t epoch) {
+    if (!g_bound_frame_set || !g_bound_frame_work.producer_cpu_known ||
+        !dm_lifecycle_source_current(g_bound_frame_work.epoch,epoch)) return -1;
+    return g_bound_frame_work.producer_cpu_ns;
+}
+int64_t dm_perf_rs_gpu_ns(uint64_t ticket,uint64_t epoch) {
+    int64_t ns;
+    return dm_adpf_gpu_read(&g_adpf_gpu,ticket,epoch,&ns) ? ns : -1;
+}
+// Source-aware NVN entry point. The legacy GL path has no backend GPU join.
 void dm_perf_frame_source(double period,uint64_t ticket,uint64_t cpu_ns,int cpu_known) {
     g_adpf_ticket=ticket;g_adpf_epoch=dm_front_lifecycle_epoch();
     // The immutable queued sample belongs to this source, not to the

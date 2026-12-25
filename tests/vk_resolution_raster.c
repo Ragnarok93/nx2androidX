@@ -44,6 +44,7 @@ static const vkfmt_t *vk_fmt(int fmt) {
     case NVN_FORMAT_RGBA16F:return &rgba16;
     case NVN_FORMAT_RGBA32F:return &rgba32;
     case NVN_FORMAT_DEPTH32F:return &depth;
+    case NVN_FORMAT_DEPTH32F_STENCIL8: { static const vkfmt_t zs={.depth=1,.stencil=1,.vk=VK_FORMAT_D32_SFLOAT_S8_UINT}; return &zs; }
     default:return NULL;
     }
 }
@@ -286,6 +287,8 @@ static VkImageView vk_img_exact_color_view(vkimg_t *im,VkFormat fmt,int attach) 
     direct_views[direct_nviews++]=v;return v;
 }
 #include "vk_resolution_scene.inc"
+#include "vk_resolution_work.inc"
+#include "vk_resolution_mutable.inc"
 #include "rs_direct_blit.inc"
 static vkimg_t direct_image(uint32_t w,uint32_t h,VkFormat fmt,int mutable) {
     VkImageUsageFlags usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|
@@ -644,7 +647,8 @@ int main(void) {
     vkGetPhysicalDeviceQueueFamilyProperties(V.pd,&n,NULL);VkQueueFamilyProperties *q=calloc(n,sizeof *q);assert(q);
     vkGetPhysicalDeviceQueueFamilyProperties(V.pd,&n,q);unsigned qf=0;while(qf<n&&!(q[qf].queueFlags&VK_QUEUE_GRAPHICS_BIT))qf++;assert(qf<n);free(q);
     float pr=1;VkDeviceQueueCreateInfo qi={VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,NULL,0,qf,1,&pr};
-    VkPhysicalDeviceFeatures enabled={.geometryShader=feat.features.geometryShader};
+    assert(feat.features.occlusionQueryPrecise);
+    VkPhysicalDeviceFeatures enabled={.occlusionQueryPrecise=VK_TRUE,.geometryShader=feat.features.geometryShader};
     V.has_gs=enabled.geometryShader;
     VkDeviceCreateInfo dev={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,&dr,0,1,&qi};
     dev.pEnabledFeatures=&enabled;
@@ -654,7 +658,7 @@ int main(void) {
         run(1280,720,pct);
         run(1920,1080,pct);
     }
-    scene_compare();direct_compare();scoped_clear_compare();scoped_depth_compare();stencil_compare();
+    mutable_scene_compare();work_compare();scene_compare();direct_compare();scoped_clear_compare();scoped_depth_compare();stencil_compare();
     vkDestroyPipeline(V.dev,depth_prepass,NULL);vkDestroyPipeline(V.dev,producer,NULL);vkDestroyPipeline(V.dev,consumer,NULL);vkDestroyPipelineLayout(V.dev,layout,NULL);
     vkDestroyDescriptorPool(V.dev,pool,NULL);vkDestroyDescriptorSetLayout(V.dev,dsl,NULL);vkDestroySampler(V.dev,sampler,NULL);
     vkUnmapMemory(V.dev,hostmem);vkDestroyBuffer(V.dev,host,NULL);vkFreeMemory(V.dev,hostmem,NULL);vkDestroyCommandPool(V.dev,cmdpool,NULL);

@@ -99,11 +99,10 @@ static _Atomic unsigned g_set_rs_live=NX_RS_DEFAULT;
 unsigned dm_rs_live_config(void) {return atomic_load(&g_set_rs_live);}
 int vk_rs_live_available(void); unsigned vk_rs_live_recorded(void);
 int dm_menu_rs_live(void) {return vk_rs_live_available();}
-// The external GL path has no NVN GPU timing samples. Offer fixed or off.
+// GL and Vulkan consume the same menu settings at their own source-frame boundaries.
 unsigned dm_gl_rs_percent(void);
 int dm_menu_rs_mode(void) {
-    unsigned mode=nx_rs_live_unpack(dm_rs_live_config()).mode;
-    return dm_gl_rs_percent() && mode==NX_RS_ADAPTIVE ? NX_RS_FIXED : (int)mode;
+    return (int)nx_rs_live_unpack(dm_rs_live_config()).mode;
 }
 int dm_menu_rs_max(void) {return nx_rs_live_unpack(dm_rs_live_config()).max;}
 unsigned dm_menu_rs_recorded(void) {
@@ -112,6 +111,7 @@ unsigned dm_menu_rs_recorded(void) {
 }
 static _Atomic int g_set_dyn, g_set_dyn_min = 70;             // requested true 3D dynamic-resolution mode and minimum percent
 static _Atomic int g_set_rate;                                // selected actual source-frame target (30/40/60), -1 unlocked, 0 follows profile
+static _Atomic int g_set_rs_fps; // independent budget for titles without a guest frame-rate hook
 static _Atomic int g_set_vivid;
 static _Atomic int g_set_output_height; // 0 matches the drawable
 static _Atomic int g_set_upscaler = SP_NATIVE, g_set_fsr_sharp = 50;
@@ -135,7 +135,15 @@ int dm_graphics_scale_actual_pct(void);             // hle_nvn: real internal sc
 int dm_menu_drs_actual(void) { return dm_render_scale_supported() ? dm_graphics_scale_actual_pct() : 100; }
 int dm_menu_drs_min(void) { return dm_menu_rs_live()? (int)nx_rs_live_unpack(dm_rs_live_config()).min : atomic_load(&g_set_dyn_min); }  // host validates known Unreal CVar pairs by exact main build ID
 int dm_graphics_target_fps(void) { return dm_fps_lock_supported() ? dm_zelda_elapsed_rate(atomic_load(&g_set_rate)) : 0; }
-int dm_menu_rate(void) { return atomic_load(&g_set_rate); }
+// Never turn a resolution budget into a guest clock override, even if a
+// subsequent export gains support for a validated source frame-rate hook.
+int dm_rs_target_fps(void) {
+    int rate=atomic_load(&g_set_rate);
+    if (dm_fps_lock_supported()) return rate;
+    int budget=atomic_load(&g_set_rs_fps);
+    return budget ? budget : rate==30 || rate==40 ? rate : 60;
+}
+int dm_menu_rate(void) { return dm_rs_target_fps(); }
 int dm_menu_rate_supported(void) { return dm_fps_lock_supported(); }
 static void fg_remember_selected(void) {
     int n=atomic_load(&g_set_fg_flow);
@@ -203,6 +211,7 @@ static void settings_load(void) {
         else if (sscanf(line, "rcas=%d", &v) == 1 && (v == 0 || v == 1)) atomic_store(&g_set_rcas, v);
         else if (sscanf(line, "fsr_sharp=%d", &v) == 1) atomic_store(&g_set_fsr_sharp, v < 0 ? 0 : v > 100 ? 100 : v);
         else if (sscanf(line, "fps_mode=%d", &v) == 1 && (v == -1 || v == 30 || v == 40 || v == 60)) atomic_store(&g_set_rate, v);
+        else if (sscanf(line,"rs_fps=%d",&v)==1 && (v==30 || v==40 || v==60)) atomic_store(&g_set_rs_fps,v);
         else if (sscanf(line, "rs_live=%d", &v) == 1 && v>0) {
             unsigned config=nx_rs_live_load((unsigned)v);
             if (config) atomic_store(&g_set_rs_live,config);
@@ -237,6 +246,7 @@ static void settings_save(void) {
             upscaler == SP_FSR1, upscaler, atomic_load(&g_set_fsr_sharp), atomic_load(&g_set_rate),
             atomic_load(&g_set_dyn), atomic_load(&g_set_dyn_min));
     fprintf(f,"fg_fixed=%d\nfg_preset=%d\n",atomic_load(&g_set_fg_fixed),atomic_load(&g_set_fg_preset));
+    fprintf(f, "rs_fps=%d\n",atomic_load(&g_set_rs_fps));
     fprintf(f, "vivid=%d\nrs_live=%u\n", atomic_load(&g_set_vivid),dm_rs_live_config());
     for (int l = 0; l < 2; l++) for (int i = 0; i < OV_N; i++) {
         _Atomic int *c = g_cust[0][l][i]; int x = atomic_load(&c[0]), y = atomic_load(&c[1]), z = atomic_load(&c[2]);
@@ -937,7 +947,13 @@ static void menu_close(void) {
 }
 static void menu_rate_step(int direction) {
     if (!dm_menu_rate_supported()) {
-        LOG("[graphics] cannot select live FPS: this game build has no validated live frame-rate mechanism");
+        if (!dm_menu_rs_live() || dm_menu_rs_mode()!=NX_RS_ADAPTIVE) return;
+        int rate=dm_rs_target_fps();
+        int budget=rate==30 ? (direction<0?60:40) : rate==40 ? (direction<0?30:60) : (direction<0?40:30);
+        atomic_store(&g_set_rs_fps,budget);
+        atomic_fetch_add(&g_menu_cfg_ver,1);
+        LOG("[graphics] adaptive resolution budget %d FPS, guest rate unchanged",budget);
+        dm_haptics_android_tap(); settings_save(); dm_overlay_redraw();
         return;
     }
     int previous = atomic_load(&g_set_rate), next;
@@ -959,8 +975,13 @@ static void menu_rs_change(nx_rs_live_config c) {
 }
 static void menu_rs_mode_step(int direction) {
     nx_rs_live_config c=nx_rs_live_unpack(dm_rs_live_config());
-    if (dm_gl_rs_percent()) c.mode=c.mode==NX_RS_OFF?NX_RS_FIXED:NX_RS_OFF;
-    else c.mode=(c.mode+(direction<0?2:1))%3;
+    c.mode=(c.mode+(direction<0?2:1))%3;
+    // A fixed 75% target used to carry over as 75..75 and disable adaptation.
+    // Open a usable range when entering the mode. Explicit slider edits still win.
+    if (c.mode==NX_RS_ADAPTIVE && c.min==c.max) {
+        c.min=NX_RS_MIN;
+        if (c.max==NX_RS_MIN) c.max=100;
+    }
     menu_rs_change(c);
     // Keep the mode and all its controls visible after the row count changes.
     menu_scroll_set(2,ov_settings_max(2));

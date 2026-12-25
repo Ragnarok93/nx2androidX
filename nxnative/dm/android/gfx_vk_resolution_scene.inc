@@ -12,7 +12,7 @@ typedef struct {
     uint64_t seq,epoch;
     VkImageUsageFlags usage;
     VkImageCreateFlags flags;
-    VkFormat list[3];
+    VkFormat list[3],attachment;
     int fixed;
 } rs_scene_slot;
 static rs_scene_slot rs_scene_pool[18];
@@ -55,22 +55,38 @@ static unsigned rs_scene_bytes(VkFormat format) {
     default:return 0;
     }
 }
+static int rs_scene_color_view(const vkimg_t *im,VkFormat view) {
+    if (view==im->fmt) return 1;
+    if (!(im->cflags&VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) ||
+        (im->fixed_fmt && view!=im->fmt2 && view!=im->fmt_cls[0] && view!=im->fmt_cls[1])) return 0;
+    // Canonical RGBA and BGRA storage can be shared by linear and sRGB views.
+    VkFormat a=im->fmt,b=view;
+    if (a>b) { a=view; b=im->fmt; }
+    return (a==VK_FORMAT_R8G8B8A8_UNORM && b==VK_FORMAT_R8G8B8A8_SRGB) ||
+           (a==VK_FORMAT_B8G8R8A8_UNORM && b==VK_FORMAT_B8G8R8A8_SRGB) ||
+           (a==VK_FORMAT_A8B8G8R8_UNORM_PACK32 && b==VK_FORMAT_A8B8G8R8_SRGB_PACK32);
+}
 static int rs_scene_eligible(const vkimg_t *im,unsigned i,const nx_rs_raster *r) {
     const VkImageUsageFlags required=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|
         (i==8?VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT:VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     if (!im->img || im->rs_backing || im->bc_of || im->bc_draw || im->lin_mem ||
         im->layout!=VK_IMAGE_LAYOUT_GENERAL || (im->usage&required)!=required ||
-        im->target!=NVN_TEXTURE_TARGET_2D || im->samples!=1 || im->levels!=1 ||
+        (im->target!=NVN_TEXTURE_TARGET_2D && im->target!=NVN_TEXTURE_TARGET_2D_ARRAY) ||
+        im->samples!=1 || !im->levels ||
         im->layers!=1 || im->d!=1 || im->w!=r->lw || im->h!=r->lh ||
-        im->aspect!=(i==8?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT) ||
-        P_att[i].fmt!=im->fmt || P_att[i].layers!=1 ||
+        (i==8 ? (im->aspect!=(VK_IMAGE_ASPECT_DEPTH_BIT |
+            (P_ri.pStencilAttachment?VK_IMAGE_ASPECT_STENCIL_BIT:0)) || P_att[i].fmt!=im->fmt)
+            : (im->aspect!=VK_IMAGE_ASPECT_COLOR_BIT || !rs_scene_color_view(im,P_att[i].fmt))) ||
+        P_att[i].layers!=1 ||
         P_att[i].w!=im->w || P_att[i].h!=im->h) return 0;
     const vkfmt_t *f=vk_fmt(im->nvn_format);
     if (!f || f->is_int || f->compressed || f->dec) return 0;
+    if (im->aspect&VK_IMAGE_ASPECT_STENCIL_BIT) return rs_scene_use_blit(im->fmt);
     return r->scale==1.0f || rs_scene_use_blit(im->fmt) || (rs_scene_bytes(im->fmt) && rs_scene_transfer_prepare(r));
 }
-static void rs_scene_blit(VkCommandBuffer cb,const vkimg_t *im,const vk_rs_variant *v,int store) {
-    VkImageSubresourceLayers sub={im->aspect,0,0,1};
+static void rs_scene_blit(VkCommandBuffer cb,const vkimg_t *im,const vk_rs_variant *v,
+                          VkImageAspectFlags aspect,int store) {
+    VkImageSubresourceLayers sub={aspect,0,0,1};
     if (v->physical_w==im->w && v->physical_h==im->h) {
         VkImageCopy copy={sub,{0},sub,{0},{im->w,im->h,1}};
         vkCmdCopyImage(cb,store?v->image:im->img,VK_IMAGE_LAYOUT_GENERAL,
@@ -81,7 +97,7 @@ static void rs_scene_blit(VkCommandBuffer cb,const vkimg_t *im,const vk_rs_varia
     VkOffset3D scaled={(int32_t)v->physical_w,(int32_t)v->physical_h,1};
     VkImageBlit region={sub,{{0,0,0},store?scaled:native},sub,{{0,0,0},store?native:scaled}};
     if (!rs_scene_use_blit(im->fmt)) {
-        rs_scene_transfer(cb,store?v->image:im->img,store?im->img:v->image,im->aspect,
+        rs_scene_transfer(cb,store?v->image:im->img,store?im->img:v->image,aspect,
                           region.srcOffsets[1],region.dstOffsets[1],rs_scene_bytes(im->fmt));
         return;
     }
@@ -103,17 +119,17 @@ static int rs_scene_bind(VkCommandBuffer cb,nx_rs_raster r,unsigned mask) {
             rs_scene_slot *s=&rs_scene_pool[j];
             if (used&(1u<<j)) continue;
             if (!s->v) { free_slot=j;continue; }
-            if (!rs_scene_compatible(s,im,&r)) continue;
+            if (!rs_scene_compatible(s,im,&r) || s->attachment!=P_att[i].fmt) continue;
             match=j;
             if (s->original==im->img) break;
         }
         if (match<0) {
             if (free_slot<0) return 0;
-            vk_rs_variant *v=vk_rs_scene_variant(im,r.pw,r.ph);
+            vk_rs_variant *v=vk_rs_scene_view(im,r.pw,r.ph,P_att[i].fmt);
             if (!v) return 0;
             match=free_slot;
             rs_scene_pool[match]=(rs_scene_slot){.v=v,.epoch=rs_scene_epoch,
-                .usage=im->usage,.flags=im->cflags,.fixed=im->fixed_fmt,
+                .usage=im->usage,.flags=im->cflags,.fixed=im->fixed_fmt,.attachment=P_att[i].fmt,
                 .list={im->fmt2,im->fmt_cls[0],im->fmt_cls[1]}};
         }
         used|=1u<<match;
@@ -134,9 +150,15 @@ static int rs_scene_bind(VkCommandBuffer cb,nx_rs_raster r,unsigned mask) {
                 0,0,NULL,0,NULL,1,&b);
             v->layout=VK_IMAGE_LAYOUT_GENERAL;
         }
+        int combined=!!(im->aspect&VK_IMAGE_ASPECT_STENCIL_BIT);
         if (a->loadOp==VK_ATTACHMENT_LOAD_OP_LOAD &&
-            (!s->seq || s->original!=im->img || s->seq!=im->content_seq || im->novl))
-            rs_scene_blit(cb,im,v,0);
+            (combined || !s->seq || s->original!=im->img || s->seq!=im->content_seq || im->novl))
+            rs_scene_blit(cb,im,v,i==8?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT,0);
+        if (combined) {
+            if (P_sa.loadOp==VK_ATTACHMENT_LOAD_OP_LOAD)
+                rs_scene_blit(cb,im,v,VK_IMAGE_ASPECT_STENCIL_BIT,0);
+            P_sa.imageView=v->view;
+        }
         s->seq=0;
         s->epoch=rs_scene_epoch;
         a->imageView=v->view;
@@ -150,21 +172,26 @@ static int rs_scene_bind(VkCommandBuffer cb,nx_rs_raster r,unsigned mask) {
 static int rs_scene_begin(VkCommandBuffer cb) {
     VkExtent2D e=P_ri.renderArea.extent;
     nx_rs_raster r;
-    if (rs_scene_active || rs_scene_percent==100 || !P_ri.pDepthAttachment ||
-        !P_da.imageView || P_ri.pStencilAttachment || !P_ri.colorAttachmentCount ||
+    if (rs_scene_active || rs_scene_percent==100 || !P_ri.colorAttachmentCount ||
+        P_ri.colorAttachmentCount>8 || !!P_ri.pDepthAttachment!=!!P_att[8].im ||
+        (P_ri.pDepthAttachment && (!P_da.imageView || P_da.resolveImageView)) ||
+        (P_ri.pStencilAttachment && (!P_ri.pDepthAttachment || P_sa.imageView!=P_da.imageView ||
+            P_sa.resolveImageView || P_ri.pStencilAttachment!=&P_sa)) ||
         P_ri.layerCount!=1 || P_ri.renderArea.offset.x || P_ri.renderArea.offset.y ||
-        e.width<480 || e.height<270 || e.width<=e.height ||
-        !nx_rs_choose_extent(&r,e.width,e.height,rs_scene_percent,
+        e.width<180 || e.height<180 || (uint64_t)e.width*e.height<320u*180u ||
+        !nx_rs_scene_extent(&r,e.width,e.height,rs_scene_percent,
             V.props.limits.maxFramebufferWidth,V.props.limits.maxFramebufferHeight)) return 0;
     unsigned mask=0;
     for (unsigned i=0;i<9;i++) {
         vkimg_t *im=P_att[i].im;
+        if (i<8 && (i<P_ri.colorAttachmentCount ?
+            (!!P_ca[i].imageView!=!!im || P_ca[i].resolveImageView!=VK_NULL_HANDLE) : im!=NULL)) return 0;
         if (!im) continue;
         if (!rs_scene_eligible(im,i,&r)) return 0;
         for (unsigned j=0;j<i;j++) if (P_att[j].im && P_att[j].im->img==im->img) return 0;
         mask|=1u<<i;
     }
-    if (!(mask&255) || !(mask&256)) return 0;
+    if (!(mask&255)) return 0;
     if (!rs_scene_bind(cb,r,mask)) return 0;
     g_rs_raster=r;
     g_rs_pass_scaled=1;
@@ -201,10 +228,22 @@ static void rs_scene_end(VkCommandBuffer cb,unsigned colors) {
         rs_scene_slot *s=rs_scene_bound[i];
         const VkRenderingAttachmentInfo *a=i==8?&P_da:&P_ca[i];
         const vkimg_t *im=P_att[i].im;
-        if (a->storeOp!=VK_ATTACHMENT_STORE_OP_STORE || !(colors&(1u<<i))) continue;
-        rs_scene_blit(cb,im,s->v,1);
-        s->original=im->img;
-        s->seq=im->content_seq;
+        int store=a->storeOp==VK_ATTACHMENT_STORE_OP_STORE && (colors&(1u<<i));
+        if (store)
+            rs_scene_blit(cb,im,s->v,i==8?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT,1);
+        if (im->aspect&VK_IMAGE_ASPECT_STENCIL_BIT) {
+            if (P_sa.storeOp==VK_ATTACHMENT_STORE_OP_STORE)
+                rs_scene_blit(cb,im,s->v,VK_IMAGE_ASPECT_STENCIL_BIT,1);
+            continue;
+        }
+        // LOAD-only depth can stay resident through read-only passes.
+        // Native writers update content_seq and aliases always reimport.
+        if (store || (a->loadOp==VK_ATTACHMENT_LOAD_OP_LOAD &&
+            (a->storeOp==VK_ATTACHMENT_STORE_OP_NONE ||
+             (a->storeOp==VK_ATTACHMENT_STORE_OP_STORE && !(colors&(1u<<i)))))) {
+            s->original=im->img;
+            s->seq=im->content_seq;
+        }
     }
     vk_img_barrier_all(cb);
     rs_scene_active=0;

@@ -222,6 +222,7 @@ void vk_present_offer_physical(const vkimg_t *src, const vkimg_t *display);
 vk_rs_variant *vk_rs_variant_create(const vkimg_t *logical, uint32_t w, uint32_t h);
 // Isolated compute diagnostic only; never publishes a guest owner.
 vk_rs_variant *vk_rs_storage_variant_create_private(uint32_t lw,uint32_t lh,uint32_t w,uint32_t h);
+vk_rs_variant *vk_rs_scene_view(const vkimg_t *logical,uint32_t w,uint32_t h,VkFormat view);
 vk_rs_variant *vk_rs_scene_variant(const vkimg_t *logical, uint32_t w, uint32_t h);
 void vk_rs_variant_clear(VkCommandBuffer cb, vk_rs_variant *v);
 enum { VK_RS_GROUP_SIZE = 9 };

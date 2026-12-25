@@ -5,6 +5,8 @@
 enum { RS_DRAW=0x3059, RS_READ=0x305a, RS_VIEWPORT=0x0ba2, RS_SCISSOR=0x0c10 };
 static struct {
     unsigned percent, failed;
+    nx_rs_live_policy policy;
+    uint64_t start_us;
     int w,h;
     EGLContext owner;
     GLint vp[4],sc[4];
@@ -127,6 +129,44 @@ static void window_resize(unsigned percent) {
     window_rs.owner=percent==100?NULL:ctx;
     window_boxes(window_default(0));
     GLOG("GL window %dx%d -> %dx%d (%u%%)",G.w,G.h,window_rs.w,window_rs.h,percent);
+}
+// The existing glFinish is the only completion boundary on this path.
+// Measure time from leaving the prior swap through completion, subtracting
+// the wait for the Vulkan slot. This is an upper bound on GL work, not a
+// timestamp query. Treat all guest time before swap as potential CPU work.
+// No additional GL waits or timer queries that could conflict with the game.
+static void window_scale(unsigned config,unsigned fps,uint64_t frame,
+                         uint64_t swap_us,uint64_t ready_us,uint64_t done_us) {
+    unsigned cpu=0,active=0,request=0;
+    uint64_t start=window_rs.start_us;
+    window_rs.start_us=0;
+    if (start && start<swap_us && swap_us<=ready_us && ready_us<done_us &&
+        done_us-start<=500000 && ready_us-swap_us<=1000) {
+        cpu=(unsigned)(swap_us-start);
+        active=cpu+(unsigned)(done_us-ready_us);
+    }
+    nx_rs_live_policy *policy=&window_rs.policy,next=*policy;
+    int changed=nx_rs_live_update(&next,config,fps,frame,frame,active,cpu,&request);
+    int adaptive=nx_rs_live_unpack(config).mode==NX_RS_ADAPTIVE;
+    int automatic=adaptive && policy->initialized && policy->config==config && policy->fps==fps;
+    if (changed && automatic && request>policy->adaptive.scale && !vk_quality_recovery_try(4000)) {
+        next.adaptive.scale=policy->adaptive.scale;
+        changed=0;
+    }
+    // Before the context is current a resize is deferred, so retry the
+    // requested extent on later swaps. The driver rejection cache still
+    // suppresses repeated allocation failures for the same size.
+    if (!changed) {
+        nx_rs_live_config cfg=nx_rs_live_unpack(config);
+        request=adaptive ? next.adaptive.scale : cfg.mode==NX_RS_OFF ? 100 : cfg.max;
+    }
+    if (changed || request!=window_rs.percent) {
+        window_resize(request);
+        if (adaptive && window_rs.percent!=request &&
+            window_rs.percent>=next.adaptive.min && window_rs.percent<=next.adaptive.max)
+            next.adaptive.scale=window_rs.percent;
+    }
+    *policy=next;
 }
 // Default-framebuffer color reads use logical pixels, including pack-buffer
 // transfers. Resolve only on demand. Leave the game's pack state untouched.

@@ -896,6 +896,9 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
         float x0 = r[0]+rh*0.18f;
         if (row != sel) cv_rrect(cv,r[0],r[1]+rh*0.055f,r[0]+rw,r[1]+rh*0.945f,rh*0.18f,M3_HIGH);
         const char *label = OVM_LABELS[it];
+        int budget_only = it==OVM_RATE && !dm_menu_rate_supported() &&
+            dm_menu_rs_live() && dm_menu_rs_mode()==NX_RS_ADAPTIVE;
+        if (budget_only) label = "Adaptive target";
         if (it == OVM_DRS) label = "Internal Resolution";
         if (it == OVM_DRS_NOW && dm_menu_rs_live()) label = "Recorded scale";
         if (it == OVM_RS_MAX && dm_menu_rs_mode()==NX_RS_FIXED) label = "Fixed Scale";
@@ -953,7 +956,7 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
                 dm_fg_flow_range range=dm_fg_flow_bounds(dm_menu_fg_flow());
                 snprintf(value,sizeof value,"%s (%u-%u%%)",range.name,range.min,range.max);
             } else if (it == OVM_RATE) {
-                if (!dm_menu_rate_supported()) snprintf(value, sizeof value, "Unavailable");
+                if (!budget_only && !dm_menu_rate_supported()) snprintf(value, sizeof value, "Unavailable");
                 else if (dm_menu_rate() == -1) snprintf(value, sizeof value, "Unlocked");
                 else if (dm_menu_rate() == 0) snprintf(value, sizeof value, "Profile");
                 else snprintf(value, sizeof value, "%d FPS", dm_menu_rate());
@@ -3044,6 +3047,7 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
 }
 void dm_perf_frame(double period); void dm_perf_window(ANativeWindow *w, double fps); void dm_perf_frame_cost(int64_t replay_ns, int64_t gpu_ns);   // perf_android.c
 void dm_perf_frame_source(double period,uint64_t ticket,uint64_t cpu_ns,int cpu_known);
+#include "gfx_vk_resolution_feedback.inc"
 uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     if (vk_replay_failure()) return 0;
     vk_init();
@@ -3055,7 +3059,9 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     uint64_t replay_ns=replay_cpu_known?ex-last_exec:0;
     last_exec=ex;
     uint64_t active_cpu_ns;
-    int active_cpu_known=vk_replay_cpu_source_take(dm_front_lifecycle_epoch(),&active_cpu_ns);
+    uint64_t rs_epoch=dm_front_lifecycle_epoch();
+    int active_cpu_known=vk_replay_cpu_source_take(rs_epoch,&active_cpu_ns);
+    int64_t producer_ns=dm_perf_rs_producer_cpu_ns(rs_epoch);
     double gpu_ms=vk_gpu_ms_recent();
     dm_perf_frame_cost((int64_t)replay_ns, gpu_ms > 0 ? (int64_t)(gpu_ms * 1e6) : 0);
     dm_perf_frame_source(period,g_presents+1,active_cpu_ns,active_cpu_known); // real NVN source, before asynchronous presentation
@@ -3177,7 +3183,9 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         pthread_create(&th, &a, (void *(*)(void *))(void *)vk_pipeline_cache_save, NULL); pthread_attr_destroy(&a);
     }
     uint64_t ticket=present_enqueue(&snapshot, crop, n, period, replay_flags, input);
+    rs_source_feedback(n,rs_epoch,active_cpu_known?active_cpu_ns:0,producer_ns);
     vk_rs_publish_source_frame(n);
+    rs_source_recorded(n);
     return ticket;
 }
 // OpenGL ES games (gl_android.c): their frames are AHardwareBuffers the device's GL driver drew, imported as images and shown as an NVN window texture is
