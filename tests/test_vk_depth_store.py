@@ -54,8 +54,12 @@ static int rs_scene_active;
 static uint64_t P_feedback_fs,current_fs;
 static uint64_t terrain_feedback_draw(void) {return current_fs;}
 static void terrain_feedback_start(uint64_t fs) {if (S.pass_open==2) P_feedback_fs=fs;}
-static int rs_scene_draw(int defer) {(void)defer;return 0;}
-static void rs_scene_start(unsigned slots) {(void)slots;assert(0);}
+static int scene_request;
+static int rs_scene_draw(int defer) {return scene_request && !defer;}
+static int rs_scene_after_clear(void) {return S.pass_open==1 && masked>0;}
+static void rs_scene_start(unsigned slots) {
+    assert(!slots && S.pass_open==2 && P_da.loadOp==VK_ATTACHMENT_LOAD_OP_LOAD);
+}
 static unsigned color_read_only_slots(void) {return 0;}
 static unsigned color_store_none_slots(void) {return 0;}
 static int color_read_clear_pending(unsigned slots) {(void)slots;return 0;}
@@ -156,6 +160,11 @@ int main(void) {
     clear_ds(&c);
     assert(masked == 2 && begins == 12 && ends == prior_ends &&
            store[11] == VK_ATTACHMENT_STORE_OP_STORE);
+    // The masked clear committed a native pass. The first eligible draw
+    // must enter the regular scale selection path with LOAD contents.
+    scene_request=1;
+    assert(begin_draw_pass() && begins==13 && ends==prior_ends+1);
+    scene_request=0;
     // The producer, two distinct blends and following consumer require
     // separate passes. Draws within a blend share one input snapshot.
     prior_ends = ends;

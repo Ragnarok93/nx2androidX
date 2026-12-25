@@ -2261,6 +2261,16 @@ static void rs_scene_start(unsigned color_ro) {
             g_rs_raster.lw,g_rs_raster.lh,g_rs_raster.pw,g_rs_raster.ph);
     }
 }
+// A scissored or masked clear can commit a native pass before its first
+// guest draw. Finish that clear once, then import its results into the
+// regular scene path. Never split a pass with draws, a pending admission,
+// transform feedback or a shared scaled backing.
+static int rs_scene_after_clear(void) {
+    return S.pass_open==1 && !g_pass_draws && !g_rs_pass_scaled &&
+        !rs_scene_active && !g_rs_work.pending && !g_tf_in_pass &&
+        !P_plain_alias_active && S.pass_w>=180 && S.pass_h>=180 &&
+        (uint64_t)S.pass_w*S.pass_h>=320u*180u && !vk_rs_cache_has_scaled();
+}
 static uint64_t terrain_feedback_draw(void) {
     return S.sh[1] && !S.rast_discard ? terrain_feedback_key(S.sh[1]->key) : 0;
 }
@@ -2282,6 +2292,7 @@ static int prepare_draw_pass(int defer) {
     // folded clears. The next blend shader must see this one's output.
     if ((S.pass_open==1 && P_feedback_fs!=feedback) ||
         (S.pass_open==2 && feedback && P_cleared) ||
+        (scene && rs_scene_after_clear()) ||
         (rs_scene_active && g_rs_pass_scaled && !scene)) vk_end_pass();
     if (!begin_pass()) return 0;
     int read_only = depth_stencil_read_only();

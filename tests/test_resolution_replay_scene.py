@@ -53,6 +53,7 @@ static struct {unsigned target;} g_rs_frame;
 typedef struct {uint64_t key; int writes;} shader;
 static shader vs={87,0},fs={22,0};
 static struct { unsigned rt_n,pass_open,rast_discard,pass_w,pass_h; shader *sh[3]; } S;
+static unsigned g_pass_draws,g_tf_in_pass;
 static int g_rs_pass_scaled,g_rs_scopes=1,g_tf_on,g_pd_state,g_x_nobar,g_x_color,g_x_depth;
 static int g_bis_on,g_x_listpasses,P_plain_alias_active;
 static vkimg_t g_s0_image,images[9];
@@ -141,7 +142,13 @@ int main(void) {
         assert(!rs_scene_draw(1));
         fs.writes=1;assert(!rs_scene_draw(0));fs.writes=0;
         if(pct==100){assert(!rs_scene_draw(0));continue;}
-        assert(rs_scene_draw(0));rs_scene_start(0);
+        assert(rs_scene_draw(0) && !rs_scene_after_clear());
+        S.pass_open=1;
+        assert(rs_scene_after_clear());
+        g_pass_draws=1;assert(!rs_scene_after_clear());g_pass_draws=0;
+        g_tf_in_pass=1;assert(!rs_scene_after_clear());g_tf_in_pass=0;
+        S.pass_open=2;rs_scene_start(0);
+        S.pass_open=1;assert(!rs_scene_after_clear());
         assert(rs_scene_active && g_rs_pass_scaled && imports==(mrt?5u:1u));
         assert(P_ri.renderArea.extent.width==(w*pct+50)/100);
         assert(P_ri.renderArea.extent.height==(h*pct+50)/100);
