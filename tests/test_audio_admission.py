@@ -15,6 +15,7 @@ class AudioAdmission(unittest.TestCase):
         src = (ROOT / 'nxnative/dm/host/hle_audio.c').read_text()
         start = src.index('static Result au_open_at(')
         end = src.index('HLE_FORCE(', start)
+        types = src[src.index('enum { FMT_PCM16'):src.index('// Registry of open outputs')]
         fixture = r'''
 #include <pthread.h>
 #include <stdatomic.h>
@@ -25,15 +26,9 @@ class AudioAdmission(unittest.TestCase):
 #include <stdarg.h>
 #include <assert.h>
 typedef int Result;
-enum { AOMAX=8, RATE=48000, STATE_STOPPED=1, RES_OK=0, RES_FAIL=1 };
-typedef struct {
-    pthread_mutex_t m;
-    void *event, *notify_sem;
-    int ch, id;
-    pthread_t notify_th;
-    _Atomic unsigned state, vol, q_head, q_tail, rel_head, rel_tail;
-    _Atomic unsigned null_run, notify_run, notify_pending, notify_armed;
-} aout;
+enum { AOMAX=8, RES_OK=0, RES_FAIL=1 };
+typedef void *AudioUnit, *dispatch_semaphore_t;
+'''+types+r'''
 static aout *g_aos[AOMAX];
 static pthread_mutex_t g_aos_lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int publications, events, allocations, fail_alloc, fail_thread, fail_sem;
@@ -47,9 +42,20 @@ static void hle_bind_system_event(void *p,int n) { (void)p;(void)n; atomic_fetch
 static void objmap_put(void *p,aout *a) { (void)p;(void)a;atomic_fetch_add(&publications,1); }
 static void dm_guest_write_prepare(void *p,int n) { (void)p;(void)n; }
 static const char *site(void *p,char *s,size_t n) { (void)p;(void)s;(void)n;return "host"; }
-static int real_audio(void) { return 0; }
-static void au_open(aout *a) { (void)a; }
-static void au_watchdog_start(void) {}
+static int enable_audio, watchdog_started;
+static int real_audio(void) { return enable_audio; }
+static void au_open(aout *a) {
+    // Another stream's watchdog must never see a half-initialized unit.
+    pthread_mutex_lock(&g_aos_lock);
+    for (int i=0;i<AOMAX;i++) assert(g_aos[i]!=a);
+    pthread_mutex_unlock(&g_aos_lock);
+    assert(a->backend==BK_NONE && a->state==STATE_STOPPED);
+    a->au=a;
+}
+static void au_watchdog_start(void) {
+    assert(g_aos[0] && g_aos[0]->au==g_aos[0]);
+    ++watchdog_started;
+}
 #define LOG(...) do { if (0) fprintf(stderr,__VA_ARGS__); } while(0)
 #define calloc test_calloc
 #define pthread_create fake_create
@@ -75,7 +81,11 @@ int main(void) {
     for(int i=0;i<16;i++) { void *r; CHECK(!pthread_join(ts[i],&r)); wins += (intptr_t)r==RES_OK; }
     CHECK(wins==1 && publications==9 && events==9);
     for(int i=0;i<AOMAX;i++) clear_slot(i);
+    CHECK(!watchdog_started);
+    enable_audio=1;
     CHECK(open_one(&guests[24])==RES_OK && guests[24]==1);
+    CHECK(open_one(&guests[25])==RES_OK && guests[25]==1);
+    CHECK(watchdog_started==1 && g_aos[1]->au==g_aos[1]);
     for(int i=0;i<AOMAX;i++) clear_slot(i);
     return 0;
 }
