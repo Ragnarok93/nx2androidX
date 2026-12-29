@@ -74,13 +74,17 @@ def stale_sources(record, title_id, tools=DM / 'tools', modules=None):
     # Source changes do not necessarily change the ABI of already rewritten
     # guest modules. Permit only a pinned transition with exact registered cuts
     # and observation gates; never stamp new rewrite hashes on the old modules.
-    if title_id.upper() == '0100606026F12000' and set(out) == {'patch_nso.py', 'nso_asm.py'}:
+    if title_id.upper() == rewrite_compat.FFR_TITLE and 'patch_nso.py' in out:
         current = {name: file_hexdigest(tools / name, 'sha256')
                    for name in rewrite_compat.FFR_CURRENT if (tools / name).is_file()}
         if (rewrite_compat.compatible_ffr_legacy(title_id, record, out, modules, current)
                 and sdk_patches_fit(modules, title_id, False, tools)):
-            say('FFR 1.0.1: audited legacy guest rewrite is runtime-compatible; preserving existing modules and their source receipt')
+            say('FFR 1.0.1 compatibility verified. Keeping the original game code and its build record.')
             return []
+        digest = re.search(r'^([0-9a-f]{64})  patch_nso\.py\r?$', record, re.MULTILINE)
+        if digest:
+            say("FFR runtime compatibility check failed for patch_nso.py "
+                f"(installed {digest[1][:12]}, builder {current.get('patch_nso.py', 'missing')[:12]}).")
     return out
 
 
