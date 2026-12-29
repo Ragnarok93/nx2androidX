@@ -72,7 +72,9 @@ ANativeWindow *dm_front_window_vote_ref(uint64_t *seen,int changed) {
     return w;
 }
 __attribute__((weak)) void vk_window_lost(void) {}   // the backend lets go of the window's swapchain before the window goes
-static void on_window_created(ANativeActivity *a, ANativeWindow *w) { (void)a; pthread_mutex_lock(&g_win_mu); g_win = w; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu); }
+static void refresh_menu_display(ANativeActivity *a);
+static void on_window_changed(ANativeActivity *a, ANativeWindow *w) { (void)w; refresh_menu_display(a); }
+static void on_window_created(ANativeActivity *a, ANativeWindow *w) { refresh_menu_display(a); pthread_mutex_lock(&g_win_mu); g_win = w; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu); }
 static void on_window_destroyed(ANativeActivity *a, ANativeWindow *w) { (void)a; (void)w; pthread_mutex_lock(&g_win_mu); g_win = NULL; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu); vk_window_lost(); }
 // the player's window (jni_android.h): the reference passes over from Java (ANativeWindow_fromSurface), and
 // dropping it destroys the swapchain before it returns, so the Surface can go while the game stays up
@@ -289,7 +291,7 @@ static void on_pause(ANativeActivity *a) { (void)a; go_background(); }
 // Back in front, the game is out of focus until the window has the input focus again (Android sends it after onResume): without this it stayed OutOfFocus for good,
 // and Blasphemous 2's Unity, which asks for focus notifications, kept its title paused and ignored every press after a trip to another app. A window losing focus while in
 // front (a system dialog, the notification shade) is OutOfFocus as on the Switch's HOME overlay
-static void on_window_focus(ANativeActivity *a, int focused) { (void)a; if (atomic_load(&g_running) && !atomic_load(&g_bg)) dm_focus_set(focused ? 1 : 2); }
+static void on_window_focus(ANativeActivity *a, int focused) { if (focused) refresh_menu_display(a); if (atomic_load(&g_running) && !atomic_load(&g_bg)) dm_focus_set(focused ? 1 : 2); }
 // the player's lifecycle (jni_android.h): the same dance as the two callbacks above
 void dm_java_lifecycle(int ev) {
     if (ev == 0) go_background();
@@ -585,6 +587,7 @@ static int data_setup(ANativeActivity *a) {
 
 static void on_resume(ANativeActivity *a) {
     if (g_quit) { act_finish(a); return; }
+    refresh_menu_display(a);
     if (!g_host_up) {   // the player is coming back from the settings
         if (!data_setup(a)) return;
         host_start(a);
@@ -619,7 +622,7 @@ static void pad_publish(void) {
 }
 // ---- the on-screen gamepad (overlay_layout.h): a pointer that goes down on a control keeps it until it lifts; every other pointer is the game's touch screen ----
 static _Atomic int g_overlay = 1;   // shown until a physical controller is used, again at the next touch (when the player has it on)
-static _Atomic int g_pads;          // controllers attached and used (pad_watch): while there is one, nothing of the gamepad is shown, the menu button neither
+static _Atomic int g_pads;          // controllers in use hide the pad, leaving the phone's menu button available
 static _Atomic int g_pad_in = -1;   // the device that last sent a controller's input (handle_event), which pad_watch then counts
 static _Atomic int g_knob[2][2];    // the sticks' knob offsets, in 1/10000 of the stick radius
 static _Atomic int64_t g_press_t[16], g_menu_t, g_stick_t[2];   // when each overlay button (by DM_BTN_* bit), the menu button and each stick went down, 0 = not held
@@ -628,7 +631,15 @@ static _Atomic int g_pad_app;   // the player's app-side pad (android-virtual-pa
 static _Atomic int g_pad_layer = 1;   // the app draws that layer now (the gamepad and the menu button are one layer): 0 → nothing answers a touch
 static int64_t mono_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec; }
 static int pad_input_visible(void) { return atomic_load(&g_set_overlay) && atomic_load(&g_overlay) ? 1 : 2; }   // the desktop host's own switches: the gamepad is on, or only the menu button is
-int dm_overlay_visible(void) { return atomic_load(&g_pad_app) ? 0 : pad_input_visible(); }   // the render side: the app draws the pad in the player
+// A DeX window can move independently of the connected displays. Keep the
+// floating button separate from the modal panel, pad preference and FPS HUD.
+static _Atomic int g_menu_display;
+int dm_overlay_menu_visible(void) { return atomic_load(&g_menu_display) == 0 || atomic_load(&g_edit); }
+int dm_overlay_visible(void) {
+    if (atomic_load(&g_pad_app)) return 0;
+    int mode = pad_input_visible();
+    return mode == 2 && !dm_overlay_menu_visible() ? 0 : mode;
+}
 void dm_pad_layer_set(int drawn) { atomic_store(&g_pad_layer, drawn != 0); }   // the app's answer (jni_android.h): the layer is drawn, or it is not
 static int g_dpi;   // the display's density (AConfiguration), 0 = unknown
 int dm_overlay_layout(void) {   // the phone's layout in a window at least OV_PHONE_ASPECT wide for its height (overlay_layout.h)
@@ -673,6 +684,7 @@ static int ctl_at(float x, float y, float W, float H) {   // the control under (
     if (mode == OV_ANSWER_NONE) return -1;   // the layer is hidden: every touch is the game's
     for (int i = 0; i < OV_N; i++) {
         const ov_ctl *c = &OV_CTLS[i]; if (mode == OV_ANSWER_MENU && c->kind != OV_MENU) continue;   // the gamepad is hidden: only the menu button answers
+        if (c->kind == OV_MENU && !dm_overlay_menu_visible()) continue;
         float b[4]; ov_box(c, W, H, b);
         float d = ov_sdf(c, b, x - b[0], y - b[1]), reach = ov_reach(c, b, H), m = fminf(b[2], b[3]);
         if (d < reach && (d + m) / (m + reach) < bd) { bd = (d + m) / (m + reach); best = i; }   // between two, the one the touch is deeper into, for its size
@@ -693,10 +705,37 @@ static void menu_drag(const ov_ctl *m, float x, float y, float W, float H) {   /
     cust_place(0, l, i, px / W, py / H); atomic_fetch_add(&g_cust_ver, 1);
 }
 
+// NativeActivity lifecycle callbacks run on the UI thread. The Activity's
+// WindowManager reports its own display even on API 29, where Context.getDisplay
+// is not yet available. Retain the last valid ID across a transient detach.
+static void refresh_menu_display(ANativeActivity *a) {
+    JNIEnv *env = a->env;
+    if ((*env)->ExceptionCheck(env) || (*env)->PushLocalFrame(env, 8) < 0) return;
+    jclass cls = (*env)->GetObjectClass(env, a->clazz);
+    jmethodID get = cls ? (*env)->GetMethodID(env, cls, "getWindowManager", "()Landroid/view/WindowManager;") : NULL;
+    jobject manager = get ? (*env)->CallObjectMethod(env, a->clazz, get) : NULL;
+    if ((*env)->ExceptionCheck(env) || !manager) goto done;
+    cls = (*env)->GetObjectClass(env, manager);
+    get = cls ? (*env)->GetMethodID(env, cls, "getDefaultDisplay", "()Landroid/view/Display;") : NULL;
+    jobject display = get ? (*env)->CallObjectMethod(env, manager, get) : NULL;
+    if ((*env)->ExceptionCheck(env) || !display) goto done;
+    cls = (*env)->GetObjectClass(env, display);
+    get = cls ? (*env)->GetMethodID(env, cls, "getDisplayId", "()I") : NULL;
+    jint id = get ? (*env)->CallIntMethod(env, display, get) : -1;
+    if (!(*env)->ExceptionCheck(env) && id >= 0 && atomic_exchange(&g_menu_display, id) != id) {
+        atomic_store(&g_menu_t, 0);  // cancel any menu gesture captured on the previous display
+        if (atomic_load(&g_running)) dm_overlay_redraw();
+        LOG("[overlay] window display %d, menu button %s", id, id ? "hidden (Ctrl+M)" : "visible");
+    }
+done:
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->PopLocalFrame(env, NULL);
+}
+
 // ---- controllers attached: InputDevice's list, read once a second through JNI (a code-less NativeActivity has no InputManager listener). A device counts
 // when it is a gamepad or a joystick and not virtual (the tablet's own keys, touch screen and pen are neither), and once it has sent input: Xiaomi phones
 // keep a system device "uinput-xiaomi" attached for good that says it is a gamepad and sends nothing, which hid the gamepad and its menu button (issue #22).
-// While one is attached nothing of the gamepad is shown and every touch is the game's; its keys open the menu (Back, Mode, Menu: handle_event). When the
+// While one is active, the phone still shows its menu button. Its keys open the menu (Back, Mode, Menu: handle_event). When the
 // last one goes, the gamepad comes back ----
 static int jx(JNIEnv *E) { if (!(*E)->ExceptionCheck(E)) return 0; (*E)->ExceptionClear(E); return 1; }
 static void *pad_watch(void *a) {
@@ -1803,9 +1842,9 @@ static void touch_event(const dm_java_event *e) {
         int c = g_ptr_ctl[id] - 1;
         if (lifted) {
             if (c >= 0 && OV_CTLS[c].kind == OV_MENU) {   // a tap opens the menu; a drag leaves the button where it is
-                atomic_store(&g_menu_t, 0);
-                if (id == g_drag.id && g_drag.moved) { settings_save(); float mx = 0, my = 0, ms; dm_overlay_custom(dm_overlay_layout(), c, &mx, &my, &ms); LOG("[overlay] menu button moved to %.3f, %.3f", mx, my); }
-                else if (act != AMOTION_EVENT_ACTION_CANCEL) {
+                int valid = atomic_exchange(&g_menu_t, 0) && dm_overlay_menu_visible();
+                if (valid && id == g_drag.id && g_drag.moved) { settings_save(); float mx = 0, my = 0, ms; dm_overlay_custom(dm_overlay_layout(), c, &mx, &my, &ms); LOG("[overlay] menu button moved to %.3f, %.3f", mx, my); }
+                else if (valid && act != AMOTION_EVENT_ACTION_CANCEL) {
                     if (g_play) dm_app_notice(DM_NOTICE_MENU);   // the app: the drawer opens
                     else open = 1;                              // the desktop host: its own menu
                 }
@@ -1815,7 +1854,7 @@ static void touch_event(const dm_java_event *e) {
         }
         if (c < 0) { if (n < 16) { t[n].id = (uint32_t)id & 15; t[n].x = (x / W - pic[0]) / pic[2]; t[n].y = (y / H - pic[1]) / pic[3]; n++; } continue; }   // relative to the game's picture
         const ov_ctl *k = &OV_CTLS[c];
-        if (k->kind == OV_MENU) { if (id == g_drag.id) menu_drag(k, x, y, W, H); continue; }
+        if (k->kind == OV_MENU) { if (id == g_drag.id && atomic_load(&g_menu_t) && dm_overlay_menu_visible()) menu_drag(k, x, y, W, H); continue; }
         float b[4]; ov_box(k, W, H, b);
         float dx = (x - b[0]) / b[2], dy = (y - b[1]) / b[2], m = sqrtf(dx * dx + dy * dy);   // in the control's half widths (a stick's or the d-pad's radius)
         if (k->kind == OV_BUTTON) btn |= k->btn;
@@ -1839,10 +1878,41 @@ static void touch_event(const dm_java_event *e) {
     dm_touch_set(t, n);
     if (open) menu_open(-1);
 }
+// Use the native input queue for both the shortcut and navigation. In
+// particular, keyboard arrows in the panel must not claim player one's pad.
+static int menu_keyboard(const dm_java_event *e) {
+    const int ctrl = AMETA_CTRL_ON | AMETA_CTRL_LEFT_ON | AMETA_CTRL_RIGHT_ON;
+    const int shift = AMETA_SHIFT_ON | AMETA_SHIFT_LEFT_ON | AMETA_SHIFT_RIGHT_ON;
+    const int other = AMETA_ALT_ON | AMETA_ALT_LEFT_ON | AMETA_ALT_RIGHT_ON |
+                      AMETA_META_ON | AMETA_META_LEFT_ON | AMETA_META_RIGHT_ON;
+    int k = e->key_code, meta = e->key_meta;
+    int first = e->key_action == AKEY_EVENT_ACTION_DOWN && e->key_repeat == 0;
+    if (k == AKEYCODE_M && (meta & ctrl) && !(meta & (shift | other))) {
+        if (first) {
+            if (atomic_load(&g_menu)) menu_close();
+            else menu_open(0);
+        }
+        return 1;
+    }
+    if (!atomic_load(&g_menu) || (e->source & AINPUT_SOURCE_KEYBOARD) != AINPUT_SOURCE_KEYBOARD ||
+        (e->source & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD) return 0;
+    uint64_t bit;
+    switch (k) {
+    case AKEYCODE_DPAD_UP: case AKEYCODE_DPAD_DOWN:
+    case AKEYCODE_DPAD_LEFT: case AKEYCODE_DPAD_RIGHT: bit = key_bit(k); break;
+    case AKEYCODE_TAB: bit = (meta & shift) ? DM_BTN_L : DM_BTN_R; break;
+    case AKEYCODE_ENTER: case AKEYCODE_NUMPAD_ENTER: case AKEYCODE_DPAD_CENTER: bit = DM_BTN_A; break;
+    case AKEYCODE_ESCAPE: bit = DM_BTN_B; break;
+    default: return 0;
+    }
+    if (first) menu_key(bit);
+    return 1;
+}
 static int handle_event(const dm_java_event *e) {
     int32_t src = e->source, type = e->type;
     if (type == AINPUT_EVENT_TYPE_KEY) {
         if (atomic_load(&g_tx_on)) return tx_key(e);   // the text entry takes every key while it is open
+        if (menu_keyboard(e)) return 1;
         int32_t k = e->key_code, down = e->key_action == AKEY_EVENT_ACTION_DOWN;
         if (k == AKEYCODE_BACK || k == AKEYCODE_BUTTON_MODE || k == AKEYCODE_MENU) {   // the menu, both ways (Back would otherwise finish the activity, and the game with it)
             if (down && e->key_repeat == 0) { if (atomic_load(&g_menu)) menu_close(); else menu_open(k == AKEYCODE_BACK ? -1 : 0); }
@@ -2036,8 +2106,12 @@ static void env_file(const char *path) {   // KEY=VALUE per line (# comments): s
 __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActivity *act, void *saved, size_t saved_size) {
     (void)saved; (void)saved_size;
     g_act = act;
+    refresh_menu_display(act);
     { AConfiguration *cfg = AConfiguration_new(); AConfiguration_fromAssetManager(cfg, act->assetManager); g_dpi = AConfiguration_getDensity(cfg); AConfiguration_delete(cfg); }
     act->callbacks->onNativeWindowCreated = on_window_created; act->callbacks->onNativeWindowDestroyed = on_window_destroyed;
+    act->callbacks->onNativeWindowResized = on_window_changed;
+    act->callbacks->onNativeWindowRedrawNeeded = on_window_changed;
+    act->callbacks->onConfigurationChanged = refresh_menu_display;
     act->callbacks->onInputQueueCreated = on_queue_created; act->callbacks->onInputQueueDestroyed = on_queue_destroyed;
     act->callbacks->onPause = on_pause; act->callbacks->onResume = on_resume; act->callbacks->onWindowFocusChanged = on_window_focus; act->callbacks->onDestroy = on_destroy;
     ANativeActivity_setWindowFlags(act, AWINDOW_FLAG_KEEP_SCREEN_ON | AWINDOW_FLAG_FULLSCREEN, 0);

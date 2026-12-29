@@ -23,6 +23,7 @@ int dm_overlay_layout(void);   // front_player.c: 0 the tablet's, 1 the phone's
 // 1 the gamepad; 2 only the menu button), where a stick's knob is (its offset from the stick's centre
 // in stick radii, -1..1), and when each control was pressed (0 = not held; for the d-pad, its four directions by DM_BTN_* bit; a stick: while a finger holds it)
 int dm_overlay_visible(void);
+int dm_overlay_menu_visible(void);   // floating button only, independent of the open pause panel
 void dm_overlay_knob(int stick, float *dx, float *dy);
 int64_t dm_overlay_pressed(int ctl, uint64_t bit);   // CLOCK_MONOTONIC ns of the press, 0 = not held
 // the player's own layout (the layout editor; the menu button can also be dragged any time, where it hides nothing of the game's): a control's centre as

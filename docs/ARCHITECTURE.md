@@ -747,7 +747,11 @@ Events: with `--progress json`, every line on stdout is one JSON object, the pro
 The standalone game activity requests unbuffered joystick and pointer dispatch
 when its window gains focus on Android 11 and later.
 
-**Show gamepad** is saved in `settings.txt`. When enabled, the on-screen controls hide on a mapped controller button press or when stick, D-pad or trigger motion reaches the same activation thresholds as gameplay. A touch restores the controls for the next press, including while a controller is still attached. Button releases still reach the game but leave the restored touch controls visible. The last used controller disconnecting also restores the controls. When **Show gamepad** is off, only the draggable menu button is visible and all other touches go to the game. The menu button stays available in either mode. The controller count (`pad_watch`) is used for vibration routing.
+**Show gamepad** is saved in `settings.txt`. When enabled, the on-screen controls hide on a mapped controller button press or when stick, D-pad or trigger motion reaches the same activation thresholds as gameplay. A touch restores the controls for the next press, including while a controller is still attached. Button releases still reach the game but leave the restored touch controls visible. The last used controller disconnecting also restores the controls. The controller count (`pad_watch`) is used for vibration routing.
+
+The draggable menu button stays available on the phone even with **Show gamepad** off. When the game window moves to a secondary display such as a DeX lapdock, the runtime hides the button and removes its touch target. Moving back restores the button. Connecting a monitor while leaving the game on the phone keeps the phone controls unchanged.
+
+**Ctrl+M** toggles the standalone pause menu on either display. Use **Tab** or **Shift+Tab** to change tabs, **arrow keys** to navigate and adjust values, **Enter** to select and **Esc** to go back. Text entry retains priority while a game is requesting text.
 
 **Motion aiming** (`DM_MOTION`, `DM_MOTION_RAW`, `DM_MOTION_LOG`): the device's own turn moves player 1's six-axis
 sensor (`dm_motion_set`, `hle_hid.c`), as the Joy-Cons turn with the console in handheld mode (The Legend of Zelda:
