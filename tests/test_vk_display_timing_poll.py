@@ -51,7 +51,7 @@ int main(void) {
     def test_source_poll_cadence_is_independent_of_generated_output_count(self):
         source = (ANDROID / "gfx_vk_present.c").read_text()
         start = source.index("static void pace_poll(uint64_t source) {")
-        start = source.index("    if (!V.has_dtiming", start)
+        start = source.index("    if (!g_swap)", start)
         end = source.index("            VkRefreshCycleDurationGOOGLE rc;", start)
         block = source[start:end]
         reset_start = source.index("static void pace_reset(void) {")
@@ -77,9 +77,12 @@ static uint64_t now=1000000000;
 static uint64_t mono_ns(void){return now;}
 static int vk_fg_images(void){return 2;}
 """ + reset + r"""
+static int display_poll(uint64_t source){(void)source;return 0;}
 static void sample(void){
+    uint64_t source = g_pace_poll_n;
 """ + block + r"""
             ++refresh_calls;
+            assert(!changed);
         }
     }
 }

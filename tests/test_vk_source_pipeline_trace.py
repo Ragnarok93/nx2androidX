@@ -38,7 +38,7 @@ int main(void) {
         lsfg_plan plan=lsfg_pacer_plan(&pacer,3,2,0,source_ns/1e9);
         assert(plan.generations<=1);
         unsigned planned=plan.generations&&refresh!=16666667;
-        double hold=dm_fg_output_hold(target,pacer.smoothed_interval,60,planned,refresh);
+        double hold=dm_fg_output_hold(target,pacer.smoothed_interval,60,planned,refresh,0);
         uint64_t deadline=dm_present_optional_deadline(source_ns,hold,planned);
         uint64_t record_at=source_ns+((phase==1)?13000000:1000000);
         unsigned submitted=planned&&dm_present_generation_fits(record_at,deadline,4.0);

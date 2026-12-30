@@ -66,10 +66,10 @@ int main(void){
         ov_settings_row(p,0,1,0,r);assert(fabsf(r[3]-a[3])<0.01f);
         assert(ov_settings_hit(p,0,0,p[0]+p[2]/2,v[1]+v[3]*0.95f)==-1);
     }
-    flow=0;assert(ov_settings_count(3)==5 && ov_menu_item(3,5)==-1 && ov_menu_item(3,6)==-1);
-    flow=75;assert(ov_settings_count(3)==6 && ov_menu_item(3,5)==OVM_FG_FIXED && ov_menu_item(3,6)==-1);
-    flow=-3;assert(ov_settings_count(3)==6 && ov_menu_item(3,5)==-1 && ov_menu_item(3,6)==OVM_FG_PRESET);
-    assert(ov_menu_item(3,7)==OVM_DIAG_OPEN && ov_settings_slider(OVM_FG_FIXED));
+    flow=0;assert(ov_settings_count(3)==6 && ov_menu_item(3,5)==-1 && ov_menu_item(3,6)==-1);
+    flow=75;assert(ov_settings_count(3)==7 && ov_menu_item(3,5)==OVM_FG_FIXED && ov_menu_item(3,6)==-1);
+    flow=-3;assert(ov_settings_count(3)==7 && ov_menu_item(3,5)==-1 && ov_menu_item(3,6)==OVM_FG_PRESET);
+    assert(ov_menu_item(3,7)==OVM_DISPLAY_PACING && ov_menu_item(3,8)==OVM_DIAG_OPEN && ov_settings_slider(OVM_FG_FIXED));
     for(unsigned k=0;k<sizeof screens/sizeof screens[0];k++){
         ov_menu_rect(screens[k][0],screens[k][1],p);
         assert(ov_settings_row(p,3,4,0,r));float a,b;ov_settings_flow_track(r,&a,&b);

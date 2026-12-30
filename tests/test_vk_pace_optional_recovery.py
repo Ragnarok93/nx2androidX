@@ -25,7 +25,7 @@ static int g_swap=1,g_pace_on=1;
 static uint64_t g_refresh_ns=10000000,g_pace_anchor=1000000000;
 static uint64_t g_pace_target,g_pace_ideal,g_pace_n,g_pace_resync,g_pace_slip,g_pace_ready,g_pace_horizon;
 static uint32_t g_pace_id,g_pace_anchor_id;
-static int g_pace_source_recovery, fifo_recovery, committed;
+static int g_pace_source_recovery, fifo_recovery, committed, flexible;
 static uint64_t now=1000000000;
 static uint64_t mono_ns(void) { return now; }
 static int vk_pass_dump_user_active(void) { return 0; }
@@ -65,7 +65,9 @@ int main(void) {
     seed();assert(!output(1,0,48,0,now,1./60.)&&!g_pace_target&&!g_pace_ideal);
     fifo_recovery=0;assert(output(1,0,49,0,now,1./60.)>now);
     committed=1; seed(); assert(!output(1,0,50,0,now,.01)&&!g_pace_target&&!g_pace_ideal);
-    committed=0;
+    committed=0; flexible=1;
+    seed(); assert(!output(1,0,51,0,now,.025)&&!g_pace_target&&!g_pace_ideal);
+    flexible=0; assert(output(1,0,52,0,now,.025)>now);
     const unsigned rates[]={30,40,60}, panels[]={60,90,120};
     for(unsigned i=0;i<3;i++) for(unsigned j=0;j<3;j++) {
         double period=1.0/rates[i];

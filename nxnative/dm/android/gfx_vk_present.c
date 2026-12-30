@@ -41,6 +41,7 @@ void crash_thread_init(void);   // the signal alternate stack is per thread (dm.
 #include "gfx_vk_present_gpu_cost.h"
 #include "gfx_vk_present_cpu_timing.h"
 #include "gfx_vk_display_feedback.h"
+#include "gfx_vk_display_mode.h"
 #include "gfx_vk_replay_spans.h"
 #include "gfx_vk_replay_work.h"
 #include "gfx_vk_pace_policy.h"
@@ -63,6 +64,12 @@ static uint64_t g_presents;
 enum { PRES_TIMES = 64 };
 static struct { uint64_t ticket, ns; } g_pres_t[PRES_TIMES];
 static dm_display_feedback g_pres_ids;
+static uint64_t g_display_epoch;
+static dm_display_mode g_display;  // Only accessed under g_present_mu.
+__attribute__((weak)) dm_display_info dm_front_display_info(void) {
+    return (dm_display_info){.arr=-1, .display_id=-1};
+}
+__attribute__((weak)) int dm_menu_display_pacing(void) { return DM_PACING_AUTO; }
 static pthread_mutex_t g_pres_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_pres_recorded;   // display times recorded so far (present_time_record): none after 240 presents with display timing on, the hand-over time stands in
 static void present_time_begin(uint64_t ticket, uint64_t ns) {   // ns: the time to report now (no display times on this device), or 0 for the display's
@@ -85,6 +92,9 @@ static const dm_display_output *present_time_record(uint32_t id,uint64_t ns) {
     return m;
 }
 static void present_time_reset(void) {   // the old swapchain's pending results cannot describe the new one
+    g_display = (dm_display_mode){0};
+    ++g_display_epoch;
+    g_pres_recorded = 0;
     dm_display_clear(&g_pres_ids);
     pthread_mutex_lock(&g_pres_mu); memset(g_pres_t, 0, sizeof g_pres_t); pthread_mutex_unlock(&g_pres_mu);
 }
@@ -523,7 +533,9 @@ static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImage
 // With a theme in the APK (overlay_theme.c), the gamepad is its sprites instead: an atlas per layout in a texture of its own (g_tt), uploaded once, every
 // control drawn from it on each present; the procedural layer is then only the menu's panel and the dimming.
 enum { SP_DISC = OV_N, SP_BLACK, SP_WHITE, SP_ACCENT, SP_N };   // (black, white, accent: solid blocks, the dimming and the layout editor's frames)
-#define OV_FPS_CHARS "0123456789 FPS-CBATORELGN"   // (the temperature rows: "SOC 52C", "BAT 38C")
+#define OV_FPS_CHARS "0123456789 FPS-CBATORELGNVHZX.MD"
+#define OV_FPS_HOT "0123456789-SOCBAT"   // Only temperature glyphs need a red copy.
+#define OV_FPS_ATLAS OV_FPS_CHARS OV_FPS_HOT
 static struct { VkImage img; VkDeviceMemory mem; VkImageView view; VkSampler samp; VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkDescriptorPool pool; VkDescriptorSet set;
                 VkPipeline pipe; VkFormat pfmt; uint32_t w, h, sh, pw, ph, gh, gs; VkBuffer up; VkDeviceMemory upm; uint8_t *px; int uploaded, panel, panel_scroll, lay, cver; float sp[SP_N][4];
                 VkRenderPass rp; VkFramebuffer fb[8]; VkImageView fbview[8]; VkExtent2D fbext[8]; } g_ov;
@@ -778,7 +790,7 @@ static const char *const OVM_LABELS[OVM_N] = {
     [OVM_OUTPUT_AUTO]="Auto (display)", [OVM_OUTPUT_720]="720p", [OVM_OUTPUT_1080]="1080p",
     [OVM_OUTPUT_1440]="1440p", [OVM_OUTPUT_1800]="1800p", [OVM_OUTPUT_2160]="2160p (4K)",
     [OVM_OUTPUT_2880]="2880p (5K)", [OVM_OUTPUT_4320]="4320p (8K)", [OVM_OUTPUT_BACK]="Back",
-    [OVM_VIVID]="HDR", [OVM_FSR]="Upscaler", [OVM_RCAS]="RCAS sharpening", [OVM_FSR_SHARP]="Sharpness", [OVM_RATE]="Frame rate",
+    [OVM_VIVID]="HDR", [OVM_FSR]="Upscaler", [OVM_RCAS]="RCAS sharpening", [OVM_FSR_SHARP]="Sharpness", [OVM_RATE]="Frame rate", [OVM_DISPLAY_PACING]="Display pacing",
     [OVM_DRS]="Dynamic resolution", [OVM_DRS_MIN]="Minimum Scale",
     [OVM_DRS_NOW]="Actual scale", [OVM_DRS_HOOK]="Internal scaling", [OVM_RS_MAX]="Maximum Scale",
     [OVM_DIAG_OPEN]="Diagnostics", [OVM_DIAG_CAPTURE]="Start capture",
@@ -938,7 +950,7 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
             m3_text(cv,x1-m3_text_w(status,is),cy,status,is,M3_PRIMARY);
         } else if (it==OVM_OUTPUT_BACK) {
             m3_text(cv,x1-m3_text_w(">",is),cy,">",is,M3_PRIMARY);
-        } else if ((it==OVM_DRS && dm_menu_rs_live()) || it == OVM_OUTPUT_HEIGHT || it == OVM_OUTPUT_CUSTOM || it == OVM_FSR || it == OVM_FG_MULT || it == OVM_FG_PRESET || it == OVM_DRIVER || it == OVM_RATE || it == OVM_DRS_NOW || it == OVM_DRS_HOOK || it == OVM_DIAG_STATUS || it==OVM_DIAG_SNAPSHOT || it==OVM_DIAG_DELAY || ov_flag_item(it)) {
+        } else if ((it==OVM_DRS && dm_menu_rs_live()) || it == OVM_OUTPUT_HEIGHT || it == OVM_OUTPUT_CUSTOM || it == OVM_FSR || it == OVM_FG_MULT || it == OVM_FG_PRESET || it == OVM_DRIVER || it == OVM_RATE || it == OVM_DISPLAY_PACING || it == OVM_DRS_NOW || it == OVM_DRS_HOOK || it == OVM_DIAG_STATUS || it==OVM_DIAG_SNAPSHOT || it==OVM_DIAG_DELAY || ov_flag_item(it)) {
             char value[128];
             if (it==OVM_DRS) {
                 int mode=dm_menu_rs_mode();
@@ -956,6 +968,8 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
             else if (it == OVM_FG_PRESET) {
                 dm_fg_flow_range range=dm_fg_flow_bounds(dm_menu_fg_flow());
                 snprintf(value,sizeof value,"%s (%u-%u%%)",range.name,range.min,range.max);
+            } else if (it == OVM_DISPLAY_PACING) {
+                snprintf(value, sizeof value, "%s", dm_pacing_name(dm_menu_display_pacing()));
             } else if (it == OVM_RATE) {
                 if (!budget_only && !dm_menu_rate_supported()) snprintf(value, sizeof value, "Unavailable");
                 else if (dm_menu_rate() == -1) snprintf(value, sizeof value, "Unlocked");
@@ -975,7 +989,7 @@ static void ov_menu_panel(const ov_canvas *root, int st, int scroll) {
             else if(it==OVM_DIAG_SNAPSHOT || it==OVM_DIAG_DELAY)dm_menu_diag_option(it==OVM_DIAG_DELAY,value,sizeof value);
             else if (ov_flag_item(it)) dm_menu_radv_note(ov_radv_flag_index(it), value, sizeof value);
             else snprintf(value, sizeof value, "%s", dm_vk_driver_status());
-            const int action = it==OVM_DRS || it == OVM_DRIVER || it == OVM_OUTPUT_HEIGHT || it == OVM_OUTPUT_CUSTOM || it == OVM_FSR || it == OVM_FG_MULT || it == OVM_FG_PRESET || it == OVM_RATE || it==OVM_DIAG_SNAPSHOT || it==OVM_DIAG_DELAY || ov_flag_item(it);
+            const int action = it==OVM_DRS || it == OVM_DRIVER || it == OVM_OUTPUT_HEIGHT || it == OVM_OUTPUT_CUSTOM || it == OVM_FSR || it == OVM_FG_MULT || it == OVM_FG_PRESET || it == OVM_RATE || it == OVM_DISPLAY_PACING || it==OVM_DIAG_SNAPSHOT || it==OVM_DIAG_DELAY || ov_flag_item(it);
             float trailing=action?m3_text_w(">",small_scale)+rh*0.16f:0;
             if (it==OVM_FSR || it==OVM_OUTPUT_HEIGHT) {
                 char last[80];
@@ -1168,44 +1182,61 @@ static float ov_fps_cell(void) {   // a character cell's width in texels: the wi
     if (!adv) for (const char *c = OV_FPS_CHARS; *c; c++) { char one[2] = {*c, 0}; int a = pf_width(dm_overlay_font(), one); if (a > adv) adv = a; }
     return (float)adv * g_ov.gs + 2;
 }
-static void ov_fps_glyphs(void) {   // the characters into the rows under the panel
+static unsigned ov_fps_cols(unsigned w) {
+    unsigned cols = (unsigned)(w / ov_fps_cell());
+    return cols ? cols : 1;
+}
+static unsigned ov_fps_height(void) { return PF_CAP * g_ov.gs + 4; }
+static void ov_fps_glyphs(void) {
     ov_canvas cv = {g_ov.px, g_ov.w, 0, g_ov.h + g_ov.sh + g_ov.ph, g_ov.w, g_ov.gh};
-    int n = (int)strlen(OV_FPS_CHARS);   // white, then the same characters in red (a temperature too hot: ov_fps) after them
-    for (int i = 0; i < 2 * n; i++) { char one[2] = {OV_FPS_CHARS[i % n], 0}; cv_text(&cv, i * ov_fps_cell() + 1 + g_ov.gs * 0.5f, g_ov.gh / 2.0f, one, (int)g_ov.gs, i < n ? C_WHITE : C_HOT); }
+    unsigned cols = ov_fps_cols(g_ov.w);
+    for (unsigned i = 0; i < strlen(OV_FPS_ATLAS); i++) {
+        char one[2] = {OV_FPS_ATLAS[i], 0};
+        cv_text(&cv, (i % cols) * ov_fps_cell() + 1 + g_ov.gs * 0.5f,
+                (i / cols + 0.5f) * ov_fps_height(), one, (int)g_ov.gs,
+                i < strlen(OV_FPS_CHARS) ? C_WHITE : C_HOT);
+    }
 }
 __attribute__((weak)) void dm_android_temps(int *soc, int *bat) { (void)soc; (void)bat; }   // (front_android.c; absent in other builds)
 static void ov_fps(VkCommandBuffer cb, int64_t now) {   // one value a row: FPS, then the chip's and the battery's temperature where the device gives them
-    static uint64_t n0; static int64_t t0; static int fps = -1;
+    static uint64_t n0, epoch; static int64_t t0; static int fps = -1;
     static dm_display_rate display;
     uint64_t n = atomic_load(&g_fps_frames);
-    if (!t0 || now - t0 > 2000000000ll) {
-        t0 = now; n0 = n; fps = -1; display=(dm_display_rate){0};
+    if (epoch != g_display_epoch || !t0 || now - t0 > 2000000000ll) {
+        epoch = g_display_epoch; t0 = now; n0 = n; fps = -1; display=(dm_display_rate){0};
     } else if (now - t0 >= 500000000ll) {
         fps = (int)((double)(n - n0) * 1e9 / (double)(now - t0) + 0.5);
         t0 = now; n0 = n;
         // Overlay recording and feedback collection share the present owner.
         display=dm_display_rate_sample(&g_pres_ids,(uint64_t)now);
     }
-    char rows[5][16]; int nr = 0, hot[5] = {0};
+    char rows[7][16]; int nr = 0, hot[7] = {0};
     if (display.valid) {
         snprintf(rows[nr++],16,"FPS %u",display.real+display.generated);
         snprintf(rows[nr++],16,"REAL %u",display.real);
         snprintf(rows[nr++],16,"GEN %u",display.generated);
     } else if (fps < 0) snprintf(rows[nr++], 16, "FPS --");
     else snprintf(rows[nr++], 16, "FPS EST %d", fps > 999 ? 999 : fps);
+    dm_display_hz_label(&g_display, rows[nr++], sizeof rows[0]);
+    snprintf(rows[nr++], 16, "%s%s", dm_display_status(&g_display),
+             g_display.flexible ? " FLEX" : "");
     int soc = -1000, bat = -1000; dm_android_temps(&soc, &bat);   // front_android.c: the chip's hottest CPU / GPU zone and the battery, whole degrees C (-1000: not known)
     // red from where it is dangerously hot: the chip at 80 C (phones throttle hard in the high 80s), the battery at 45 C (Android's warnings and charging limits)
     if (soc > -100 && soc < 1000) { hot[nr] = soc >= 80; snprintf(rows[nr++], 16, "SOC %dC", soc); }
     if (bat > -100 && bat < 1000) { hot[nr] = bat >= 45; snprintf(rows[nr++], 16, "BAT %dC", bat); }
-    float k = (float)g_sext.width / g_ov.w, cw = ov_fps_cell() * k, ch = (float)g_ov.gh * k, m = (float)g_sext.height * 0.02f, pad = ch * 0.2f, lh = ch * 1.1f;
+    float k = (float)g_sext.width / g_ov.w, cw = ov_fps_cell() * k, ch = (float)ov_fps_height() * k, m = (float)g_sext.height * 0.02f, pad = ch * 0.2f, lh = ch * 1.1f;
     float bx = g_ov.sp[SP_BLACK][0], by = g_ov.sp[SP_BLACK][1], gy = (float)(g_ov.h + g_ov.sh + g_ov.ph); size_t wmax = 0;
     for (int r = 0; r < nr; r++) if (strlen(rows[r]) > wmax) wmax = strlen(rows[r]);
     ov_rect(cb, m, m, m + ch * 0.5f + wmax * cw, m + 2 * pad + ch + (nr - 1) * lh, bx - 2, by - 2, bx + 2, by + 2, 0.45f);
+    unsigned cols = ov_fps_cols(g_ov.w);
     for (int r = 0; r < nr; r++) {
         float x = m + ch * 0.25f, y = m + pad + r * lh;
+        const char *chars = hot[r] ? OV_FPS_HOT : OV_FPS_CHARS;
         for (int i = 0; rows[r][i]; i++, x += cw) {
-            const char *c = strchr(OV_FPS_CHARS, rows[r][i]); if (!c || rows[r][i] == ' ') continue;
-            float u = (float)(c - OV_FPS_CHARS + (hot[r] ? (int)strlen(OV_FPS_CHARS) : 0)) * ov_fps_cell(); ov_rect(cb, x, y, x + cw, y + ch, u, gy, u + ov_fps_cell(), gy + g_ov.gh, 1);
+            const char *c = strchr(chars, rows[r][i]); if (!c || rows[r][i] == ' ') continue;
+            unsigned glyph = (unsigned)(c - chars) + (hot[r] ? strlen(OV_FPS_CHARS) : 0);
+            float u = (glyph % cols) * ov_fps_cell(), v = gy + (glyph / cols) * ov_fps_height();
+            ov_rect(cb, x, y, x + cw, y + ch, u, v, u + ov_fps_cell(), v + ov_fps_height(), 1);
         }
     }
 }
@@ -1465,10 +1496,10 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu,int redraw) {
         g_ov.lay = lay; uint32_t sh = ov_layout_sprites(w, h); float mr[4]; ov_menu_rect((float)g_sext.width, (float)g_sext.height, mr);
         g_ov.pw = (uint32_t)(mr[2] / 2) + 1; g_ov.ph = (uint32_t)(mr[3] / 2) + 1; if (g_ov.pw > w) g_ov.pw = w;
         g_ov.gs = (uint32_t)fmaxf(2, roundf(h * 0.022f / PF_CAP)); // counter glyphs, 2.2% of window height
-        // White and hot-colour glyph variants share a row; keep them in
-        // bounds on low-resolution phone displays.
-        while (g_ov.gs > 1 && 2 * strlen(OV_FPS_CHARS) * ov_fps_cell() > w) g_ov.gs--;
-        g_ov.gh = PF_CAP * g_ov.gs + 4;
+        // Wrap narrow DeX windows instead of clipping the final glyphs.
+        while (g_ov.gs > 1 && strlen(OV_FPS_ATLAS) * ov_fps_cell() > w) g_ov.gs--;
+        unsigned cols = ov_fps_cols(w);
+        g_ov.gh = ov_fps_height() * ((strlen(OV_FPS_ATLAS) + cols - 1) / cols);
         uint32_t th = h + sh + g_ov.ph + g_ov.gh;
         ov_atlas_resources a={0};
         if(!ov_atlas_make(w,th,&a)) {
@@ -1623,10 +1654,48 @@ static uint64_t pace_query_next(const char *query, uint64_t source, uint64_t sta
 static uint64_t pace_snap(uint64_t t) {   // the first vsync at or after t on the grid through the anchor
     return vk_pace_snap(t,g_refresh_ns,g_pace_anchor);
 }
+// Poll once per real source. Neither ANativeWindow_setFrameRate nor Android
+// hasArrSupport is an active VRR signal. EXT describes this particular swapchain,
+// including a compositor changing its timing when a DeX window is resized.
+static int display_poll(uint64_t source) {
+    dm_display_info info = dm_front_display_info();
+    int changed = info.generation != g_display.info.generation;
+    int preference = dm_menu_display_pacing();
+    if (changed) {
+        // Even two 60 Hz displays have distinct phases and presentation history.
+        present_time_reset();
+        g_display.info = info;
+        g_refresh_next_source = 0;
+    }
+    changed |= g_display.preference != preference;
+    g_display.preference = preference;
+    int previous = g_display.timing;
+    if (V.get_swapchain_timing) {
+        uint64_t start = mono_ns();
+        if (start >= g_display.next_query && start >= g_refresh_query_at) {
+            VkSwapchainTimingPropertiesEXT props = {.sType=VK_STRUCTURE_TYPE_SWAPCHAIN_TIMING_PROPERTIES_EXT};
+            VkResult r = V.get_swapchain_timing(V.dev, g_swap, &props, NULL);
+            uint64_t end = mono_ns();
+            g_refresh_query_at = pace_query_next("mode", source, start, end, r);
+            dm_display_observe(&g_display, end, r==VK_SUCCESS ? props.refreshDuration : 0,
+                r==VK_SUCCESS ? props.refreshInterval : 0, r==VK_NOT_READY || (r==VK_SUCCESS && !props.refreshDuration));
+        } else if (start >= g_display.expires) {
+            g_display.timing = DM_REFRESH_UNKNOWN;
+            g_display.ext_ns = 0;
+        }
+    }
+    int flexible = g_pace_on && dm_display_use_flexible(&g_display);
+    changed |= previous != g_display.timing || flexible != g_display.flexible;
+    g_display.flexible = flexible;
+    return changed;
+}
+// Only the present owner calls this, during synchronous LSFG admission.
+int vk_flexible_pacing(void) { return g_display.flexible; }
+
 // Swapchain host access is serialized by g_present_mu. These device
 // queries do not access VkQueue; keep them outside the replay submit lock.
 static void pace_poll(uint64_t source) {
-    if (!V.has_dtiming || !g_swap) return;
+    if (!g_swap) return;
     uint64_t poll_n = g_pace_poll_n++;
     if (poll_n % 30 == 0) { const char *e = getenv("DM_VK_PACE"); g_pace_on = !(e && !atoi(e)); }
     // A vote starts a 300-source window, not a budget of 300 queries.
@@ -1636,26 +1705,34 @@ static void pace_poll(uint64_t source) {
         g_refresh_fast_until = poll_n + 300;
         if (g_refresh_next_source > poll_n + 3) g_refresh_next_source = poll_n + 3;
     }
-    if (!g_refresh_ns || poll_n >= g_refresh_next_source) {
+    int changed = display_poll(source);
+    if (V.has_dtiming && (!g_refresh_ns || poll_n >= g_refresh_next_source)) {
         uint64_t start = mono_ns();
         if (start >= g_refresh_query_at) {
             g_refresh_next_source = poll_n + (poll_n < g_refresh_fast_until ? 30 : 120);
             VkRefreshCycleDurationGOOGLE rc;
             VkResult result = vkGetRefreshCycleDurationGOOGLE(V.dev, g_swap, &rc);
             g_refresh_query_at = pace_query_next("refresh", source, start, mono_ns(), result);
-            // Ignore sub-1% reporting jitter in the estimate itself, not
-            // merely in the logging/reset decision.
-            if (result == VK_SUCCESS &&
-                vk_pace_refresh_update(&g_refresh_ns,rc.refreshDuration)) {
-                atomic_store(&g_refresh_published,g_refresh_ns);
-                g_committed_last_present_ns=0;
-                VKLOG("[perf] display timing: refresh %.3f ms", g_refresh_ns / 1e6);
-                g_pace_target = g_pace_ideal = g_pace_anchor = 0;
-                g_pace_anchor_first = g_pace_id + 1;
-                vk_native_fifo_refresh_epoch(&g_native_fifo,g_pace_id + 1);
-            }
+            if (result == VK_SUCCESS)
+                vk_pace_refresh_update(&g_display.google_ns, rc.refreshDuration);
         }
     }
+    uint64_t refresh = dm_display_refresh(&g_display);
+    if (changed || refresh != g_refresh_ns) {
+        g_refresh_ns = refresh;
+        atomic_store(&g_refresh_published, refresh);
+        g_committed_last_present_ns = 0;
+        g_pace_target = g_pace_ideal = g_pace_anchor = 0;
+        g_pace_anchor_first = g_pace_id + 1;
+        vk_native_fifo_refresh_epoch(&g_native_fifo, g_pace_anchor_first);
+        VKLOG("[perf] DISPLAY_MODE display=%d mode=%d mode_hz=%.3f arr=%d google_hz=%.3f ext=%d timing=%s pacing=%s flexible=%d refresh_ns=%llu",
+              g_display.info.valid ? g_display.info.display_id : -1, g_display.info.mode_id,
+              g_display.info.refresh_ns ? 1e9/g_display.info.refresh_ns : 0., g_display.info.arr,
+              g_display.google_ns ? 1e9/g_display.google_ns : 0., !!V.get_swapchain_timing,
+              dm_display_status(&g_display), dm_pacing_name(g_display.preference),
+              g_display.flexible, (unsigned long long)refresh);
+    }
+    if (!V.has_dtiming) return;
     uint64_t start = mono_ns();
     if (start < g_feedback_query_at) return;
     VkPastPresentationTimingGOOGLE pt[DM_DISPLAY_FEEDBACK_BATCH]; uint32_t np = DM_DISPLAY_FEEDBACK_BATCH;
@@ -2150,13 +2227,17 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     uint64_t stall_record = mono_ns();
     // Both generated and real outputs use the same compositor. Do not
     // discard accumulated mismatch evidence at each interpolation batch.
-    int fifo_candidate = !committed && vk_native_fifo_candidate(radv_acquire, source_ticket, period);
+    // Flexible pacing uses a continuous source clock. Keep the existing
+    // committed LSFG path and all acquisition/retry guarantees independent.
+    int flexible = g_display.flexible && !committed && !optional && with_meta &&
+                   ticket && period > 0 && period <= .1;
+    int fifo_candidate = !flexible && !committed && vk_native_fifo_candidate(radv_acquire, source_ticket, period);
     if (source_ticket && period > 0)
         vk_native_fifo_mode(&g_native_fifo, fifo_candidate, g_pace_id + 1);
     int fifo_recovery = fifo_candidate && g_pace_on &&
         vk_native_fifo_recover(&g_native_fifo, g_pace_id + 1, stall_record);
     uint64_t remaining_ns = 0;
-    int dependency_timed = !committed && period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery;
+    int dependency_timed = !flexible && !committed && period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery;
     vk_replay_dependency dependency = {0};
     // Source-work history takes its own CPU mutex. Snapshot it outside the
     // queue lock, then refresh only retirement evidence after submission.
@@ -2175,7 +2256,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         (unsigned)initialize_image
     }};
     int compose_measured = 0;
-    uint64_t compose_ns = !committed && period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery ?
+    uint64_t compose_ns = !flexible && !committed && period > 0 && V.has_dtiming && g_pace_on && !fifo_recovery ?
         vk_pace_compose_ns(&g_compose_cost, &compose_key, g_pace_id + 1, g_refresh_ns, &compose_measured) : 0;
     // The presentation owner already waited for this slot and serializes
     // access to its fence. Keep the device call off the shared queue lock.
@@ -2220,8 +2301,11 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     // Release the shared queue mutex during a committed cadence wait so
     // replay can submit while composition runs. Reacquire before WSI.
     uint64_t committed_due=0;
-    if (committed) {
-        uint64_t now=mono_ns(),due=recovering?now:dm_present_committed_due(g_committed_last_present_ns,now,period);
+    if (committed || flexible) {
+        uint64_t now=mono_ns();
+        int drain = recovering || (flexible && (g_pace_source_recovery ||
+                    (optional_deadline_ns && now >= optional_deadline_ns)));
+        uint64_t due=drain?now:dm_present_committed_due(g_committed_last_present_ns,now,period);
         committed_due=due;
         if (due>now) {
             pthread_mutex_unlock(&g_vk_queue_mu);
@@ -2240,7 +2324,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
         (release_optional || g_pace_source_recovery) && period > 0 && period <= 1.0 &&
         V.has_dtiming && g_swap && g_pace_on && g_refresh_ns && g_pace_anchor;
     VkPresentTimeGOOGLE ptm = {++g_pace_id, period >= 0 ?
-        pace_desired(committed || release_phase || fifo_recovery ? 0.0 : period, remaining_ns, compose_ns, &decision) : 0};
+        pace_desired(flexible || committed || release_phase || fifo_recovery ? 0.0 : period, remaining_ns, compose_ns, &decision) : 0};
     if (release_phase) decision.action = release_optional ?
         VK_PACE_OPTIONAL_REBASE : VK_PACE_SOURCE_REBASE;
     VkPresentTimesInfoGOOGLE pti = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, NULL, 1, &ptm};
@@ -2260,7 +2344,7 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     uint64_t stall_present = mono_ns();
     pthread_mutex_unlock(&g_vk_queue_mu);
     if (r >= 0) {
-        if (committed) g_committed_last_present_ns=dm_present_committed_anchor(committed_due,stall_pace,period);
+        if (committed || flexible) g_committed_last_present_ns=dm_present_committed_anchor(committed_due,stall_pace,period);
         if (V.has_dtiming)
             present_time_map(ptm.presentID,ticket,source_ticket,stall_pace,stall_present,ptm.desiredPresentTime);
         else
@@ -3246,7 +3330,7 @@ void mtl_present_wait(uint64_t tk) { present_wait_ticket(tk,0); }
 void vk_present_source_wait(uint64_t tk) { present_wait_ticket(tk,1); }
 double mtl_presented_time(uint64_t n) { return present_time_get(n); }
 double vk_refresh_ms(void) { return V.has_dtiming && atomic_load(&g_pres_recorded) ? atomic_load(&g_refresh_published) / 1e6 : 0; }   // perf_android.c's late check: the display's refresh, when display times are what it gets
-uint64_t vk_refresh_cycle_ns(void) { return V.has_dtiming ? atomic_load(&g_refresh_published) : 0; }   // dm_framegen.c: the refresh cap (how many presented images fit a game frame)
+uint64_t vk_refresh_cycle_ns(void) { return atomic_load(&g_refresh_published); }   // dm_framegen.c: the refresh cap (how many presented images fit a game frame)
 uint32_t mtl_present_qos(void) { return 0; }
 int mtl_link_active(void) { return 0; }
 int mtl_link_wait_tick(int vsyncs, uint64_t timeout_ns) { (void)vsyncs; (void)timeout_ns; return 0; }

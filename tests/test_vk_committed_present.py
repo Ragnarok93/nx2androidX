@@ -65,7 +65,8 @@ int main(void){
 #include <stdint.h>
 #include <time.h>
 #include "gfx_vk_present_admission.h"
-static uint64_t now,g_committed_last_present_ns;
+static uint64_t now,g_committed_last_present_ns,optional_deadline_ns;
+static int flexible,g_pace_source_recovery;
 static int g_vk_queue_mu,locked=1,waits,releases,acquires;
 static uint64_t mono_ns(void){return now;}
 static void unlock(int *m){assert(m==&g_vk_queue_mu&&locked);locked=0;releases++;}
@@ -82,7 +83,7 @@ static int sleep_at(int c,int mode,const struct timespec *at,void *unused){
 static void cadence(int committed,int recovering,double period){
 '''+block+r'''
     assert(locked);
-    if(committed)assert(committed_due==now);
+    if(committed || flexible)assert(committed_due==now);
     else assert(!committed_due);
 }
 int main(void){
@@ -96,6 +97,14 @@ int main(void){
     cadence(1,1,1./30);
     assert(now==1051000000&&waits==2&&releases==1&&acquires==1&&locked);
     cadence(0,0,1./60);assert(!g_committed_last_present_ns&&locked);
+    // A 40 FPS source retains a 25 ms interval without snapping to 60 Hz.
+    flexible=1;g_committed_last_present_ns=now;
+    uint64_t start=now;
+    cadence(0,0,1./40);assert(now==start+25000000 && releases==2 && acquires==2);
+    g_committed_last_present_ns=now;g_pace_source_recovery=1;
+    cadence(0,0,1./40);assert(now==start+25000000 && releases==2);
+    g_pace_source_recovery=0;optional_deadline_ns=now;
+    cadence(0,0,1./40);assert(now==start+25000000 && releases==2);
 }
 '''
         with tempfile.TemporaryDirectory() as d:

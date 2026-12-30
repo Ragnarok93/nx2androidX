@@ -65,7 +65,8 @@ int main(void) {
     def test_recovery_preserves_committed_submission_and_real_hold(self):
         s = (ANDROID / 'gfx_vk_present.c').read_text()
         self.assertIn('optional_deadline_ns==DM_PRESENT_RECOVERY_BATCH', s)
-        self.assertIn('due=recovering?now:dm_present_committed_due', s)
+        self.assertIn('int drain = recovering || (flexible &&', s)
+        self.assertIn('due=drain?now:dm_present_committed_due', s)
         self.assertIn('recover_real?DM_PRESENT_RECOVERY_BATCH', s)
         self.assertIn('display=dm_display_rate_sample', s)
         self.assertIn('FPS EST', s)

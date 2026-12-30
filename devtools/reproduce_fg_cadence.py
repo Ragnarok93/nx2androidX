@@ -23,6 +23,7 @@ static void observe(float interval) {
 }
 static double output_hold(double period, unsigned ng, uint64_t rns, int fixed_base) {
     (void)fixed_base;
+    int flexible = 0; (void)flexible;
     double result = period, *hold = &result;
     HOLD_EXPRESSION
     return result;

@@ -130,6 +130,7 @@ int main(void) {
 #include <stdint.h>
 #include <string.h>
 #include "gfx_vk_display_feedback.h"
+#include "gfx_vk_display_mode.h"
 ''' + history + r'''
 int main(void) {
     assert(present_time_get(0) == 0);
@@ -164,7 +165,9 @@ int main(void) {
 
     present_time_begin(5, 7000000000ull);  // no display times: the hand-over time stands in at once
     assert(present_time_get(5) == 7);
+    assert(g_pres_recorded);
     present_time_reset();
+    assert(!g_pres_recorded && g_display_epoch==1);
     assert(present_time_get(2) == 0);
     present_time_begin(3, 0);
     present_time_record(42 + PRES_TIMES, 9000000000ull);  // old swapchain feedback

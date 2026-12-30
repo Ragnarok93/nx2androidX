@@ -31,7 +31,7 @@ class DependencyRetirement(unittest.TestCase):
 typedef unsigned VkFence;
 typedef struct { uint64_t last_serial,recent_ns; unsigned pending,submits; } vk_replay_dependency;
 static struct { int dev,has_dtiming; } V={0,1};
-static int g_pace_on=1, fifo_recovery, committed;
+static int g_pace_on=1, fifo_recovery, committed, flexible;
 static uint64_t g_refresh_ns=10000000,done;
 static VkFence g_pace_last_fence,g_pfence[]={3,1,2};
 static unsigned g_present_fence_ready;
@@ -96,7 +96,9 @@ int main(void) {
     fifo_recovery=0;
     committed=1;
     assert(output(1,2,0,0,.025)==0 && !reads && !polls);
-    committed=0;
+    committed=0;flexible=1;
+    assert(output(1,2,0,0,.025)==0 && !reads && !polls);
+    flexible=0;
     assert(output(1,2,0,0,.025)>0 && reads && polls);
     return 0;
 }

@@ -59,5 +59,6 @@ void vk_fg_fence_retired(VkFence fence);
 
 // The refresh the display timing last saw (ns; 0 without VK_GOOGLE_display_timing): the refresh cap's input
 uint64_t vk_refresh_cycle_ns(void);
+int vk_flexible_pacing(void);
 
 #endif

@@ -1,4 +1,4 @@
-"""Compile the exported APK's actual menu, settings reader/writer and resolution getters."""
+"""Compile the exported APK's pacing, resolution and settings code."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,7 +11,7 @@ class ResolutionMenu(unittest.TestCase):
     def test_settings_and_source_budget(self):
         source = (DM / 'android/front_android.c').read_text()
         settings = source[source.index('static char g_root['):source.index('// The standalone NativeActivity exposes')]
-        controls = source[source.index('static void menu_rate_step('):source.index('static void menu_fsr_sharp(')]
+        controls = source[source.index('static void menu_display_pacing_step('):source.index('static void menu_fsr_sharp(')]
         code = r"""
 #include <assert.h>
 #include <stdatomic.h>
@@ -44,8 +44,9 @@ int dm_zelda_elapsed_rate(int v){assert(hook);return v;}
 int vk_rs_live_available(void){return 1;}
 unsigned vk_rs_live_recorded(void){return 0;}
 unsigned dm_gl_rs_percent(void){return gl?100:0;}
-void dm_overlay_redraw(void){}
-void dm_haptics_android_tap(void){}
+static int redraws,taps;
+void dm_overlay_redraw(void){redraws++;}
+void dm_haptics_android_tap(void){taps++;}
 int ov_settings_max(int tab){return tab;}
 void menu_scroll_set(int tab,int position){assert(tab==2 && position==2);}
 """ + settings + controls + r"""
@@ -53,10 +54,16 @@ static void reload(void) {
     atomic_store(&g_set_rs_live,NX_RS_DEFAULT);
     atomic_store(&g_set_rs_fps,0);
     atomic_store(&g_set_rate,0);
+    atomic_store(&g_set_display_pacing,0);
     settings_load();
 }
 int main(void) {
     strcpy(g_root,".");
+    assert(dm_menu_display_pacing()==0);
+    FILE *bad=fopen("settings.txt","w");assert(bad);
+    fputs("display_pacing=-1\ndisplay_pacing=3\ndisplay_pacing=invalid\n",bad);
+    fclose(bad);reload();
+    assert(dm_menu_display_pacing()==0);
     for (gl=0;gl<2;gl++) {
         remove("settings.txt");
         hook=0;
@@ -91,6 +98,20 @@ int main(void) {
         // must not silently change its gameplay speed.
         hook=1; reload();
         assert(dm_graphics_target_fps()==0);
+        // Both directions wrap. A display choice must survive a fresh load
+        // without changing the title's source cadence or resolution budget.
+        int pacing[]={1,2,0,2,1,0};
+        atomic_store(&g_set_rate,40);
+        for (int i=0;i<6;i++) {
+            int version=g_menu_cfg_ver, count=redraws, feedback=taps;
+            menu_display_pacing_step(i<3 ? 1 : -1);
+            assert(g_menu_cfg_ver==version+1 && redraws==count+1 && taps==feedback+1);
+            assert(dm_menu_display_pacing()==pacing[i]);
+            reload();
+            assert(dm_menu_display_pacing()==pacing[i] && dm_graphics_target_fps()==40);
+            assert(g_set_rs_fps==60 && dm_menu_rs_mode()==NX_RS_ADAPTIVE);
+        }
+        atomic_store(&g_set_rate,0);
         int hooked[]={30,40,60,-1};
         for(int i=0;i<4;i++) {
             menu_rate_step(1); reload();

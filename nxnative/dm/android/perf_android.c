@@ -861,10 +861,10 @@ void dm_perf_frame(double period) {
     hint_threads_scan((int32_t)gettid());
 }
 
-// The window's frame rate: the game's rate, so the display can pick a mode it divides (60 / 120 Hz rather than 144 Hz for a 60 fps game).
+// The window's frame rate: games use DEFAULT. FIXED_SOURCE requests video pulldown behavior. A zero vote clears the preference.
 void dm_perf_window(ANativeWindow *w, double fps) {
     if (!w || fps < 0) return;
-    int r = ANativeWindow_setFrameRate(w, (float)fps, fps == 0 ? ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT : ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+    int r = ANativeWindow_setFrameRate(w, (float)fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);
     LOG("[perf] window frame rate %.0f fps%s", fps, r ? " refused" : "");
 }
 

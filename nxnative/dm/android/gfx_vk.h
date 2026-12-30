@@ -7,6 +7,9 @@
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
+// The NDK umbrella includes its own older core by relative path. Select
+// the bundled core first for EXT_present_timing, then the NDK Android ABI.
+#include <vulkan/vulkan_core.h>
 #include <vulkan/vulkan.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -60,6 +63,7 @@ typedef struct {
     int has_memory_budget;
     int has_sample_rate; // enabled sampleRateShading feature, required for SPIR-V SampleId
     int has_bc, has_astc, has_gs, has_depth_clip_ctl, has_custom_border, has_robust2, has_xfb, has_imageless, has_dtiming, has_dynrender, has_timeline, has_draw_count;
+    PFN_vkGetSwapchainTimingPropertiesEXT get_swapchain_timing; // optional, independent of GOOGLE_display_timing
     VkPhysicalDeviceTexelBufferAlignmentProperties texel_alignment;
     int has_depth_bounds;
     int has_independent_blend;

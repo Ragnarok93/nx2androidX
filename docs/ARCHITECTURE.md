@@ -448,7 +448,41 @@ validation and software Vulkan readbacks. Those fixtures cover the replay
 geometry and reconstruction recorders. Gameplay coverage and output on
 Xclipse and Adreno require device validation.
 
-Display pacing estimates dependency work from the source's last submitted
+**Display pacing in exported Android games.** Under Pacing → Display pacing,
+Auto uses the flexible scheduler only when the active Vulkan swapchain
+reports variable refresh through `VK_EXT_present_timing`. Fixed keeps the
+existing scheduling policy. Flexible lets the user try continuous deadlines
+even when Android cannot report VRR. The per-game `display_pacing` setting
+stores Auto (0), Flexible (1) or Fixed (2) and takes effect on the next
+gameplay frame. None of these modes switches on FreeSync at the connector.
+
+The Activity samples its own display when the window changes and once a
+second while resumed. The presenter reads a cached snapshot. It prefers
+valid swapchain timing properties, then the current external display mode
+over Android's potentially phone-based refresh estimate. On the phone it
+keeps the Google timing estimate when available. The display identity,
+mode, Android ARR capability and effective timing are logged as
+`DISPLAY_MODE`. Frame-rate requests use Android's game compatibility mode.
+A new window or a move to another display reissues the current request.
+Changing displays or timing policies clears the old scheduling phase.
+
+With Show FPS enabled, `VRR ON` and `VRR OFF` indicate variable and fixed
+presentation-engine timing respectively. `VRR --` means unknown. Android
+ARR and varying FPS alone cannot verify the signal on the cable. `MAX` is
+the reported VRR ceiling, `MODE` the nominal Android mode, and `REF` the
+other reference refresh rate. These values describe timing limits. The
+separate FPS rows count delivered frames when feedback is available.
+
+`FLEX` marks the flexible policy. For capped frames the presenter submits
+composition, releases the queue lock while waiting for the next continuous
+deadline, and presents in FIFO order without adding a fixed-grid timestamp.
+Late work rebases the schedule. Unlocked gameplay adds no hold. Committed
+LSFG batches keep their existing waits. Flexible pacing limits generated
+outputs to what the display can accept and skips rounding their intervals
+to whole refresh cycles. All policies retain acquire, fence and semaphore
+ownership and keep presentation feedback when supported.
+
+Fixed-grid display pacing estimates dependency work from the source's last submitted
 replay serial, pending replay groups and the current reconstruction/FG
 and preceding presentation fences. Completed dependencies contribute
 zero. Missing timing uses a refresh-bounded estimate. The estimate drives

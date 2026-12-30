@@ -183,6 +183,46 @@ static void mem_diag_pool(uint64_t size, uint32_t bits, uint32_t selected) {
 
 static int has_ext(const VkExtensionProperties *e, uint32_t n, const char *name) { for (uint32_t i = 0; i < n; i++) if (!strcmp(e[i].extensionName, name)) return 1; return 0; }
 static int is_on(const char *const *on, uint32_t n, const char *name) { for (uint32_t i = 0; i < n; i++) if (!strcmp(on[i], name)) return 1; return 0; }
+
+// VK_EXT_present_timing needs one optional instance extension before we
+// know which device the Android loader will select. Query that same loader.
+static int vk_surface_caps2_available(void) {
+    PFN_vkEnumerateInstanceExtensionProperties enumerate = (PFN_vkEnumerateInstanceExtensionProperties)
+        p_vkGetInstanceProcAddr(NULL, "vkEnumerateInstanceExtensionProperties");
+    uint32_t n = 0;
+    if (!enumerate || enumerate(NULL, &n, NULL) != VK_SUCCESS || !n) return 0;
+    VkExtensionProperties *ext = calloc(n, sizeof *ext);
+    int found = ext && enumerate(NULL, &n, ext) == VK_SUCCESS &&
+        has_ext(ext, n, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+    free(ext);
+    return found;
+}
+
+// Only query the presentation engine's refresh interval. No per-present
+// timestamps, present IDs or timing queues from EXT are requested, so do
+// not change the enabled feature chain, swapchain flags or GOOGLE metadata.
+static uint32_t vk_timing_extensions(int caps2, const VkExtensionProperties *ex, uint32_t ne,
+                                     const char **on, uint32_t non, uint32_t capacity) {
+    if (!caps2 || V.props.apiVersion < VK_API_VERSION_1_1 || non > capacity || capacity - non < 3 ||
+        !is_on(on, non, VK_KHR_SWAPCHAIN_EXTENSION_NAME) ||
+        !has_ext(ex, ne, VK_KHR_PRESENT_ID_2_EXTENSION_NAME) ||
+        !has_ext(ex, ne, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) return 0;
+    uint32_t i = 0;
+    while (i < ne && strcmp(ex[i].extensionName, VK_EXT_PRESENT_TIMING_EXTENSION_NAME)) i++;
+    if (i == ne || ex[i].specVersion < 3) return 0; // ratified timing properties ABI
+    // Both bits are mandatory when the corresponding extension is exposed.
+    // Reject an incomplete implementation before asking it for a device.
+    VkPhysicalDevicePresentTimingFeaturesEXT timing = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT};
+    VkPhysicalDevicePresentId2FeaturesKHR id = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR, .pNext = &timing};
+    VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &id};
+    vkGetPhysicalDeviceFeatures2(V.pd, &features);
+    if (!timing.presentTiming || !id.presentId2) return 0;
+    on[non] = VK_KHR_PRESENT_ID_2_EXTENSION_NAME;
+    on[non+1] = VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME;
+    on[non+2] = VK_EXT_PRESENT_TIMING_EXTENSION_NAME;
+    return 3;
+}
+
 // a feature struct as vk_init queries it (sType, pNext, then VkBool32s; the largest, descriptor indexing, has 20); featx: its VkBool32s, all off if it is not chained
 typedef struct { VkBaseOutStructure h; VkBool32 b[24]; } featx_t;
 static VkBool32 *featx(featx_t *x, uint32_t n, VkStructureType s) { static VkBool32 off[24]; for (uint32_t i = 0; i < n; i++) if (x[i].h.sType == s) return x[i].b; return off; }   // (off: only 0 is written to it)
@@ -337,14 +377,28 @@ void vk_init(void) {
         vk_driver_startup_error("The driver did not expose Vulkan instance creation.");
         die("[vk] missing vkCreateInstance");
     }
-    const char *iext[] = {"VK_KHR_surface", "VK_KHR_android_surface", "VK_EXT_debug_utils"};
+    const char *iext[4] = {"VK_KHR_surface", "VK_KHR_android_surface", "VK_EXT_debug_utils"};
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "dmhost", 1, "nxnative", 1, VK_API_VERSION_1_3};
     // DM_VK_VALIDATE=1: Khronos's validation layer, which the APK carries only when built with it (mkapk.py --extra-so); its messages go to the log
     int validate = getenv("DM_VK_VALIDATE") && atoi(getenv("DM_VK_VALIDATE"));
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
-    VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, validate ? 1u : 0u, layers, validate ? 3u : 2u, iext};
-    VkResult ir = vkCreateInstance(&ici, NULL, &V.inst);
-    if (ir && validate) { VKLOG("[RED] validation layer not available (%d): running without it", ir); validate = 0; ici.enabledLayerCount = 0; ici.enabledExtensionCount = 2; ir = vkCreateInstance(&ici, NULL, &V.inst); }
+    int caps2 = vk_surface_caps2_available();
+    VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, 0, layers, 0, iext};
+    VkResult ir;
+    for (;;) {
+        ici.enabledLayerCount = validate ? 1u : 0u;
+        ici.enabledExtensionCount = validate ? 3u : 2u;
+        if (caps2) iext[ici.enabledExtensionCount++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
+        ir = vkCreateInstance(&ici, NULL, &V.inst);
+        if (ir == VK_SUCCESS) break;
+        if (caps2 && ir != VK_ERROR_LAYER_NOT_PRESENT) {
+            VKLOG("optional surface capabilities rejected (%d), retrying without EXT timing", ir);
+            caps2 = 0;
+        } else if (validate) {
+            VKLOG("[RED] validation layer not available (%d): running without it", ir);
+            validate = 0;
+        } else break;
+    }
     if (ir < 0) __android_log_print(ANDROID_LOG_ERROR, "nx2a-vulkan", "vkCreateInstance failed: %d", ir);
     vk_driver_startup_check(ir, "Vulkan instance creation");
     if (validate) {
@@ -559,11 +613,26 @@ void vk_init(void) {
     VkPhysicalDeviceFeatures2 enf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, ff.pNext, en};
     float prio = 1;
     VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, V.qf, 1, &prio};
-    VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &enf, 0, 1, &qci, 0, NULL, non, on, NULL};
-    vk_driver_startup_check(vkCreateDevice(V.pd, &dci, NULL, &V.dev), "Vulkan logical device creation");
+    uint32_t timing_ext = vk_timing_extensions(caps2, ex, ne, on, non, sizeof on / sizeof *on);
+    VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &enf, 0, 1, &qci, 0, NULL, non + timing_ext, on, NULL};
+    VkResult dr = vkCreateDevice(V.pd, &dci, NULL, &V.dev);
+    if (dr != VK_SUCCESS && timing_ext) {
+        VKLOG("optional timing extensions rejected (%d), retrying original device configuration", dr);
+        timing_ext = 0;
+        dci.enabledExtensionCount = non;
+        dr = vkCreateDevice(V.pd, &dci, NULL, &V.dev);
+    }
+    vk_driver_startup_check(dr, "Vulkan logical device creation");
     vkGetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)p_vkGetInstanceProcAddr(V.inst, "vkGetDeviceProcAddr");
+    V.get_swapchain_timing = timing_ext ? (PFN_vkGetSwapchainTimingPropertiesEXT)
+        vkGetDeviceProcAddr(V.dev, "vkGetSwapchainTimingPropertiesEXT") : NULL;
+    VKLOG("swapchain timing properties: %s", V.get_swapchain_timing ? "available" : "unavailable");
 #define VK_LOADD(f) f = (PFN_##f)vkGetDeviceProcAddr(V.dev, #f); if (!f) f = (PFN_##f)vkGetDeviceProcAddr(V.dev, #f "KHR"); if (!f) f = (PFN_##f)vkGetDeviceProcAddr(V.dev, #f "EXT"); if (!f) f = (PFN_##f)p_vkGetInstanceProcAddr(V.inst, #f);   // a promoted function by its extension's name (Vulkan 1.1 / 1.2 devices)
     VK_DEV_FNS(VK_LOADD)
+    if (V.has_dtiming && (!vkGetRefreshCycleDurationGOOGLE || !vkGetPastPresentationTimingGOOGLE)) {
+        VKLOG("GOOGLE display timing entry points unavailable, using FIFO without presentation timestamps");
+        V.has_dtiming = 0;
+    }
     // A driver can report the timeline-semaphore feature (and Vulkan 1.3) and still export no vkWaitSemaphores: the emulator's ranchu / gfxstream driver does
     // (both the device and the instance dispatcher return null for it and for vkGetSemaphoreCounterValue), and the first wait then called address 0
     // (SIGSEGV pc=0, lr=wait_fence+0x70, thread 'dm-vk-complete', South Park: The Stick of Truth). The feature query is not proof the entry points load:

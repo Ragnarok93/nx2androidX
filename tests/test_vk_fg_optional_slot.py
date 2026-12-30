@@ -121,6 +121,7 @@ static int try_batch_with_compose_cost(unsigned ng, double period, int fixed_bas
                                       uint64_t present_compose_ns){
     const char *admission_reason=NULL;
     struct {unsigned width,height;} e={1920,1080};
+    int flexible=0;
     (void)period;(void)fixed_base;(void)rns;
     (void)mono_s;
 ''' + body + r'''

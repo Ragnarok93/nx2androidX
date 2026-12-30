@@ -1212,12 +1212,15 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
         ng = 0;
         goto report;
     }
+    // A variable refresh duration limits output capacity, but is not a
+    // fixed grid for rounding holds. Use the same cadence for preflight,
+    // partial batch admission and actual output.
+    int flexible = vk_flexible_pacing();
     if (rns && period > 0) {
         // Explicit base deadlines cannot gain optional refresh slots just
         // because the presentation worker or source has fallen behind.
         double gp = dm_fg_schedule_period(period, F.pacer.smoothed_interval, fixed_base);
-        double n = gp * 1e9 / (double)rns;   // the refreshes in a game frame
-        size_t fit = n < 1.9 ? 0 : (size_t)(n + 0.1) - 1;
+        size_t fit = dm_fg_refresh_capacity(gp, rns, flexible);
         if (!fit) {
             // Keep the display vote and pacing observations, but do not copy
             // a source frame the panel cannot use for generation.
@@ -1244,7 +1247,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     // skipped submissions cannot keep an old cost estimate alive indefinitely.
     // An unknown cost retains the expired-deadline check.
     if (ng) {
-        double scheduled_hold = dm_fg_output_hold(period, F.pacer.smoothed_interval, fixed_base, (unsigned)ng, rns);
+        double scheduled_hold = dm_fg_output_hold(period, F.pacer.smoothed_interval, fixed_base, (unsigned)ng, rns, flexible);
         uint64_t deadline = dm_present_optional_deadline(F.source_ns, scheduled_hold, (unsigned)ng);
         uint64_t now = (uint64_t)(mono_s()*1e9);
         dm_fg_timing timing = F.timing_latest;
@@ -1264,7 +1267,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
             size_t fit=target>0 && now<deadline ? ng-1 : 0;
             while (fit) {
                 double hold_candidate=dm_fg_output_hold(period,F.pacer.smoothed_interval,
-                                                        fixed_base,(unsigned)fit,rns);
+                                                        fixed_base,(unsigned)fit,rns,flexible);
                 uint64_t cutoff=dm_present_optional_deadline(F.source_ns,hold_candidate,(unsigned)fit);
                 if (cutoff && dm_present_generation_fits_composed(now,cutoff,cost_ms,
                         (unsigned)fit,present_compose_ns)) break;
@@ -1382,7 +1385,7 @@ int dm_fg_frame(vkimg_t *im, const int *crop, int flip_y, unsigned encoding, uns
     }
     *consumer = slot->fence;
     for (size_t g = 0; g < ng; g++) gen[g] = F.out[g];
-    if (ng) *hold = dm_fg_output_hold(period, F.pacer.smoothed_interval, fixed_base, ng, rns);
+    if (ng) *hold = dm_fg_output_hold(period, F.pacer.smoothed_interval, fixed_base, ng, rns, flexible);
 report:;
     if (!fg_decision.submission_serial && !fg_decision.execution.valid && !fg_decision.timing.valid)
         fg_timing_collect_idle();

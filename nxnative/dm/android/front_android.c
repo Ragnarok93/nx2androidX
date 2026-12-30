@@ -13,6 +13,7 @@
 #include "radv_config_snapshot.h"
 #include "gfx_vk_diag_session_files.h"
 #include "dm_input.h"
+#include "dm_display_info.h"
 #include "overlay_layout.h"
 #include "android_profile.h"
 #include "spatial_upscaler.h"
@@ -43,6 +44,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/timerfd.h>
 #include <unistd.h>
 
 void front_run(void (*guest)(void)) { guest(); }
@@ -73,9 +75,21 @@ ANativeWindow *dm_front_window_vote_ref(uint64_t *seen,int changed) {
 }
 __attribute__((weak)) void vk_window_lost(void) {}   // the backend lets go of the window's swapchain before the window goes
 static void refresh_menu_display(ANativeActivity *a);
+static void display_stop(void);
+static int g_display_resumed, g_display_window; // Activity looper only
 static void on_window_changed(ANativeActivity *a, ANativeWindow *w) { (void)w; refresh_menu_display(a); }
-static void on_window_created(ANativeActivity *a, ANativeWindow *w) { refresh_menu_display(a); pthread_mutex_lock(&g_win_mu); g_win = w; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu); }
-static void on_window_destroyed(ANativeActivity *a, ANativeWindow *w) { (void)a; (void)w; pthread_mutex_lock(&g_win_mu); g_win = NULL; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu); vk_window_lost(); }
+static void on_window_created(ANativeActivity *a, ANativeWindow *w) {
+    g_display_window = 1;
+    refresh_menu_display(a);
+    pthread_mutex_lock(&g_win_mu); g_win = w; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu);
+}
+static void on_window_destroyed(ANativeActivity *a, ANativeWindow *w) {
+    (void)a; (void)w;
+    g_display_window = 0;
+    display_stop();
+    pthread_mutex_lock(&g_win_mu); g_win = NULL; ++g_rate_window_generation; pthread_mutex_unlock(&g_win_mu);
+    vk_window_lost();
+}
 // the player's window (jni_android.h): the reference passes over from Java (ANativeWindow_fromSurface), and
 // dropping it destroys the swapchain before it returns, so the Surface can go while the game stays up
 static ANativeWindow *g_jwin;
@@ -113,6 +127,8 @@ unsigned dm_menu_rs_recorded(void) {
 }
 static _Atomic int g_set_dyn, g_set_dyn_min = 70;             // requested true 3D dynamic-resolution mode and minimum percent
 static _Atomic int g_set_rate;                                // selected actual source-frame target (30/40/60), -1 unlocked, 0 follows profile
+static _Atomic int g_set_display_pacing;                      // 0 Auto, 1 Flexible, 2 Fixed
+int dm_menu_display_pacing(void) { return atomic_load(&g_set_display_pacing); }
 static _Atomic int g_set_rs_fps; // independent budget for titles without a guest frame-rate hook
 static _Atomic int g_set_vivid;
 static _Atomic int g_set_output_height; // 0 matches the drawable
@@ -213,6 +229,7 @@ static void settings_load(void) {
         else if (sscanf(line, "rcas=%d", &v) == 1 && (v == 0 || v == 1)) atomic_store(&g_set_rcas, v);
         else if (sscanf(line, "fsr_sharp=%d", &v) == 1) atomic_store(&g_set_fsr_sharp, v < 0 ? 0 : v > 100 ? 100 : v);
         else if (sscanf(line, "fps_mode=%d", &v) == 1 && (v == -1 || v == 30 || v == 40 || v == 60)) atomic_store(&g_set_rate, v);
+        else if (sscanf(line, "display_pacing=%d", &v) == 1 && v >= 0 && v <= 2) atomic_store(&g_set_display_pacing, v);
         else if (sscanf(line,"rs_fps=%d",&v)==1 && (v==30 || v==40 || v==60)) atomic_store(&g_set_rs_fps,v);
         else if (sscanf(line, "rs_live=%d", &v) == 1 && v>0) {
             unsigned config=nx_rs_live_load((unsigned)v);
@@ -249,6 +266,7 @@ static void settings_save(void) {
             atomic_load(&g_set_dyn), atomic_load(&g_set_dyn_min));
     fprintf(f,"fg_fixed=%d\nfg_preset=%d\n",atomic_load(&g_set_fg_fixed),atomic_load(&g_set_fg_preset));
     fprintf(f, "rs_fps=%d\n",atomic_load(&g_set_rs_fps));
+    fprintf(f, "display_pacing=%d\n", dm_menu_display_pacing());
     fprintf(f, "vivid=%d\nrs_live=%u\n", atomic_load(&g_set_vivid),dm_rs_live_config());
     for (int l = 0; l < 2; l++) for (int i = 0; i < OV_N; i++) {
         _Atomic int *c = g_cust[0][l][i]; int x = atomic_load(&c[0]), y = atomic_load(&c[1]), z = atomic_load(&c[2]);
@@ -287,7 +305,7 @@ static void shake_sensor(int on);   // the accelerometer, off in the background 
 static void go_background(void) { if (!atomic_load(&g_running) || atomic_exchange(&g_bg, 1)) return; dm_focus_set(2); dm_focus_set(3);   // through OutOfFocus, as a game sees HOME and then the suspension (front_mac.m does the same)
     hold_sync(); dm_gfx_suspend(1); shake_sensor(0); }
 static void go_foreground(void) { if (!atomic_load(&g_running) || !atomic_exchange(&g_bg, 0)) return; dm_gfx_suspend(0); hold_sync(); dm_focus_set(2); shake_sensor(1); }
-static void on_pause(ANativeActivity *a) { (void)a; go_background(); }
+static void on_pause(ANativeActivity *a) { (void)a; g_display_resumed = 0; display_stop(); go_background(); }
 // Back in front, the game is out of focus until the window has the input focus again (Android sends it after onResume): without this it stayed OutOfFocus for good,
 // and Blasphemous 2's Unity, which asks for focus notifications, kept its title paused and ignored every press after a trip to another app. A window losing focus while in
 // front (a system dialog, the notification shade) is OutOfFocus as on the Switch's HOME overlay
@@ -587,6 +605,7 @@ static int data_setup(ANativeActivity *a) {
 
 static void on_resume(ANativeActivity *a) {
     if (g_quit) { act_finish(a); return; }
+    g_display_resumed = 1;
     refresh_menu_display(a);
     if (!g_host_up) {   // the player is coming back from the settings
         if (!data_setup(a)) return;
@@ -595,7 +614,7 @@ static void on_resume(ANativeActivity *a) {
     }
     go_foreground();
 }
-static void on_destroy(ANativeActivity *a) { (void)a; _exit(0); }   // one game per process
+static void on_destroy(ANativeActivity *a) { (void)a; display_stop(); _exit(0); }   // one game per process
 
 // ---- input ----
 static pthread_mutex_t g_input_queue_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -705,31 +724,153 @@ static void menu_drag(const ov_ctl *m, float x, float y, float W, float H) {   /
     cust_place(0, l, i, px / W, py / H); atomic_fetch_add(&g_cust_ver, 1);
 }
 
-// NativeActivity lifecycle callbacks run on the UI thread. The Activity's
-// WindowManager reports its own display even on API 29, where Context.getDisplay
-// is not yet available. Retain the last valid ID across a transient detach.
+// The Activity looper is the sole writer. Readers on the presentation and
+// replay threads never call JNI, wait for a lock or spin on a preempted writer.
+// Atomics keep even a discarded, overlapping sample free of data races.
+static struct {
+    _Atomic uint64_t revision, refresh_ns, sampled_ns;
+    _Atomic int display_id, mode_id, arr;
+} g_display = {.display_id = -1, .mode_id = -1, .arr = -1};
+static const dm_display_info display_unknown = {.display_id = -1, .mode_id = -1, .arr = -1};
+#define DISPLAY_EXPIRY_NS UINT64_C(3500000000)
+
+static void display_publish(dm_display_info d) {
+    uint64_t now = d.valid ? (uint64_t)mono_ns() : 0;
+    if (d.display_id == g_display.display_id && d.mode_id == g_display.mode_id &&
+        d.arr == g_display.arr && d.refresh_ns == g_display.refresh_ns &&
+        now - g_display.sampled_ns <= DISPLAY_EXPIRY_NS) {
+        g_display.sampled_ns = now;
+        return;
+    }
+    ++g_display.revision;
+    g_display.display_id = d.display_id;
+    g_display.mode_id = d.mode_id;
+    g_display.refresh_ns = d.refresh_ns;
+    g_display.arr = d.arr;
+    g_display.sampled_ns = now;
+    ++g_display.revision;
+}
+dm_display_info dm_front_display_info(void) {
+    for (int i = 0; i < 3; ++i) {
+        uint64_t rev = g_display.revision;
+        if (rev & 1) continue;
+        dm_display_info d = {.generation = rev, .display_id = g_display.display_id,
+                             .mode_id = g_display.mode_id, .arr = g_display.arr,
+                             .refresh_ns = g_display.refresh_ns};
+        uint64_t sampled = g_display.sampled_ns;
+        if (g_display.revision != rev) continue;
+        if (d.refresh_ns && (uint64_t)mono_ns() - sampled > DISPLAY_EXPIRY_NS) {
+            d = display_unknown;
+            d.generation = rev + 1;
+        }
+        d.valid = d.refresh_ns != 0;
+        return d;
+    }
+    return display_unknown;
+}
+
+// A display can change mode without any NativeWindow callback. Sample once
+// a second on the Activity looper, even when only the external mode changes.
+// The callback never retains an Activity pointer or JNIEnv across lifetimes.
+static int g_display_timer = -1;
+static void display_stop(void) {
+    if (g_display_timer >= 0) {
+        int fd = g_display_timer;
+        g_display_timer = -1;
+        ALooper_removeFd(ALooper_forThread(), fd);
+        close(fd);
+    }
+    display_publish(display_unknown);
+}
+static int display_tick(int fd, int events, void *data) {
+    (void)data;
+    if (fd != g_display_timer) return 0;
+    if (events & ALOOPER_EVENT_INPUT) {
+        uint64_t count;
+        ssize_t result = read(fd, &count, sizeof count);
+        if (result < 0 && (errno == EAGAIN || errno == EINTR)) return 1;
+        if (result == sizeof count) {
+            if (g_display_resumed && g_display_window && g_act) refresh_menu_display(g_act);
+            return 1;
+        }
+    }
+    display_stop();
+    return 0;
+}
+static void display_watch(void) {
+    if (g_display_timer >= 0) return;
+    ALooper *loop = ALooper_forThread();
+    if (!loop) return;
+    int fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+    if (fd < 0) return;
+    const struct itimerspec every = {.it_interval.tv_sec = 1, .it_value.tv_sec = 1};
+    if (timerfd_settime(fd, 0, &every, NULL) ||
+        ALooper_addFd(loop, fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, display_tick, NULL) != 1) {
+        close(fd);
+        return;
+    }
+    g_display_timer = fd;
+}
+
+static jmethodID display_method(JNIEnv *e, jobject obj, const char *name, const char *sig) {
+    if ((*e)->ExceptionCheck(e) || !obj) return NULL;
+    jclass cls = (*e)->GetObjectClass(e, obj);
+    return cls && !(*e)->ExceptionCheck(e) ? (*e)->GetMethodID(e, cls, name, sig) : NULL;
+}
+static dm_display_info display_sample(ANativeActivity *a, int *menu_id) {
+    // WindowManager reports this Activity's own route on API 29 and up.
+    // Keep the last menu visibility across a transient detach, but never
+    // reuse old display timing after a failed lookup.
+    dm_display_info d = display_unknown;
+    JNIEnv *e = a->env;
+    if ((*e)->ExceptionCheck(e)) return d;
+    if ((*e)->PushLocalFrame(e, 16) < 0) { (*e)->ExceptionClear(e); return d; }
+    jmethodID get = display_method(e, a->clazz, "getWindowManager", "()Landroid/view/WindowManager;");
+    jobject manager = get ? (*e)->CallObjectMethod(e, a->clazz, get) : NULL;
+    get = display_method(e, manager, "getDefaultDisplay", "()Landroid/view/Display;");
+    jobject display = get ? (*e)->CallObjectMethod(e, manager, get) : NULL;
+    get = display_method(e, display, "isValid", "()Z");
+    if (!get || !(*e)->CallBooleanMethod(e, display, get) || (*e)->ExceptionCheck(e)) goto done;
+    get = display_method(e, display, "getDisplayId", "()I");
+    jint id = get ? (*e)->CallIntMethod(e, display, get) : -1;
+    if ((*e)->ExceptionCheck(e) || id < 0) goto done;
+    *menu_id = id;
+    if (!g_display_resumed || !g_display_window) goto done;
+    get = display_method(e, display, "getMode", "()Landroid/view/Display$Mode;");
+    jobject mode = get ? (*e)->CallObjectMethod(e, display, get) : NULL;
+    get = display_method(e, mode, "getModeId", "()I");
+    jint mode_id = get ? (*e)->CallIntMethod(e, mode, get) : -1;
+    if ((*e)->ExceptionCheck(e) || mode_id < 0) goto done;
+    get = display_method(e, mode, "getRefreshRate", "()F");
+    double hz = get ? (*e)->CallFloatMethod(e, mode, get) : 0;
+    if ((*e)->ExceptionCheck(e) || !isfinite(hz) || hz < 1 || hz >= 1000) goto done;
+    d = (dm_display_info){.valid = 1, .display_id = id, .mode_id = mode_id,
+                          .refresh_ns = (uint64_t)(1e9 / hz + 0.5), .arr = -1};
+    if (a->sdkVersion >= 36) {
+        get = display_method(e, display, "hasArrSupport", "()Z");
+        if (get) {
+            int arr = (*e)->CallBooleanMethod(e, display, get);
+            if (!(*e)->ExceptionCheck(e)) d.arr = !!arr;
+        }
+    }
+done:
+    if ((*e)->ExceptionCheck(e)) (*e)->ExceptionClear(e);
+    (*e)->PopLocalFrame(e, NULL);
+    return d;
+}
 static void refresh_menu_display(ANativeActivity *a) {
-    JNIEnv *env = a->env;
-    if ((*env)->ExceptionCheck(env) || (*env)->PushLocalFrame(env, 8) < 0) return;
-    jclass cls = (*env)->GetObjectClass(env, a->clazz);
-    jmethodID get = cls ? (*env)->GetMethodID(env, cls, "getWindowManager", "()Landroid/view/WindowManager;") : NULL;
-    jobject manager = get ? (*env)->CallObjectMethod(env, a->clazz, get) : NULL;
-    if ((*env)->ExceptionCheck(env) || !manager) goto done;
-    cls = (*env)->GetObjectClass(env, manager);
-    get = cls ? (*env)->GetMethodID(env, cls, "getDefaultDisplay", "()Landroid/view/Display;") : NULL;
-    jobject display = get ? (*env)->CallObjectMethod(env, manager, get) : NULL;
-    if ((*env)->ExceptionCheck(env) || !display) goto done;
-    cls = (*env)->GetObjectClass(env, display);
-    get = cls ? (*env)->GetMethodID(env, cls, "getDisplayId", "()I") : NULL;
-    jint id = get ? (*env)->CallIntMethod(env, display, get) : -1;
-    if (!(*env)->ExceptionCheck(env) && id >= 0 && atomic_exchange(&g_menu_display, id) != id) {
-        atomic_store(&g_menu_t, 0);  // cancel any menu gesture captured on the previous display
+    if (g_display_resumed && g_display_window) display_watch();
+    int id = -1;
+    display_publish(display_sample(a, &id));
+    if (id >= 0 && atomic_exchange(&g_menu_display, id) != id) {
+        // A DeX move can reuse the window. Reissue the rate vote on its new route.
+        pthread_mutex_lock(&g_win_mu);
+        ++g_rate_window_generation;
+        pthread_mutex_unlock(&g_win_mu);
+        atomic_store(&g_menu_t, 0);
         if (atomic_load(&g_running)) dm_overlay_redraw();
         LOG("[overlay] window display %d, menu button %s", id, id ? "hidden (Ctrl+M)" : "visible");
     }
-done:
-    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
-    (*env)->PopLocalFrame(env, NULL);
 }
 
 // ---- controllers attached: InputDevice's list, read once a second through JNI (a code-less NativeActivity has no InputManager listener). A device counts
@@ -983,6 +1124,12 @@ static void menu_close(void) {
     hold_sync(); dm_haptics_suspend(4, 0); dm_overlay_redraw();
     LOG("[menu] closed: the game goes on (gamepad %s, opacity %d%%, rumble %s, frame rate %s, %s)", atomic_load(&g_set_overlay) ? "on" : "off", atomic_load(&g_set_opacity),
         atomic_load(&g_set_rumble) ? "on" : "off", atomic_load(&g_set_fps) ? "shown" : "hidden", dm_opmode() ? "docked" : "handheld");
+}
+static void menu_display_pacing_step(int direction) {
+    int next = (dm_menu_display_pacing() + (direction < 0 ? 2 : 1)) % 3;
+    atomic_store(&g_set_display_pacing, next);
+    atomic_fetch_add(&g_menu_cfg_ver, 1);
+    dm_haptics_android_tap(); settings_save(); dm_overlay_redraw();
 }
 static void menu_rate_step(int direction) {
     if (!dm_menu_rate_supported()) {
@@ -1267,6 +1414,7 @@ static void menu_do(int item) {
     else if (item == OVM_VIVID) { atomic_store(&g_set_vivid, !atomic_load(&g_set_vivid)); atomic_fetch_add(&g_menu_cfg_ver, 1); settings_save(); }
     else if (item == OVM_FSR_SHARP || item == OVM_DRS_MIN || item == OVM_RS_MAX) return;
     else if (item == OVM_RATE) { menu_rate_step(1); return; }
+    else if (item == OVM_DISPLAY_PACING) { menu_display_pacing_step(1); return; }
     else if (item == OVM_DRS) { menu_drs_toggle(); return; }
     else if (item == OVM_DRS_NOW || item == OVM_DRS_HOOK) return;
     else if (item == OVM_MODE) { dm_set_opmode(dm_opmode() ? 0 : 1); settings_save(); }   // the game takes it when it goes on
@@ -1413,6 +1561,8 @@ static void menu_key(uint64_t bit) {   // a controller key pressed while the men
     else if ((bit==DM_BTN_LEFT || bit==DM_BTN_RIGHT) && item==OVM_RS_MAX) {menu_rs_max(dm_menu_rs_max()+(bit==DM_BTN_LEFT?-NX_RS_STEP:NX_RS_STEP));settings_save();}
     else if ((bit==DM_BTN_LEFT || bit==DM_BTN_RIGHT) && item==OVM_DRS && dm_menu_rs_live()) menu_rs_mode_step(bit==DM_BTN_LEFT?-1:1);
     else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_RATE) { menu_rate_step(bit == DM_BTN_LEFT ? -1 : 1); }
+    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_DISPLAY_PACING)
+        menu_display_pacing_step(bit == DM_BTN_LEFT ? -1 : 1);
     else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_FG_MULT) { fg_mult_step(bit == DM_BTN_LEFT ? -1 : 1); dm_overlay_redraw(); }
     else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && (item==OVM_DIAG_SNAPSHOT || item==OVM_DIAG_DELAY)) { diag_option_step(item==OVM_DIAG_DELAY,bit==DM_BTN_LEFT?-1:1); }
     else if ((bit==DM_BTN_LEFT || bit==DM_BTN_RIGHT) && item==OVM_FG_FIXED){fg_fixed_set(dm_menu_fg_flow()+(bit==DM_BTN_LEFT?-5:5));settings_save();dm_overlay_redraw();}
@@ -2105,6 +2255,9 @@ static void env_file(const char *path) {   // KEY=VALUE per line (# comments): s
 }
 __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActivity *act, void *saved, size_t saved_size) {
     (void)saved; (void)saved_size;
+    // A configuration change may replace the Activity in this game process.
+    g_display_window = g_display_resumed = 0;
+    display_stop();
     g_act = act;
     refresh_menu_display(act);
     { AConfiguration *cfg = AConfiguration_new(); AConfiguration_fromAssetManager(cfg, act->assetManager); g_dpi = AConfiguration_getDensity(cfg); AConfiguration_delete(cfg); }
