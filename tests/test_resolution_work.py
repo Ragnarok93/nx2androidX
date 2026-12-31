@@ -46,14 +46,14 @@ int main(void) {
     nx_rs_work w={0};
     for (unsigned frame=1;frame<=4;frame++) {
         nx_rs_work_frame(&w,frame);
-        assert(nx_rs_work_admit(&w,1,75,4));
+        assert(nx_rs_work_admit(&w,1,75,4,0));
         nx_rs_work_end(&w,998,1);
         nx_rs_work_frame(&w,frame); // submission in the same frame
-        assert(nx_rs_work_admit(&w,2,75,5)==(frame==1 || frame==4));
+        assert(nx_rs_work_admit(&w,2,75,5,0)==(frame==1 || frame==4));
         nx_rs_work_end(&w,frame==3?270:1,frame==1 || frame==4);
-        assert(nx_rs_work_admit(&w,3,75,0));
+        assert(nx_rs_work_admit(&w,3,75,0,0));
         nx_rs_work_end(&w,1,1);
-        assert(nx_rs_work_admit(&w,4,125,5));
+        assert(nx_rs_work_admit(&w,4,125,5,0));
         nx_rs_work_end(&w,1,1);
     }
     // Identical shaders can open both the largest pass and many small
@@ -65,23 +65,45 @@ int main(void) {
         ++collide;
     for (unsigned f=1;f<=4;f++) {
         nx_rs_work_frame(&w,f);
-        assert(nx_rs_work_admit(&w,1,75,5));
+        assert(nx_rs_work_admit(&w,1,75,5,0));
         nx_rs_work_end(&w,1000,1);
-        assert(nx_rs_work_admit(&w,collide,75,5));
+        assert(nx_rs_work_admit(&w,collide,75,5,0));
         nx_rs_work_end(&w,260,1);
         for (unsigned j=0;j<8;j++) {
-            assert(nx_rs_work_admit(&w,1,75,5)==(f==1));
+            assert(nx_rs_work_admit(&w,1,75,5,0)==(f==1));
             nx_rs_work_end(&w,j==3?90:1,f==1);
         }
-        assert(nx_rs_work_admit(&w,2,75,1));
+        assert(nx_rs_work_admit(&w,2,75,1,0));
         nx_rs_work_end(&w,90,1);
+    }
+    // The FFR capture paid for more passes above 100%, and scaled
+    // replay cost more even at 75%. Only skip a recurring small composite
+    // when a larger eligible group exists. Keep tracking changes in cost.
+    for (unsigned pct=75;pct<=175;pct+=50) {
+        w=(nx_rs_work){0};
+        for (int f=1;f<=4;f++) {
+            nx_rs_work_frame(&w,f);
+            assert(nx_rs_work_admit(&w,1,pct,0,1));
+            nx_rs_work_end(&w,160,1);
+            int admit=nx_rs_work_admit(&w,2,pct,0,1);
+            assert(admit==(f==1 || f==4));
+            nx_rs_work_end(&w,f==3?30:2,admit);
+            assert(nx_rs_work_admit(&w,3,pct,0,0));
+            nx_rs_work_end(&w,1,1);
+        }
+        w=(nx_rs_work){0};
+        for (int f=1;f<=3;f++) {
+            nx_rs_work_frame(&w,f);
+            assert(nx_rs_work_admit(&w,2,pct,0,1));
+            nx_rs_work_end(&w,1,1);
+        }
     }
     // Never suppress the only scene because its pass has a low draw count.
     for (int frame=6;frame<10;frame++) {
         nx_rs_work_frame(&w,frame);
-        assert(nx_rs_work_admit(&w,1,75,3));
+        assert(nx_rs_work_admit(&w,1,75,3,0));
         nx_rs_work_end(&w,4096,0); // unsupported pass
-        assert(nx_rs_work_admit(&w,2,75,3));
+        assert(nx_rs_work_admit(&w,2,75,3,0));
         nx_rs_work_end(&w,1,1);
     }
 }

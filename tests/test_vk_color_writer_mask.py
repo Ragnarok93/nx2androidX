@@ -22,10 +22,11 @@ static int g_input_pending,g_pass_wmem;
 enum {VK_ATTACHMENT_LOAD_OP_LOAD=0,VK_ATTACHMENT_STORE_OP_STORE=0};
 static struct {int loadOp,storeOp;} P_ca[8];
 static struct {unsigned im;} P_att[9];
-static struct {int storeOp;} P_da;
+static unsigned P_ds_drawn;
 static struct {unsigned target;} g_rs_frame;
 static int g_rs_replay,rs_scene_active;
-static void rs_scene_end(int cb,unsigned mask){assert(cb && mask==(P_color_cleared|P_color_drawn|256u));}
+static unsigned rs_scene_publish_ds(unsigned im,unsigned mask){assert(im);return mask;}
+static void rs_scene_end(int cb,unsigned mask,unsigned ds){assert(cb && mask==(P_color_cleared|P_color_drawn) && !ds);}
 static int vk_cmd(void){return 1;}
 static void vkCmdEndRenderPass(int cb){(void)cb;}
 static void vkCmdEndRendering(int cb){(void)cb;}
@@ -61,7 +62,7 @@ int main(void){
         end = src.index('\n}', src.index('static void note_color_draw(',start))+2
         fixture = r'''#include <stdint.h>
 #include <assert.h>
-static unsigned P_color_drawn,g_draw_color_candidates;
+static unsigned P_color_drawn,g_draw_color_candidates,P_ds_drawn,g_draw_ds_candidates;
 '''
         cases = r'''
 int main(void){
@@ -70,8 +71,8 @@ int main(void){
     assert(color_draw_candidates(masks,4,0)==2);
     assert(!color_draw_candidates(masks,8,1));
     assert(color_draw_candidates(masks,99,0)==0x12);
-    g_draw_color_candidates=0x12;note_color_draw(0);assert(!P_color_drawn);
-    note_color_draw(1);assert(P_color_drawn==0x12);
+    g_draw_ds_candidates=4;g_draw_color_candidates=0x12;note_color_draw(0);assert(!P_color_drawn && !P_ds_drawn);
+    note_color_draw(1);assert(P_color_drawn==0x12 && P_ds_drawn==4);
     g_draw_color_candidates=0x40;note_color_draw(3);assert(P_color_drawn==0x52);
     return 0;
 }'''

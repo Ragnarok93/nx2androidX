@@ -1,7 +1,7 @@
 #version 450
 layout(set = 0, binding = 0) uniform sampler2D tex;
 layout(push_constant) uniform DisplayParams {
-    vec4 sizes;
+    vec4 sizes; // inverse drawable picture size and normalized half-spacing, or zero for exact fetch
     vec2 origin;
     float sharpness;
     float vivid; // 1 UNORM, 2 sRGB attachment
@@ -19,7 +19,18 @@ vec3 vivid_color(vec3 rgb) {
     return rgb;
 }
 void main() {
-    ivec2 px = ivec2(gl_FragCoord.xy - params.origin);
-    vec4 src = texelFetch(tex, px, 0);
+    vec2 pos = gl_FragCoord.xy - params.origin;
+    vec4 src;
+    if (params.sizes.x > 0.0) {
+        // Four bilinear reads cover up to 4x4 texels. At 2:1 the weights
+        // along each axis are [1,3,3,1]/8. Filter before applying Vivid.
+        vec2 uv = pos * params.sizes.xy;
+        vec2 d = params.sizes.zw;
+        vec2 e = vec2(d.x, -d.y);
+        src = 0.25 * (textureLod(tex, uv - d, 0.0) + textureLod(tex, uv + d, 0.0)
+                    + textureLod(tex, uv - e, 0.0) + textureLod(tex, uv + e, 0.0));
+    } else {
+        src = texelFetch(tex, ivec2(pos), 0);
+    }
     color = vec4(vivid_color(src.rgb), src.a);
 }

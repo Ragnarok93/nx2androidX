@@ -50,8 +50,9 @@ static struct {int storeOp;} P_da;
 static struct {unsigned target;} g_rs_frame;
 static uint64_t P_feedback_fs;
 static int g_rs_replay,rs_scene_active;
-static unsigned scene_writes;
-static void rs_scene_end(int cb,unsigned mask){(void)cb;scene_writes=mask;rs_scene_active=0;}
+static unsigned scene_writes,P_ds_drawn;
+static unsigned rs_scene_publish_ds(int *im,unsigned mask){assert(im);return mask;}
+static void rs_scene_end(int cb,unsigned mask,unsigned ds){(void)cb;scene_writes=mask|(ds<<7);rs_scene_active=0;}
 static struct {int loadOp,storeOp;VkClearValue clearValue;} P_ca[8];
 static int g_pass_wmem;
 static struct {uint32_t layerCount;void *pDepthAttachment;} P_ri;
@@ -109,10 +110,10 @@ int main(void){
     P_ca[3].storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;P_ca[6].loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
     vk_end_pass();assert(backed==0x6e && linear==0x24);
     reset(1);g_pass_draws=1;P_color_drawn=0x88;P_feedback_fs=1;rs_scene_active=1;
-    vk_end_pass();assert(scene_writes==0x188 && !P_feedback_fs && !rs_scene_active && published==0x88);
+    vk_end_pass();assert(scene_writes==0x88 && !P_feedback_fs && !rs_scene_active && published==0x88);
     reset(1);g_rs_replay=1;g_rs_frame.target=75;g_rs_pass_scaled=1;rs_scene_active=1;
     P_att[8].im=&images[0];P_da.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
-    P_color_cleared=2;g_pass_draws=1;vk_end_pass();
+    P_color_cleared=2;P_ds_drawn=2;g_pass_draws=1;vk_end_pass();
     assert(scene_writes==0x102 && g_rs_recorded_passes==1 && !g_rs_pass_scaled && published==2);
 
     return 0;

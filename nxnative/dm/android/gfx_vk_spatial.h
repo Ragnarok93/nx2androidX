@@ -13,11 +13,12 @@ int vk_pass_dump_user_active(void);
 
 enum { SP_EASU, SP_RCAS, SP_GSR1, SP_VIVID, SP_PASS_COUNT };
 enum { SP_SOURCE, SP_INTERMEDIATE, SP_DISPLAY, SP_OUTPUT, SP_FLOW0, SP_FLOW1, SP_RESOLVE, SP_IMAGE_COUNT };
-enum { SP_SLOTS = 8, SP_QUERY_STRIDE = 10 };
+enum { SP_SLOTS = 8, SP_QUERY_STRIDE = 10, SP_SETS = SP_OUTPUT + 1 };
 
 typedef struct {
     vkimg_t texture;
-    VkImageView view;
+    VkImageView view, display_view;
+    int display_view_failed;
     VkImageUsageFlags usage;
     VkFormat view_fmt;
     VkFence last_use;
@@ -28,7 +29,7 @@ static struct {
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
     VkDescriptorPool pool;
-    VkDescriptorSet set[3], direct_set[SP_SLOTS];
+    VkDescriptorSet set[SP_SETS], direct_set[SP_SLOTS];
     VkSampler sampler;
     VkPipeline pipeline[SP_PASS_COUNT];
     VkFormat fmt;
@@ -48,7 +49,7 @@ static struct {
     int motion_native;
     float flow_budget_ms;
     uint32_t flow_cadence_us;
-    int flow_pressure, explicit_target;
+    int flow_pressure, explicit_target, supersampling;
     unsigned replay_flags;
     uint64_t ticket, attempted_ticket, retry_after, rcas_retry_after, measured_ticket;
     uint64_t coordination_deferred_ticket, temporal_inapplicable_ticket;
@@ -92,6 +93,8 @@ static struct {
 #endif
 
 static void spatial_image_drop(spatial_image *s) {
+    if (s->display_view && s->display_view != s->view)
+        vkDestroyImageView(V.dev, s->display_view, NULL);
     if (s->view) vkDestroyImageView(V.dev, s->view, NULL);
     if (s->texture.img) vkDestroyImage(V.dev, s->texture.img, NULL);
     if (s->texture.mem) vkFreeMemory(V.dev, s->texture.mem, NULL);
@@ -146,6 +149,7 @@ static void spatial_drop_images(void) {
     dm_recon_shared_succeeded(&g_spatial.shared_output_retry);
     dm_recon_shared_succeeded(&g_spatial.resolve_retry);
     g_spatial.resolve_extent = (VkExtent2D){0};
+    g_spatial.supersampling = 0;
     g_spatial.resolve_ticket = 0;
 }
 
@@ -168,11 +172,12 @@ static int spatial_pipeline_ready(int pass) {
         VkPushConstantRange pc = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
         VkPipelineLayoutCreateInfo lc = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &g_spatial.dsl, 1, &pc};
         if (!r) r = vkCreatePipelineLayout(V.dev, &lc, NULL, &g_spatial.layout);
-        VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 + SP_SLOTS};
-        VkDescriptorPoolCreateInfo pool = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 3 + SP_SLOTS, 1, &ps};
+        VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SP_SETS + SP_SLOTS};
+        VkDescriptorPoolCreateInfo pool = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, SP_SETS + SP_SLOTS, 1, &ps};
         if (!r) r = vkCreateDescriptorPool(V.dev, &pool, NULL, &g_spatial.pool);
-        VkDescriptorSetLayout ls[3] = {g_spatial.dsl, g_spatial.dsl, g_spatial.dsl};
-        VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_spatial.pool, 3, ls};
+        VkDescriptorSetLayout ls[SP_SETS];
+        for (unsigned i = 0; i < SP_SETS; i++) ls[i] = g_spatial.dsl;
+        VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_spatial.pool, SP_SETS, ls};
         if (!r) r = vkAllocateDescriptorSets(V.dev, &ai, g_spatial.set);
         VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, NULL, 0, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST,
             VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
@@ -356,7 +361,7 @@ static void spatial_draw(VkCommandBuffer cb, int pass, VkDescriptorSet set, VkIm
                      int x, int y, uint32_t w, uint32_t h, spatial_constants c) {
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, view,
         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED,
-        pass == SP_VIVID ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        pass == SP_VIVID && !c.sizes[0] ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0,
         {{x, y}, {w, h}}, 1, 0, 1, &ca, NULL, NULL};
@@ -700,6 +705,58 @@ static int spatial_drop_retired_resolve(void) {
     return 1;
 }
 
+// Spread the two taps per axis from the original pixel center to +/-0.75
+// source pixels at 2:1, then use quarter-footprint offsets beyond 3:1.
+// At 2:1 a linear blit only averages the center pair. The wider kernel
+// attenuates near-Nyquist edges without sharpening halos or negative lobes.
+static float spatial_reduce_offset(uint32_t src, uint32_t dst) {
+    if (src <= dst) return 0;
+    float r = (float)src / (float)dst;
+    float d = r < 2 ? sqrtf((r*r - 1) * (3.0f/16.0f)) : fmaxf(0.75f, 0.25f*r);
+    return d / (float)src;
+}
+
+// The SP_OUTPUT descriptor follows exactly the lifetime of its allocation.
+// Existing last_use fences cover both the resolve and direct presentation.
+// Reconstruction writes encoded bytes via UNORM. Sample its sRGB alias for
+// linear-light reduction into an sRGB destination, as with a Vulkan blit.
+static int spatial_reduce_ready(void) {
+    spatial_image *s = &g_spatial.image[SP_OUTPUT];
+    if (!(s->usage & VK_IMAGE_USAGE_SAMPLED_BIT) || s->texture.fmt != g_sfmt || s->display_view_failed)
+        return 0;
+    if (s->display_view) return spatial_pipeline_ready(SP_VIVID);
+    VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+    if ((spatial_features(g_sfmt) & need) != need || !spatial_pipeline_ready(SP_VIVID)) return 0;
+    VkImageView view = s->view;
+    if (s->view_fmt != g_sfmt) {
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, s->texture.img,
+            VK_IMAGE_VIEW_TYPE_2D, g_sfmt, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        if (vkCreateImageView(V.dev, &vi, NULL, &view)) {
+            s->display_view_failed = 1;
+            return 0;
+        }
+    }
+    VkDescriptorImageInfo info = {g_spatial.sampler, view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_spatial.set[SP_OUTPUT],
+        0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &info};
+    vkUpdateDescriptorSets(V.dev, 1, &write, 0, NULL);
+    s->display_view = view;
+    return 1;
+}
+
+static int spatial_reduce(VkCommandBuffer cb, VkImage dst, VkImageView view, VkImageLayout layout,
+                          int x, int y, uint32_t w, uint32_t h, int vivid) {
+    const vkimg_t *src = &g_spatial.image[SP_OUTPUT].texture;
+    if (!view || !w || !h || w > src->w || h > src->h || (w == src->w && h == src->h) ||
+        !spatial_reduce_ready()) return 0;
+    spatial_constants c = {{1.0f/w, 1.0f/h, spatial_reduce_offset(src->w,w), spatial_reduce_offset(src->h,h)},
+        {(float)x,(float)y}, 0, vivid ? (spatial_unorm_format(g_sfmt) == g_sfmt ? 1.0f : 2.0f) : 0.0f};
+    barrier(cb, dst, layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    spatial_draw(cb, SP_VIVID, g_spatial.set[SP_OUTPUT], view, x, y, w, h, c);
+    return 1;
+}
+
 static spatial_image *spatial_prepare_resolve(uint32_t w, uint32_t h, uint64_t ticket) {
     VkExtent2D extent = g_spatial.resolve_extent;
     if (!extent.width || !extent.height || extent.width > w || extent.height > h ||
@@ -711,7 +768,9 @@ static spatial_image *spatial_prepare_resolve(uint32_t w, uint32_t h, uint64_t t
         return NULL;
     if (!dm_recon_shared_allowed(&g_spatial.resolve_retry, g_sfmt, extent.width, extent.height, ticket))
         return NULL;
-    if (!spatial_image_ready(SP_RESOLVE, extent.width, extent.height, usage, g_sfmt)) {
+    int ready = spatial_reduce_ready() && spatial_image_ready(SP_RESOLVE, extent.width, extent.height,
+        usage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, g_sfmt);
+    if (!ready && !spatial_image_ready(SP_RESOLVE, extent.width, extent.height, usage, g_sfmt)) {
         dm_recon_shared_failed(&g_spatial.resolve_retry, g_sfmt, extent.width, extent.height, ticket);
         return NULL;
     }
@@ -1062,12 +1121,17 @@ select_backend:;
     // Some drivers reject this combination; retain the old narrower allocation.
     VkImageUsageFlags shared_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    // Do not destroy a working narrower allocation solely to retry a wider
-    // usage combination. Retry the combination only on a real replacement.
+    if (g_spatial.supersampling) shared_usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+    // A DeX resize can turn a previously 1:1 output into a supersampled
+    // source without changing its size. Upgrade once, only after retirement.
     VkFormat out_view = raster_output ? sample_fmt : g_sfmt;
     g_spatial.image_reclaim_pending = 0;
     int output_ready = spatial_image_matches(output, w, h, out_usage, out_view) ||
         spatial_image_matches(output, w, h, shared_usage, sample_fmt);
+    if (output_ready && g_spatial.supersampling && !output->display_view_failed &&
+        !(output->usage & VK_IMAGE_USAGE_SAMPLED_BIT) &&
+        (!output->last_use || !spatial_wait(output->last_use, &g_spatial.report_alloc_wait_ns, 0)))
+        output_ready = 0;
     if (!output_ready && dm_recon_shared_allowed(&g_spatial.shared_output_retry,
             (uint32_t)g_sfmt, w, h, ticket) &&
         (raster_features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
@@ -1076,8 +1140,12 @@ select_backend:;
         else if (!g_spatial.image_reclaim_pending)
             dm_recon_shared_failed(&g_spatial.shared_output_retry, (uint32_t)g_sfmt, w, h, ticket);
     }
-    if (!output_ready && !g_spatial.image_reclaim_pending)
+    if (!output_ready && !g_spatial.image_reclaim_pending) {
         output_ready = spatial_image_ready(SP_OUTPUT, w, h, out_usage, out_view);
+        // Keep a working transfer-only fallback instead of reallocating
+        // it every frame on a driver that rejects combined image usage.
+        if (output_ready && g_spatial.supersampling) output->display_view_failed = 1;
+    }
     g_spatial.report_allocated = output_ready ?
         (VkExtent2D){output->texture.w, output->texture.h} : (VkExtent2D){0};
     int base_ready = output_ready && (!stage_needed ||
@@ -1214,7 +1282,10 @@ select_backend:;
         spatial_draw(cb, SP_RCAS, g_spatial.set[SP_INTERMEDIATE], output->view, 0, 0, w, h, params);
         barrier(cb, output->texture.img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
     }
-    if (resolve) {
+    if (resolve && spatial_reduce(cb, resolve->texture.img, resolve->view, VK_IMAGE_LAYOUT_UNDEFINED,
+                                  0, 0, resolve->texture.w, resolve->texture.h, 0)) {
+        barrier(cb, resolve->texture.img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    } else if (resolve) {
         const int full[4] = {0, 0, (int)w, (int)h};
         barrier(cb, resolve->texture.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         spatial_blit(cb, output->texture.img, resolve->texture.img, full,

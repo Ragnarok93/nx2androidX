@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ReconstructionTiming(unittest.TestCase):
     def test_query_ring_wrap_and_stale_backend(self):
         h = (ROOT/'nxnative/dm/android/gfx_vk_spatial.h').read_text()
+        enums = h[h.index('enum { SP_EASU'):h.index('typedef struct {')]
         state = h[h.index('static struct {'):h.index('static void spatial_image_drop(')]
         reader = h[h.index('static void spatial_read_timing('):h.index('static int spatial_active,')]
         source = r'''
@@ -24,10 +25,7 @@ class ReconstructionTiming(unittest.TestCase):
 #define VK_SUCCESS 0
 #define VK_TRUE 1
 #define VK_QUERY_RESULT_64_BIT 1
-#define SP_SLOTS 8
-#define SP_QUERY_STRIDE 10
-#define SP_PASS_COUNT 4
-#define SP_IMAGE_COUNT 6
+'''+enums+r'''
 typedef int VkImageView,VkDescriptorSetLayout,VkPipelineLayout,VkDescriptorPool,VkDescriptorSet,VkSampler,VkPipeline,VkFormat,VkCommandPool,VkCommandBuffer,VkFence,VkQueryPool;
 typedef struct { uint32_t width,height; } VkExtent2D;
 typedef uint64_t VkImage;

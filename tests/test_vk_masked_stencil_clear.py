@@ -29,6 +29,7 @@ static struct{unsigned layerCount;} P_ri={3};
 static struct{unsigned folded;} g_vkst;
 static int P_cleared,g_x_tracepass,g_sub_pass,g_rs_pass_scaled,ends,masked,full,depth,fail,empty,whole,change_extent,begins;
 static unsigned value,last_mask,last_ref;
+static unsigned P_ds_drawn,rs_scene_active,rs_scene_omitted;
 static int begin_pass(void){begins++;if(!S.pass_open){S.pass_open=2;P_da.storeOp=P_sa.storeOp=0;if(change_extent)empty=0;}return 1;}
 static int pass_commit(void){S.pass_open=1;return 1;}
 static void vk_end_pass(void){S.pass_open=0;ends++;}
@@ -41,13 +42,13 @@ static int clear_stencil_masked(unsigned ref,unsigned mask,VkRect2D r){assert(r.
         cases=r'''
 int main(void){
  S.daspect=6;S.pass_open=1;value=0xa5;p_clear_ds c={.stencil=0x1b,.stencil_mask=0x0f};
- clear_ds(&c);assert(value==0xab&&masked==1&&!full&&last_mask==15&&last_ref==27);
+ clear_ds(&c);assert(value==0xab&&masked==1&&!full&&last_mask==15&&last_ref==27&&P_ds_drawn==4);
  c.stencil_mask=0x100;clear_ds(&c);assert(masked==1&&!full&&value==0xab);
  c.stencil_mask=0xff;clear_ds(&c);assert(full==1&&value==27);
  c.stencil_mask=0x0f;c.depth_mask=1;c.depth=.5f;clear_ds(&c);assert(depth==1&&masked==2&&full==1);
  S.pass_open=2;whole=1;clear_ds(&c);assert(P_da.loadOp==1&&P_da.clearValue.depthStencil.depth==.5f&&P_cleared&&g_vkst.folded==1&&masked==3&&S.pass_open==1);
  P_da.storeOp=P_sa.storeOp=2;clear_ds(&c);assert(ends==1&&masked==4&&S.pass_open==1);
- fail=1;value=0xa5;clear_ds(&c);assert(value==0xa5&&masked==4&&full==1);
+ fail=1;value=0xa5;P_ds_drawn=0;clear_ds(&c);assert(value==0xa5&&masked==4&&full==1&&P_ds_drawn==2);
  empty=1;clear_ds(&c);assert(masked==4&&full==1);empty=0;
  S.daspect=2;c.depth_mask=0;clear_ds(&c);assert(masked==4&&full==1);
  // Empty native clear cannot split a read-only pass.

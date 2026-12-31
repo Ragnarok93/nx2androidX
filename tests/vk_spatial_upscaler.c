@@ -653,37 +653,88 @@ static void check_letterbox_copy(void) {
     puts("letterbox clear and reconstructed picture copy PASS");
 }
 
+// Two-pixel bars are a worst case for a 2:1 bilinear blit: it preserves
+// alternating solid black and white. A checkerboard alone cannot distinguish
+// a 2x2 box from the four-tap filter. Check fractional reductions too.
 static void check_supersample_resolve(void) {
     CHECK(vkQueueWaitIdle(V.q));
+    enum { N = 24 };
+    const VkImageUsageFlags copy = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    for (int srgb=0; srgb<2; ++srgb) {
+        spatial_drop_images();
+        g_sfmt = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        assert(spatial_image_ready(SP_OUTPUT, N, N, copy | VK_IMAGE_USAGE_SAMPLED_BIT, spatial_unorm_format(g_sfmt)));
+        spatial_image *src=&g_spatial.image[SP_OUTPUT];
+        for (unsigned y=0;y<N;y++) for (unsigned x=0;x<N;x++) {
+            uint8_t *p=mapped+4*(N*y+x);
+            p[0]=(x/2)%2?255:0;
+            p[1]=(y/2)%2?255:0;
+            p[2]=(x+y)%2?255:0;
+            p[3]=173;
+        }
+        begin();
+        barrier(test_cb,src->texture.img,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkBufferImageCopy upload={0,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0},{N,N,1}};
+        vkCmdCopyBufferToImage(test_cb,pixels,src->texture.img,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&upload);
+        barrier(test_cb,src->texture.img,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL);
+        complete();
+        assert(spatial_image_ready(SP_RESOLVE,OUT,OUT,copy|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,g_sfmt));
+        spatial_image *dst=&g_spatial.image[SP_RESOLVE];
+        VkImageView previous=VK_NULL_HANDLE;
+        const unsigned sizes[]={12,18,8,6};
+        for (unsigned i=0;i<4;i++) {
+            unsigned d=sizes[i], origin=(OUT-d)/2;
+            begin();
+            spatial_prepare_present_target(test_cb,dst->texture.img,(VkExtent2D){d,d},(VkExtent2D){OUT,OUT});
+            assert(!spatial_reduce(test_cb,dst->texture.img,dst->view,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,0,0,N,N,0));
+            assert(!spatial_reduce(test_cb,dst->texture.img,dst->view,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,0,0,N+1,N,0));
+            assert(spatial_reduce(test_cb,dst->texture.img,dst->view,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                  origin,origin,d,d,0));
+            assert(src->display_view && (!previous || previous==src->display_view));
+            previous=src->display_view;
+            barrier(test_cb,dst->texture.img,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL);
+            complete();
+            readback_pixels(dst->texture.img,OUT,OUT);
+            assert(mapped[0]==0 && mapped[3]==255);
+            unsigned min=255,max=0;
+            for (unsigned y=1;y+1<d;y++) for (unsigned x=1;x+1<d;x++) {
+                const uint8_t *p=mapped+4*((y+origin)*OUT+x+origin);
+                if (d==12) {
+                    int low=srgb?137:64, high=srgb?225:191;
+                    assert(abs(p[0]-(x%2?high:low))<=2 && abs(p[1]-(y%2?high:low))<=2);
+                }
+                if (p[2]<min) min=p[2];
+                if (p[2]>max) max=p[2];
+                assert(p[3]==173);
+            }
+            // Source checkerboard filtered in linear light. A single
+            // bilinear fetch at 3:1 would reproduce 0/255 aliasing.
+            int grey=srgb?188:128;
+            assert(max-min<=68 && abs((int)(max+min)/2-grey)<=18);
+            fprintf(stderr,"supersample %u -> %u sRGB=%d checker range %u..%u PASS\n",N,d,srgb,min,max);
+        }
+        // Direct presentation fuses optional color adjustment and writes
+        // only the picture rectangle, including when the attachment is sRGB.
+        begin();
+        assert(spatial_reduce(test_cb,dst->texture.img,dst->view,VK_IMAGE_LAYOUT_GENERAL,0,0,12,12,1));
+        barrier(test_cb,dst->texture.img,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL);
+        complete();
+        readback_pixels(dst->texture.img,12,12);
+        const uint8_t *contrast=mapped+4*(12*2+3);
+        assert(contrast[0]>(srgb?225:191) && contrast[1]<(srgb?137:64) && contrast[3]==173);
+
+        // A failed optional color attachment can still use the transfer
+        // destination. Retain it and avoid retrying on the next frame.
+        g_spatial.resolve_extent=(VkExtent2D){12,12};
+        fail_spatial_allocation=1;
+        assert(spatial_prepare_resolve(N,N,10)==dst && !dst->view && dst->texture.img);
+        unsigned attempts=g_spatial.report_alloc_attempts;
+        assert(spatial_prepare_resolve(N,N,11)==dst && attempts==g_spatial.report_alloc_attempts);
+        src->usage &= ~VK_IMAGE_USAGE_SAMPLED_BIT;
+        assert(!spatial_reduce_ready());
+    }
     spatial_drop_images();
     g_sfmt=VK_FORMAT_R8G8B8A8_UNORM;
-    spatial_image src=source_image(4);
-    for(unsigned y=0;y<4;y++) for(unsigned x=0;x<4;x++) {
-        uint8_t *p=mapped+4*(4*y+x);
-        p[0]=p[1]=p[2]=(x+y)%2?255:0; p[3]=173;
-    }
-    begin();
-    barrier(test_cb,src.texture.img,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkBufferImageCopy upload={0,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0},{4,4,1}};
-    vkCmdCopyBufferToImage(test_cb,pixels,src.texture.img,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&upload);
-    barrier(test_cb,src.texture.img,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL);
-    complete();
-    assert(spatial_image_ready(SP_OUTPUT,2,2,VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT,g_sfmt));
-    spatial_image *out=&g_spatial.image[SP_OUTPUT];
-    int crop[4]={0,0,4,4};
-    begin();
-    barrier(test_cb,out->texture.img,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    spatial_blit(test_cb,src.texture.img,out->texture.img,crop,2,2,0,VK_FILTER_LINEAR);
-    barrier(test_cb,out->texture.img,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL);
-    VkBufferImageCopy read={0,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0},{2,2,1}};
-    vkCmdCopyImageToBuffer(test_cb,out->texture.img,VK_IMAGE_LAYOUT_GENERAL,pixels,1,&read);
-    complete();
-    for(unsigned i=0;i<4;i++) {
-        for(unsigned j=0;j<3;j++) assert(abs((int)mapped[i*4+j]-128)<=1);
-        assert(mapped[i*4+3]==173);
-    }
-    spatial_image_drop(&src);spatial_drop_images();
-    puts("supersampling 2x checkerboard resolve PASS");
 }
 
 // Explicit opt-in because 4K temporal readback on a software ICD is expensive.
@@ -732,6 +783,7 @@ static void check_large_outputs(void) {
             selected_mode=modes[m];
             sharpness=50;
             const int supersampling = iw==1920 && ih==1080 && ow==3840 && oh==2160;
+            g_spatial.supersampling = supersampling;
             g_spatial.resolve_extent = supersampling ? (VkExtent2D){iw, ih} : (VkExtent2D){0};
             g_spatial.explicit_target = 1;
             spatial_image *out=spatial_reconstruct(&src.texture,crop,0,ow,oh,++ticket,NULL);
@@ -748,6 +800,7 @@ static void check_large_outputs(void) {
                     spatial_mode_name(selected_mode),ow,oh);
             if (supersampling) {
                 spatial_image *display = spatial_display_resolved(ticket);
+                assert(out->display_view && display && display->view);
                 assert(display && display->texture.w == iw && display->texture.h == ih);
                 assert(!spatial_display_resolved(ticket - 1));
                 begin();

@@ -67,8 +67,13 @@ static void mutable_scene_case(VkFormat z,int force_compute) {
             .layerCount=1,.colorAttachmentCount=1,.pColorAttachments=P_ca,
             .pDepthAttachment=has_z?&P_da:NULL,.pStencilAttachment=has_z?&P_sa:NULL};
         g_rs_pass_scaled=0;
-        assert(rs_scene_begin(cb) && P_ca[0].imageView!=owners[0]->view);
+        assert(rs_scene_begin(cb,images[1].aspect) && P_ca[0].imageView!=owners[0]->view);
         if (has_z) assert(P_da.imageView!=owners[1]->view && P_da.imageView==P_sa.imageView);
+        if (pass && has_z) {
+            assert(rs_scene_seeded==images[1].aspect);
+            assert(P_da.loadOp==VK_ATTACHMENT_LOAD_OP_CLEAR && P_da.clearValue.depthStencil.depth==.625f);
+            assert(P_sa.loadOp==VK_ATTACHMENT_LOAD_OP_CLEAR && P_sa.clearValue.depthStencil.stencil==0x7b);
+        }
         if (compute) assert(g_dsc.p && g_dsc.set && g_dsc.set_epoch==g_set_epoch);
         vkCmdBeginRendering(cb,&P_ri);
         if (pass && has_z) {
@@ -77,8 +82,10 @@ static void mutable_scene_case(VkFormat z,int force_compute) {
             vkCmdClearAttachments(cb,1,&c,1,&rect);
         }
         vkCmdEndRendering(cb);
-        images[0].content_seq++;images[1].content_seq++;
-        rs_scene_end(cb,has_z?257u:1u);
+        images[0].content_seq++;
+        unsigned writes=has_z?rs_scene_publish_ds(images+1,pass?VK_IMAGE_ASPECT_STENCIL_BIT:0):0;
+        if (has_z) assert(writes==(pass?VK_IMAGE_ASPECT_STENCIL_BIT:images[1].aspect));
+        rs_scene_end(cb,1,writes);
         memory_barrier();
         VkBufferImageCopy copy={0,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0},{W,H,1}};
         vkCmdCopyImageToBuffer(cb,images[0].img,VK_IMAGE_LAYOUT_GENERAL,host,1,&copy);

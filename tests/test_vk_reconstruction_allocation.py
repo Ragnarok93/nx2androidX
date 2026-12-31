@@ -33,9 +33,9 @@ enum { VK_IMAGE_USAGE_TRANSFER_SRC_BIT=1, VK_IMAGE_USAGE_TRANSFER_DST_BIT=2,
        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT=16 };
 #define SP_TEMPORAL 1
 typedef struct { struct { int img; unsigned w,h,fmt; } texture;
-    VkFormat view_fmt; VkImageUsageFlags usage; uint64_t last_use; unsigned bytes; } spatial_image;
+    VkFormat view_fmt; VkImageUsageFlags usage; uint64_t last_use; unsigned bytes; int display_view_failed; } spatial_image;
 static VkFormat g_sfmt=37;
-static struct { spatial_image image[SP_IMAGE_COUNT]; dm_recon_shared_retry shared_output_retry; VkExtent2D report_allocated;
+static struct { spatial_image image[SP_IMAGE_COUNT]; dm_recon_shared_retry shared_output_retry; VkExtent2D report_allocated; int supersampling;
     uint64_t report_alloc_wait_ns, rcas_retry_after, retry_after, temporal_inapplicable_ticket; unsigned report_alloc_waits; int image_reclaim_pending; } g_spatial;
 static unsigned cap, failure_shared, shared_attempts, evictions, deferred, last_mode, sharpened, direct_available, native_available;
 static unsigned first_mandatory, first_optional, attempts, recovery_cancels;
@@ -87,6 +87,14 @@ select_backend:;
 }
 static void reset(unsigned budget) { memset(&g_spatial,0,sizeof g_spatial);cap=budget;failure_shared=shared_attempts=evictions=deferred=last_mode=sharpened=first_mandatory=first_optional=attempts=recovery_cancels=0; }
 int main(void) {
+    reset(100);
+    assert(!(run(SP_BILINEAR,0,0,2560,98)->usage & VK_IMAGE_USAGE_SAMPLED_BIT));
+    g_spatial.supersampling=1;
+    assert(run(SP_BILINEAR,0,0,2560,99)->usage & VK_IMAGE_USAGE_SAMPLED_BIT);
+    reset(100);g_spatial.supersampling=1;failure_shared=1;
+    assert(!(run(SP_BILINEAR,0,0,2560,99)->usage & VK_IMAGE_USAGE_SAMPLED_BIT));
+    assert(!(run(SP_BILINEAR,0,0,2560,230)->usage & VK_IMAGE_USAGE_SAMPLED_BIT));
+    assert(shared_attempts==1 && last_mode==SP_BILINEAR);
     reset(85);
     assert(run(SP_BILINEAR,0,1,1920,100));
     assert(first_mandatory && first_optional>first_mandatory);

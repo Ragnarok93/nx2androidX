@@ -18,6 +18,7 @@
 #include "gfx_vk_resolution_storage_format.h"
 #include "rs_types.inc"
 #include "producer.vert.h"
+#include "slope.vert.h"
 #include "producer.frag.h"
 #include "consumer.frag.h"
 #include "stencil.frag.h"
@@ -116,8 +117,10 @@ static VkShaderModule module(const uint32_t *p,size_t n) {
     VkShaderModuleCreateInfo ci={VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,NULL,0,n,p};
     VkShaderModule m;CHECK(vkCreateShaderModule(V.dev,&ci,NULL,&m));return m;
 }
-static VkPipeline pipeline(int depth,const uint32_t *words,size_t size) {
-    VkShaderModule vs=module(producer_vert,sizeof producer_vert),fs=words?module(words,size):VK_NULL_HANDLE;
+static VkPipeline raster_pipeline(int depth,const uint32_t *words,size_t size,
+                                  int slope,int write_depth,VkCompareOp compare) {
+    VkShaderModule vs=slope?module(slope_vert,sizeof slope_vert):module(producer_vert,sizeof producer_vert);
+    VkShaderModule fs=words?module(words,size):VK_NULL_HANDLE;
     VkPipelineShaderStageCreateInfo st[2]={{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,NULL,0,VK_SHADER_STAGE_VERTEX_BIT,vs,"main"},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,NULL,0,VK_SHADER_STAGE_FRAGMENT_BIT,fs,"main"}};
     VkPipelineVertexInputStateCreateInfo vi={VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -125,7 +128,7 @@ static VkPipeline pipeline(int depth,const uint32_t *words,size_t size) {
     VkPipelineViewportStateCreateInfo vp={VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,NULL,0,1,NULL,1,NULL};
     VkPipelineRasterizationStateCreateInfo rs={VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,NULL,0,0,0,VK_POLYGON_MODE_FILL,VK_CULL_MODE_NONE,VK_FRONT_FACE_COUNTER_CLOCKWISE,0,0,0,0,1};
     VkPipelineMultisampleStateCreateInfo ms={VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,NULL,0,VK_SAMPLE_COUNT_1_BIT};
-    VkPipelineDepthStencilStateCreateInfo dz={VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,NULL,0,depth,depth && !words,words?VK_COMPARE_OP_EQUAL:VK_COMPARE_OP_LESS};
+    VkPipelineDepthStencilStateCreateInfo dz={VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,NULL,0,depth,write_depth,compare};
     VkPipelineColorBlendAttachmentState att={.colorWriteMask=15};
     VkPipelineColorBlendStateCreateInfo bl={VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,NULL,0,0,VK_LOGIC_OP_COPY,words?1:0,words?&att:NULL};
     VkDynamicState states[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};
@@ -134,6 +137,9 @@ static VkPipeline pipeline(int depth,const uint32_t *words,size_t size) {
     VkGraphicsPipelineCreateInfo ci={VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,&render,0,words?2:1,st,&vi,&ia,NULL,&vp,&rs,&ms,&dz,&bl,&dyn,layout};
     VkPipeline p;CHECK(vkCreateGraphicsPipelines(V.dev,VK_NULL_HANDLE,1,&ci,NULL,&p));
     vkDestroyShaderModule(V.dev,vs,NULL);vkDestroyShaderModule(V.dev,fs,NULL);return p;
+}
+static VkPipeline pipeline(int depth,const uint32_t *words,size_t size) {
+    return raster_pipeline(depth,words,size,0,depth && !words,words?VK_COMPARE_OP_EQUAL:VK_COMPARE_OP_LESS);
 }
 static void setup(uint32_t qf) {
     VkCommandPoolCreateInfo cp={VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,NULL,VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,qf};
@@ -663,7 +669,7 @@ int main(void) {
         run(1280,720,pct);
         run(1920,1080,pct);
     }
-    mutable_scene_compare();work_compare();scene_compare();direct_compare();scoped_clear_compare();scoped_depth_compare();stencil_compare();
+    mutable_scene_compare();work_compare();scene_compare();slope_compare();direct_compare();scoped_clear_compare();scoped_depth_compare();stencil_compare();
     vkDestroyPipeline(V.dev,depth_prepass,NULL);vkDestroyPipeline(V.dev,producer,NULL);vkDestroyPipeline(V.dev,consumer,NULL);vkDestroyPipelineLayout(V.dev,layout,NULL);
     vkDestroyDescriptorPool(V.dev,pool,NULL);vkDestroyDescriptorSetLayout(V.dev,dsl,NULL);vkDestroySampler(V.dev,sampler,NULL);
     vkUnmapMemory(V.dev,hostmem);vkDestroyBuffer(V.dev,host,NULL);vkFreeMemory(V.dev,hostmem,NULL);vkDestroyCommandPool(V.dev,cmdpool,NULL);

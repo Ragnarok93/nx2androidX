@@ -23,6 +23,9 @@ void main(){color=vec4(texelFetch(source,ivec2(gl_FragCoord.xy),0))/255.0;}
 "producer.vert":"""#version 450
 void main(){vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4(p*2.0-1.0,0.25,1);}
 """,
+"slope.vert":"""#version 450
+void main(){vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4(p*2.0-1.0,0.125+0.25*p.y,1);}
+""",
 "producer.frag":"""#version 450
 layout(push_constant) uniform PC {float scale; float halfWidth;} pc;
 layout(location=0) out vec4 color;

@@ -21,7 +21,7 @@ static inline void nx_rs_work_frame(nx_rs_work *w,uint64_t frame) {
     w->peak=0;
     w->pending=NULL;
 }
-static inline int nx_rs_work_admit(nx_rs_work *w,uint64_t key,unsigned pct,unsigned loads) {
+static inline int nx_rs_work_admit(nx_rs_work *w,uint64_t key,unsigned pct,unsigned loads,int color_only) {
     key^=key>>32;
     key*=UINT64_C(0x9e3779b97f4a7c15);
     // Several passes may start with identical shaders and attachments.
@@ -41,6 +41,11 @@ static inline int nx_rs_work_admit(nx_rs_work *w,uint64_t key,unsigned pct,unsig
     }
     w->pending=p;
     if (p) *p=(nx_rs_pass_history){.key=key,.frame=w->frame};
+    // Even a clear-only start pays a full native writeback. With a larger
+    // scaled scene present, keep recurring one- or two-draw color composites
+    // on their own grid. Resizing a fullscreen copy twice adds bandwidth
+    // and can alias text. Do not rule out a game's sole fullscreen pass.
+    if (color_only && prior && prior<=2 && w->previous>=8) return 0;
     // Use the largest actually scaled pass as a relative cost reference.
     // Each additional LOAD can incur a full-size import and export. Keep
     // the main scene even in games with very few draws. Unknown groups

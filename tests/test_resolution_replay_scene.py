@@ -52,7 +52,9 @@ static nx_rs_work g_rs_work;
 static struct {unsigned target;} g_rs_frame;
 typedef struct {uint64_t key; int writes;} shader;
 static shader vs={87,0},fs={22,0};
-static struct { unsigned rt_n,pass_open,rast_discard,pass_w,pass_h; shader *sh[3]; } S;
+static struct { unsigned rt_n,pass_open,rast_discard,pass_w,pass_h; shader *sh[3]; ds_st ds; p_depth_bounds bounds; } S;
+enum { VK_CONTENT_GPU=1 };
+static void vk_tex_note_content_write(vkimg_t *im,unsigned kind){assert(kind==VK_CONTENT_GPU);im->content_seq++;}
 static unsigned g_pass_draws,g_tf_in_pass;
 static int g_rs_pass_scaled,g_rs_scopes=1,g_tf_on,g_pd_state,g_x_nobar,g_x_color,g_x_depth;
 static int g_bis_on,g_x_listpasses,P_plain_alias_active;
@@ -89,9 +91,11 @@ void vkCmdBlitImage(VkCommandBuffer cb,VkImage src,VkImageLayout sl,VkImage dst,
     int store=(uintptr_t)src>=100;
     assert(store!=((uintptr_t)dst>=100));
     unsigned index=(unsigned)(uintptr_t)(store?dst:src)-1;
+    if(index==9 && images[8].img==(VkImage)(uintptr_t)10) index=8;
     assert(index<9 && count==1 && filter==VK_FILTER_NEAREST);
-    assert(blit->srcSubresource.aspectMask==images[index].aspect);
-    assert(blit->dstSubresource.aspectMask==images[index].aspect);
+    assert(blit->srcSubresource.aspectMask&images[index].aspect);
+    assert(blit->srcSubresource.aspectMask==blit->dstSubresource.aspectMask);
+    if(index==8) assert(store); // Native depth/stencil is never resampled for a comparison.
     VkOffset3D n=store?blit->dstOffsets[1]:blit->srcOffsets[1];
     VkOffset3D p=store?blit->srcOffsets[1]:blit->dstOffsets[1];
     assert((unsigned)n.x==S.pass_w && (unsigned)n.y==S.pass_h);
@@ -112,6 +116,7 @@ static void open_group(unsigned pct,unsigned frame,unsigned w,unsigned h,int mrt
     imports=exports=0;
     memset(P_att,0,sizeof P_att);
     memset(P_ca,0,sizeof P_ca);
+    P_da=P_sa=(VkRenderingAttachmentInfo){0};
     P_ri=(VkRenderingInfo){.renderArea.extent={w,h},.layerCount=1,
         .colorAttachmentCount=S.rt_n,.pColorAttachments=P_ca,.pDepthAttachment=mrt?&P_da:NULL};
     // Sparse MRT, two inactive aliases, no proof of direct guest addresses.
@@ -129,9 +134,18 @@ static void open_group(unsigned pct,unsigned frame,unsigned w,unsigned h,int mrt
     }
 }
 static void finish(unsigned draws,unsigned writes) {
-    if (rs_scene_active) rs_scene_end(vk_cmd(),writes|256u);
+    if (rs_scene_active) rs_scene_end(vk_cmd(),writes,0);
     nx_rs_work_end(&g_rs_work,draws,g_rs_pass_scaled);
     g_rs_pass_scaled=0;
+}
+static void combined(unsigned frame,uint64_t seq) {
+    open_group(155,frame,1384,780,1);
+    images[8].aspect=VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT;
+    images[8].fmt=P_att[8].fmt=VK_FORMAT_D24_UNORM_S8_UINT;
+    images[8].content_seq=seq;
+    P_da.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+    P_sa=P_da;P_ri.pStencilAttachment=&P_sa;
+    S.ds.dt=S.ds.st=1;
 }
 int main(void) {
     V.props.limits.maxFramebufferWidth=V.props.limits.maxFramebufferHeight=8192;
@@ -149,7 +163,8 @@ int main(void) {
         g_tf_in_pass=1;assert(!rs_scene_after_clear());g_tf_in_pass=0;
         S.pass_open=2;rs_scene_start(0);
         S.pass_open=1;assert(!rs_scene_after_clear());
-        assert(rs_scene_active && g_rs_pass_scaled && imports==(mrt?5u:1u));
+        assert(rs_scene_active && g_rs_pass_scaled && imports==(mrt?4u:1u));
+        assert(rs_scene_omitted==(mrt?VK_IMAGE_ASPECT_DEPTH_BIT:0));
         assert(P_ri.renderArea.extent.width==(w*pct+50)/100);
         assert(P_ri.renderArea.extent.height==(h*pct+50)/100);
         assert((uintptr_t)P_ca[0].imageView>=100 && !P_ca[2].imageView && !P_ca[4].imageView);
@@ -162,20 +177,76 @@ int main(void) {
     assert(!imports && !exports && !rs_scene_active && !g_rs_pass_scaled);
     assert((uintptr_t)P_ca[0].imageView==1 && (uintptr_t)P_da.imageView==9);
     assert(P_ri.renderArea.extent.width==1152);finish(998,0);
+    // Equal, inclusive and strict depth tests all need the same grid.
+    // Reject an untracked native prepass before imports or view mutation.
+    S.ds.dt=1;
+    unsigned prior_allocs=allocs;
     open_group(75,++frame,1152,648,1);rs_scene_start(0);
-    assert(g_rs_pass_scaled && imports==5);finish(998,0x2b);
-    assert(exports==4);
+    assert(!g_rs_pass_scaled && !imports && !exports && (uintptr_t)P_da.imageView==9 && allocs==prior_allocs);
+    finish(998,0);
+    open_group(75,++frame,1152,648,1);
+    P_da.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;P_da.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+    rs_scene_start(0);
+    assert(g_rs_pass_scaled && imports==4);
+    rs_scene_end(vk_cmd(),0x2b,rs_scene_publish_ds(images+8,VK_IMAGE_ASPECT_DEPTH_BIT));
+    finish(998,0);assert(exports==5);
     // LOAD hits on every plane, including depth with STORE_NONE.
     open_group(75,++frame,1152,648,1);
     for(unsigned i=0;i<9;i++)if(P_att[i].im)images[i].content_seq--;
     rs_scene_start(0);assert(g_rs_pass_scaled && imports==0);
     finish(998,1);assert(exports==1);
-    // A native write invalidates exactly its own plane. Aliases always reload.
+    // Aliased color must still reimport even when matching Z stays resident.
+    open_group(75,++frame,1152,648,1);
+    for(unsigned i=0;i<9;i++)if(P_att[i].im)images[i].content_seq--;
+    images[3].novl=1;
+    rs_scene_start(0);assert(g_rs_pass_scaled && imports==1);finish(998,1);
+    // A native Z write invalidates even a matching image handle.
     open_group(75,++frame,1152,648,1);
     for(unsigned i=0;i<8;i++)if(P_att[i].im)images[i].content_seq--;
     images[3].novl=1;
-    rs_scene_start(0);assert(g_rs_pass_scaled && imports==2);finish(998,1);
+    rs_scene_start(0);assert(!g_rs_pass_scaled && !imports);finish(998,0);
+    // A native full clear establishes an exact value. No depth round-trip
+    // is needed, even when the scale changes and the physical slot retires.
+    P_da.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;P_da.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+    P_da.clearValue.depthStencil.depth=.625f;
+    assert(rs_scene_publish_ds(images+8,0)==VK_IMAGE_ASPECT_DEPTH_BIT);
+    open_group(125,++frame,1152,648,1);images[8].content_seq--;
+    rs_scene_start(0);assert(g_rs_pass_scaled && imports==4);
+    assert(P_da.loadOp==VK_ATTACHMENT_LOAD_OP_CLEAR && P_da.clearValue.depthStencil.depth==.625f);
+    assert(!rs_scene_publish_ds(images+8,0));
+    finish(998,1);assert(exports==1);
+    // Even an apparently matching sequence cannot prove an aliased value.
+    open_group(125,++frame,1152,648,1);images[8].content_seq--;images[8].novl=1;
+    rs_scene_start(0);assert(!g_rs_pass_scaled && !imports);finish(998,0);
+    rs_scene_frame(100,++frame);
+    open_group(125,++frame,1152,648,1);images[8].content_seq-=2;
+    rs_scene_start(0);assert(!g_rs_pass_scaled && !imports);finish(998,0);
     open_group(75,++frame,1152,648,1);images[8].samples=4;
+    rs_scene_start(0);assert(!g_rs_pass_scaled && !imports);finish(998,0);
+    // A combined surface alternates with a second same-sized Z target.
+    // Both remain resident. Only a real stencil change can publish S.
+    combined(++frame,100);
+    P_da.loadOp=P_sa.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+    rs_scene_start(0);assert(g_rs_pass_scaled);
+    VkImageView first=P_da.imageView;
+    rs_scene_end(vk_cmd(),0,rs_scene_publish_ds(images+8,images[8].aspect));
+    finish(998,0);assert(exports==2);
+    combined(++frame,200);
+    images[8].img=(VkImage)(uintptr_t)10;
+    P_da.loadOp=P_sa.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+    rs_scene_start(0);assert(g_rs_pass_scaled && P_da.imageView!=first);
+    rs_scene_end(vk_cmd(),0,rs_scene_publish_ds(images+8,images[8].aspect));
+    finish(998,0);assert(exports==2);
+    combined(++frame,101);
+    rs_scene_start(0);assert(g_rs_pass_scaled && P_da.imageView==first);
+    assert(P_da.loadOp==VK_ATTACHMENT_LOAD_OP_LOAD && P_sa.loadOp==VK_ATTACHMENT_LOAD_OP_LOAD);
+    rs_scene_end(vk_cmd(),0,rs_scene_publish_ds(images+8,VK_IMAGE_ASPECT_STENCIL_BIT));
+    finish(998,0);assert(exports==1);
+    combined(++frame,102);
+    rs_scene_start(0);assert(g_rs_pass_scaled && P_da.imageView==first);
+    assert(!rs_scene_publish_ds(images+8,0));
+    finish(998,0);assert(!exports);
+    combined(++frame,102);images[8].plain_alias_incomplete=1;
     rs_scene_start(0);assert(!g_rs_pass_scaled && !imports);finish(998,0);
     rs_scene_frame(100,++frame);
 }

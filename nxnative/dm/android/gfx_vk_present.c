@@ -2167,9 +2167,16 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     int initialize_image = im && im->layout == VK_IMAGE_LAYOUT_UNDEFINED;
     if (initialize_image) { barrier(cb, im->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL); im->layout = VK_IMAGE_LAYOUT_GENERAL; }   // an imported frame buffer, first shown (gl_android.c)
     VkImageLayout lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    int vivid = dm_vivid_enabled() && vivid_record(cb, src, crop, flip_y, tgt, tview, dx, dy, dw, dh);
-    int exact_copy = !vivid && present_exact_copy(im,src,cw,ch,dw,dh,flip_y);
-    if (vivid) lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    // Only the presenter's own full, oriented reconstruction has a permanent
+    // sampled view. The LSFG path has already reduced its input before flow.
+    int want_vivid = dm_vivid_enabled();
+    const vkimg_t *output = &g_spatial.image[SP_OUTPUT].texture;
+    int reduced = src == output->img && !flip_y && !cx && !cy &&
+        (uint32_t)cw == output->w && (uint32_t)ch == output->h &&
+        spatial_reduce(cb, tgt, tview, lay, dx, dy, dw, dh, want_vivid);
+    int vivid = !reduced && want_vivid && vivid_record(cb, src, crop, flip_y, tgt, tview, dx, dy, dw, dh);
+    int exact_copy = !reduced && !vivid && present_exact_copy(im,src,cw,ch,dw,dh,flip_y);
+    if (reduced || vivid) lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     else if (exact_copy) {
         VkImageCopy copy = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {cx, cy, 0},
             {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {dx, dy, 0}, {dw, dh, 1}};
@@ -2248,7 +2255,8 @@ static int present_one(vkimg_t *im, VkImage src, const int crop[4], VkExtent2D p
     const unsigned path = (unsigned)exact_copy | ((unsigned)!!vivid << 1) |
         ((unsigned)!!flip_y << 2) | ((unsigned)!!overlay << 3) |
         ((unsigned)(overlay && ovm) << 4) | ((unsigned)(overlay && fps) << 5) |
-        ((unsigned)!!with_meta << 6);
+        ((unsigned)!!with_meta << 6) | ((unsigned)reduced << 7) |
+        ((unsigned)(reduced && want_vivid) << 8);
     const vk_pace_cost_key compose_key = {{
         (unsigned)cw, (unsigned)ch, dw, dh, g_sext.width, g_sext.height,
         (unsigned)(im ? im->fmt : VK_FORMAT_R8G8B8A8_UNORM), (unsigned)g_sfmt,
@@ -2688,6 +2696,7 @@ static void present_window(vkimg_t *im, const int *crop, double period, uint64_t
         vk_guest_flow_feedback(ticket,lifecycle_epoch,cadence.period_us,guest_pressure);
         needs_fg_resolve = target.width >= picture.width && target.height >= picture.height &&
             (target.width > picture.width || target.height > picture.height);
+        g_spatial.supersampling = needs_fg_resolve;
         g_spatial.resolve_extent = needs_fg_resolve && cadence.period_us && dm_fg_wants_input() ?
             picture : (VkExtent2D){0};
         g_spatial.explicit_target = output_height > 0;

@@ -47,7 +47,7 @@ static uint64_t work_draw(VkQueryPool queries,vkimg_t native[2],vk_rs_variant *o
         .pColorAttachments=P_ca,.pDepthAttachment=depth?&P_da:NULL};
     g_rs_pass_scaled=0;
     assert(nx_rs_raster_init(&g_rs_raster,W,H,W,H));
-    assert(rs_scene_begin(cb)==(pct!=100));
+    assert(rs_scene_begin(cb,VK_IMAGE_ASPECT_DEPTH_BIT)==(pct!=100));
     assert(g_rs_pass_scaled==(pct!=100));
     const unsigned w=P_ri.renderArea.extent.width,h=P_ri.renderArea.extent.height;
     assert(abs((int)(w*100)-(int)(W*pct))<=100);
@@ -68,8 +68,8 @@ static uint64_t work_draw(VkQueryPool queries,vkimg_t native[2],vk_rs_variant *o
     vkCmdDraw(cb,3,1,0,0);
     vkCmdEndQuery(cb,queries,0);
     vkCmdEndRendering(cb);
-    native[0].content_seq++;native[1].content_seq++;
-    if (rs_scene_active) rs_scene_end(cb,depth?257u:1u);
+    native[0].content_seq++;
+    if (rs_scene_active) rs_scene_end(cb,1,depth?rs_scene_publish_ds(native+1,0):0);
     memory_barrier();
     VkBufferImageCopy copy={0,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0},{W,H,1}};
     vkCmdCopyImageToBuffer(cb,native[0].img,VK_IMAGE_LAYOUT_GENERAL,host,1,&copy);

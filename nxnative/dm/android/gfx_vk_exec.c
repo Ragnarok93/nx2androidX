@@ -478,6 +478,7 @@ static VkRenderingAttachmentInfo P_ca[8], P_da, P_sa; static VkRenderingInfo P_r
 static unsigned P_color_cleared;
 // Potential color writers from commands actually recorded, not merely prepared.
 static unsigned P_color_drawn, g_draw_color_candidates;
+static VkImageAspectFlags P_ds_drawn, g_draw_ds_candidates;
 static unsigned P_plain_alias_loaded, P_plain_alias_active;
 static unsigned color_draw_candidates(const uint32_t masks[8], unsigned ncol, int discard) {
     unsigned slots = 0;
@@ -486,7 +487,10 @@ static unsigned color_draw_candidates(const uint32_t masks[8], unsigned ncol, in
     return slots;
 }
 static void note_color_draw(unsigned count) {
-    if (count) P_color_drawn |= g_draw_color_candidates;
+    if (count) {
+        P_color_drawn |= g_draw_color_candidates;
+        P_ds_drawn |= g_draw_ds_candidates;
+    }
 }
 // NVN may bind one subresource in multiple colour slots while masking all but
 // one writer. Separate Vulkan attachments would load/store the same image twice
@@ -1912,10 +1916,10 @@ void vk_end_pass(void) {
         guest_staged_timing_end(vk_cmd());
         if (g_input_pending) input_capture_end_pass();
         for (int a = 0; a < 8; ++a) if ((P_color_cleared | P_color_drawn) & (1u << a)) vk_tex_note_content_write(P_att[a].im, VK_CONTENT_GPU);
-        if (g_rs_replay && g_rs_frame.target!=100 && P_att[8].im &&
-            P_da.storeOp==VK_ATTACHMENT_STORE_OP_STORE)
-            vk_tex_note_content_write(P_att[8].im,VK_CONTENT_GPU);
-        if (rs_scene_active) rs_scene_end(vk_cmd(),P_color_cleared|P_color_drawn|256u);
+        unsigned ds_writes=0;
+        if (g_rs_replay && g_rs_frame.target!=100 && P_att[8].im)
+            ds_writes=rs_scene_publish_ds(P_att[8].im,P_ds_drawn);
+        if (rs_scene_active) rs_scene_end(vk_cmd(),P_color_cleared|P_color_drawn,ds_writes);
         bc_draw_back(bc_copyback_mask(written));
         for (int a = 0; a < 8; ++a) if ((P_color_cleared | P_color_drawn) & (1u << a)) vk_tex_bc_alias_publish(vk_cmd(), P_att[a].im);
         void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws); vk_pass_ts(1, S.pass_w, S.pass_h, (uint32_t)S.cfmt[0], (uint32_t)g_pass_draws | (g_pass_draws ? (uint32_t)((g_pass_bb[2] - g_pass_bb[0]) & 0xffff) << 16 : 0));  pass_dump(); if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) { setenv("DM_VK_TRACE_PASS", "-1", 1); g_x_tracepass = -1; } }
@@ -2162,7 +2166,7 @@ static int begin_pass(void) {
     if (cut_touch) lrz_touch(dim, (g_lrz_touch & LRZ_CUT) != 0);   // (after the barrier: the earlier command buffer's depth writes come first)
     if (g_x_depth) { da.loadOp = sa.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; da.storeOp = sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; }
     if (g_x_color) for (int i = 0; i < ncol; i++) ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    P_da = da; P_sa = sa; P_cleared = 0; P_color_cleared = 0; P_color_drawn = 0; P_plain_alias_loaded = P_plain_alias_active = 0;
+    P_da = da; P_sa = sa; P_cleared = 0; P_color_cleared = 0; P_color_drawn = 0; P_ds_drawn = 0; P_plain_alias_loaded = P_plain_alias_active = 0;
     // Both plain and compressed-block consumers may need the recorded
     // attachment writes before a descriptor memo can be reused.
     for (int i=0;i<ncol;++i) {
@@ -2183,16 +2187,19 @@ static int begin_pass(void) {
 // A STORE can race shader sampling even when the draw disables depth
 // writes. The captured fog and effects passes sample their bound depth.
 // Vulkan 1.3 STORE_OP_NONE keeps a LOAD-only pass free of attachment stores.
-static int depth_stencil_read_only(void) {
-    if (V.props.apiVersion < VK_API_VERSION_1_3 || !S.daspect || g_x_depth ||
-        !(P_att[8].im->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return 0;
-    if ((S.daspect & VK_IMAGE_ASPECT_DEPTH_BIT) && S.ds.dt && S.ds.dw) return 0;
+static int stencil_read_only(void) {
     if (!(S.daspect & VK_IMAGE_ASPECT_STENCIL_BIT) || !S.ds.st) return 1;
     if ((S.swmask[0] & 0xff) && (S.ds.fail_f > NVN_STENCIL_OP_KEEP ||
         S.ds.zfail_f > NVN_STENCIL_OP_KEEP || S.ds.zpass_f > NVN_STENCIL_OP_KEEP)) return 0;
     if ((S.swmask[1] & 0xff) && (S.ds.fail_b > NVN_STENCIL_OP_KEEP ||
         S.ds.zfail_b > NVN_STENCIL_OP_KEEP || S.ds.zpass_b > NVN_STENCIL_OP_KEEP)) return 0;
     return 1;
+}
+static int depth_stencil_read_only(void) {
+    if (V.props.apiVersion < VK_API_VERSION_1_3 || !S.daspect || g_x_depth ||
+        !(P_att[8].im->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return 0;
+    if ((S.daspect & VK_IMAGE_ASPECT_DEPTH_BIT) && S.ds.dt && S.ds.dw) return 0;
+    return stencil_read_only();
 }
 
 // Avoid a color attachment STORE racing its sampled read when the
@@ -2242,6 +2249,10 @@ static int rs_scene_draw(int defer) {
         !g_bis_on && !g_x_listpasses && S.sh[0] && !vertex_debug_mode(S.sh[0]->key) &&
         !shader_wmem(S.sh[0]) && !shader_wmem(S.sh[1]) && !shader_wmem(S.sh[2]);
 }
+static VkImageAspectFlags rs_scene_tests(void) {
+    return ((S.ds.dt || S.bounds.enable) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
+        (S.ds.st ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+}
 static void rs_scene_start(unsigned color_ro) {
     if (S.pass_open!=2 || g_rs_pass_scaled || vk_rs_cache_has_scaled() ||
         P_plain_alias_active || color_ro || P_att[0].im==&g_s0_image) return;
@@ -2255,7 +2266,9 @@ static void rs_scene_start(unsigned color_ro) {
         loads+=load;
         key=key*UINT64_C(1099511628211) ^ ((uint64_t)P_att[i].fmt<<5) ^ (i<<1) ^ load;
     }
-    if (nx_rs_work_admit(&g_rs_work,key,g_rs_frame.target,loads) && rs_scene_begin(vk_cmd())) {
+    VkImageAspectFlags required=rs_scene_tests();
+    if ((nx_rs_work_admit(&g_rs_work,key,g_rs_frame.target,loads,!P_att[8].im) ||
+         rs_scene_continues(P_att[8].im,required)) && rs_scene_begin(vk_cmd(),required)) {
         static unsigned logged;
         if (logged++<8) VKLOG("[resolution-scene] %ux%u -> %ux%u with native writeback",
             g_rs_raster.lw,g_rs_raster.lh,g_rs_raster.pw,g_rs_raster.ph);
@@ -2293,7 +2306,7 @@ static int prepare_draw_pass(int defer) {
     if ((S.pass_open==1 && P_feedback_fs!=feedback) ||
         (S.pass_open==2 && feedback && P_cleared) ||
         (scene && rs_scene_after_clear()) ||
-        (rs_scene_active && g_rs_pass_scaled && !scene)) vk_end_pass();
+        (rs_scene_active && g_rs_pass_scaled && (!scene || (rs_scene_omitted & rs_scene_tests())))) vk_end_pass();
     if (!begin_pass()) return 0;
     int read_only = depth_stencil_read_only();
     unsigned color_ro=color_read_only_slots();
@@ -2559,7 +2572,8 @@ static void clear_ds(const p_clear_ds *c) {
     // A native empty scissor cannot write; preserve a read-only open pass.
     // Scaled extents can change when reopened, so keep the old split there.
     if (!g_rs_pass_scaled && (!r.rect.extent.width || !r.rect.extent.height)) return;
-    if (S.pass_open == 1 && (P_da.storeOp == VK_ATTACHMENT_STORE_OP_NONE ||
+    if (S.pass_open == 1 && ((rs_scene_active && (as & rs_scene_omitted)) ||
+                              P_da.storeOp == VK_ATTACHMENT_STORE_OP_NONE ||
                               P_sa.storeOp == VK_ATTACHMENT_STORE_OP_NONE)) {
         vk_end_pass();
         if (!begin_pass()) return;
@@ -2587,10 +2601,14 @@ static void clear_ds(const p_clear_ds *c) {
         } else {
             if (!pass_commit()) return;
             vkCmdClearAttachments(vk_cmd(), 1, &a, 1, &r);
+            P_ds_drawn |= as;
         }
     }
-    if (partial && !clear_stencil_masked((uint32_t)c->stencil & 0xffu, mask, r.rect))
-        VKRED_ONCE(193, "partial stencil clear unavailable: skipped to preserve unmasked bits");
+    if (partial) {
+        if (clear_stencil_masked((uint32_t)c->stencil & 0xffu, mask, r.rect))
+            P_ds_drawn |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        else VKRED_ONCE(193, "partial stencil clear unavailable: skipped to preserve unmasked bits");
+    }
 }
 
 // ---------------- formats and enums ----------------
@@ -5282,6 +5300,44 @@ static VkDescriptorSet guest_flow_record(VkCommandBuffer cb, uint64_t stream) {
     return vk_gsr2_replay_sample(guest_flow.ctx, slot, &result);
 }
 
+static float rs_draw_scale(void) {
+    return rs_scene_active && g_rs_pass_scaled ? g_rs_raster.scale : 1.0f;
+}
+
+// A split after descriptor collection can turn a scaled clear into a native
+// LOAD or admit a previously native draw. Only the private raster's support
+// binding changes. Keep prior draws and the set cache immutable and avoid
+// walking guest descriptors again (that can queue new alias transfers).
+static __attribute__((noinline)) int rs_rebind_fragment_scale(const vkshader_t *fs,VkDescriptorSet *set,float scale) {
+    if ((unsigned)fs->nbind>96) return 0;
+    const dmsv_bind *binding=NULL;
+    for (int i=0;i<fs->nbind;i++) if (fs->b[i].kind==RK_SUPPORT) {
+        if (binding || fs->b[i].desc!=RD_UBO || fs->b[i].count!=1 || fs->dyn[i]) return 0;
+        binding=&fs->b[i];
+    }
+    if (!binding) return 1;
+    VkDescriptorBufferInfo support;
+    if (!vk_shader_resolution_support(fs,scale,NULL,0,&support)) return 0;
+    VkDescriptorSet dst=vk_alloc_set(fs->dsl);
+    if (!dst) return 0;
+    VkWriteDescriptorSet write={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,NULL,dst,binding->binding,
+        0,1,VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,NULL,&support,NULL};
+    VkCopyDescriptorSet copies[96];
+    uint32_t n=0;
+    for (int i=0;i<fs->nbind;i++) {
+        const dmsv_bind *b=&fs->b[i];
+        if (b==binding) continue;
+        // Same layout and array counts as shader_layout. Dynamic offsets
+        // stay in the draw's original dofs array, ordered by binding.
+        copies[n++]=(VkCopyDescriptorSet){VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET,NULL,
+            *set,b->binding,0,dst,b->binding,0,b->count?b->count:32};
+    }
+    vkUpdateDescriptorSets(V.dev,1,&write,n,copies);
+    g_set_new++;
+    *set=dst;
+    return 1;
+}
+
 static int prepare_draw(int prim, int indexed, int temporal_draw) {
     g_guest_filter_bound = g_guest_sharpness_bound = 0;
     easu_timing.mark_draw=0;
@@ -5482,30 +5538,39 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
         }
     }
     g_input_collect_descriptors = g_guest_filter_check = 0;
-    if (vk_tex_bc_alias_pending()) {
-        guest_admitted = guest_temporal = 0;
-        guest_rejection = "compressed alias synchronization";
-        vk_end_pass();
-        if (!vk_tex_bc_alias_flush(vk_cmd())) {
-            // A memo hit must not bypass re-registration on retry. Do not
-            // invalidate the actual cached views or latch unrelated draws.
-            for (unsigned i=0;i<3;++i) g_smemo[i].s=NULL;
-            g_vkst.skip_rt++; return 0;
-        }
-        if (!begin_draw_pass()) { g_vkst.skip_rt++; return 0; }
-        cb = vk_cmd();
-    }
-    if (g_order_check) {   // the order-only barrier before this draw (see g_order_keep): kept, or the pass ends here with it
-        g_order_check = 0; vkshader_t *fs = k.raster_discard ? NULL : S.sh[1];
-        if (g_pass_wmem || shader_wmem(S.sh[0]) || shader_wmem(fs) || shader_wmem(S.sh[2]) || order_feedback(3)) {
-            // Descriptors were proven against the old pass. A harmless
-            // order-only barrier can keep them; a pass split must fall back.
-            if (guest_admitted || guest_temporal) guest_rejection = "attachment ordering split the pass";
+    int alias_pending = vk_tex_bc_alias_pending();
+    if (alias_pending || g_order_check) {
+        float descriptor_scale = rs_draw_scale();
+        vkshader_t *fs = k.raster_discard ? NULL : S.sh[1];
+        if (alias_pending) {
             guest_admitted = guest_temporal = 0;
-            g_order_ended++; vk_end_pass(); vk_img_barrier_all(vk_cmd());
+            guest_rejection = "compressed alias synchronization";
+            vk_end_pass();
+            if (!vk_tex_bc_alias_flush(vk_cmd())) {
+                // A memo hit must not bypass re-registration on retry. Do not
+                // invalidate the actual cached views or latch unrelated draws.
+                for (unsigned i=0;i<3;++i) g_smemo[i].s=NULL;
+                g_vkst.skip_rt++; return 0;
+            }
             if (!begin_draw_pass()) { g_vkst.skip_rt++; return 0; }
             cb = vk_cmd();
-        } else g_order_kept++;
+        }
+        if (g_order_check) {   // the order-only barrier before this draw (see g_order_keep)
+            g_order_check = 0;
+            if (g_pass_wmem || shader_wmem(S.sh[0]) || shader_wmem(fs) || shader_wmem(S.sh[2]) || order_feedback(3)) {
+                // Descriptors were proven against the old pass. A harmless
+                // order-only barrier can keep them; a pass split must fall back.
+                if (guest_admitted || guest_temporal) guest_rejection = "attachment ordering split the pass";
+                guest_admitted = guest_temporal = 0;
+                g_order_ended++; vk_end_pass(); vk_img_barrier_all(vk_cmd());
+                if (!begin_draw_pass()) { g_vkst.skip_rt++; return 0; }
+                cb = vk_cmd();
+            } else g_order_kept++;
+        }
+        float scale = rs_draw_scale();
+        if (fs && scale!=descriptor_scale && !rs_rebind_fragment_scale(fs,&sets[fs->set],scale)) {
+            g_vkst.skip_rt++; return 0;
+        }
     }
     if (guest_admitted) k.guest_filter = spatial_guest_replay_mode(guest_mode,g_guest_sampler_caps,0);
     uint64_t tdesc = diag_timing ? tick() - t1d : 0; if (diag_timing) g_vkst.ns_desc += tdesc; if (g_prof_on) g_prof_ns[5] += tdesc;
@@ -5697,6 +5762,9 @@ static int prepare_draw(int prim, int indexed, int temporal_draw) {
     if (g_input_capture && g_pd_state == 1 && indexed &&
         input_capture_matches(k.key[0], k.key[1])) g_input_key = k;
     g_draw_color_candidates = color_draw_candidates(k.wmask, k.ncol, k.raster_discard);
+    g_draw_ds_candidates = k.raster_discard ? 0 :
+        ((k.dt && k.dw ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
+         (k.st && !stencil_read_only() ? VK_IMAGE_ASPECT_STENCIL_BIT : 0));
     return 1;
 }
 // quads without an index buffer: one buffer of 0 1 2 0 2 3, 4 5 6 4 6 7, ... for up to QUAD_MAX quads (more are drawn as the first QUAD_MAX)

@@ -328,13 +328,25 @@ It reserves both scratch buffers and descriptors before the first transfer.
 Unsupported combinations, MSAA,
 unresolved aliases and side-effecting shaders retain the native path.
 
-Replay imports LOAD contents and exports stored writes at guest dimensions
-before downstream sampling. Unchanged depth can remain in the private image.
+Replay imports color LOAD contents and exports stored writes at guest dimensions
+before downstream sampling. A private depth comparison must use the grid that
+produced its depth. Nearest-resizing a sloped depth surface changes the sample
+locations and can turn a subsequent equality test into horizontal bands.
+Depth and stencil are tracked independently. Replay retains a compatible
+private producer, restores a proven uniform clear, or leaves the comparison
+at native resolution. It skips exporting unchanged planes. If a draw begins
+using a plane omitted at pass start, replay ends the pass and checks again.
+A pass restart after descriptor collection also refreshes the fragment
+scale binding when the raster grid changes.
 Replay matches repeated LOAD passes by opening shader, target layout and
 occurrence within a source frame. At reduced scale a pass with three or more
 loads needs a quarter of the previous scaled peak draw count, with a floor of
 32 draws. Lighter groups use one sixteenth with a floor of eight draws. The
-largest group, new groups and groups without loads remain eligible. A private
+largest group and new groups remain eligible. When a larger scaled group
+has at least eight draws, recurring color-only groups with one or two draws
+stay native at both reduced and enlarged scales to avoid an extra resize
+and full-image writeback. A matching depth continuation takes priority
+over draw-count estimates. A private
 target adds memory and transfer costs. A lower scale reduces covered samples
 in those passes, with the overall benefit depending on their share of GPU time.
 Full GPU snapshots use native targets. Compare ordinary source-frame records
@@ -520,9 +532,19 @@ processing changes contribute to the LSFG source encoding. Explicit
 targets below the guest extent use a Bilinear downsample. The drawable
 and swapchain have independent sizes.
 
+For supersampling, the presenter reduces a larger reconstruction directly
+into the picture rectangle. Four bilinear reads implement a separable
+filter with spacing chosen per axis. A 2:1 reduction uses weights
+[1, 3, 3, 1] / 8 along each axis. A 4:1 reduction covers a 4×4 box.
+An sRGB view decodes samples before filtering. Direct presentation can
+apply Vivid in the same draw. Native-size copies, cropped guest images
+and ordinary enlargements bypass this filter. Unsupported sampled views
+or raster pipelines retain the linear blit.
+
 When LSFG is configured and the reconstruction target exceeds the
-drawable, reconstruction produces a display-sized resolve in the same
-submission. LSFG and the real presenter read that resolved image in queue
+drawable, reconstruction applies the same filter to its existing
+display-sized resolve in the same submission. LSFG and the real presenter
+read that resolved image in queue
 order. A missing resolve preserves the offscreen real frame and resets LSFG
 warmup. Pause-menu redraw uses the last completed real image. Vivid applies display-referred SDR contrast and saturation after LSFG, followed by the runtime overlay. sRGB images use compatible UNORM views for the spatial shaders so they filter display-encoded values, then present and composite with their sRGB encoding intact.
 

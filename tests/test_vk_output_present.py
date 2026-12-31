@@ -52,7 +52,7 @@ static struct {uint64_t ticket,last_real_ticket;dm_flow_budget policy;} g_flow;
 #define SP_INTERMEDIATE 1
 static struct {
     unsigned replay_flags;
-    int flow_pressure, explicit_target, live_sources, encoding, report_physical, measured_mode, report_sharpness_requested, report_sharpness_applied, measured_history_reset;
+    int flow_pressure, explicit_target, supersampling, live_sources, encoding, report_physical, measured_mode, report_sharpness_requested, report_sharpness_applied, measured_history_reset;
     VkExtent2D report_input, report_allocated, measured_input, measured_output, resolve_extent;
     VkImage report_image;
     int report_crop[4], report_recorded;
@@ -201,6 +201,7 @@ int main(void){
     assert(observed[0].ticket==0&&observed[1].ticket==1);
     assert(fg_image==55&&resolve.last_use==44&&!g_spatial.image[0].last_use);
     assert(cap.reconstruction_submitted&&cap.actual_w==3840&&cap.actual_h==2160);
+    assert(g_spatial.supersampling && g_spatial.resolve_extent.width==1920);
     assert(cap.final_source_w==1920&&cap.final_source_h==1080);
     assert(cap.present_accepted==1&&cap.generated_accepted==1);
     assert(g_menu_recon.valid&&g_menu_recon.output_pass==SP_SGSR2&&g_menu_recon.w==3840&&g_menu_recon.h==2160&&g_ov.panel==-1);
@@ -229,11 +230,13 @@ int main(void){
     force_fail=0;configured=1080;real(5,1);assert(rec_target.width==1920&&observed[1].image==11);
     // Handheld 720p input still reconstructs to explicit 1440p; LSFG disabled.
     src.w=1280;src.h=720;configured=1440;fg_on=0;real(6,0);
+    assert(g_spatial.supersampling && !g_spatial.resolve_extent.width);
     assert(rec_target.width==2560&&rec_target.height==1440&&present_calls==1&&observed[0].w==2560&&observed[0].display.width==1920);
     assert(reset_flags&(DM_RECON_SOURCE_MODE|DM_RECON_SOURCE_GEOMETRY));
     assert(!g_menu_fg.scale);dm_fg_menu_label(&g_menu_fg,status,sizeof status);assert(!strcmp(status,"Last: waiting"));
     // Off ignores the selected target, and Auto follows the actual surface.
     mode=SP_NATIVE;configured=2160;real(7,0);assert(rec_target.width==1920&&observed[0].image==11);
+    assert(!g_spatial.supersampling);
     mode=SP_FSR1;configured=0;display=(VkExtent2D){2560,1440};real(8,0);assert(rec_target.width==2560&&observed[0].w==2560&&observed[0].display.width==2560);
     // Invalid or overflowing explicit targets never allocate, never resize the swapchain.
     configured=INT_MAX;real(9,0);assert(!rec_target.width&&!rec_target.height&&observed[0].image==11&&observed[0].display.width==2560);

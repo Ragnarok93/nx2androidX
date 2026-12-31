@@ -12,7 +12,7 @@ DM = Path(__file__).resolve().parents[1] / "nxnative/dm"
 class DepthStore(unittest.TestCase):
     def test_read_only_depth_pass_preserves_clears_and_write_transitions(self):
         replay = (DM / "android/gfx_vk_exec.c").read_text()
-        plan = replay[replay.index("static int depth_stencil_read_only("):
+        plan = replay[replay.index("static int stencil_read_only("):
                       replay.index("static VkRect2D scissor_rect(")]
         start=plan.index("// Avoid a color attachment STORE")
         finish=plan.index("static int prepare_draw_pass(")
@@ -34,8 +34,8 @@ static VkRenderingAttachmentInfo P_da, P_sa;
 static VkRenderingInfo P_ri = {.layerCount = 1};
 static struct { unsigned folded; } g_vkst;
 static int g_x_depth, g_x_tracepass, g_sub_pass, P_cleared, g_rs_pass_scaled;
-static VkAttachmentStoreOp store[16];
-static VkAttachmentLoadOp load[16];
+static VkAttachmentStoreOp store[17];
+static VkAttachmentLoadOp load[17];
 static unsigned begins, ends, clears, masked;
 static int begin_pass(void) {
     if (!S.pass_open) {
@@ -51,6 +51,8 @@ static int begin_pass(void) {
     return 1;
 }
 static int rs_scene_active;
+static unsigned P_ds_drawn,rs_scene_omitted;
+static unsigned rs_scene_tests(void){return S.ds.dt ? VK_IMAGE_ASPECT_DEPTH_BIT : 0;}
 static uint64_t P_feedback_fs,current_fs;
 static uint64_t terrain_feedback_draw(void) {return current_fs;}
 static void terrain_feedback_start(uint64_t fs) {if (S.pass_open==2) P_feedback_fs=fs;}
@@ -66,7 +68,7 @@ static int color_read_clear_pending(unsigned slots) {(void)slots;return 0;}
 static void color_store_read_only(unsigned slots) {(void)slots;}
 static int pass_commit(void) {
     if (S.pass_open == 2) {
-        assert(P_da.storeOp == P_sa.storeOp && begins < 16);
+        assert(P_da.storeOp == P_sa.storeOp && begins < 17);
         store[begins] = P_da.storeOp;
         load[begins++] = P_da.loadOp;
         S.pass_open = 1;
@@ -175,6 +177,10 @@ int main(void) {
     assert(begin_draw_pass() && ends == prior_ends+2);
     current_fs = 0;
     assert(begin_draw_pass() && ends == prior_ends+3);
+    // Split before the next draw enables testing on a previously unused plane.
+    scene_request=rs_scene_active=g_rs_pass_scaled=1;
+    rs_scene_omitted=VK_IMAGE_ASPECT_DEPTH_BIT;
+    assert(begin_draw_pass() && ends==prior_ends+4);
     return 0;
 }
 '''
